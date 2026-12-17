@@ -275,6 +275,9 @@ pub(crate) fn show_access(id: &str) {
     }
 }
 
+pub(crate) const ALL_HIDDEN: &str =
+    "All Models for this folder are hidden. Use --model with a Model ID or show Models in Lever Settings.";
+
 pub(crate) fn complete_offer(lever: &mut Connection, visible: &Offer, project: &ProjectStart) -> Result<Option<Offer>> {
     let reply = lever.request(&ClientRequest::Models {
         instance: visible.instance.clone(),
@@ -426,24 +429,31 @@ pub(crate) fn ensure_model_choice(
     if !offer.supported || !offer.models.is_empty() {
         return Ok(None);
     }
-    if let Some(project) = selection.project.as_deref()
-        && let Some(model) = selection
-            .model
-            .or_else(|| project.model.as_deref().filter(|_| project.instance == offer.instance))
+    let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
+    if target.as_ref().is_some_and(|i| !i.models.hidden.is_empty())
+        && let Some(project) = selection.project.as_deref()
     {
         let Some(checked) = complete_offer(lever, &offer, project)? else {
             return Ok(Some(Ended::Failed));
         };
-        if checked.models.iter().any(|m| m.id == model) {
-            return Ok(None);
+        if !checked.models.is_empty() {
+            let Some(model) = selection
+                .model
+                .or_else(|| project.model.as_deref().filter(|_| project.instance == offer.instance))
+            else {
+                eprintln!("crowbar-agent: {ALL_HIDDEN}");
+                return Ok(Some(Ended::Failed));
+            };
+            if checked.models.iter().any(|m| m.id == model) {
+                return Ok(None);
+            }
+            eprintln!(
+                "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
+                crate::connection::plain(model)
+            );
+            return Ok(Some(Ended::Failed));
         }
-        eprintln!(
-            "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
-            crate::connection::plain(model)
-        );
-        return Ok(Some(Ended::Failed));
     }
-    let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
         return Ok(None);
     }

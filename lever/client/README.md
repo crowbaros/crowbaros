@@ -108,7 +108,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   harness offers in the current folder, marking the default. Hidden Models
   stay out of the list. A saved project Model or an explicit `--model`
   choice can still use one if the folder offers it. An explicit choice
-  takes priority even when every Model is hidden.
+  takes priority even when every Model is hidden. In that case, the
+  list command succeeds with an empty list and explains how to show Models.
+  Without a choice, the terminal gives the same guidance before sending.
   `models` and `modes` label a project default **This project**.
   A project mode that would widen access in this folder gets a warning
   and no default marker.

@@ -1891,6 +1891,13 @@ fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitl
     let failed = Ran::of(run(command, "Do not send\n"));
     assert_eq!(failed.status, 1, "{failed:?}");
     assert!(failed.err.contains("missing"), "{failed:?}");
+    let implicit = lab.run(&[], "Do not send\n");
+    assert_eq!(implicit.status, 1, "{implicit:?}");
+    assert!(
+        implicit.err.contains("All Models for this folder are hidden"),
+        "{implicit:?}"
+    );
+    assert!(!implicit.err.contains("sign in"), "{implicit:?}");
     assert!(!lab.rpc_messages().contains("Do not send"));
 }
 
@@ -2100,6 +2107,30 @@ fn a_changed_harness_cannot_take_a_choice_from_an_earlier_prompt() {
         assert_eq!(running.ended(), 1);
         assert_eq!(lab.run(&["free-models"], "").out, "Free hosted Models: off.\n");
     }
+}
+
+#[test]
+fn an_explicit_model_with_a_truly_empty_catalog_still_offers_connection_choices() {
+    let lab = Lab::with_script(json!({
+        "no_models_when_free_disabled": true,
+        "models":[{"id":"stub/stub-1","name":"Stub One"}],
+        "default_model":"stub/stub-1",
+        "turns":[{"steps":[{"kind":"text","text":"Reply from {model}"}]}]
+    }));
+    let (mut keys, screen) = terminal();
+    let mut cmd = lab.agent(&["--model", "stub/stub-1"]);
+    cmd.stdin(Stdio::from(screen));
+    let mut running = Running::start(cmd);
+    running.wait_for_err("Choice [1/2]: ");
+    keys.write_all(b"1\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_err("Enabled OpenCode's free hosted Models.");
+    keys.write_all(b"Hello\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_out("Reply from stub/stub-1\n");
+    keys.write_all(&[0x04]).unwrap();
+    keys.flush().unwrap();
+    assert_eq!(running.ended(), 0);
 }
 
 #[test]

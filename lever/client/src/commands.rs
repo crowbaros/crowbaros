@@ -355,9 +355,7 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
                 return Ok(Ended::Failed);
             };
             if !complete.models.is_empty() {
-                eprintln!(
-                    "All Models for this folder are hidden. Use --model with a Model ID or show Models in Lever Settings."
-                );
+                eprintln!("{}", crate::onboarding::ALL_HIDDEN);
                 return Ok(Ended::Done);
             }
         }
