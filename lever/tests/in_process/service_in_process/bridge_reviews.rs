@@ -622,6 +622,7 @@ fn only_the_person_can_answer_a_launch_card_and_its_message_stays_off_the_histor
         current_model: Some("example".into()),
     });
     svc.on_harness_readable(&mut log);
+    wait_for_project_prompt(&mut svc, &handle, &mut log, thread, 1);
     let (auth, token) = mcp_credentials(&handle, thread);
     let launch = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main","tool":"launch_thread",
         "arguments":{"project":project,"instance":"fake","model":"example","mode":"ask-first","message":"Private first message"}});
