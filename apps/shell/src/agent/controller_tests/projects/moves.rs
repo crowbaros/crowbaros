@@ -339,6 +339,30 @@ fn a_link_keeps_every_possible_folder_in_the_review_until_it_changes() {
 }
 
 #[test]
+fn a_working_thread_can_start_a_fresh_draft_without_a_move_or_a_stop() {
+    let mut ctrl = conversation();
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.state().can_stop());
+    let opened = act(&mut ctrl, ThreadAction::AskMove(Some("Chosen".into())));
+    assert!(opened.contains(&AgentEffect::ProjectFormOpened));
+    act(&mut ctrl, ThreadAction::SetDestination(Some("two".into())));
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+    assert!(ctrl.project().error.as_deref().unwrap().contains("current work"));
+    let fresh = act(&mut ctrl, ThreadAction::StartFresh);
+    no_start(&fresh);
+    assert!(!has_command(&fresh, |cmd| matches!(
+        cmd,
+        AgentCommand::Stop { .. } | AgentCommand::MoveToProject(_)
+    )));
+    assert_eq!(ctrl.state().thread(), None);
+    assert_eq!(ctrl.state().draft_project().unwrap().id, "two");
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].markdown, "Chosen");
+}
+
+#[test]
 fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
     let mut ctrl = conversation();
     compare(&mut ctrl, Some("two"), Some("Chosen"));
