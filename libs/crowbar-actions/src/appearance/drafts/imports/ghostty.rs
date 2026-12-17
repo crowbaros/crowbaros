@@ -36,7 +36,7 @@ fn malformed() -> ActionError {
 }
 
 fn index(text: &str) -> Result<u8, ActionError> {
-    let invalid = || ActionError::invalid_input("Use a Ghostty palette index from 0 to 255.");
+    let invalid = || ActionError::invalid_input("Use an index from 0 to 255.");
     let (digits, base) = [("0b", 2), ("0o", 8), ("0x", 16)]
         .into_iter()
         .find_map(|(prefix, base)| text.strip_prefix(prefix).map(|digits| (digits, base)))
@@ -102,9 +102,7 @@ fn parse(bytes: &[u8]) -> Result<Theme<'_>, ActionError> {
             let slot = index(slot.trim_matches([' ', '\t']))?;
             let color = rgb(&format!("palette {slot}"), color.trim_matches([' ', '\t']))?;
             if theme.slots.insert(slot, color).is_some() {
-                return Err(ActionError::invalid_input(format!(
-                    "Give Ghostty palette index {slot} only once."
-                )));
+                return Err(ActionError::invalid_input(format!("Use index {slot} only once.")));
             }
             continue;
         }
@@ -156,7 +154,7 @@ impl<'a> Theme<'a> {
         let value = self
             .colors
             .get(key)
-            .ok_or_else(|| ActionError::invalid_input(format!("The Ghostty theme needs {key}.")))?;
+            .ok_or_else(|| ActionError::invalid_input(format!("Set {key} = #RRGGBB.")))?;
         rgb(key, value)
     }
 

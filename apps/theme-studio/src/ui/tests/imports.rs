@@ -423,17 +423,33 @@ fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(c
     let (studio, cx) = super::suggestions::compact(cx, store.clone());
     keys(cx, "ctrl-n b a y ctrl-p enter");
     assert!(!cx.did_prompt_for_paths());
-    for (source, reason) in [(invalid, "0 to 255"), ("foreground = #fefefe", "background")] {
+    let duplicate = format!("{valid}\npalette = 0x0c=#112233");
+    let mut clipped = Vec::new();
+    for (source, reason) in [
+        (invalid, "0 to 255"),
+        (&duplicate, "index 12"),
+        ("foreground = #fefefe", "background"),
+        ("background = #fefefe", "foreground"),
+    ] {
         fs::write(&file, source).unwrap();
         keys(cx, "ctrl-p tab enter");
         choose(cx, Some(&file));
-        cx.update(|_, cx| {
+        let (message, scale) = cx.update(|w, cx| {
             let view = studio.read(cx);
             assert!(view.error && view.message.contains(reason));
             assert!(view.draft.is_dirty());
             assert_eq!(view.design.as_ref().unwrap().name, "bay");
+            (view.message.clone(), f64::from(w.scale_factor()))
         });
+        let tree = assert_window_tree(cx);
+        let status = tree.find(Role::Status, &message).unwrap().bounds.unwrap();
+        let save = tree.find(Role::Button, "Save draft").unwrap().bounds.unwrap();
+        let text = cx.debug_bounds("Draft message").unwrap();
+        if status.x1 > save.x0 || f64::from(f32::from(text.size.height)) * scale > status.height() {
+            clipped.push(message);
+        }
     }
+    assert!(clipped.is_empty(), "{clipped:?}");
     assert!(drafts::summaries(&paths).unwrap().is_empty());
     fs::write(&file, valid).unwrap();
     keys(cx, "ctrl-p tab enter");
