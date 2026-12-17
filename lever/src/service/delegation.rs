@@ -184,7 +184,7 @@ impl Service {
             Err(err) => return storage(err),
         };
         if source.task.as_deref() != task || parent.is_some_and(|id| id != source.thread) || source.independent {
-            return refused("The assignment changed or this thread is already independent.");
+            return refused("This thread changed or is already independent.");
         }
         if [child, &source.thread]
             .into_iter()
@@ -207,7 +207,7 @@ impl Service {
                     .session_for_thread(child)
                     .is_some_and(|sid| harness.session_current_mode(sid) != Some(&REVIEW_ACCESS.id()))
             {
-                return refused("The child’s session no longer matches its read-only assignment.");
+                return refused("The child’s session no longer matches its read-only access.");
             }
         }
         let promoted = match task {
@@ -222,7 +222,7 @@ impl Service {
         };
         match promoted {
             Ok(broadcasts) if broadcasts.is_empty() => {
-                refused("Check the assignment, access and Stop status before making this thread independent.")
+                refused("Check the thread’s access and Stop status before making it independent.")
             }
             Ok(broadcasts) => RequestOutcome {
                 reply: Some(Reply::Ok.into()),
@@ -635,14 +635,16 @@ impl Service {
         let (source, assigned_instance) = record
             .read_only_thread(child)
             .map_err(storage)?
-            .ok_or_else(|| refused("The assignment is no longer available."))?;
+            .ok_or_else(|| refused("This read-only thread is no longer available."))?;
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || assigned_instance != instance
             || record.review_session(child, instance).map_err(storage)?.as_ref() != Some(session)
         {
-            return Err(refused("The task or its harness changed before the message was sent."));
+            return Err(refused(
+                "The thread or its harness changed before the message was sent.",
+            ));
         }
         if source.task.is_none() {
             let folder = result
@@ -665,7 +667,7 @@ impl Service {
         if session.cwd != default_cwd()
             && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
         {
-            return Err(refused("The review session is no longer in the checked folder."));
+            return Err(refused("The read-only session is no longer in the checked folder."));
         }
         match self.review_choice(instance, &session.model, &session.effort, directory, &limits)? {
             ReviewChoice::Available(_) => Ok(()),

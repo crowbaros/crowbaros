@@ -366,3 +366,20 @@ fn a_side_from_a_selection_is_titled_by_its_question_or_the_quoted_words() {
         assert_eq!(listed, title, "{text}");
     }
 }
+
+#[test]
+fn a_side_whose_session_cannot_be_confirmed_names_a_read_only_session() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    std::fs::write(dir.0.join("extra-network"), "").unwrap();
+    let child = ask(&mut drawer, &parent, 1, "Withheld question");
+    let events = turn_events(&mut drawer, &child, 1);
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "failed", "{events:?}");
+    let message = last["message"].as_str().unwrap();
+    assert!(
+        message.contains("Codex did not confirm the requested read-only session."),
+        "{message}"
+    );
+    assert!(!message.contains("review"), "{message}");
+}

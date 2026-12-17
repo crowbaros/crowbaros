@@ -123,7 +123,7 @@ pub(super) fn spawn(
     options: HarnessLaunchOptions,
     target: ReviewSession,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-    let refused = || HarnessSpawnError::Harness("Antigravity cannot verify this read-only review.".into());
+    let refused = || HarnessSpawnError::Harness("Antigravity cannot verify this read-only session.".into());
     let thread = options.thread_id.ok_or_else(refused)?;
     let home = options
         .review_home

@@ -274,7 +274,7 @@ impl Codex {
                 self.protocol
                     .review
                     .as_ref()
-                    .ok_or("The review ended.")?
+                    .ok_or("The read-only session ended.")?
                     .check_tools(&result)?;
                 self.ready(&opened)?;
             }
@@ -294,7 +294,7 @@ impl Codex {
             review.verify(&result)?;
             let sid = required(&result["thread"], "id")?;
             if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
-                return Err("Codex resumed a different review session.".into());
+                return Err("Codex resumed a different read-only session.".into());
             }
             self.protocol.loading = Some(sid.into());
             self.call(
@@ -356,7 +356,7 @@ impl Codex {
                 .as_str()
                 .or_else(|| spawn["parent_thread_id"].as_str());
             if p.review.is_some() && (parent.is_some() || !t["source"]["subAgent"].is_null()) {
-                self.stop_for_access("Codex started a helper during a review.");
+                self.stop_for_access("Codex started a helper during a read-only session.");
                 return;
             }
             if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
@@ -370,7 +370,7 @@ impl Codex {
             && method == "thread/settings/updated"
             && (p.loading.is_none() || p.loading.as_deref() != params["threadId"].as_str())
         {
-            self.stop_for_access("Codex changed settings before identifying the review session.");
+            self.stop_for_access("Codex changed settings before identifying the read-only session.");
             return;
         }
         let Some(sid) = params["threadId"].as_str() else { return };
@@ -382,7 +382,7 @@ impl Codex {
             if let Some(review) = &p.review {
                 let settings = &params["threadSettings"];
                 if !review.matches(settings["model"].as_str(), settings["reasoningEffort"].as_str()) {
-                    self.stop_for_access("Codex changed the review's Model or effort.");
+                    self.stop_for_access("Codex changed the read-only session’s Model or effort.");
                     return;
                 }
             }
@@ -709,7 +709,7 @@ impl Codex {
     fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
         if p.review.is_some() && result.get("requirements").is_none() {
-            return Err("Codex did not report its access requirements for this review.".into());
+            return Err("Codex did not report its access requirements for this read-only session.".into());
         }
         access.limit(result)?;
         match p.work.as_ref() {
@@ -819,7 +819,7 @@ impl Codex {
         access.apply_thread(&mut params);
         if let Some(review) = &p.review {
             if !servers.is_empty() {
-                return Err("A review cannot use the Crowbar bridge.".into());
+                return Err("A read-only session cannot use the Crowbar bridge.".into());
             }
             review.apply(&mut params, p.loading.is_none());
         } else if self.unsaved {
@@ -951,7 +951,7 @@ impl Codex {
             if access.id() != crate::harness::REVIEW_ACCESS.id()
                 || !review.matches(p.model.as_deref(), params["effort"].as_str())
             {
-                return Err("The review session changed before sending.".into());
+                return Err("The read-only session changed before sending.".into());
             }
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {

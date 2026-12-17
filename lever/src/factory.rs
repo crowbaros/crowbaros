@@ -196,7 +196,7 @@ impl HarnessFactory for ProductionHarnessFactory {
             .is_some_and(|review| !spec.review_efforts.contains(&review.effort.as_str()))
         {
             return Err(HarnessSpawnError::Harness(
-                "This harness cannot verify a read-only review.".into(),
+                "This harness cannot verify a read-only session.".into(),
             ));
         }
         (spec.spawn)(config, options)

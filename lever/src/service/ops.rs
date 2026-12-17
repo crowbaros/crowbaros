@@ -3295,7 +3295,7 @@ impl Service {
             .thread_harness(child)
             .and_then(|h| h.session_for_thread(child).map(|id| (h, id)))
         else {
-            return Err(refused("The review session ended before the message was sent."));
+            return Err(refused("The read-only session ended before the message was sent."));
         };
         if active.cwd != session.cwd
             || active.mode != REVIEW_ACCESS.id()
@@ -3307,7 +3307,9 @@ impl Service {
                 .session_effort(sid)
                 .is_some_and(|e| e.current == session.effort && e.offers(&session.effort))
         {
-            return Err(refused("The live session does not match the requested review."));
+            return Err(refused(
+                "The live session does not match the requested read-only settings.",
+            ));
         }
         self.review_prompt_allowed(child, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
@@ -3346,7 +3348,7 @@ impl Service {
                     .reply
                     .as_ref()
                     .and_then(|r| r.refusal_message())
-                    .unwrap_or("The review is unavailable.");
+                    .unwrap_or("The read-only session is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
@@ -3373,7 +3375,7 @@ impl Service {
             }
         } else {
             let Some(source) = result.observation.as_ref() else {
-                return self.fail_turn(child, turn, "Could not check the review folder.", log);
+                return self.fail_turn(child, turn, "Could not check the read-only session’s folder.", log);
             };
             if let Err(err) = self.record().record_review_source(child, turn, source) {
                 return self.fail_turn(child, turn, &err, log);

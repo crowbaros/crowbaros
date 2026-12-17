@@ -52,7 +52,7 @@ impl Review {
                     .iter()
                     .any(|level| level.reasoning_effort == self.session.effort)
         }) {
-            return Err("Codex did not offer the review’s Model and effort.".into());
+            return Err("Codex did not offer the requested Model and effort.".into());
         }
         Ok(())
     }
@@ -62,18 +62,20 @@ impl Review {
             || config["web_search"] != "disabled"
             || DISABLED.iter().any(|flag| config["features"][*flag] != false)
         {
-            return Err("Lever could not verify that Codex disabled extra tools for this review.".into());
+            return Err("Lever could not verify that Codex disabled extra tools for this read-only session.".into());
         }
         for setting in ["notify", "hooks", "profile"] {
             if !config[setting].is_null() {
-                return Err(format!("Use a Codex instance without {setting} for a review."));
+                return Err(format!(
+                    "Use a Codex instance without {setting} for a read-only session."
+                ));
             }
         }
         if !config["plugins"]
             .as_object()
             .is_some_and(|p| p.values().all(|v| v["enabled"] == false))
         {
-            return Err("Codex must confirm that all plugins are disabled for a review.".into());
+            return Err("Codex must confirm that all plugins are disabled for a read-only session.".into());
         }
         let servers = config["mcp_servers"]
             .as_object()
@@ -107,7 +109,7 @@ impl Review {
             || result["sandbox"]["networkAccess"] != false
             || !result.get("activePermissionProfile").is_some_and(Value::is_null)
         {
-            return Err("Codex did not confirm the requested review session.".into());
+            return Err("Codex did not confirm the requested read-only session.".into());
         }
         Ok(())
     }

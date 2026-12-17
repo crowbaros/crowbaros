@@ -37,12 +37,12 @@ impl ClaudeHarness {
         if let Some(session) = review {
             if afresh || session.cwd != spawn.cwd || !PathBuf::from(&spawn.cwd).is_absolute() {
                 return Err(HarnessSpawnError::Harness(
-                    "Claude Code needs the original review session and folder.".into(),
+                    "Claude Code needs the original read-only session and folder.".into(),
                 ));
             }
             if !self.config.args.is_empty() || !spawn.mcp_servers.is_empty() || self.options.mcp_server.is_some() {
                 return Err(HarnessSpawnError::Harness(
-                    "Use a Claude Code instance without extra arguments or tools for a review.".into(),
+                    "Use a Claude Code instance without extra arguments or tools for a read-only session.".into(),
                 ));
             }
         }
