@@ -285,7 +285,6 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
     const KEY_UP: u32 = 103;
     const KEY_LEFT: u32 = 105;
     const KEY_F: u32 = 33;
-    const KEY_L: u32 = 38;
 
     let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
         state.add_output("DP-1", (1280, 800), 60_000);
@@ -351,7 +350,7 @@ fn the_harness_snapshot_reports_pointer_display_and_enriched_window_fields() {
     assert_eq!(home.mode, window_mode::FLOATING);
     assert!(!home.attention);
 
-    press_super(KEY_L);
+    assert_eq!(shell_control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
     let _unfocused = open_window(&compositor, "com.crowbaros.Editor", "Draft");
     let ctx = lever.desktop_context().expect("desktop_context locked");
     assert!(ctx.locked, "{ctx:?}");

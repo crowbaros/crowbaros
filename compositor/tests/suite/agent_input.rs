@@ -572,14 +572,12 @@ fn agent_input_isolates_pointer_keyboard_bindings_two_windows_and_clipboard() {
         after_snap.contains(&format!(r#""active":"{person_id}""#)),
         "Agent input moved the person's keyboard focus: {after_snap}"
     );
-    let mut shell_events = Vec::new();
     while let Some(ev) = shell_control.frame_within(Duration::from_millis(50)) {
-        shell_events.push(ev);
+        assert!(
+            !ev.contains(r#""event":"summon""#),
+            "synthetic Agent Super+L triggered summon: {ev}"
+        );
     }
-    assert!(
-        shell_events.iter().any(|ev| ev.contains(r#""event":"summon""#)),
-        "Agent Super+L did not trigger summon: {shell_events:?}"
-    );
 
     assert!(
         agent
