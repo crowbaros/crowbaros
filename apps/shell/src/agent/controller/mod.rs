@@ -143,6 +143,10 @@ impl AgentController {
         self.composer.drafts.get(key).map(String::as_str)
     }
 
+    pub(crate) fn opening_request(&self) -> bool {
+        self.in_hand.opening_request.is_some()
+    }
+
     pub(crate) fn list_place(&self) -> &ListPlace {
         &self.in_hand.list_place
     }

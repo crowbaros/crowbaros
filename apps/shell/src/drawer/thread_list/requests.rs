@@ -37,6 +37,12 @@ impl Navigation {
 }
 
 impl AgentSurface {
+    pub(in crate::drawer) fn cancel_request_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).agent.opening_request() {
+            self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
+        }
+    }
+
     pub(in crate::drawer) fn dismiss_requests(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(chooser) = self.navigation_mut().chooser.take() else {
             return false;
