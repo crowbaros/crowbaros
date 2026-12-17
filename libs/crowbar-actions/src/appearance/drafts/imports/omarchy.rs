@@ -66,13 +66,13 @@ fn label(table: &mut toml::Table, key: &str) -> Result<Option<String>, ActionErr
     table
         .remove(key)
         .map(|value| {
-            let text = value.as_str().ok_or_else(malformed)?.trim();
+            let text = value.as_str().ok_or_else(malformed)?;
             if public_label_issue(text).is_some() {
                 return Err(ActionError::invalid_input(
-                    "Use plain palette names and credits without addresses or paths.",
+                    "Use palette names and credits without paths, addresses or control characters.",
                 ));
             }
-            Ok(text.to_owned())
+            Ok(text.trim().to_owned())
         })
         .transpose()
 }
@@ -82,7 +82,11 @@ fn color(table: &mut toml::Table, key: &str) -> Result<Option<u32>, ActionError>
         .remove(key)
         .map(|value| {
             let text = value.as_str().ok_or_else(malformed)?;
-            parse_hex(text).map_err(|_| ActionError::invalid_input(format!("Use a six-digit hex color for {key}.")))
+            let invalid = || ActionError::invalid_input(format!("Use a six-digit hex color for {key}."));
+            if public_label_issue(text).is_some() {
+                return Err(invalid());
+            }
+            parse_hex(text).map_err(|_| invalid())
         })
         .transpose()
 }

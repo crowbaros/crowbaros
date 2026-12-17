@@ -271,10 +271,13 @@ Other scalar settings contribute only their field names to the report.
 - `lighter_background` (`lighter_bg`) supplies Surface.
   `dark_foreground` (`dark_fg`) supplies Muted.
   `selection` (`selection_background`) supplies Selection. Derive
-  missing roles from the palette and list them for review.
+  missing roles from the palette and list them for review. For
+  example, use ANSI 8 for Line when available and infer Danger,
+  Success and Warning from the red, green and yellow slots.
 - Read optional `name`, `author`, `credits` and `license` as plain
   labels. The combined public credit, including the format name, must
-  fit 128 characters. Refuse paths, addresses and control characters.
+  fit 128 characters. Refuse paths, addresses and control characters
+  before trimming spaces from labels.
   Without a name, use a suitable folder name or a generic label.
   A credit or license label cannot establish permission to redistribute.
 

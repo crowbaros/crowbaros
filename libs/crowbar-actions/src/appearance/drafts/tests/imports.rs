@@ -227,6 +227,36 @@ fn invalid_oversized_and_nested_palettes_create_no_draft_and_echo_no_values() {
 }
 
 #[test]
+fn omarchy_checks_labels_and_mapped_colors_before_trimming_spaces() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    let source = omarchy(&file);
+    for value in [
+        "Estuary",
+        "Harbor Studio",
+        "Sunrise collective",
+        "CC-BY-4.0",
+        "dark",
+        "#8EDCED",
+    ] {
+        let original = format!("\"{value}\"");
+        let check = |left: &str, right: &str| {
+            let data = CURRENT.replace(&original, &format!("\"{left}{value}{right}\""));
+            fs::write(&file, data).unwrap();
+            import_palette(&source)
+        };
+        let plain = check("", "").unwrap();
+        let spaced = check("  ", "  ").unwrap();
+        assert_eq!(plain.import_report(), spaced.import_report());
+        assert_eq!(plain.colors(), spaced.colors());
+        for control in [r"\t", r"\n", r"\r", r"\u0085", r"\u2028", r"\u2029"] {
+            assert!(check(control, "").is_err(), "{value} with a leading {control}");
+            assert!(check("", control).is_err(), "{value} with a trailing {control}");
+        }
+    }
+}
+
+#[test]
 fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("theme");
