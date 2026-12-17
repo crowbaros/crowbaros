@@ -16,9 +16,7 @@ fn changed() -> RequestOutcome {
     )
 }
 
-fn only_resets(change: &SetProjectStart) -> bool {
-    let current = &change.expected;
-    let next = &change.start;
+pub(super) fn only_resets(current: &ProjectStart, next: &ProjectStart) -> bool {
     [
         (&next.instance, &current.instance),
         (&next.model, &current.model),
@@ -54,7 +52,7 @@ impl Service {
         if change.expected != current {
             return Err(changed());
         }
-        if only_resets(change) {
+        if only_resets(&change.expected, &change.start) {
             return Ok(());
         }
         self.recorded()
@@ -77,7 +75,7 @@ impl Service {
     }
 
     pub(super) fn project_start_folder(&self, change: &SetProjectStart) -> Result<Option<String>, RequestOutcome> {
-        if only_resets(change) {
+        if only_resets(&change.expected, &change.start) {
             return Ok(None);
         }
         self.recorded()

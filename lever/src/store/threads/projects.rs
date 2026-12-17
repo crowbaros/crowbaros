@@ -1,3 +1,4 @@
+mod actions;
 mod copies;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadSummary};

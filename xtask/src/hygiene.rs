@@ -359,6 +359,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/helpers"],
     },
     OutsideInterface {
+        name: "sh",
+        spelled_by: &[],
+        started_by: &["lever"],
+    },
+    OutsideInterface {
         name: "xdg-open",
         spelled_by: &[],
         started_by: &["apps/files"],

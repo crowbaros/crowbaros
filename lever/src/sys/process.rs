@@ -768,10 +768,17 @@ pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
 
 /// Sends a signal to a child process.
 pub fn signal_pid(pid: u32, sig: libc::c_int) {
+    let Some(pid) = single_process(pid) else {
+        return;
+    };
     // SAFETY: sending a signal to Lever's own child process.
     unsafe {
-        let _ = libc::kill(pid as libc::pid_t, sig);
+        let _ = libc::kill(pid, sig);
     }
+}
+
+fn single_process(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)
 }
 
 /// Returns `true` when the kernel reports no process with `pid` (`ESRCH`).
@@ -790,6 +797,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
+    #[test]
+    fn a_signal_reaches_only_a_single_positive_process_id() {
+        assert_eq!(single_process(0), None);
+        assert_eq!(single_process(u32::MAX), None);
+        assert_eq!(single_process(i32::MAX as u32 + 1), None);
+        assert_eq!(single_process(42), Some(42));
+    }
 
     #[test]
     fn a_parent_reaping_between_reads_does_not_hide_the_exit_status() {

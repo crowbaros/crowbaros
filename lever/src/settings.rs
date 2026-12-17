@@ -572,6 +572,14 @@ pub struct SettingsManager {
     project_revision: u64,
 }
 
+fn matches_saved_settings(path: &Path, expected: Option<&[u8]>) -> bool {
+    match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
+        Ok(raw) => Some(raw.as_slice()) == expected,
+        Err(ReadError::NotFound(_)) => expected.is_none(),
+        Err(_) => false,
+    }
+}
+
 impl SettingsManager {
     /// Opens `path` as Lever's settings file, falling back to fresh-install
     /// defaults when missing (or when unreadable at startup, recording the
@@ -722,15 +730,15 @@ impl SettingsManager {
     }
 
     pub(crate) fn backing_file_unchanged(&self) -> bool {
-        let Some(path) = self.path() else {
-            return true;
-        };
-        self.error.is_none()
-            && match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
-                Ok(raw) => self.last_raw.as_ref() == Some(&raw),
-                Err(ReadError::NotFound(_)) => self.last_raw.is_none(),
-                Err(_) => false,
-            }
+        self.path()
+            .is_none_or(|path| self.error.is_none() && matches_saved_settings(path, self.last_raw.as_deref()))
+    }
+
+    pub(crate) fn check_on_worker(&self) -> impl FnOnce() -> bool + Send + 'static {
+        let path = self.path().map(Path::to_path_buf);
+        let expected = self.last_raw.clone();
+        let readable = self.error.is_none();
+        move || readable && path.is_none_or(|path| matches_saved_settings(&path, expected.as_deref()))
     }
 
     /// Validates, atomically persists (when file-backed), and activates `next`.

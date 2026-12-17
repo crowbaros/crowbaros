@@ -216,6 +216,14 @@ pub(super) fn request_detail(
     {
         return (input.map(mcp::launch_request_detail), None);
     }
+    if let Some(tool) = fields
+        .title
+        .as_deref()
+        .map(|name| name.strip_prefix(TOOL_PREFIX).unwrap_or(name))
+        && matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT)
+    {
+        return (input.map(|value| mcp::project_request_detail(tool, value)), None);
+    }
     let text = |name: &str| {
         input
             .and_then(|v| v.get(name))

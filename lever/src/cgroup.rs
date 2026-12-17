@@ -14,7 +14,7 @@
 use crate::log::{Event, Log};
 use crate::sys;
 use crowbar_ipc::cgroup as ipc_cgroup;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -89,6 +89,52 @@ impl CgroupManager {
         self.root_dir
             .as_deref()
             .and_then(|root| ipc_cgroup::thread_cgroup_dir(root, thread_id))
+    }
+
+    pub(crate) fn project_action_dir(&self, owner: &str) -> Option<PathBuf> {
+        self.thread_dir(owner).filter(|_| !self.placement_disabled)
+    }
+
+    pub(crate) fn project_action_idle(&self, owner: &str) -> bool {
+        self.project_action_dir(owner)
+            .is_some_and(|group| self.action_group_stopped(&group))
+    }
+
+    pub(crate) fn project_action_running(&self, owner: &str) -> bool {
+        self.thread_dir(owner)
+            .is_some_and(|group| !self.action_group_stopped(&group))
+    }
+
+    pub(crate) fn end_abandoned_project_actions(&self, known: &HashSet<String>) {
+        let Some(root) = &self.root_dir else {
+            return;
+        };
+        let Ok(owners) = fs::read_dir(root.join(ipc_cgroup::THREADS_DIR_NAME)) else {
+            return;
+        };
+        for owner in owners.flatten() {
+            if !owner.file_name().to_str().is_some_and(|name| known.contains(name)) {
+                continue;
+            }
+            let action = owner.path().join("project-action");
+            if action.is_dir() && write_cgroup_file(&action.join("cgroup.kill"), "1\n").is_err() {
+                kill_cgroup_procs_fallback(&action, &[]);
+            }
+        }
+    }
+
+    fn action_group_stopped(&self, group: &Path) -> bool {
+        let action = group.join("project-action");
+        match fs::read_to_string(action.join("cgroup.events")) {
+            Ok(events) => events.lines().any(|line| line == "populated 0"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.root_dir
+                    .as_ref()
+                    .is_some_and(|root| root.join(ipc_cgroup::THREADS_DIR_NAME).is_dir())
+                    && action.try_exists().is_ok_and(|exists| !exists)
+            }
+            Err(_) => false,
+        }
     }
 
     /// Ensures `threads/<thread_id>` exists and returns its path. On failure
@@ -362,6 +408,64 @@ pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
         .open(cgroup_dir.join("cgroup.procs"))
 }
 
+struct ActionDirectory(PathBuf);
+
+impl Drop for ActionDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+pub(crate) struct ProjectActionGroup {
+    kill: File,
+    dir: ActionDirectory,
+    _owner: Option<ActionDirectory>,
+}
+
+impl ProjectActionGroup {
+    pub(crate) fn open(owner: &Path, standalone: bool) -> io::Result<(Self, File)> {
+        let (dir, parent) = if standalone {
+            fs::create_dir(owner)?;
+            (owner.to_owned(), None)
+        } else {
+            let parent = match fs::create_dir(owner) {
+                Ok(()) => Some(ActionDirectory(owner.to_owned())),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && owner.is_dir() => None,
+                Err(error) => return Err(error),
+            };
+            let child = owner.join("project-action");
+            create_cgroup_dir(&child)?;
+            (child, parent)
+        };
+        if !cgroup_is_empty(&dir) {
+            return Err(io::Error::other("A project action is still running here."));
+        }
+        let dir = ActionDirectory(dir);
+        let kill = OpenOptions::new().write(true).open(dir.0.join("cgroup.kill"))?;
+        let procs = open_procs_for_exec(&dir.0)?;
+        Ok((
+            Self {
+                kill,
+                dir,
+                _owner: parent,
+            },
+            procs,
+        ))
+    }
+
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.kill.write_all(b"1\n")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cgroup_is_empty(&self.dir.0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !cgroup_is_empty(&self.dir.0) {
+            return Err(io::Error::other("The project action did not stop."));
+        }
+        Ok(())
+    }
+}
+
 fn prepare_root(root: &Path) -> io::Result<()> {
     let meta = fs::metadata(root)?;
     if !meta.is_dir() {
@@ -507,6 +611,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_action_releases_only_the_empty_owner_it_created() {
+        let root = temp_dir("setup");
+        let owner = root.join("t-book");
+        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(!owner.exists());
+        fs::create_dir(&owner).unwrap();
+        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(owner.is_dir());
+        assert!(!owner.join("project-action").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

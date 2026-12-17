@@ -149,6 +149,10 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
+        for (peer, run) in self.advance_project_scripts(&mut effects) {
+            let outcome = self.launch_setup_update(peer, run);
+            effects.push_outcome(Some(peer), outcome);
+        }
         for completion in self.advance_copies(log) {
             use super::instances::CopyCompletion;
             match completion {
@@ -192,6 +196,10 @@ impl Service {
                     let answer = self.finish_probe_check(&instance, check, result.destination.and_then(Result::ok));
                     effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
                     continue;
+                }
+                ProjectCheck::Actions(_) => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_project_action(peer, result.actions, log)
                 }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
@@ -333,6 +341,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.pending_actions.shutdown_scripts();
         self.retry_stops(log);
         self.stop_capture_worker();
         self.close_fulcrum();

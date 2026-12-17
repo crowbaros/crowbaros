@@ -137,7 +137,7 @@ A named place for work with the Agent. It has a primary folder and can include o
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult. Project instructions are the directions the person wants followed.
 
 **Project action**:
-A named operation the person or the Agent can run for a project, such as building a book. It runs in the chosen folder or copy.
+A named operation such as **Build PDF** or **Run tests**. The person can define it or ask the Agent to prepare it. Lever keeps the command and the project folder it runs in. The person can trust an exact setup command for a particular copy.
 
 **Side**:
 A thread for a question alongside another thread. It stays attached to its parent and returns nothing automatically. The person can bring an answer back or make the Side thread independent.

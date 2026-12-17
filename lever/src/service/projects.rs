@@ -223,7 +223,7 @@ impl Service {
     }
 }
 
-fn saved(project: Option<String>, projects: Vec<ProjectSummary>) -> RequestOutcome {
+pub(super) fn saved(project: Option<String>, projects: Vec<ProjectSummary>) -> RequestOutcome {
     RequestOutcome {
         broadcasts: vec![Broadcast {
             thread_id: PROJECTS_SUBSCRIPTION.to_string(),

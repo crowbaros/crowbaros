@@ -1471,6 +1471,7 @@ impl Service {
             || self.waits.has_work_for_thread(thread_id)
             || self.has_root_ask(thread_id)
             || self.pending_actions.has_work_for_thread(thread_id)
+            || self.setup_pending(thread_id)
     }
 
     /// The first part of a Stop of a thread, or of one of its turns: what

@@ -1,6 +1,8 @@
 //! End-to-end CI integration tests for Lever's Claude Code adapter
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
+pub(crate) mod project_actions;
+
 use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;
@@ -1889,6 +1891,10 @@ fn scripted_parent(dir: &Path, rules: Value) -> (RunningLever, UnixStream, Strin
 }
 
 fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
+    configured_parent_with_args(dir, config, &[])
+}
+
+fn configured_parent_with_args(dir: &Path, config: Value, extra: &[String]) -> (RunningLever, UnixStream) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
     let script = common::write_script(dir, &config);
@@ -1900,6 +1906,7 @@ fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
     if config["ignore_interrupt"] == true {
         args.extend(["--stop-timeout-ms".into(), "300".into()]);
     }
+    args.extend_from_slice(extra);
     let lever = RunningLever::start_raw(dir, my_uid(), my_uid(), &args, &[]);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "claude-code", "signed-in");

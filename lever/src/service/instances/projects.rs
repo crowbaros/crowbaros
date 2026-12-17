@@ -1,5 +1,7 @@
+mod actions;
 mod copies;
 
+pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 pub(in crate::service) use copies::CopyCompletion;
 pub(super) use copies::PendingCopy;
 
@@ -81,13 +83,7 @@ impl VerifiedScope {
         ]
         .into_iter()
         .all(|(thread, cwd, folders)| {
-            let current = match service.session_catalog_folder(thread) {
-                Some(expected) => expected == FolderFingerprint::checked(folders),
-                None => service.thread_harness(thread).is_none_or(|harness| {
-                    harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
-                }),
-            };
-            current
+            service.session_matches_folders(thread, folders)
                 && record
                     .verified_project(thread, cwd, folders)
                     .is_ok_and(|owner| owner.as_ref() == Some(&scope.id))
@@ -224,6 +220,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Make(Box<ProjectMove>),
     Folders(FolderJob),
+    Actions(Box<ActionFolders>),
     Launch {
         source: Option<LaunchCallerFolder>,
         copy: Option<Box<ProjectCopy>>,
@@ -296,6 +293,7 @@ impl ProjectCheck {
             | Self::Catalog { .. }
             | Self::Probe { .. }
             | Self::Scope { .. }
+            | Self::Actions(_)
             | Self::Folders(_)
             | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
@@ -452,11 +450,14 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) actions: Option<CheckedActions>,
+    pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     pub(in super::super) source: Vec<Folder>,
+    pub(in super::super) source_matches: Vec<bool>,
     pub(in super::super) other_working_folders: Option<BTreeSet<String>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
@@ -604,6 +605,15 @@ impl Service {
         )
     }
 
+    pub(in super::super) fn session_matches_folders(&self, thread: &str, folders: &[Folder]) -> bool {
+        match self.session_catalog_folder(thread) {
+            Some(expected) => expected == FolderFingerprint::checked(folders),
+            None => self.thread_harness(thread).is_none_or(|harness| {
+                harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
+            }),
+        }
+    }
+
     pub(in super::super) fn project_scope(&self, caller: &str, target: &str) -> Option<ProjectScope> {
         let record = self.recorded();
         let crate::store::HistoryAccess::Project(id) = record.agent_history_access(caller, target)? else {
@@ -647,10 +657,14 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn project_revision(&self) -> u64 {
+        self.instances.settings.project_revision()
+    }
+
     pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
         ReviewFolders {
             cwd,
-            revision: self.instances.settings.project_revision(),
+            revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
         }
     }
@@ -770,6 +784,12 @@ impl Service {
             ProjectCheck::Folders(job) => Some(job.clone()),
             _ => None,
         };
+        let actions = match &mut check {
+            ProjectCheck::Actions(job) => Some((std::mem::take(job), self.instances.settings.check_on_worker())),
+            _ => None,
+        };
+        let launch_settings = matches!(check, ProjectCheck::Launch { .. } | ProjectCheck::LaunchPrompt { .. })
+            .then(|| self.instances.settings.check_on_worker());
         let target = match &check {
             ProjectCheck::Make(request) => {
                 let maker = if request.caller.is_some() {
@@ -835,6 +855,7 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let folders_result = job.map(|job| job.run(&home));
+                let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
                 let observation = cwd
@@ -862,21 +883,21 @@ impl Service {
                 let scope = scope
                     .zip(launch_roots.as_ref())
                     .and_then(|((scope, processes), roots)| scope.resolve(processes, &home, roots));
-                let source = source
+                let (source, source_matches) = source
                     .zip(launch_roots)
                     .and_then(|(source, roots)| {
-                        resolve(Some(source.cwd), &[], true, source.process)?.launch_folders(
-                            &home,
-                            &roots,
-                            source.copy.as_deref(),
-                            &[],
-                        )
+                        let mut caller = resolve(Some(source.cwd), &folders, true, source.process)?;
+                        let checked = caller.launch_folders(&home, &roots, source.copy.as_deref(), &folders)?;
+                        Some((checked, caller.matches))
                     })
                     .unwrap_or_default();
                 let _ = tx.send(ProjectResult {
+                    actions,
+                    launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,
                     prepared,
                     source,
+                    source_matches,
                     other_working_folders,
                     scope,
                     resolved,

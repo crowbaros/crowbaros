@@ -75,7 +75,7 @@ pub(super) fn project_error(error: ProjectError) -> RequestOutcome {
     }
 }
 
-fn detail_text(detail: String) -> Result<String, RequestOutcome> {
+pub(super) fn detail_text(detail: String) -> Result<String, RequestOutcome> {
     if detail.len() > 16 * 1024 || !can_record_scope(&detail) {
         return Err(refused(
             "Shorten the message so the full launch fits on the approval card.",
@@ -91,7 +91,7 @@ fn first_message(args: &LaunchThread) -> String {
     )
 }
 
-fn copy_detail(copy: &ProjectCopy) -> String {
+pub(super) fn copy_detail(copy: &ProjectCopy) -> String {
     let mut lines = vec![
         format!("Source folder    {}", copy.source.path),
         format!("Separate copy    {}", copy.working.path),
@@ -179,8 +179,9 @@ impl Destination {
         args: &LaunchThread,
         choice: LaunchChoice,
         copy: Option<&ProjectCopy>,
+        thread: Option<String>,
     ) -> Result<ThreadLaunch, RequestOutcome> {
-        let thread_id = format!("t-{}", crate::sys::random_hex(12));
+        let thread_id = thread.unwrap_or_else(|| format!("t-{}", crate::sys::random_hex(12)));
         let title = args
             .title
             .clone()

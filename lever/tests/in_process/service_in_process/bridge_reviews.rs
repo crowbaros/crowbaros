@@ -551,7 +551,7 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
 }
 
 #[test]
-fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
+fn a_thread_cannot_use_either_client_socket_to_launch_or_manage_project_actions_as_the_person() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);
     let launch = json!({"op":"launch-thread","plain_talk":true,"message":"Start another thread"});
@@ -560,6 +560,11 @@ fn a_thread_cannot_use_either_client_socket_to_launch_as_the_person() {
         for request in [
             &launch,
             &json!({"op":"launch-thread","project":"p-book","request_id":"lookup"}),
+            &json!({"op":"list-projects"}),
+            &json!({"op":"update-project","project":"p-book","scripts":[]}),
+            &json!({"op":"update-project","project":"p-book","trusted_setup":[]}),
+            &json!({"op":"run-project-script","project":"p-book","script_id":"pdf"}),
+            &json!({"op":"cancel-project-script","run_id":"a-build"}),
         ] {
             let denied = svc.handle_thread_request(3, person, &thread, request, &mut log);
             assert!(denied.broadcasts.is_empty() && denied.subscribe.is_none());

@@ -1,5 +1,7 @@
 //! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
 
+mod scripts;
+
 use super::slots::HarnessSlots;
 use super::wire::{PeerReply, mcp_result};
 use crate::actions::ActionCatalog;
@@ -33,6 +35,7 @@ pub(super) struct PendingActions {
     tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
     rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
     active: HashMap<u64, PendingActionEntry>,
+    scripts: HashMap<u64, scripts::Running>,
 }
 
 impl Default for PendingActions {
@@ -53,6 +56,7 @@ impl Default for PendingActions {
             tx,
             rx,
             active: HashMap::new(),
+            scripts: HashMap::new(),
         }
     }
 }
@@ -92,16 +96,26 @@ impl PendingActions {
 
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.active.values().any(|e| e.thread_id == thread_id)
+            || self.scripts.values().any(|entry| entry.matches(thread_id, None))
     }
 
     pub(super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
         self.active
             .values()
             .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
+            || self.scripts.values().any(|entry| entry.matches(thread_id, Some(turn)))
     }
 
     pub(super) fn active_thread_ids(&self) -> Vec<String> {
-        self.active.values().map(|e| e.thread_id.clone()).collect()
+        self.active
+            .values()
+            .map(|e| e.thread_id.clone())
+            .chain(
+                self.scripts
+                    .values()
+                    .filter_map(|entry| entry.current.thread_id.clone()),
+            )
+            .collect()
     }
 
     pub(super) fn spawn(&mut self, req: ActionInvocationRequest) {
@@ -170,6 +184,9 @@ impl PendingActions {
     }
 
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {
+        if let Some(entry) = self.scripts.get(&peer_id) {
+            entry.cancel();
+        }
         if let Some(entry) = self.active.remove(&peer_id) {
             entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -180,6 +197,9 @@ impl PendingActions {
     }
 
     pub(super) fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
+        for entry in self.scripts.values().filter(|entry| entry.matches(thread_id, turn)) {
+            entry.cancel();
+        }
         let matching: Vec<u64> = self
             .active
             .iter()

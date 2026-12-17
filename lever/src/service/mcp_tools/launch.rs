@@ -1,21 +1,21 @@
 mod request;
+mod setup;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
-use super::super::decode::MainCaller;
 use super::super::instances::{LaunchCallerFolder, ProjectCheck, ProjectResult, ReviewFolders};
 use super::super::turns::RequestTarget;
+use super::caller::{STALE, Source};
 use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::project::FolderFingerprint;
 use crate::store::{CopyLaunch, LaunchProject, LaunchRecord, NewRequest};
-use crowbar_protocol::lever::{AccessMode, LaunchThread, ProjectCopy, ThreadCopy, WriteScope};
+use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use workspace::Workspace;
 
-const STALE: &str = "Launching a thread requires the live main session and its current access.";
 const CHANGED: &str = "The project, folder or settings changed. Check the destination and try again.";
 const MAX_LAUNCHES: usize = 8;
 
@@ -46,52 +46,6 @@ fn respond(mut outcome: RequestOutcome, bridge: bool) -> RequestOutcome {
     outcome
 }
 
-pub(in super::super) struct Source {
-    thread: String,
-    caller: Box<MainCaller>,
-    identity: Option<FolderFingerprint>,
-    cwd: String,
-    mode: String,
-}
-
-impl Source {
-    fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
-        let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
-        let thread = &self.thread;
-        let active = service.turns.working_turn(thread).ok_or_else(stale)?;
-        let harness = service.thread_harness(thread).ok_or_else(stale)?;
-        if active.cwd != self.cwd || self.caller.live_main_mode(service, thread).as_ref() != Some(&self.mode) {
-            return Err(stale());
-        }
-        if self.identity.is_none()
-            && harness.review_process_cwd().is_none()
-            && service
-                .recorded()
-                .stored_project(thread, &self.cwd)
-                .map_err(request::project_error)?
-                .is_some()
-        {
-            return Err(refused(
-                "The calling session started before its project folder was checked. Try again in the next turn.",
-            ));
-        }
-        let access = AccessMode::parse(&self.mode);
-        if self.mode == "plan" || harness.is_planning() || access.is_some_and(|m| m.writes == WriteScope::ReadOnly) {
-            return Err(error_outcome(
-                ErrorCode::InvalidMode,
-                "Plan and read-only sessions cannot launch threads.",
-            ));
-        }
-        match self.mode.as_str() {
-            "ask-first" | "accept-edits" | "auto" => Ok(true),
-            "full-access" => Ok(harness.bridge_requires_confirmation() == Some(true)),
-            "unrestricted" if harness.bridge_requires_confirmation() == Some(false) => Ok(false),
-            _ if access.is_some() => Ok(true),
-            _ => Err(stale()),
-        }
-    }
-}
-
 #[derive(PartialEq, Eq)]
 struct Destination {
     cwd: String,
@@ -105,6 +59,7 @@ enum Stage {
     Selecting(Instant),
     Ready,
     Approved,
+    SettingUp,
 }
 
 pub(super) struct PendingLaunch {
@@ -114,6 +69,7 @@ pub(super) struct PendingLaunch {
     workspace: Workspace,
     revision: u64,
     selection: Option<LaunchSelection>,
+    setup: Option<setup::Setup>,
     stage: Stage,
 }
 
@@ -148,7 +104,8 @@ impl PendingLaunch {
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
         if self.revision != folders.revision
-            || !service.review_settings_current(self.revision)
+            || self.revision != service.project_revision()
+            || !result.launch_settings_current
             || folders.rules != service.project_delegation()
             || self.workspace.destination(
                 service,
@@ -197,6 +154,18 @@ impl PendingLaunch {
             let Some(project) = &self.destination.project else {
                 return Ok(());
             };
+            if !matches!(self.workspace, Workspace::Root)
+                && (result.source_matches.len() != folders.rules.len()
+                    || folders.launch_instances(&result.source_matches).is_some_and(|allowed| {
+                        service
+                            .review_parent_slot(&source.thread)
+                            .is_none_or(|slot| !allowed.iter().any(|id| id == slot))
+                    }))
+            {
+                return Err(refused(
+                    "The calling harness cannot prepare a copy under this folder's limits.",
+                ));
+            }
             let owner = service
                 .recorded()
                 .verified_project(&source.thread, &source.cwd, &result.source)
@@ -211,18 +180,8 @@ impl PendingLaunch {
 
 impl Service {
     pub(super) fn launch_from_bridge(&mut self, peer: u64, thread: String, call: &McpCall<'_>) -> RequestOutcome {
-        let Some(caller) = self.claim_main_call(&thread, call, None) else {
+        let Some(source) = self.main_source(thread, call) else {
             return respond(error_outcome(ErrorCode::Unauthorized, STALE), true);
-        };
-        let Some(active) = self.turns.working_turn(&thread) else {
-            return respond(refused(STALE), true);
-        };
-        let source = Source {
-            identity: self.session_catalog_folder(&thread),
-            thread,
-            caller,
-            cwd: active.cwd.clone(),
-            mode: active.mode.clone(),
         };
         let Some(args) = crate::mcp::parse_launch(call.arguments) else {
             return respond(
@@ -261,6 +220,7 @@ impl Service {
                 workspace,
                 revision,
                 selection: None,
+                setup: None,
                 stage: Stage::Opening,
             };
             Ok(self.check_launch(peer, launch))
@@ -273,6 +233,8 @@ impl Service {
             || self.mcp.launches.contains_key(&peer)
             || self.pending_thread_calls().any(|other| other == peer)
             || self.mcp.confirmations.contains_key(&peer)
+            || self.mcp.project_actions.contains_key(&peer)
+            || self.mcp.project_runs.contains_key(&peer)
         {
             return refused("Other launches are still being checked. Try again shortly.");
         }
@@ -434,17 +396,30 @@ impl Service {
         if allowed.is_some_and(|ids| !ids.contains(&choice.instance)) {
             return Err(refused("This folder no longer allows the selected harness."));
         }
-        if approval && !matches!(launch.stage, Stage::Approved) {
-            let detail = destination.detail(args, &choice, copy)?;
+        launch.check_setup(self, &choice)?;
+        if (approval || launch.setup.as_ref().is_some_and(|s| !s.trusted)) && !matches!(launch.stage, Stage::Approved) {
+            let mut detail = launch
+                .destination
+                .detail(&launch.args, &choice, launch.workspace.copy())?;
+            if let Some(setup) = &launch.setup {
+                detail = request::detail_text(format!("{detail}\n\n{}", setup.detail()))?;
+            }
             return self.ask_launch(peer, launch, detail, log);
         }
+        if let Some(step) = launch.setup.as_ref().and_then(setup::Setup::next) {
+            return self.start_launch_setup(peer, launch, step);
+        }
+        let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let configured_access = choice.configured_access;
         let project_baseline = choice.project_baseline.clone();
-        let receipt = destination.receipt(args, choice, copy)?;
+        let thread = launch.setup.map(|s| s.thread);
+        let receipt = launch
+            .destination
+            .receipt(&launch.args, choice, launch.workspace.copy(), thread)?;
         let record = LaunchRecord {
             configured_access,
             project_baseline: project_baseline.as_deref(),
-            request: args,
+            request: &launch.args,
             source,
             folders: checked,
             receipt: &receipt,
@@ -509,6 +484,8 @@ impl Service {
         let source = launch.source.as_ref().ok_or_else(|| refused(STALE))?;
         let (title, accept) = if matches!(launch.workspace, Workspace::Create(_)) {
             (crate::mcp::COPY_APPROVAL_TITLE, "Prepare once")
+        } else if launch.setup.is_some() {
+            (crate::mcp::LAUNCH_APPROVAL_TITLE, "Trust setup and start once")
         } else {
             (crate::mcp::LAUNCH_APPROVAL_TITLE, "Start once")
         };
@@ -555,7 +532,7 @@ impl Service {
             .and_then(|source| source.needs_approval(self).err())
         {
             Poll::Ready(Err(err))
-        } else if !self.review_settings_current(launch.revision) {
+        } else if self.project_revision() != launch.revision {
             Poll::Ready(Err(refused(CHANGED)))
         } else {
             selection.advance(
@@ -622,18 +599,20 @@ impl Service {
                         .source
                         .as_ref()
                         .is_some_and(|s| s.thread == id && turn.is_none_or(|turn| turn == s.caller.turn))
+                        || (turn.is_none() && launch.setup.as_ref().is_some_and(|s| s.thread == id))
                 })
             })
             .collect();
         for (peer_id, launch) in cancelled {
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
-            if let Some(message) = respond(
-                refused("The launch was stopped before it began."),
-                launch.source.is_some(),
-            )
-            .reply
-            {
+            let reason = if let Some(setup) = launch.setup {
+                setup.stop(self);
+                "The launch was stopped. The copy is kept. Check its contents before continuing."
+            } else {
+                "The launch was stopped before it began."
+            };
+            if let Some(message) = respond(refused(reason), launch.source.is_some()).reply {
                 self.reply_later(PeerReply {
                     peer_id,
                     message,

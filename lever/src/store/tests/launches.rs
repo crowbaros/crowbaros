@@ -99,6 +99,51 @@ fn prepare_changes(store: &Store, project: &str, version: u32) {
         .unwrap();
 }
 
+#[test]
+fn upgrading_version_35_does_not_offer_setup_again_on_a_copy_already_assigned_to_a_thread() {
+    check_setup_upgrade(false);
+}
+
+#[test]
+fn upgrading_version_35_preserves_a_used_copy_after_its_thread_was_deleted() {
+    check_setup_upgrade(true);
+}
+
+fn check_setup_upgrade(delete: bool) {
+    use crate::project::actions::CopySetup;
+    let store = store_in_temp("setup-upgrade");
+    let db = store.path().to_owned();
+    let folder = Folder {
+        path: "/work/Book".into(),
+        identity: "1:2:3".into(),
+    };
+    let project = store.open_project(&folder, None).unwrap();
+    save_draft_receipts(&store, &folder, &project);
+    save_copy(&store, &folder, &project);
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET copy_id='copy-1' WHERE id='t-sent';
+         ALTER TABLE project_copies DROP COLUMN setup;
+         UPDATE meta SET value='35' WHERE key='schema_version';",
+        )
+        .unwrap();
+    if delete {
+        store.conn.execute("DELETE FROM threads WHERE id='t-sent'", []).unwrap();
+    }
+    store.close().unwrap();
+    for now in [2, 3] {
+        let store = Store::open(&db, now).unwrap();
+        let saved: String = store
+            .conn
+            .query_row("SELECT setup FROM project_copies WHERE id='copy-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<CopySetup>(&saved).unwrap(), CopySetup::Used);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
 fn save_draft_receipts(store: &Store, folder: &Folder, project: &str) {
     store
         .begin_turn_with_attachments(
@@ -530,7 +575,7 @@ fn upgrade_launch_schema(version: u32) {
             .unwrap();
         let version = version.parse::<u32>().unwrap();
         assert_eq!(version, schema::SCHEMA_VERSION);
-        assert!(version >= 35);
+        assert!(version >= 36);
         assert!(store.draft_settled("closed").unwrap());
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
         assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));

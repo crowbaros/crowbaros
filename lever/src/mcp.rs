@@ -10,6 +10,12 @@
 //! passed exclusively via environment variables (never command-line arguments).
 
 mod bridge;
+mod project_actions;
+
+pub(crate) use project_actions::{
+    RUN_PROJECT_SCRIPT_TITLE, UPDATE_PROJECT_TITLE, project_request_detail, run_project_script_tool,
+    update_project_tool, valid_project_arguments,
+};
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, McpImageBlock};
@@ -23,10 +29,11 @@ use std::time::Duration;
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
     TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LAUNCH_THREAD,
-    TOOL_LIST_HARNESSES, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
-    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT,
-    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT,
-    TOOL_TYPE, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
+    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
+    TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
+    TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
@@ -57,6 +64,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_LIST_THREADS,
     TOOL_WAIT_THREAD,
     TOOL_LIST_HARNESSES,
+    TOOL_LIST_PROJECTS,
     TOOL_REVIEW_TARGETS,
     TOOL_TASK_RESULT,
 ];
@@ -161,6 +169,8 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_END_WAIT
             | TOOL_MAKE_PROJECT
             | TOOL_LAUNCH_THREAD
+            | TOOL_UPDATE_PROJECT
+            | TOOL_RUN_PROJECT_SCRIPT
             | TOOL_DELEGATE
             | TOOL_CANCEL_TASK
             | TOOL_SEND_THREAD
@@ -183,6 +193,8 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_LAUNCH_THREAD,
     TOOL_SEND_THREAD,
     TOOL_STOP_THREAD,
+    TOOL_UPDATE_PROJECT,
+    TOOL_RUN_PROJECT_SCRIPT,
 ];
 
 pub(crate) fn is_main_tool(tool: &str) -> bool {
@@ -305,7 +317,7 @@ pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let workspace = json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root for the project folder. copy prepares current work, including edits. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
+        "description":"Use root for the project folder. copy prepares current work, including edits. Saved setup runs before the first turn only with the person's trust for these commands and this copy. A failure keeps the copy. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
         "properties":{
             "type":{"type":"string","enum":["root","copy","existing_copy"]},
             "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},
@@ -359,15 +371,25 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     if matches!(
         title,
-        LAUNCH_APPROVAL_TITLE | COPY_APPROVAL_TITLE | SEND_APPROVAL_TITLE | STOP_APPROVAL_TITLE
+        LAUNCH_APPROVAL_TITLE
+            | COPY_APPROVAL_TITLE
+            | SEND_APPROVAL_TITLE
+            | STOP_APPROVAL_TITLE
+            | UPDATE_PROJECT_TITLE
+            | RUN_PROJECT_SCRIPT_TITLE
     ) {
         return true;
     }
     let lower = title.trim().to_ascii_lowercase();
-    [TOOL_READ_THREAD, TOOL_LIST_THREADS, TOOL_WAIT_THREAD]
-        .iter()
-        .chain(MAIN_TOOLS)
-        .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
+    [
+        TOOL_READ_THREAD,
+        TOOL_LIST_THREADS,
+        TOOL_WAIT_THREAD,
+        TOOL_LIST_PROJECTS,
+    ]
+    .iter()
+    .chain(MAIN_TOOLS)
+    .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
 }
 
 pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
@@ -1229,6 +1251,7 @@ pub fn tool_definitions() -> Value {
                 "openWorldHint": false
             }
         },
+        project_actions::list_projects_tool(),
         {
             "name": TOOL_LIST_HARNESSES,
             "description": "Find enabled harnesses and exact Model, provider, Effort and mode IDs in this thread's folder. Search the full catalog with words such as Gemini Neon 8 High. A focused search checks unknown Efforts. Use review_targets for delegated work.",
@@ -1995,6 +2018,7 @@ mod tests {
             TOOL_LIST_THREADS,
             TOOL_WAIT_THREAD,
             TOOL_LIST_HARNESSES,
+            TOOL_LIST_PROJECTS,
         ] {
             let def = arr
                 .iter()

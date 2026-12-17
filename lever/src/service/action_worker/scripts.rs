@@ -1,0 +1,145 @@
+use super::PendingActions;
+use crate::actions::project::Script;
+use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+const MAX_RUNNING: usize = 4;
+
+pub(super) struct Running {
+    pub(super) current: ProjectScriptRun,
+    pub(super) turn: Option<u64>,
+    cancel: Arc<AtomicBool>,
+    updates: mpsc::Receiver<ProjectScriptRun>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl Running {
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    pub(super) fn matches(&self, thread: &str, turn: Option<u64>) -> bool {
+        self.current.thread_id.as_deref() == Some(thread) && turn.is_none_or(|n| self.turn == Some(n))
+    }
+}
+
+impl PendingActions {
+    pub(in crate::service) fn has_initial_script(&self, thread: &str) -> bool {
+        self.scripts
+            .values()
+            .any(|entry| entry.turn.is_none() && entry.matches(thread, None))
+    }
+
+    pub(in crate::service) fn start_script(
+        &mut self,
+        peer: u64,
+        script: Script,
+        turn: Option<u64>,
+    ) -> Result<(), &'static str> {
+        if self.scripts.len() >= MAX_RUNNING
+            || self.active.contains_key(&peer)
+            || self.scripts.contains_key(&peer)
+            || script
+                .run
+                .thread_id
+                .as_deref()
+                .is_some_and(|thread| self.scripts.values().any(|other| other.matches(thread, None)))
+        {
+            return Err(
+                "Another action is running here or all action workers are busy. Wait for a result or stop an action.",
+            );
+        }
+        let failed = "Could not start the project action worker.";
+        let mut wake = self
+            .wake_tx
+            .as_ref()
+            .and_then(|socket| socket.try_clone().ok())
+            .ok_or(failed)?;
+        let (tx, updates) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let entry = Running {
+            current: script.run.clone(),
+            turn,
+            cancel: cancel.clone(),
+            updates,
+        };
+        std::thread::Builder::new()
+            .name("project-action".into())
+            .spawn(move || {
+                let finished = script.run(&cancel, |progress| {
+                    if tx.try_send(progress.clone()).is_ok() {
+                        let _ = wake.write_all(&[1]);
+                    }
+                });
+                let _ = tx.send(finished);
+                let _ = wake.write_all(&[1]);
+            })
+            .map_err(|_| failed)?;
+        self.scripts.insert(peer, entry);
+        Ok(())
+    }
+
+    pub(in crate::service) fn cancel_script(&self, id: &str) -> bool {
+        let Some(entry) = self.scripts.values().find(|entry| entry.current.run_id == id) else {
+            return false;
+        };
+        entry.cancel();
+        true
+    }
+
+    pub(in crate::service) fn cancel_scripts(&self) {
+        for entry in self.scripts.values() {
+            entry.cancel();
+        }
+    }
+
+    pub(in crate::service) fn shutdown_scripts(&mut self) {
+        self.cancel_scripts();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for (_, entry) in self.scripts.drain() {
+            while let Ok(run) = entry
+                .updates
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                if run.status.finished() {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(in crate::service) fn script_updates(&mut self) -> Vec<(u64, ProjectScriptRun)> {
+        let mut updates = Vec::new();
+        self.scripts.retain(|&peer, entry| {
+            loop {
+                match entry.updates.try_recv() {
+                    Ok(run) => entry.current = run,
+                    Err(mpsc::TryRecvError::Empty) => return true,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        entry.current.status = ProjectScriptStatus::Failed;
+                        entry.current.diagnostic = Some(
+                            "The action worker ended without a result. Check the destination before retrying.".into(),
+                        );
+                    }
+                }
+                if entry.cancel.load(Ordering::Acquire) && entry.current.status == ProjectScriptStatus::Succeeded {
+                    entry.current.status = ProjectScriptStatus::Stopped;
+                    entry.current.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
+                }
+                updates.push((peer, entry.current.clone()));
+                if entry.current.status.finished() {
+                    return false;
+                }
+            }
+        });
+        updates
+    }
+}

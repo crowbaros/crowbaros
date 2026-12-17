@@ -18,6 +18,7 @@ impl Service {
         self.cancel_reviews(None, None);
         self.cancel_launches(None, None);
         let mut broadcasts = self.cancel_thread_actions(log);
+        self.stop_project_actions(None, None);
         self.cancel_saved_starts();
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);
@@ -99,6 +100,7 @@ impl Service {
         let returns_from = requested_turn.filter(|_| scoped);
         self.cancel_reviews(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);
+        self.stop_project_actions(Some(thread_id), returns_from);
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));

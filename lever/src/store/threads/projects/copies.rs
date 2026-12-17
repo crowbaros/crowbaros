@@ -1,9 +1,10 @@
 use super::Store;
+use crate::project::actions::CopySetup;
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy};
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
@@ -21,6 +22,24 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
 }
 
 impl Store {
+    /// The threads, including those reserved for copy setup, whose project
+    /// actions this Lever may have started.
+    pub(crate) fn project_action_owners(&self) -> Result<HashSet<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id FROM threads
+                 UNION SELECT json_extract(setup,'$.attempt.thread') FROM project_copies
+                 WHERE json_extract(setup,'$.attempt.thread') IS NOT NULL",
+            )
+            .map_err(|e| format!("could not read project action owners: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("could not read project action owners: {e}"))?;
+        rows.collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| format!("could not read a project action owner: {e}"))
+    }
+
     pub(crate) fn copies_directory(&self) -> Result<PathBuf, ProjectError> {
         let state = self
             .path()
@@ -164,6 +183,7 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
                     AND json_extract(c.details,'$.working.identity')=?2
                     AND json_extract(c.details,'$.working.path')=?3
+                    AND json_extract(c.setup,'$.attempt') IS NULL
                     AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
                     AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=c.id))",
                 params![id, folder.identity, folder.path],
@@ -193,7 +213,9 @@ impl Store {
         if claimed || next_path.is_some_and(|path| path.starts_with(&below)) {
             return Ok(None);
         }
-        self.check_copy_reservation(&copy.id, caller)?;
+        if caller.is_some() || !matches!(self.copy_setup(copy)?, Some(CopySetup::Attempt { .. })) {
+            self.check_copy_reservation(&copy.id, caller)?;
+        }
         super::saved_working_folders(&self.conn).map(Some)
     }
 

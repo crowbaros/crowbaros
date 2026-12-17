@@ -278,6 +278,9 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
         WireReply::DraftResolved { key, thread } => Some(AgentEvent::DraftResolved { key, thread }),
         WireReply::TitleModel { .. }
+        | WireReply::ProjectList(_)
+        | WireReply::ProjectScript(_)
+        | WireReply::ProjectUpdated { .. }
         | WireReply::ProjectCopy { .. }
         | WireReply::ProjectCopies { .. }
         | WireReply::Tasks(_)
@@ -312,6 +315,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             models_chosen,
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+        WireEvent::ProjectScript(_) => None,
         WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects, None)),
         WireEvent::ThreadChanges {
             threads,

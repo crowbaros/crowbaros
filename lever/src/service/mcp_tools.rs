@@ -6,6 +6,7 @@ mod caller;
 mod harnesses;
 mod launch;
 mod make_project;
+mod project_actions;
 mod reviews;
 
 use super::decode::McpCall;
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 enum Confirmation {
     Action(ConfirmedAction),
     Launch(Box<launch::PendingLaunch>),
+    Project(Box<project_actions::PendingProjectAction>),
 }
 
 struct ConfirmedAction {
@@ -43,6 +45,8 @@ pub(super) struct McpTools {
     lookups: HashMap<u64, harnesses::Lookup>,
     launches: HashMap<u64, launch::PendingLaunch>,
     actions: HashMap<u64, actions::Action>,
+    project_actions: HashMap<u64, project_actions::PendingProjectAction>,
+    project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -67,6 +71,8 @@ impl McpTools {
             lookups: HashMap::new(),
             launches: HashMap::new(),
             actions: HashMap::new(),
+            project_actions: HashMap::new(),
+            project_runs: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -78,6 +84,8 @@ impl McpTools {
         self.waiting_lists.remove(&peer);
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
+        self.project_actions.remove(&peer);
+        self.project_runs.remove(&peer);
         if self.actions.remove(&peer).is_some_and(|action| action.confirming())
             || self.confirmations.remove(&peer).is_some()
         {
@@ -237,6 +245,8 @@ impl Service {
             tools.extend(mcp::review_tool_definitions());
             tools.push(mcp::launch_tool_definition());
             tools.extend(mcp::thread_action_definitions());
+            tools.push(mcp::update_project_tool());
+            tools.push(mcp::run_project_script_tool());
         }
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools }.into()),
@@ -272,6 +282,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
+            Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
             Confirmation::Action(held) if accepted => self.dispatch_bridge_call(
                 peer,
@@ -327,6 +338,9 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
+        if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
+            return self.agent_change_project(peer_id, owner_tid, &call);
+        }
         if tool == mcp::TOOL_LAUNCH_THREAD {
             return self.launch_from_bridge(peer_id, owner_tid, &call);
         }
@@ -527,6 +541,9 @@ impl Service {
                     },
                     Err(msg) => mcp_error(&msg),
                 }
+            }
+            mcp::TOOL_LIST_PROJECTS => {
+                self.agent_list_projects(peer_id, thread_id, caller_session_id, is_subagent, &call)
             }
             mcp::TOOL_LIST_HARNESSES => {
                 self.list_harnesses(peer_id, thread_id, caller_session_id, is_subagent, &call, log)

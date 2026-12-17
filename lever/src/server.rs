@@ -679,6 +679,15 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         sweep();
     }
     let cgroups = CgroupManager::init(options.cgroup_dir, log);
+    match store.project_action_owners() {
+        Ok(owners) => cgroups.end_abandoned_project_actions(&owners),
+        Err(err) => {
+            let _ = log.write(
+                Event::Error,
+                &format!("project actions left by an earlier Lever: {err}"),
+            );
+        }
+    }
     let settings_path = options.settings.unwrap_or_else(settings::default_settings_path);
     let settings_mgr = SettingsManager::from_file(settings_path);
     if let Some(err) = settings_mgr.error() {

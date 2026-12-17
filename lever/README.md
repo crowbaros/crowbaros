@@ -3141,6 +3141,165 @@ cannot enable a disabled harness or grant an allowance. Delegation still
 requires the instance and every enclosing folder to allow it. Starting
 with project preferences leaves the person's global last pick alone.
 
+#### `list-projects` and `update-project`
+
+The person and the drawer can look up project details, including named
+actions, without a Model. A thread uses `list_projects` through the
+Crowbar bridge. It sees only its verified project, with the same
+[thread count boundary](#who-can-read-a-thread) as `list_threads`.
+An unassigned thread sees an empty list. An assignment has no general
+project lookup. A harness helper can look up a project when it has
+the same discovery access as the thread. Lever checks the live
+session's working folder, including a subfolder of a registered project.
+If a project was registered mid-turn and the session's folder cannot
+be verified, try again on the next turn.
+
+```json
+{"op":"list-projects","search":"Book","pinned_only":true,"limit":8}
+```
+
+A search with no matches returns an empty page.
+
+```json
+{"reply":"project-list","projects":[]}
+```
+
+All fields after `op` are optional. Search matches part of a name,
+ID or registered path. The page has 8 projects by default, up to 16.
+Pass the returned `cursor` with the same filters to continue.
+Pinned projects come first, then the ones with the most recent activity.
+Each entry in the `project-list` reply's `projects` has an `id`, a
+`revision`, a `name`, the primary `path`, additional `folders`, `pinned`,
+`defaults`, `default_workspace`, `scripts`, `thread_count`, `exists_on_disk`
+and `is_git_repo`. The Git flag checks for a local Git marker. The
+`copies` field lists verified destinations on the newest page of managed
+copies. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
+for earlier pages. Only the person sees `trusted_setup`.
+
+```json
+{"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":true}]}
+```
+
+Use the ID or an exact, unique name. Only the fields supplied change.
+The reply includes the project's ID and its new revision.
+
+```json
+{"reply":"project-updated","project":"p-book","revision":"<revision>"}
+```
+
+A [project watcher](#projects-open-project-add-project-folder-choose-project)
+receives the latest summaries and can read the details again. Give
+the revision from discovery as
+`expected_revision` to guard an edit. Lever requires it to replace
+existing actions, set `defaults` or change setup trust. The person's
+`defaults` field follows [`set-project-start`](#set-project-start),
+including its checks on advertised choices and access.
+
+`scripts` replaces the complete list. Include the entries to keep.
+Use up to 16 actions and 12 KiB of definitions in total. Each needs a
+distinct `id`, a `name` and a single-line shell `command` of up to 4 KiB.
+An `icon` is optional. An optional `folder` selects a registered project
+folder. Omit it for the primary folder. Keep secrets out of commands.
+Opening a folder, copying files and saving a definition run nothing.
+Lever reads definitions from its own store. It never imports commands
+from the project's files on its own.
+
+Only a verified main session can call `update_project`. A plan or
+read-only session cannot edit a project. Ask first, Accept edits and
+Auto need a one-time decision on the actual changes. Full access can
+edit directly when the harness confirms that access. Lever checks the
+caller, project, saved choices, folders and access again after approval.
+An Agent can suggest setup with `run_on_copy_create`. Only the person can
+choose starting preferences or grant setup trust.
+
+```json
+{"op":"update-project","project":"p-book","expected_revision":"<revision>","trusted_setup":[{"script_id":"pdf","command":"make pdf","copy_path":"/work/copies/c-book"}]}
+```
+
+Review the saved command and the actual managed copy first. Send the
+complete set of trusted pairs separately from definitions. An empty
+list revokes them all. You can revoke all setup trust and reset starting
+choices even if the folder is missing. Editing an action revokes its
+trust, even if the edit is later reversed. Another copy or a replacement
+at the same path needs its own review. For a Git copy, Lever verifies its
+recorded branch before listing the destination, accepting trust or
+running an action. Saving trust runs nothing. See
+[setup during launch](#setup-during-launch) for the review and retry steps.
+
+#### `run-project-script` and `cancel-project-script`
+
+To run **Build PDF**, check the saved command and folder with
+[`list-projects`](#list-projects-and-update-project). The person and
+the drawer send the revision they inspected.
+
+```json
+{"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new"}
+```
+
+Omit `thread_id` to run independently of any conversation. The example
+uses a new project thread **before its first turn**, in the exact
+destination chosen when it was launched. Wait for the action to finish
+or stop it before sending the first message. Lever sends no first
+message until it confirms the action's control group is empty. When
+Lever starts, it ends any action an earlier Lever left running on one
+of its threads. An existing conversation's
+allowances are never borrowed. Include `copy_path` to work in a managed copy of
+the action's folder. A missing, replaced or unrelated copy stops the
+request. Lever never retries in the original folder.
+
+Lever starts `/bin/sh` in the chosen directory. The command can affect
+files outside that folder with the account's normal access. Protected
+actions still require their usual Asks. Lever requires a working control
+group and stops remaining processes when the command ends.
+
+Through the bridge, `run_project_script` uses only the calling thread.
+An optional `thread_id` must identify that thread. With no `copy_path`,
+Lever uses the calling thread's managed copy when it has one. If the
+action belongs to another source folder, choose a matching copy
+explicitly. With no copy, the action uses its saved folder. `expected_revision`
+is optional for the Agent. Only the verified main session can run an
+action. In Ask first, Accept edits or Auto, review the actual command
+and destination and decide once. Full access can run directly. A
+restricted session whose limits Lever cannot enforce on the shell
+cannot use this tool. The Agent cannot request automatic setup.
+
+The run request waits for a final result. On a second connection, use
+`projects` with `watch` to see the start, running snapshots and outcome.
+Each snapshot replaces the previous one for that `run_id`.
+
+```json
+{"event":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false}
+```
+
+```json
+{"reply":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"exit_code":0}
+```
+
+Final status is `succeeded`, `failed`, `stopped` or `timed-out`. Check
+`exit_code` or `signal` when present and `diagnostic` on failure. The
+bridge returns the same result as JSON and marks unsuccessful calls
+as errors. Each stream keeps the first 32 KiB, replacing invalid UTF-8
+and flagging truncation. Output is live and is not a durable log.
+
+```json
+{"op":"cancel-project-script","run_id":"a-build"}
+```
+
+Stop one run by ID from another person or drawer connection. A matching
+request replies `ok`. Wait for the outcome to confirm it ended. Thread
+Stop, Stop All and caller disconnect also cancel the relevant work.
+Lever runs up to four commands concurrently and one at a time per
+thread. Each command has a 170-second execution limit. A stopped or
+failed action can leave files behind. Inspect them before retrying.
+
+For an explicit setup run, the person supplies `"setup":true`, the exact
+`copy_path` and the new `thread_id` in addition to the reviewed action
+and revision. The thread must be in that copy and have no turns. Each
+destination needs its own [grant](#list-projects-and-update-project).
+A setup failure keeps the copy and reports how to retry. Copy creation
+alone never invokes this operation. The action controls in the drawer
+and Settings remain separate work.
+
 #### `create-project-copy`, `project-copies`, `cancel-project-copy`
 
 A client on the person or surface socket can prepare a writable copy
@@ -3306,8 +3465,8 @@ starts a clean copy of a local branch on a new branch named `proof`.
 For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
 or a local branch name. `"start_from_origin":true` selects the last
 locally fetched default branch of `origin`. Choose only one of `start`,
-`base_ref` and `start_from_origin`. Lever never fetches or runs setup
-scripts. Only one thread can own a copy at a time. Before claiming an
+`base_ref` and `start_from_origin`. Lever never fetches. Only one
+thread can own a copy at a time. Before claiming an
 existing copy, Lever also checks for threads started directly in its
 folder or a subfolder, including through a symbolic link. While a copy
 is reserved or owned, a new `send`, a direct launch or `make-project`
@@ -3326,8 +3485,8 @@ the running session's folder, try the launch again on the next turn.
 Native helpers, read-only children, Plan and read-only sessions cannot
 launch. Ask first, Accept edits, Auto and workspace access require the
 person to approve the destination, harness, Model, effort, mode and
-complete message. Full access can launch directly. A harness may also
-ask permission to call the tool.
+complete message. Full access can launch directly when any setup already
+has the person's trust. A harness may also ask permission to call the tool.
 
 When approval is required, Lever asks before preparing a copy. Declining
 leaves the project untouched and creates no copy. The launch request
@@ -3358,10 +3517,12 @@ explicit or project choice, or a harness that cannot confirm access,
 stops the launch.
 
 The harness must be allowed by every limit covering the source or copy,
-including enclosing folders. Lever verifies both folders and the
-recorded Git branch before starting and again before sending. If either
-folder is missing or replaced, check the project and its copies. Lever
-never falls back to the original.
+including enclosing folders. For an Agent's copy launch, the calling
+harness must also be allowed in its own working folder and the source
+of any copy it occupies. Lever verifies both folders and the recorded
+Git branch before starting and again before sending. If either folder
+is missing or replaced, check the project and its copies. Lever never
+falls back to the original.
 
 `Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
 returns the receipt directly. It includes `thread_id`, `title`, the
@@ -3428,6 +3589,56 @@ Once that launch succeeds, the original request ID is retired.
 Deleting the calling thread also retires its pending launch keys and
 releases its reservations. A published copy keeps its branch and files
 and can be selected with a fresh request.
+
+##### Setup during launch
+
+When a launch prepares a copy, Lever selects the saved
+`run_on_copy_create` actions for its source folder. The commands run
+in list order in the new thread's control group, in the verified copy,
+before turn 1. An idle launch runs setup and stays idle. Opening the
+project or launching in the original folder never runs setup.
+
+* On the person socket, include a `request_id`. If any grant is missing,
+  Lever keeps the new copy and returns a refusal with its path, the
+  reserved thread ID and the exact commands. Review them, save the
+  [grants](#list-projects-and-update-project) and repeat the same launch.
+  Without a key, select that `existing_copy` explicitly.
+* For `launch_thread`, the launch request shows the commands and actual
+  copy. **Trust setup and start once** authorizes only this launch. Even
+  Full access requires this decision for untrusted setup. Declining
+  keeps the copy. The Agent cannot save trust.
+* A copy prepared separately with `create-project-copy` can receive
+  grants before its first launch. Without a grant or pending review,
+  choosing an existing copy leaves setup to the person. A copy that has
+  already belonged to a thread never runs automatic setup again. Copies
+  saved before Lever recorded setup history are treated as already used.
+
+Watch [project script events](#run-project-script-and-cancel-project-script)
+for the reserved thread ID, output and status. Stop by run ID, by
+thread or with Stop All. Lever also stops pending setup when the
+caller disconnects. Each command can run for up to 170 seconds. The
+Agent's bridge waits up to 210 seconds for the whole launch, including
+approvals, copy preparation and every setup command. If the bridge
+disconnects, check the copy before asking for more work.
+Setup requires a mode whose limits the command
+worker can honor. Lever rechecks access, folders, branch and reviewed
+settings before the next command and before starting the thread.
+
+If a command fails, the launch reports the action, folder, diagnostic
+and bounded output. Lever keeps the copy and sends no message. A retry
+after an attempted command without a launch receipt cannot replay the
+command or send the prompt, even after a restart. Until the launch
+finishes or the person recovers the copy, direct starts in the copy
+or any of its subfolders are refused, even if the launch had no
+request ID. Inspect the files.
+Once Lever confirms the setup control group is empty or gone, the
+person can recover that `existing_copy`
+with a new `request_id` and no `message`, even if an Agent reserved it.
+Declining setup before any command starts keeps the original
+reservation. Review and run any remaining actions
+explicitly in that idle thread before sending the first message. Using
+the copy closes other pending launch IDs for it, even if the thread
+is later deleted.
 
 #### `make-project`
 

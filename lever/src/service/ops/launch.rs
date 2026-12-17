@@ -14,6 +14,12 @@ impl Service {
         chose_mode: bool,
         catalog_folder: Option<FolderFingerprint>,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
+        if self.project_action_before_start(&target.thread_id) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Wait for the project action to finish or stop it before sending the first message.",
+            ));
+        }
         let (fingerprint, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
                 FolderFingerprint::checked(record.folders),
@@ -40,6 +46,12 @@ impl Service {
                 )
             }
         };
+        if first && self.cgroups.project_action_running(&target.thread_id) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
+            ));
+        }
         if catalog_folder.is_some_and(|checked| checked != fingerprint) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
@@ -196,7 +208,8 @@ impl Service {
             && record
                 .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
                 .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
-            && self.review_settings_current(chosen.revision)
+            && chosen.revision == self.project_revision()
+            && result.launch_settings_current
             && folders.rules == self.project_delegation()
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
             && result

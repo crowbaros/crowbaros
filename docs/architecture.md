@@ -983,6 +983,44 @@ today from the deliveries that establish these guarantees.
   at launch with its receipt for the live check at the first message.
   Preferences grant no authority and cannot change existing threads or
   the limits on assignments.
+- **Project definitions belong to Lever.** The person's
+  [project operations](../lever/README.md#list-projects-and-update-project)
+  and the Agent's tools share the same project record and validation.
+  Schema 36 adds the pin, named actions and local setup grants to the
+  project. A revision covers the registered folders, preferences, actions
+  and grants. Check the revision on replacement and compare the whole
+  record in the write transaction. A folder check runs off the loop and
+  covers the caller and each affected destination, including enclosing
+  restrictions. A main session can propose an action. Only the person
+  can trust its exact command for a managed copy. Bind the grant to the
+  source and copy identities, their paths and any recorded Git branch.
+- **Run the named command in its verified destination.** The person
+  and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
+  through [`PendingActions`](../lever/src/service/action_worker.rs).
+  Lever resolves the action by ID. It runs the saved command with
+  `/bin/sh` in an open, verified directory, in its own process group
+  under the caller's control group. A standalone run gets a fresh group.
+  Refuse a start if placement fails. Use only the thread's own display
+  and keep bridge credentials out. OS actions within a command still
+  go through `crowbar` and the usual Asks. A project definition grants
+  no new OS authority. Bounded pipe reads and control group cleanup run
+  on the worker. The service relays progress to person project watchers,
+  rechecks the bridge caller and handles cancellation by run, peer or
+  turn.
+- **Setup belongs to the copy launch.** Both launch operations reserve
+  the new thread ID before running setup. Require the person's saved
+  grant for each exact command and destination or a one-time decision
+  on the complete launch request. Run the matching actions in order in
+  the reserved thread's group. Recheck the caller, project, catalog,
+  access, source, copy and branch before each step and before starting
+  the thread. Schema 36 records the review, attempted run and first use
+  on the copy. Reserve a supplied request ID and record each attempt
+  before starting its worker. An attempt blocks direct starts in that
+  copy even without a request ID. Mark the copy used in the same
+  transaction as the receipt, thread and optional first message. A retry
+  returns that receipt or reports unfinished setup. Keep the files and
+  require a deliberate [idle recovery](../lever/README.md#setup-during-launch)
+  when an attempt has no receipt. Keep command output out of the store.
 - **The local record serves navigation.** The shell writes independent
   drafts and staged material atomically in its private state directory.
   Save explicit choices separately from inherited defaults. Keep live

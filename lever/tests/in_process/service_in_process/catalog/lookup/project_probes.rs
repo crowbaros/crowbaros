@@ -189,6 +189,116 @@ fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancest
 }
 
 #[test]
+fn stop_reaches_a_reserved_thread_while_its_next_setup_command_is_being_checked() {
+    use crowbar_lever::channel::PeerProcess;
+    use std::fs;
+
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, db) = build_service(&dir, full_capabilities(), None);
+    let project = register(&mut svc, &mut log, &book);
+    let ask = |svc: &mut Service, log: &mut Log, request: Value| {
+        let pid = std::process::id();
+        let person = PeerProcess {
+            pid,
+            start_time: crowbar_lever::sys::start_time(pid),
+        };
+        svc.handle_request_from(2, true, false, Some(person), &request, log)
+            .reply
+            .unwrap_or_else(|| project_reply(svc, log, 2))
+    };
+    let saved = ask(
+        &mut svc,
+        &mut log,
+        json!({"op":"create-project-copy","project":project,"key":"prepare"}),
+    );
+    assert_eq!(saved["reply"], "project-copy", "{saved}");
+    let copy = &saved["copy"];
+    let path = copy["working"]["path"].as_str().unwrap();
+    let scripts = json!([
+        {"id":"first","name":"First","command":"printf first > order","run_on_copy_create":true},
+        {"id":"second","name":"Second","command":"printf second >> order","run_on_copy_create":true}
+    ]);
+    let updated = ask(
+        &mut svc,
+        &mut log,
+        json!({"op":"update-project","project":project,"scripts":scripts}),
+    );
+    assert_eq!(updated["reply"], "project-updated", "{updated}");
+    let grants = scripts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|script| json!({"script_id":script["id"],"command":script["command"],"copy_path":path}))
+        .collect::<Vec<_>>();
+    let approved = ask(
+        &mut svc,
+        &mut log,
+        json!({"op":"update-project","project":project,
+        "expected_revision":updated["revision"],"trusted_setup":grants}),
+    );
+    assert_eq!(approved["reply"], "project-updated", "{approved}");
+    let thread = "t-reserved";
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute(
+        "UPDATE project_copies SET setup=?1 WHERE id=?2",
+        [
+            json!({"review":thread}).to_string(),
+            copy["id"].as_str().unwrap().to_string(),
+        ],
+    )
+    .unwrap();
+    let groups = dir.0.join("groups");
+    let owner = groups.join("threads").join(thread);
+    let action = owner.join("project-action");
+    fs::create_dir_all(&action).unwrap();
+    fs::write(groups.join("cgroup.procs"), "").unwrap();
+    for group in [&owner, &action] {
+        fs::write(group.join("cgroup.procs"), "").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(group.join("cgroup.kill"), "").unwrap();
+    }
+    svc.set_cgroup_root_for_test(groups, &mut log);
+    read_catalog(&mut svc, &handle, &mut log, path, "org/neon-8", "high");
+    let idle = svc.wait_poll_fds().len();
+    let start = json!({"op":"launch-thread","project":project,"instance":"fake","mode":"ask-first",
+        "message":"Begin","request_id":"once","workspace":{"type":"existing_copy","id":copy["id"]}});
+    assert!(svc.handle_request(3, true, false, &start, &mut log).reply.is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let effects = svc.on_wake(&mut log);
+        if let Some(reply) = effects.replies.first() {
+            panic!("unexpected launch reply: {}", reply.message);
+        }
+        if effects.broadcasts.iter().any(|event| {
+            event.message["event"] == "project-script"
+                && event.message["script_id"] == "first"
+                && event.message["status"] == "succeeded"
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "first command did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let stopped = ask(&mut svc, &mut log, json!({"op":"stop","thread":thread}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    let replies = svc.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 3);
+    assert_eq!(replies[0].message["reply"], "error");
+    assert!(replies[0].message["message"].as_str().unwrap().contains("stopped"));
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(fs::read(std::path::Path::new(path).join("order")).unwrap(), b"first");
+    assert_eq!(ask(&mut svc, &mut log, json!({"op":"list"}))["threads"], json!([]));
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+}
+
+#[test]
 fn a_copy_launch_probes_models_and_lazy_efforts_in_the_copy_and_pins_its_ancestors() {
     let dir = TempDir::new();
     let book = TempDir::new();
