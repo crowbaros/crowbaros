@@ -2039,14 +2039,18 @@ fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_a
     let thread = thread.unwrap();
     drop(first);
 
+    let baseline = resident_kib(lever.pid());
     let mut peer = handshake(&lever.person);
     let request = encode_frame(&json!({ "op": "resume", "thread": thread }));
     peer.write_all(&request.repeat(REQUESTS)).unwrap();
     peer.shutdown(std::net::Shutdown::Write).unwrap();
     std::thread::sleep(Duration::from_millis(500));
 
-    let held = resident_kib(lever.pid());
-    assert!(held < 40 * 1024, "Lever holds {held} KiB for a peer that reads nothing");
+    let grown = resident_kib(lever.pid()).saturating_sub(baseline);
+    assert!(
+        grown < 16 * 1024,
+        "Lever grew by {grown} KiB for a peer that reads nothing"
+    );
 
     for n in 0..REQUESTS {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
