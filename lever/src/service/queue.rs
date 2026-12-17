@@ -777,6 +777,36 @@ impl Service {
         }
     }
 
+    pub(super) fn drop_caller_queue(&mut self, caller: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for (thread, ids) in self.turns.release_caller_queue(caller, turn) {
+            let waiting = match self.recorded().queued(&thread) {
+                Ok(waiting) => waiting,
+                Err(error) => {
+                    store_failed(log, &error);
+                    continue;
+                }
+            };
+            for (behind, mut queued) in waiting {
+                if !queued.requires_caller || !ids.contains(&queued.id) {
+                    continue;
+                }
+                match self.record().settle_steer(&thread, &queued, &QueuedState::Dropped) {
+                    Ok(true) => {
+                        queued.state = QueuedState::Dropped;
+                        events.push(Broadcast {
+                            thread_id: thread.clone(),
+                            message: queued_event(&thread, behind, &queued),
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(error) => store_failed(log, &error),
+                }
+            }
+        }
+        events
+    }
+
     /// Drops what waits behind a thread's turn, or all it has waiting, and
     /// tells who watches the thread.
     pub(super) fn drop_queued(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {

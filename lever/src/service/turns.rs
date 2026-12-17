@@ -637,6 +637,19 @@ impl TurnTracker {
             .map(Box::as_ref)
     }
 
+    pub(super) fn release_caller_queue(&mut self, owner: &str, turn: u64) -> HashMap<String, HashSet<String>> {
+        let mut released = HashMap::<String, HashSet<String>>::new();
+        for (id, delivery) in self.queued_deliveries.extract_if(|_, delivery| {
+            let permit = &delivery.permit;
+            permit.owner == owner
+                && permit.caller.turn == turn
+                && matches!(permit.caller.proof, super::decode::MainProof::Queued(_))
+        }) {
+            released.entry(delivery.permit.target).or_default().insert(id);
+        }
+        released
+    }
+
     pub(super) fn forget_deliveries(&mut self, thread: &str) {
         self.queued_deliveries
             .retain(|_, delivery| delivery.permit.target != thread);
@@ -2388,6 +2401,7 @@ impl Service {
         self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
         self.record().turn_ended(thread_id, turn, state, error, log);
+        broadcasts.extend(self.drop_caller_queue(thread_id, turn, log));
         broadcasts
     }
 

@@ -597,6 +597,95 @@ fn auto_waits_behind_a_non_steerable_turn_and_checks_again_at_drain_and_prompt()
 }
 
 #[test]
+fn a_caller_ending_drops_its_queued_messages_while_the_destination_is_still_busy() {
+    let mut pair = Pair::new("full-access");
+    let queued = result(&pair.response(&pair.send("queue")));
+    let person = pair
+        .service
+        .handle_request(
+            3,
+            true,
+            false,
+            &json!({"op":"send","thread":pair.target,"text":"Keep the conclusion."}),
+            &mut pair.log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(person["reply"], "queued");
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: pair.caller.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let effects = pair.service.on_harness_readable(&mut pair.log);
+    let state = |id: &Value| {
+        pair.db
+            .query_row("SELECT state FROM queued WHERE id=?1", [id.as_str().unwrap()], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(state(&queued["queued_id"]), "dropped");
+    assert_eq!(state(&person["queued"]), "queued");
+    assert!(effects.broadcasts.iter().any(|event| event.message["event"] == "queued"
+        && event.message["thread"] == pair.target
+        && event.message["queued"] == queued["queued_id"]
+        && event.message["state"] == "dropped"));
+}
+
+#[test]
+fn a_transient_queue_write_failure_rechecks_the_live_caller_before_dispatch() {
+    let mut pair = Pair::new("full-access");
+    let queued = result(&pair.response(&pair.send("queue")));
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER busy BEFORE UPDATE OF state ON queued
+        WHEN NEW.state='going' BEGIN SELECT RAISE(ABORT,'busy'); END;",
+        )
+        .unwrap();
+    pair.finish();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pair.fulcrum.state.lock().unwrap().allowance_checks.len() < 2 {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let log = pair._dir.0.join("lever.log");
+    loop {
+        pair.service.on_wake(&mut pair.log);
+        if std::fs::read_to_string(&log).unwrap().contains("busy") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "queue write did not fail");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pair.db.execute_batch("DROP TRIGGER busy").unwrap();
+    loop {
+        pair.service.on_wake(&mut pair.log);
+        let state = pair
+            .db
+            .query_row(
+                "SELECT state FROM queued WHERE id=?1",
+                [queued["queued_id"].as_str().unwrap()],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+        assert_ne!(state.as_deref(), Some("dropped"));
+        if pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, .. }))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no prompt after write recovery");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.len() >= 4);
+}
+
+#[test]
 fn a_message_from_the_person_follows_a_dropped_thread_send_in_the_same_queue() {
     let mut pair = Pair::new("full-access");
     let queued = result(&pair.response(&pair.send("queue")));

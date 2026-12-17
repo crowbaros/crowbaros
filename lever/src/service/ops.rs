@@ -613,6 +613,13 @@ impl Service {
         }
     }
 
+    fn retry_delivery(&mut self, id: &str, delivery: Option<Box<ThreadDelivery>>) {
+        if let Some(mut delivery) = delivery {
+            delivery.check = Default::default();
+            self.turns.keep_delivery(id.to_owned(), delivery);
+        }
+    }
+
     fn drain_queue(&mut self, thread_id: &str, drain: Drain<'_>, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
@@ -724,6 +731,7 @@ impl Service {
             Ok(true) => {}
             Ok(false) => return,
             Err(err) => {
+                self.retry_delivery(&queued.id, permission);
                 self.turns.retry_drain(thread_id, UNSAVED_RETRY);
                 store_failed(log, &err);
                 return;
@@ -770,6 +778,12 @@ impl Service {
         if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
             if let Some(share) = queued_share {
                 self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
+            }
+            if matches!(
+                outcome.reply.as_ref().and_then(ReplyFrame::refusal_code),
+                Some(ErrorCode::StorageError)
+            ) {
+                self.retry_delivery(&queued.id, permission);
             }
             self.record().queued_waits_again(thread_id, &queued.id, log);
             return;
@@ -2640,7 +2654,10 @@ impl Service {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
             if !permit.caller.bind_queue(self, &permit.owner) {
-                return super::thread_access::stale();
+                return error_outcome(
+                    ErrorCode::Refused,
+                    "The calling turn or session changed. The message was not queued.",
+                );
             }
             self.queue_message(client, input, log)
         } else {
