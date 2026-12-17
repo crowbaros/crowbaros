@@ -107,7 +107,11 @@ fn the_import_report_explains_where_the_extended_colors_went() {
     assert!(terminal.contains("ANSI 9–14"));
     assert!(terminal.contains("base12, base14, base13, base16, base17 and base15"));
     assert!(message.contains(desktop) && message.contains(terminal));
-    assert!(!report["inferred"].as_str().unwrap().contains("ANSI"));
+    let inferred = report["inferred"].as_str().unwrap();
+    for mapped in ["Elevated", "On accent", "Focus", "ANSI"] {
+        assert!(!inferred.contains(mapped), "{mapped}");
+    }
+    assert!(terminal.contains("ANSI 7 (white) uses base05"));
     for detail in [json!({"colors":"reef"}), json!({"wallpapers":"reef"})] {
         let (_, page) = run_json("theme", "drafts", detail, &paths).unwrap();
         assert_eq!(page["drafts"][0]["import"], *report);
@@ -148,6 +152,20 @@ fn flat_and_nested_base24_schemes_keep_the_same_roles_regardless_of_field_order(
     let nested =
         format!("name: Salt Flats\r\nsystem: base24\r\nvariant: light\r\nauthor: Reef Studio\r\npalette:\r\n{entries}");
     assert_eq!(load(&nested), original);
+}
+
+#[test]
+fn the_picker_only_recognizes_base24_slots_from_base10_through_base17() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("scheme.yml");
+    let base = include_str!("../base16/dark.yaml");
+    for key in ["base10", "base14", "base17", "base18", "base1A", "base1Z", "base1_"] {
+        fs::write(&file, format!("{base}\n{key}: 112233\n")).unwrap();
+        let error = import_palette(&file, None).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        let extended = matches!(key, "base10" | "base14" | "base17");
+        assert_eq!(error.message.contains("Base24 scheme needs"), extended, "{key}");
+    }
 }
 
 #[test]

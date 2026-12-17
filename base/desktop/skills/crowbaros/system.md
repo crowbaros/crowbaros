@@ -52,7 +52,7 @@ Create a private draft from the local source the person chooses.
   `crowbar theme create "$name" --import base16 "$path" --json`.
 - For one Base24 YAML file, use
   `crowbar theme create "$name" --import base24 "$path" --json`.
-  Check `import.mapping` for the desktop roles and bright ANSI order.
+  Show the desktop roles and bright ANSI order from `import.mapping`.
 - For an Omarchy folder or its `colors.toml`, use
   `crowbar theme create "$name" --import omarchy "$path" --json`.
 

@@ -662,13 +662,13 @@ to the opened picture invalidates the save.
 The starting palette uses the same color plan as a duplicate. The
 optional `design.import` report records the original source label,
 credits, inferred roles, skipped fields and export restrictions.
-For Base24, `mapping` describes the original desktop assignments and
-bright ANSI order. The report travels with the draft across edits and
-participates in revision checks. The stored `private-pictures` rule
-determines the sharing notice. Individual draft queries include the
-report. Pages of summaries omit it. A catalog save or portable export
-retains the public credits. The source path and unconverted settings
-stay out of both.
+For Base24, `mapping` describes the original desktop assignments,
+terminal white and the bright ANSI order. The report travels with
+the draft across edits and participates in revision checks. The
+stored `private-pictures` rule determines the sharing notice.
+Individual draft queries include the report. Pages of summaries
+omit it. A catalog save or portable export retains the public credits.
+The source path and unconverted settings stay out of both.
 
 ### Agent artwork
 

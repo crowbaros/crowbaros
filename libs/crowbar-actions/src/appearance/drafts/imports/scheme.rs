@@ -219,7 +219,7 @@ fn system(fields: &mut BTreeMap<String, String>, requested: Option<System>) -> R
         ));
     }
     Ok(requested.or(declared).unwrap_or_else(|| {
-        if fields.keys().any(|key| color_key(key) && key.starts_with("base1")) {
+        if (0x10..=0x17).any(|slot| fields.contains_key(&format!("base{slot:02X}"))) {
             System::Base24
         } else {
             System::Base16
@@ -275,13 +275,12 @@ pub(super) fn read(path: &Path, requested: Option<System>) -> Result<super::Draf
             None
         }
         System::Base24 => {
-            inferred.push(
-                "Elevated, Line, Accent, On accent, Focus, Hover, Pressed, Danger, Warning, Success and Punctuation"
-                    .into(),
-            );
+            inferred.push("Line, Accent, Hover, Pressed, Danger, Warning, Success and Punctuation".into());
             Some(super::Mapping {
                 desktop: "base10 → Elevated · base11 → On accent · base06 → Focus".into(),
-                terminal: "ANSI 9–14 use base12, base14, base13, base16, base17 and base15.".into(),
+                terminal:
+                    "ANSI 7 (white) uses base05. ANSI 9–14 use base12, base14, base13, base16, base17 and base15."
+                        .into(),
             })
         }
     };
