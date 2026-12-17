@@ -637,10 +637,12 @@ removing anything. Canceling keeps the library and desktop intact.
 
 ### Local color imports
 
-[Theme Studio](../../apps/theme-studio/README.md#import-a-base24-scheme)
+[Theme Studio](../../apps/theme-studio/README.md#start-a-draft)
 runs the [palette reader](../../libs/crowbar-actions/src/appearance/drafts/imports/)
 on a worker. The file picker sends `colors.toml` to the
-[Omarchy reader](theme-spec.md#omarchy-import). For `.yaml` or `.yml`,
+[Omarchy reader](theme-spec.md#omarchy-import). A `.ghostty` or `.conf`
+file or a name without an extension selects the
+[Ghostty reader](theme-spec.md#ghostty-import). For `.yaml` or `.yml`,
 one read supplies both the format and the colors. The shared parser
 uses `system` to select [Base16](theme-spec.md#base16-import) or
 [Base24](theme-spec.md#base24-import). Without it, extended slots
@@ -652,7 +654,9 @@ stops the import.
 All readers share file limits, public label and RGB validation and
 tone inference. Conversion starts no processes and makes no network
 requests or package installations. The readers open regular files
-without following links. A YAML import reads only the selected file.
+without following links. The YAML and Ghostty readers read only the
+selected file. Importing a Ghostty theme never calls the terminal,
+follows configuration references or writes managed colors.
 The Omarchy reader budgets the picture bytes before decoding and
 keeps a read-only handle, a thumbnail and a digest per picture. The
 first save checks those bytes against the preview. A replacement at
@@ -663,8 +667,11 @@ The starting palette uses the same color plan as a duplicate. The
 optional `design.import` report records the original source label,
 credits, inferred roles, skipped fields and export restrictions.
 For Base24, `mapping` describes the original desktop assignments,
-terminal white and the bright ANSI order. The report travels with
-the draft across edits and participates in revision checks. The
+terminal white and the bright ANSI order. For Ghostty, it describes
+the cursor, selection and indexed palette. The terminal uses Line as
+its selection background and derives legible text from Text. A supplied
+selection foreground stays in the report. The report travels with the
+draft across edits and participates in revision checks. The
 stored `private-pictures` rule determines the sharing notice.
 Individual draft queries include the report. Pages of summaries
 omit it. A catalog save or portable export retains the public credits.

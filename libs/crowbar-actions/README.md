@@ -1388,6 +1388,8 @@ crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
 crowbar theme drafts --colors night-ferry --json
 crowbar theme create "Blue Lagoon" --import base24 ./lagoon.yaml --json
 crowbar theme drafts --colors blue-lagoon --json
+crowbar theme create "Harbor Light" --import ghostty ./harbor.ghostty --json
+crowbar theme drafts --colors harbor-light --json
 crowbar theme create "Estuary" --import omarchy ./estuary/colors.toml --json
 crowbar theme drafts --colors estuary --json
 crowbar theme drafts --wallpapers estuary --json
@@ -1405,6 +1407,13 @@ Choose one local source. The JSON form takes absolute paths.
   `import.mapping.desktop` and `import.mapping.terminal` for the original
   assignments. The current values appear under `colors.roles` in the
   `--colors` reply. For example, `ansi10` starts with `base14`.
+- For [Ghostty](../../docs/appearance/theme-spec.md#ghostty-import), use
+  `{"name":"Harbor Light","import":{"format":"ghostty","path":"/themes/harbor.ghostty"}}`.
+  Supply one file with `background` and `foreground`. Review the cursor
+  and selection in `import.mapping`. Check `import.inferred` for missing
+  ANSI slots and `import.skipped` for extended slots and ignored settings.
+  The reader never runs commands, follows includes or writes terminal
+  configuration.
 - For [Omarchy](../../docs/appearance/theme-spec.md#omarchy-import), use
   `{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
   Choose the folder or its `colors.toml`. The draft includes private

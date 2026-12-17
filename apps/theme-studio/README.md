@@ -17,7 +17,8 @@ You can open the same suggestions here after asking the Agent for them.
   You can save the copy even if someone deletes the original theme.
   Your desktop adjustments stay separate.
 - Choose **Import colors…** (Ctrl+P) for a [Base16 scheme](#import-a-base16-scheme),
-  a [Base24 scheme](#import-a-base24-scheme) or an
+  a [Base24 scheme](#import-a-base24-scheme), a
+  [Ghostty theme](#import-a-ghostty-theme) or an
   [Omarchy theme](#import-an-omarchy-theme).
 - Use **Choose image…** (Ctrl+O), drop one picture from Files into
   the editor, or select one picture in [Files](../files/README.md) and
@@ -98,6 +99,46 @@ A [missing color](docs/assets/base24-missing.webp) or
 [invalid value](docs/assets/base24-invalid.webp) leaves your work open.
 Check each entry from `base00` through `base17` and open the file again.
 Keep the credits and check permission before sharing the colors.
+
+## Import a Ghostty theme
+
+Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P).
+Open a local `.ghostty` or `.conf` file or a theme without a filename
+extension. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
+to see all sixteen terminal colors. Studio opens an unsaved draft and
+leaves Ghostty and your desktop alone.
+
+![Harbor Light in Theme Studio with the cursor, selection and palette assignments below its preview.](docs/assets/ghostty-preview.webp)
+
+1. Check **Source** and **Credits**. If the file has no theme name,
+   Studio can suggest the filename. Choose a name you can share.
+   Renaming the draft preserves the credit.
+2. Scroll or press Shift+Page Down to read the
+   [import report](docs/assets/ghostty-report.webp). **Desktop** shows
+   where the cursor and selection colors went. **Terminal** shows the
+   original selection text color when supplied. CrowbarOS adjusts Text
+   for readability on the selection background. **Skipped** lists
+   ignored settings and palette entries above 15. For a
+   [partial palette](docs/assets/ghostty-light.webp), **Inferred** lists
+   the ANSI slots Studio filled in.
+3. Choose **Edit colors** (Ctrl+E). In Harbor Light, the
+   [cursor color](docs/assets/ghostty-cursor.webp) supplies Accent.
+   Press Ctrl+G, then End and Up three times to reach
+   [**12 · Bright blue**](docs/assets/ghostty-terminal.webp). Press
+   Enter, select the value and type `#8edaff`. Press Enter to set it.
+   Regular blue in slot 4 keeps its own color. **Contrast adjusted**
+   means Studio improves readability for display. The original values
+   stay editable. Check **Contrast** before sharing a palette.
+4. Go **Back to draft** (Escape) and choose **Save draft** (Ctrl+S).
+   Open **Drafts** (Ctrl+B) to see the [saved color](docs/assets/ghostty-edited.webp)
+   even after moving the source file. Check permission before sharing.
+
+If a [required color is missing](docs/assets/ghostty-missing.webp)
+or an [index is invalid](docs/assets/ghostty-invalid.webp), your work
+stays open. Check `background`, `foreground` and each
+[`palette` entry](../../docs/appearance/theme-spec.md#ghostty-import).
+Use each index from 0 to 255 at most once. For example,
+`palette = 12=#97c5ff` and `palette = 0x0c=#97c5ff` set the same slot.
 
 ## Import an Omarchy theme
 
