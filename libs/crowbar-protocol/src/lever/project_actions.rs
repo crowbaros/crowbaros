@@ -58,13 +58,14 @@ pub struct UpdateProject {
 
 impl UpdateProject {
     pub fn valid_name(name: &str) -> bool {
-        !name.is_empty()
-            && name.len() <= 128
-            && name.trim() == name
-            && !name.chars().any(|ch| {
-                ch.is_control()
-                    || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
+        !name.is_empty() && name.len() <= 128 && name.trim() == name && !name.chars().any(Self::unsafe_character)
+    }
+
+    /// Whether a character can hide or reorder text shown to the person:
+    /// a control character or a bidirectional mark, embedding or isolate.
+    pub fn unsafe_character(ch: char) -> bool {
+        ch.is_control()
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     }
 }
 

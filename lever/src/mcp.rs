@@ -226,8 +226,7 @@ pub(crate) fn copy_start_label(start: &CopyStart) -> String {
 }
 
 pub(crate) fn unsafe_launch_character(ch: char) -> bool {
-    ch.is_control()
-        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    crowbar_protocol::lever::UpdateProject::unsafe_character(ch)
 }
 
 pub(crate) fn safe_launch_message(text: &str) -> bool {
