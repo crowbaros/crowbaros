@@ -71,6 +71,20 @@ fn leaving_manual_order_restores_the_order_of_unvisited_projects_before_the_next
 }
 
 #[test]
+fn a_keyboard_summon_applies_recent_use_to_a_list_that_never_left_the_screen() {
+    let mut ctrl = restored();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    assert_eq!(ordered(&ctrl), ["one", "two"]);
+    let effects = ctrl.handle_intent(AgentIntent::TakeKeyboard);
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncAgentView)));
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::NotifyDrawer)));
+    let effects = ctrl.handle_intent(AgentIntent::TakeKeyboard);
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SyncAgentView)));
+}
+
+#[test]
 fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_each_project() {
     use crate::agent::controller::ListPlace;
     let projects = || {

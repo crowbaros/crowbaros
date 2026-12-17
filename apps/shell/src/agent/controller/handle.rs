@@ -811,6 +811,9 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
+                if self.in_hand.history.settle(&mut self.project.saved) {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
                 effects.push(AgentEffect::Focus(self.drawer_focus()));
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
