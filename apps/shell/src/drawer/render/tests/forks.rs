@@ -493,3 +493,30 @@ fn the_header_menu_stays_away_when_lever_refuses_a_fork_or_answers_after_a_move(
     });
     assert!(!menu_shown(win));
 }
+
+fn check_button(win: &mut VisualTestContext, name: &str, enabled: bool) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let names = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Button)
+        .map(|(_, n)| (n.label().unwrap_or_default(), !n.is_disabled()))
+        .collect::<Vec<_>>();
+    assert!(names.contains(&(name, enabled)), "{names:?}");
+}
+
+#[gpui::test]
+fn a_wide_split_header_offers_fork_beside_its_other_actions(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 1100., "source", None);
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let controls = controls_on_display(&frame, 0.);
+        assert!(!controls.iter().any(|c| c.id == "thread-more"));
+        assert!(controls.iter().any(|c| c.id == "make-project"));
+    });
+    check_button(win, "Fork · No completed reply", false);
+    receive(&view, win, rows(Some(2)));
+    check_button(win, "Fork · Through reply 2", true);
+    activate(win, "Fork · Through reply 2");
+    check_fork(&view, win, 2, json!("reply"));
+}

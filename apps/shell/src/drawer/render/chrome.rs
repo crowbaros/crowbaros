@@ -52,6 +52,12 @@ fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
     }
 }
 
+struct HeaderFork {
+    label: String,
+    control: String,
+    action: Option<ThreadAction>,
+}
+
 /// `control`, taken by a click or by Enter while it has the focus.
 fn chosen(
     control: Stateful<Div>,
@@ -619,9 +625,17 @@ impl AgentSurface {
         if in_thread && show_actions {
             let can_root = state.connected();
             let why_not = header_action_off(state.connected());
-            let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+            let labelled = move |id: &'static str,
+                                 glyph: &'static str,
+                                 text: &'static str,
+                                 label: SharedString,
+                                 enabled: bool,
+                                 tip: Option<SharedString>| {
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
                     .relative()
                     .flex_none()
                     .h(px(style::CONTROL))
@@ -632,43 +646,78 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .tab_index(0)
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.muted))
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .when(enabled, |b| {
-                        b.cursor_pointer()
+                        b.tab_index(0)
+                            .cursor_pointer()
                             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
                     })
-                    .when(!enabled, |b| {
-                        b.opacity(0.55)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(why_not, p)).into())
+                    .when(!enabled, |b| b.opacity(0.55))
+                    .when_some(tip, |b, tip| {
+                        b.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     })
                     .child(icon(glyph, p.muted, 15.))
-                    .child(label)
+                    .child(text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             };
-            if !state.thread_has_root_allowance() {
-                bar = bar.child(
-                    labelled("agent-root-allowance", "shield-root", "Act as root", can_root)
-                        .child(tracked(&self.frame, "root-allowance".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if can_root {
-                                this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
-                            }
-                        })),
-                );
-            }
-            bar = bar.child(
-                labelled("agent-make-project", "folder-plus", "Make a project", can_project)
-                    .child(tracked(&self.frame, "make-project".into(), false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if can_project {
-                            this.action(ThreadAction::AskMakeProject, w, cx);
+            if let Some((fork, enabled)) = self.header_fork(controller) {
+                let label: SharedString = fork.label.into();
+                let tip = if state.connected() {
+                    label.clone()
+                } else {
+                    why_not.into()
+                };
+                bar = bar.child(chosen(
+                    labelled("agent-fork", "copy", "Fork", label, enabled, Some(tip))
+                        .aria_keyshortcuts("Control+K")
+                        .child(tracked(&self.frame, fork.control, false)),
+                    move |this, w, cx| {
+                        if enabled && let Some(action) = fork.action.clone() {
+                            this.action(action, w, cx);
                         }
-                    })),
-            );
+                    },
+                    cx,
+                ));
+            }
+            if !state.thread_has_root_allowance() {
+                bar = bar.child(chosen(
+                    labelled(
+                        "agent-root-allowance",
+                        "shield-root",
+                        "Act as root",
+                        "Act as root".into(),
+                        can_root,
+                        (!can_root).then_some(why_not.into()),
+                    )
+                    .child(tracked(&self.frame, "root-allowance".into(), false)),
+                    move |this, w, cx| {
+                        if can_root {
+                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                        }
+                    },
+                    cx,
+                ));
+            }
+            bar = bar.child(chosen(
+                labelled(
+                    "agent-make-project",
+                    "folder-plus",
+                    "Make a project",
+                    "Make a project".into(),
+                    can_project,
+                    (!can_project).then_some(why_not.into()),
+                )
+                .child(tracked(&self.frame, "make-project".into(), false)),
+                move |this, w, cx| {
+                    if can_project {
+                        this.action(ThreadAction::AskMakeProject, w, cx);
+                    }
+                },
+                cx,
+            ));
         }
         if in_thread && !show_actions {
             bar = bar.child(
@@ -758,9 +807,35 @@ impl AgentSurface {
         bar.child(dock_button.mr(px(8.))).child(controls)
     }
 
+    /// Fork for the thread in front, through its last completed reply, and
+    /// whether it can be taken now.
+    fn header_fork(&self, controller: &AgentRenderSnapshot) -> Option<(HeaderFork, bool)> {
+        let state = &controller.state;
+        let thread = state
+            .threads()
+            .iter()
+            .find(|t| Some(t.thread.as_str()) == state.thread())?;
+        let enabled = rows::fork_entry(thread, state.connected()).enabled && !state.is_busy() && !controller.forking;
+        let action = thread.last_reply.map(|turn| ThreadAction::Fork {
+            thread: thread.thread.clone(),
+            point: crowbar_protocol::lever::ForkPoint {
+                turn,
+                message: crowbar_protocol::lever::ForkMessage::Reply,
+            },
+        });
+        Some((
+            HeaderFork {
+                label: rows::fork_label(thread.last_reply),
+                control: format!("fork:{}:{}", thread.thread, thread.last_reply.unwrap_or_default()),
+                action,
+            },
+            enabled,
+        ))
+    }
+
     /// The further actions of a thread, under its header where the drawer is
-    /// too narrow to show each as its own control: letting it act as root,
-    /// and making it a project.
+    /// too narrow to show each as its own control: forking it, letting it act
+    /// as root, and making it a project.
     pub(super) fn header_menu_layer(
         &self,
         controller: &AgentRenderSnapshot,
@@ -829,41 +904,20 @@ impl AgentSurface {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Some(thread) = state
-            .threads()
-            .iter()
-            .find(|t| Some(t.thread.as_str()) == state.thread())
-        {
-            let enabled =
-                rows::fork_entry(thread, state.connected()).enabled && !state.is_busy() && !controller.forking;
-            let label = rows::fork_label(thread.last_reply);
-            let thread_id = thread.thread.clone();
-            let reply = thread.last_reply;
-            let control = format!("fork:{thread_id}:{}", reply.unwrap_or_default());
+        if let Some((fork, enabled)) = self.header_fork(controller) {
             menu = menu.child(chosen(
                 item(
                     "agent-fork",
                     "copy",
-                    label,
+                    fork.label,
                     enabled,
                     if state.connected() { "" } else { why_not },
                 )
                 .aria_keyshortcuts("Control+K")
-                .child(tracked(&self.frame, control, false)),
+                .child(tracked(&self.frame, fork.control, false)),
                 move |this, w, cx| {
-                    if enabled && let Some(turn) = reply {
-                        let point = crowbar_protocol::lever::ForkPoint {
-                            turn,
-                            message: crowbar_protocol::lever::ForkMessage::Reply,
-                        };
-                        this.action(
-                            ThreadAction::Fork {
-                                thread: thread_id.clone(),
-                                point,
-                            },
-                            w,
-                            cx,
-                        );
+                    if enabled && let Some(action) = fork.action.clone() {
+                        this.action(action, w, cx);
                     }
                 },
                 cx,

@@ -917,11 +917,12 @@ historical behavior evidence, not a current Fedora workflow.
   [Duration menu in One Light](docs/assets/yolo-duration.webp) ·
   [Keyboard focus in One Dark](docs/assets/yolo-duration-dark.webp)
 
-  A thread's header holds its root allowance beside **Make a project**:
+  A thread's header holds **Fork** and its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). When the thread is narrow the two sit
-  in one menu (`thread-more`), and the amber chip stays in the header. Fulcrum's ask for a thread's act also offers
+  (`end_root_allowance`). When the thread is narrow the three sit
+  in one menu (`thread-more`), and the amber chip stays in the header.
+  Tab reaches each, and Enter takes it. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
   (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
@@ -1054,7 +1055,7 @@ historical behavior evidence, not a current Fedora workflow.
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
-- To continue independently, choose **Fork** in the thread menu or press
+- To continue independently, choose **Fork** in the thread menu or the thread's header, or press
   `Ctrl+K`, type `fork` and press Enter. The menu shows the last completed
   reply. You can fork while the Agent works on a later turn. Before the
   first reply finishes, there is no reply to fork from. To start at an
