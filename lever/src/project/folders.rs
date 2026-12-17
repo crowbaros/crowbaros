@@ -1,6 +1,6 @@
 use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
-use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, ProjectCopy, ProjectCopyStatus};
+use crowbar_protocol::lever::{DirEntry, DirListing, DirectoryIdentity, MoveToProject, ProjectCopy, ProjectCopyStatus};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -412,6 +412,7 @@ impl MatchBatch {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    Move(Box<MoveToProject>, Vec<Folder>),
     InspectCopies(CopyPage),
     ReopenCopy(Box<ProjectCopy>),
     Browse {
@@ -438,6 +439,7 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Move(Box<MoveToProject>, Vec<Folder>),
     Copies {
         copies: Vec<ProjectCopyStatus>,
         before: Option<String>,
@@ -457,6 +459,15 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
+            Self::Move(request, reserved) => {
+                let folders = Folder::for_start(&request.to.cwd, home, &reserved)?;
+                if folders.is_empty() && Path::new(&request.to.cwd) != home {
+                    return Err(ProjectError::Filesystem(
+                        "Choose a working folder other than the filesystem root.".into(),
+                    ));
+                }
+                CheckedFolders::Move(request, folders)
+            }
             Self::InspectCopies(page) => CheckedFolders::Copies {
                 copies: page.copies.into_iter().map(copies::inspect).collect(),
                 before: page.before,

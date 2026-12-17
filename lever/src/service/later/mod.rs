@@ -152,6 +152,20 @@ impl Service {
         self.later.hold_for_stop(&self.store, thread_id)
     }
 
+    pub(super) fn moved_waits(&mut self, held: &[WaitRecord]) -> Vec<Broadcast> {
+        held.iter()
+            .map(|record| {
+                self.later.pending.remove(&record.id);
+                self.later.start_retry.remove(&record.id);
+                if let Some(live) = self.later.live.get_mut(&record.id) {
+                    live.unsaved = None;
+                    live.seen_seq = self.waits.current_seq();
+                }
+                wait_event(record, "held", None)
+            })
+            .collect()
+    }
+
     fn watch_later_wait(&mut self, record: &WaitRecord) {
         let Some(on) = parse_on(record) else {
             return;

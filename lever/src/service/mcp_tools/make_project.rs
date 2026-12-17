@@ -58,7 +58,7 @@ impl Service {
         self.start_make_project(peer, thread, target, None, log)
     }
 
-    fn project_thread(
+    pub(in super::super) fn project_thread(
         &self,
         thread: &str,
         caller: Option<&ProjectCaller>,
@@ -79,12 +79,12 @@ impl Service {
             })?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread}.")))?;
         if record.being_deleted(thread) || record.archived(thread).map_err(|err| (ErrorCode::StorageError, err))? {
-            return Err((ErrorCode::Refused, "Choose a current thread to make a project.".into()));
+            return Err((ErrorCode::Refused, "Choose a current thread to change projects.".into()));
         }
         if meta.needs_history {
             return Err((
                 ErrorCode::Working,
-                "Open this thread first so Lever imports its history before making it a project.".into(),
+                "Open this thread first so Lever imports its history before changing projects.".into(),
             ));
         }
         if let Some(caller) = caller {
@@ -101,8 +101,7 @@ impl Service {
         {
             return Err((
                 ErrorCode::Working,
-                "Wait for the current turn, subagents, and requests to finish before making this thread a project."
-                    .into(),
+                "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
         check_review_change(record, thread, Some(&meta))?;
@@ -219,11 +218,7 @@ impl Service {
         destination: &PreparedProject,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, (ErrorCode, String)> {
-        let old_session = meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
-            self.thread_harness(thread_id)
-                .and_then(|h| h.session_for_thread(thread_id))
-                .map(str::to_string)
-        });
+        let old_session = self.project_session(thread_id, meta);
 
         let (projects, reset) = self
             .record()

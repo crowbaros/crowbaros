@@ -996,6 +996,15 @@ impl<'a> Recorder<'a> {
         self.store.open_project(folder, project)
     }
 
+    pub(super) fn move_to_project(
+        &self,
+        request: &crowbar_protocol::lever::MoveToProject,
+        folders: &[Folder],
+        old_session: Option<&str>,
+    ) -> Result<Vec<WaitRecord>, ProjectError> {
+        self.store.move_to_project(request, folders, old_session, unix_now())
+    }
+
     pub(super) fn match_projects(
         &self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,

@@ -1,3 +1,5 @@
+mod moves;
+
 use super::*;
 use crowbar_lever::channel::PeerProcess;
 use rusqlite::Connection;

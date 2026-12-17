@@ -1,3 +1,5 @@
+mod moves;
+
 use super::Service;
 use super::instances::ProjectCheck;
 use super::wire::{Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, error_outcome, store_failed};
@@ -178,7 +180,7 @@ impl Service {
                 "Lever could not check the folder in time. Try again.",
             );
         };
-        match result.and_then(|checked| self.apply_folders(checked)) {
+        match result.and_then(|checked| self.apply_folders(checked, log)) {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let ProjectError::Storage(message) = &error {
@@ -189,8 +191,9 @@ impl Service {
         }
     }
 
-    fn apply_folders(&mut self, checked: CheckedFolders) -> Result<RequestOutcome, ProjectError> {
+    fn apply_folders(&mut self, checked: CheckedFolders, log: &mut Log) -> Result<RequestOutcome, ProjectError> {
         let project = match checked {
+            CheckedFolders::Move(request, folders) => return self.apply_project_move(*request, &folders, log),
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),
             CheckedFolders::Listing(listing) => return Ok(answer(Reply::Dirs(listing))),

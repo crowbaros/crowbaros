@@ -1,0 +1,106 @@
+use super::super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
+use super::{Service, answer};
+use crate::log::Log;
+use crate::project::{Folder, FolderJob, ProjectError};
+use crate::store::ThreadMeta;
+use crowbar_protocol::lever::{ErrorCode, MoveToProject, Reply};
+use std::path::Path;
+
+impl Service {
+    pub(in super::super) fn project_session(&self, thread: &str, meta: &ThreadMeta) -> Option<String> {
+        meta.harness_session_id.clone().filter(|s| !s.is_empty()).or_else(|| {
+            self.thread_harness(thread)
+                .and_then(|h| h.session_for_thread(thread))
+                .map(str::to_owned)
+        })
+    }
+
+    fn idle_for_move(&self, thread: &str, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
+        let meta = self
+            .project_thread(thread, None, log)
+            .map_err(|(_, text)| ProjectError::Invalid(text))?;
+        if self.has_work_to_stop(thread)
+            || self.waiting_on_person(thread)
+            || self.checking_automatic_start(thread)
+            || self.checking_thread_send(thread)
+            || self.recorded().stop_pending(Some(thread))
+            || self
+                .recorded()
+                .next_queued(thread)
+                .map_err(ProjectError::Storage)?
+                .is_some()
+        {
+            return Err(ProjectError::Invalid(
+                "Finish the thread’s requests and queued messages before moving it.".into(),
+            ));
+        }
+        if meta.has_pending_move() {
+            return Err(ProjectError::Invalid(
+                "Finish changing the thread’s harness before moving it.".into(),
+            ));
+        }
+        Ok(meta)
+    }
+
+    pub(in super::super) fn handle_move_to_project(
+        &mut self,
+        peer: u64,
+        request: Box<MoveToProject>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let to = Path::new(&request.to.cwd);
+        if request.from == request.to
+            || !to.is_absolute()
+            || to.parent().is_none()
+            || request.to.cwd.contains(char::is_control)
+        {
+            return error_outcome(
+                ErrorCode::ProjectError,
+                "Choose a different destination for this thread.",
+            );
+        }
+        self.record().save_endings();
+        if let Err(error) = self.idle_for_move(&request.thread, log) {
+            return error_outcome(ErrorCode::ProjectError, error.message());
+        }
+        match self.recorded().reserved_project_folders() {
+            Ok(roots) => self.check_folders(peer, FolderJob::Move(request, roots)),
+            Err(error) => error_outcome(ErrorCode::ProjectError, error.message()),
+        }
+    }
+
+    pub(super) fn apply_project_move(
+        &mut self,
+        request: MoveToProject,
+        folders: &[Folder],
+        log: &mut Log,
+    ) -> Result<RequestOutcome, ProjectError> {
+        let meta = self.idle_for_move(&request.thread, log)?;
+        let session = self.project_session(&request.thread, &meta);
+        let held = self.record().move_to_project(&request, folders, session.as_deref())?;
+        let mut broadcasts = self.moved_waits(&held);
+        broadcasts.extend(self.moved_thread(&request.thread, meta.latest_turn, request.to.cwd));
+        Ok(RequestOutcome {
+            broadcasts,
+            ..answer(Reply::ProjectSaved {
+                project: request.to.project,
+            })
+        })
+    }
+
+    fn moved_thread(&mut self, thread: &str, turn: Option<u64>, cwd: String) -> Vec<Broadcast> {
+        self.revoke_moved_shares(thread);
+        self.forget_thread_file_scopes(thread);
+        self.forget_thread_commands(thread);
+        self.retire_session_for_move(thread, turn, false);
+        let mut broadcasts = self.cancel_suggestions(Some(thread));
+        broadcasts.push(thread_updated(
+            thread,
+            ThreadChange {
+                cwd: Some(cwd),
+                ..ThreadChange::default()
+            },
+        ));
+        broadcasts
+    }
+}

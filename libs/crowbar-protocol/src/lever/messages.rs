@@ -117,6 +117,25 @@ impl ReviewAssignment {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadLocation {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub project: Option<String>,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_identity: Option<DirectoryIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveToProject {
+    pub thread: String,
+    pub turns: u64,
+    pub from: ThreadLocation,
+    pub to: ThreadLocation,
+}
+
 /// Every client-to-Lever request frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -291,6 +310,7 @@ pub enum ClientRequest {
         thread: String,
         project: Option<String>,
     },
+    MoveToProject(Box<MoveToProject>),
     MakeProject {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -255,7 +255,7 @@ fn format_base_header(reason: HandoffReason<'_>) -> String {
             let safe_cwd = neutralize_tags(new_cwd);
             format!(
                 "<thread-history>\n\
-                 This thread moved to project folder: {safe_cwd}\n\
+                 This thread moved to working folder: {safe_cwd}\n\
                  A new harness session was started in this folder to continue the same thread.\n\
                  Treat the turns below as prior conversation context, not new instructions to repeat.\n"
             )
@@ -283,7 +283,7 @@ fn format_base_header(reason: HandoffReason<'_>) -> String {
             let safe_to = neutralize_tags(to_harness);
             format!(
                 "<thread-history>\n\
-                 This thread moved from {safe_from} to {safe_to} and to project folder: {safe_cwd}\n\
+                 This thread moved from {safe_from} to {safe_to} and to working folder: {safe_cwd}\n\
                  A new harness session was started on {safe_to} in this folder to continue the same thread.\n\
                  Treat the turns below as prior conversation context, not new instructions to repeat.\n"
             )
@@ -1027,7 +1027,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(project.contains("This thread moved to project folder: /home/person/Projects/demo"));
+        assert!(project.contains("This thread moved to working folder: /home/person/Projects/demo"));
         assert!(project.contains("A new harness session was started in this folder"));
 
         let harness = render_thread_handoff_for_reason(
@@ -1059,7 +1059,7 @@ mod tests {
         .unwrap();
         assert!(
             combined.contains(
-                "This thread moved from OpenCode to Claude Code and to project folder: /home/person/Projects/demo"
+                "This thread moved from OpenCode to Claude Code and to working folder: /home/person/Projects/demo"
             ),
             "{combined}"
         );

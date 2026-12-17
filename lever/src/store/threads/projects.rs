@@ -1,5 +1,6 @@
 mod actions;
 mod copies;
+mod moves;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
