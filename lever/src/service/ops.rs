@@ -115,6 +115,7 @@ pub(super) struct CapturedSend {
 
 pub(super) struct PendingTurnInput<'a> {
     pub(super) request: &'a SendRequest,
+    pub(super) catalog_folder: Option<QueuedFolder>,
     pub(super) thread_id: &'a str,
     pub(super) meta: &'a ThreadMeta,
     pub(super) text: &'a str,
@@ -1901,13 +1902,14 @@ impl Service {
         let for_existing = parsed.requested_instance.is_none();
         let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
+        let per_folder = self.models_dir(&instance_id, Some(&meta.cwd)) != default_cwd();
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
             && !busy
             && queued_share.is_none()
-            && (self.models_dir(&instance_id, Some(&meta.cwd)) != default_cwd()
+            && (per_folder
                 || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
         {
             let reserved = self
@@ -2002,6 +2004,12 @@ impl Service {
             return Err(RequestOutcome::default());
         }
 
+        let catalog_folder = per_folder.then(|| {
+            request
+                .catalog_folder
+                .or_else(|| self.session_catalog_folder(tid))
+                .map_or(QueuedFolder::Unchecked, QueuedFolder::Checked)
+        });
         let wanted = Wanted {
             mode: parsed.requested_mode,
             model: parsed.requested_model,
@@ -2148,6 +2156,7 @@ impl Service {
                     client,
                     PendingTurnInput {
                         request,
+                        catalog_folder,
                         thread_id: tid,
                         meta: &updated_meta,
                         text: parsed.text,
@@ -2172,6 +2181,7 @@ impl Service {
                 client,
                 PendingTurnInput {
                     request,
+                    catalog_folder,
                     thread_id: tid,
                     meta: &meta,
                     text: parsed.text,
@@ -2194,6 +2204,7 @@ impl Service {
                     &session_id,
                     PendingTurnInput {
                         request,
+                        catalog_folder,
                         thread_id: tid,
                         meta: &meta,
                         text: parsed.text,
@@ -2212,6 +2223,7 @@ impl Service {
                     client,
                     PendingTurnInput {
                         request,
+                        catalog_folder,
                         thread_id: tid,
                         meta: &meta,
                         text: parsed.text,
