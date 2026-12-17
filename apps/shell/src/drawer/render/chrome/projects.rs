@@ -4,6 +4,7 @@ use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
 
 mod clone;
+mod moves;
 
 enum Pick {
     Source(&'static str),
@@ -62,7 +63,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
     };
     match &proj.panel {
         ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
-        ProjectPanel::Destination { .. } => {
+        ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } => {
             let query = query.trim().to_lowercase();
             let mut items = proj
                 .saved
@@ -88,6 +89,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
             }
             items
         }
+        ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. } => moves::items(proj),
         ProjectPanel::Make(_) => project_sources("")
             .into_iter()
             .map(|(key, glyph, name, detail)| source(key, glyph, name, detail))
@@ -153,6 +155,14 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                             path: path.clone(),
                             app,
                         }),
+                    });
+                }
+                if project.folder_identities.contains_key(path) {
+                    items.push(ProjectItem {
+                        glyph: "folder",
+                        name: "Recover folder".into(),
+                        detail: display_folder_path(path, proj.browse_home.as_deref()),
+                        pick: Pick::Action(ThreadAction::RecoverFolder(path.clone())),
                     });
                 }
             }
@@ -322,6 +332,23 @@ impl AgentSurface {
                     .child(label),
             );
         }
+        if thread.is_some_and(|t| !t.archived && t.parent.is_none() && t.project_choices.is_empty()) {
+            bar = bar.child(
+                self.button("move-thread", "Move…", ThreadAction::AskMove(None), enabled, p, cx)
+                    .flex_none()
+                    .px(px(6.))
+                    .aria_label("Move conversation or start fresh from an excerpt")
+                    .aria_keyshortcuts("Control+Shift+M")
+                    .aria_expanded(matches!(
+                        proj.panel,
+                        ProjectPanel::Move { .. } | ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_)
+                    ))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| style::Tip::new("Move or start fresh (Ctrl+Shift+M)", p))
+                            .into()
+                    }),
+            );
+        }
         if let Some(source) = self.model.read(cx).agent.quote_window() {
             let address = source.id.clone();
             let label = format!("Return to {}", source.short_label());
@@ -375,15 +402,27 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => {
                 proj.get(id).map_or_else(|| "Project".into(), |p| p.name.clone())
             }
-            (ProjectStep::Sources, _) => "Projects".into(),
+            (ProjectStep::Sources, panel) => moves::title(panel).unwrap_or("Projects").into(),
             (ProjectStep::Name, _) => "New project".into(),
             (ProjectStep::Clone, _) => "Clone a Git repository".into(),
+            (ProjectStep::Folder, ProjectPanel::Recover { locate, .. }) => {
+                if *locate {
+                    "Locate folder".into()
+                } else {
+                    "Change folder".into()
+                }
+            }
             (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
                 .get(id)
                 .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
-        let back = step != ProjectStep::Sources || inspecting;
+        let back = step != ProjectStep::Sources
+            || inspecting
+            || matches!(
+                proj.panel,
+                ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
+            );
         let mut bar = div()
             .w_full()
             .h(px(44.))
@@ -447,6 +486,9 @@ impl AgentSurface {
 
         match step {
             ProjectStep::Sources => {
+                if let Some(info) = moves::summary(proj, p) {
+                    card = card.child(info.track_scroll(self.project_review_scroll()));
+                }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.get(id) {
                         let mut folders = div()
@@ -727,6 +769,8 @@ impl AgentSurface {
                         "Choose a subfolder"
                     } else if busy {
                         "Saving…"
+                    } else if matches!(proj.panel, ProjectPanel::Recover { .. }) {
+                        "Review folder"
                     } else if inspecting {
                         "Add this folder"
                     } else if proj.making() {
@@ -871,7 +915,7 @@ impl AgentSurface {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
         let shortcuts: &[&str] = match step {
-            ProjectStep::Sources if inspecting => &["↑↓ move", "Enter pick", "Esc back"],
+            ProjectStep::Sources if back => &["↑↓ move", "Enter pick", "Esc back"],
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
             ProjectStep::Clone => match &proj.panel {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],

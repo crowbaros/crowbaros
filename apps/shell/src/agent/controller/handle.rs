@@ -322,6 +322,15 @@ impl AgentController {
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let mut event = self.state.placed(event);
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
+        if let AgentEvent::ThreadUpdated {
+            thread, cwd: Some(_), ..
+        } = &event
+        {
+            self.shares.forget_ended_thread(thread, &mut effects);
+            if self.state.thread() == Some(thread) {
+                self.fetches.forget_commands();
+            }
+        }
         if let AgentEvent::Lifecycle { thread, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
             self.forget_ended_thread(thread, &mut effects);

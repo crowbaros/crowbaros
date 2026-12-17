@@ -1,0 +1,258 @@
+use super::*;
+use crowbar_protocol::lever::{DirectoryIdentity, FolderRecovery, MoveToProject};
+
+fn verified(id: &str, path: &str, identity: &str) -> ProjectSummary {
+    let mut project = saved(id, path);
+    project
+        .folder_identities
+        .insert(path.into(), DirectoryIdentity(identity.into()));
+    project
+}
+
+fn destinations() -> Vec<ProjectSummary> {
+    vec![
+        verified("one", "/home/person/Code", "1:1"),
+        verified("two", "/other/Books", "1:2"),
+    ]
+}
+
+fn conversation() -> AgentController {
+    let mut ctrl = controller_with_two_threads();
+    let mut thread = ctrl.state().threads()[0].clone();
+    thread.project = Some("one".into());
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![thread],
+        finished: false,
+    });
+    ctrl.handle_event(AgentEvent::Projects(destinations(), Some("/home/person".into())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this private".into()));
+    ctrl
+}
+
+fn compare(ctrl: &mut AgentController, destination: Option<&str>, excerpt: Option<&str>) {
+    let opened = act(ctrl, ThreadAction::AskMove(excerpt.map(Into::into)));
+    assert!(opened.contains(&AgentEffect::ProjectFormOpened));
+    assert!(ctrl.project().picking_destination());
+    assert!(!has_command(&opened, |_| true));
+    let review = act(ctrl, ThreadAction::SetDestination(destination.map(str::to_owned)));
+    assert!(matches!(ctrl.project().panel, ProjectPanel::ReviewMove { .. }));
+    assert!(!has_command(&review, |_| true));
+    assert_eq!(ctrl.current_draft(), "Keep this private");
+}
+
+fn move_command(effects: &[AgentEffect]) -> &MoveToProject {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::MoveToProject(request)) => Some(request.as_ref()),
+            _ => None,
+        })
+        .expect("a reviewed move")
+}
+
+#[test]
+fn moving_keeps_the_thread_and_draft_and_undo_restores_the_exact_subfolder() {
+    for destination in [Some("two"), None] {
+        let mut ctrl = conversation();
+        compare(&mut ctrl, destination, Some("Only this"));
+        let sent = act(&mut ctrl, ThreadAction::MoveConversation);
+        let request = move_command(&sent);
+        assert_eq!(request.thread, "t-1");
+        assert_eq!(request.turns, 1);
+        assert_eq!(request.from.project.as_deref(), Some("one"));
+        assert_eq!(request.from.cwd, "/home/person/Code/site");
+        assert_eq!(request.to.project.as_deref(), destination);
+        assert_eq!(
+            request.to.cwd,
+            if destination.is_some() {
+                "/other/Books"
+            } else {
+                "/home/person"
+            }
+        );
+        assert!(ctrl.project().saving);
+        assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+        assert_eq!(ctrl.state().thread(), Some("t-1"));
+        ctrl.handle_event(AgentEvent::ProjectSaved(request.to.project.clone()));
+        assert!(matches!(ctrl.project().panel, ProjectPanel::Moved(_)));
+        let undo = act(&mut ctrl, ThreadAction::UndoMove);
+        assert_eq!(move_command(&undo).from, request.to);
+        assert_eq!(move_command(&undo).to, request.from);
+        ctrl.handle_event(AgentEvent::ProjectSaved(request.from.project.clone()));
+        assert!(!ctrl.project_form_open());
+        assert_eq!(ctrl.current_draft(), "Keep this private");
+        assert!(!has_command(&undo, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[test]
+fn fresh_stages_only_the_explicit_excerpt_in_an_independent_unsent_draft() {
+    for destination in [Some("two"), None] {
+        let mut ctrl = conversation();
+        ctrl.handle_intent(AgentIntent::AddQuote {
+            preview: "Source quote".into(),
+            markdown: "Source quote".into(),
+            is_code: false,
+            code_language: None,
+            comment: String::new(),
+        });
+        compare(&mut ctrl, destination, None);
+        assert!(!has_command(&act(&mut ctrl, ThreadAction::StartFresh), |_| true));
+        assert_eq!(ctrl.state().thread(), Some("t-1"));
+        act(&mut ctrl, ThreadAction::SetMoveExcerpt("Only this".into()));
+        let opened = act(&mut ctrl, ThreadAction::StartFresh);
+        no_start(&opened);
+        assert!(!has_command(&opened, |cmd| matches!(
+            cmd,
+            AgentCommand::MoveToProject(_)
+        )));
+        assert_eq!(ctrl.state().thread(), None);
+        assert!(!ctrl.project_form_open());
+        assert_eq!(ctrl.draft_for("t-1"), Some("Keep this private"));
+        assert_eq!(ctrl.staged_quotes_for_key("t-1"), 1);
+        assert_eq!(ctrl.current_draft(), "");
+        let snapshot = ctrl.render_snapshot();
+        assert_eq!(snapshot.staged_quotes.len(), 1);
+        assert_eq!(snapshot.staged_quotes[0].markdown, "Only this");
+        assert!(snapshot.staged_quotes[0].source.is_none());
+        assert_eq!(ctrl.state().draft_project().map(|p| p.id.as_str()), destination);
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            has_command(
+                &sent,
+                |cmd| matches!(cmd,AgentCommand::Send{thread:None,text,project,..}
+                    if text.contains("Only this") && !text.contains("private") && !text.contains("Source quote") && project.as_ref().map(|p|p.id.as_str()) == destination
+                )
+            ),
+            "{sent:?}"
+        );
+    }
+}
+
+#[test]
+fn stale_reviews_and_interrupted_moves_never_start_another_thread_or_replay() {
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), Some("Chosen"));
+    let mut projects = destinations();
+    projects[1] = verified("two", "/other/Books", "1:3");
+    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    for action in [ThreadAction::StartFresh, ThreadAction::MoveConversation] {
+        assert!(!has_command(&act(&mut ctrl, action), |_| true));
+        assert!(ctrl.project().error.is_some());
+    }
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    compare(&mut ctrl, Some("two"), None);
+    move_command(&act(&mut ctrl, ThreadAction::MoveConversation));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(!ctrl.project().saving);
+    assert!(!has_command(
+        &ctrl.handle_event(AgentEvent::ProjectSaved(Some("two".into()))),
+        |_| true
+    ));
+    assert!(!matches!(ctrl.project().panel, ProjectPanel::Moved(_)));
+    assert_eq!(ctrl.draft_for("t-1"), Some("Keep this private"));
+}
+
+#[test]
+fn retry_uses_the_saved_identity_and_changing_requires_review_of_the_browsed_folder() {
+    let mut ctrl = conversation();
+    act(&mut ctrl, ThreadAction::InspectProject("one".into()));
+    act(&mut ctrl, ThreadAction::RecoverFolder("/home/person/Code".into()));
+    let retry = act(&mut ctrl, ThreadAction::ConfirmRecovery);
+    assert!(has_command(
+        &retry,
+        |cmd| matches!(cmd,AgentCommand::RecoverProjectFolder(r)
+        if r.path == "/home/person/Code" && r.action == FolderRecovery::TryAgain && r.identity.0 == "1:1")
+    ));
+    ctrl.handle_event(AgentEvent::Error {
+        code: "project-error".into(),
+        message: "Missing".into(),
+        request: None,
+    });
+    assert!(!ctrl.project().saving);
+    let browse = act(&mut ctrl, ThreadAction::BrowseRecovery { locate: false });
+    assert!(has_command(&browse, |cmd| matches!(cmd, AgentCommand::ListDirs { .. })));
+    let AgentEvent::Dirs(mut dir) = listing("/work/New", None) else {
+        unreachable!()
+    };
+    dir.identity = Some(DirectoryIdentity("1:9".into()));
+    ctrl.handle_event(AgentEvent::Dirs(dir));
+    let review = act(&mut ctrl, ThreadAction::UseProjectFolder("/work/New".into()));
+    assert!(!has_command(&review, |_| true));
+    assert!(!ctrl.project().browse_open);
+    let change = act(&mut ctrl, ThreadAction::ConfirmRecovery);
+    assert!(has_command(
+        &change,
+        |cmd| matches!(cmd,AgentCommand::RecoverProjectFolder(r)
+        if matches!(&r.action,FolderRecovery::Change{path,identity} if path=="/work/New" && identity.0=="1:9"))
+    ));
+    assert_eq!(ctrl.current_draft(), "Keep this private");
+}
+
+#[test]
+fn the_same_path_with_a_different_identity_needs_a_new_draft_choice() {
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), Some("A chosen passage"));
+    act(&mut ctrl, ThreadAction::StartFresh);
+    ctrl.handle_intent(AgentIntent::DraftChanged("A new question".into()));
+    let mut projects = destinations();
+    projects[1] = verified("two", "/other/Books", "1:3");
+    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("changed")));
+    assert_eq!(ctrl.current_draft(), "A new question");
+    assert!(ctrl.has_staged_quotes());
+    retarget(&mut ctrl, Some("two"));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::Enter),
+        |cmd| matches!(cmd,
+            AgentCommand::Send{project:Some(p),thread:None,text,..} if p.folder_identities[&p.primary].0=="1:3" && text.contains("A chosen passage") && text.contains("A new question")
+        )
+    ));
+}
+
+#[test]
+fn relocation_at_the_same_path_invalidates_the_old_offer_and_one_time_clipboard_grant() {
+    use crate::agent::controller::ClipboardShareMode;
+    let mut ctrl = conversation();
+    let old = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(old.clone(), AgentEvent::Offer(sample_offer())));
+    act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+    let event = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "event":"thread-updated","thread":"t-1","cwd":"/home/person/Code/site"
+    }))
+    .unwrap();
+    let effects = ctrl.handle_event(event);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e,AgentEffect::RevokeShare{thread,..} if thread=="t-1"))
+    );
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert_ne!(ctrl.state().catalog_scope(), old);
+    ctrl.handle_event(catalog(old, AgentEvent::Offer(sample_offer())));
+    assert!(!ctrl.state().offer_known());
+    assert_eq!(ctrl.current_draft(), "Keep this private");
+}
+
+#[test]
+fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), Some("Chosen"));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.state().can_stop());
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+    assert!(ctrl.project().error.is_some());
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::StopTurn),
+        |cmd| matches!(cmd,AgentCommand::Stop{thread,..} if thread=="t-1")
+    ));
+}

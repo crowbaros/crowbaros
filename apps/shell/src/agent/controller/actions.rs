@@ -81,6 +81,29 @@ impl AgentController {
                 self.fetches.picker_put_away();
                 self.project.open(ProjectPanel::Destination { new_thread }, effects);
             }
+            ThreadAction::SetDestination(id) if matches!(self.project.panel, ProjectPanel::Move { .. }) => {
+                self.project.review_move(&self.state, id.as_deref(), effects);
+            }
+            ThreadAction::SetMoveExcerpt(text) => self.project.move_excerpt(text),
+            ThreadAction::MoveConversation => self.project.confirm_move(&self.state, false, effects),
+            ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
+            ThreadAction::StartFresh => {
+                if let Some(quote) = self.project.fresh_quote(&self.state) {
+                    let (_, draft) = self.composer.add_quote_to_target(&self.state, quote);
+                    return self.apply_action(ThreadAction::OpenDraft(draft), effects);
+                }
+            }
+            ThreadAction::RecoverFolder(path) => {
+                if self.can_open_project_panel() {
+                    self.project.recover_folder(&path, effects);
+                }
+            }
+            ThreadAction::BrowseRecovery { locate } => {
+                if self.can_open_project_panel() {
+                    self.project.browse_recovery(locate, effects);
+                }
+            }
+            ThreadAction::ConfirmRecovery => self.project.confirm_recovery(&self.state, effects),
             ThreadAction::SetDestination(id) => {
                 let ProjectPanel::Destination { new_thread } = self.project.panel else {
                     return false;
@@ -269,6 +292,7 @@ impl AgentController {
             ThreadAction::AddProject
             | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
+            | ThreadAction::AskMove(_)
             | ThreadAction::AskChooseProject
             | ThreadAction::AskMakeProject => {
                 if !self.can_open_project_panel() {
@@ -280,6 +304,21 @@ impl AgentController {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }
                     ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => ProjectPanel::Inspect(id),
+                    ThreadAction::AskMove(excerpt) => {
+                        let Some(thread) = self.state.threads().iter().find(|t| {
+                            self.state.thread() == Some(t.thread.as_str())
+                                && !self.state.list_view()
+                                && !t.archived
+                                && t.project_choices.is_empty()
+                                && t.parent.is_none()
+                        }) else {
+                            return false;
+                        };
+                        ProjectPanel::Move {
+                            thread: thread.thread.clone(),
+                            excerpt: excerpt.filter(|s| !s.trim().is_empty()),
+                        }
+                    }
                     ThreadAction::AskChooseProject => {
                         let Some(thread) = self.state.threads().iter().find(|t| {
                             Some(t.thread.as_str()) == self.state.thread()
@@ -377,6 +416,12 @@ impl AgentController {
                         exact: true,
                     }));
                 }
+            }
+            ThreadAction::UseProjectFolder(folder) if matches!(self.project.panel, ProjectPanel::Recover { .. }) => {
+                if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {
+                    return false;
+                }
+                self.project.review_folder(folder, effects);
             }
             ThreadAction::UseProjectFolder(folder) => {
                 if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {

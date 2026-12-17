@@ -1049,9 +1049,14 @@ impl Render for AgentSurface {
                     && !modifiers.alt
                     && !modifiers.platform
                     && !event.is_held
-                    && matches!(key, "j" | "w")
+                    && matches!(key, "j" | "w" | "m")
                 {
                     let agent = &this.model.read(cx).agent;
+                    if key == "m" && agent.state().thread().is_some() {
+                        cx.stop_propagation();
+                        this.action(ThreadAction::AskMove(None), w, cx);
+                        return;
+                    }
                     if key == "j"
                         && let Some(source) = agent.quote_window()
                     {
@@ -1156,7 +1161,18 @@ impl Render for AgentSurface {
                                 _ => {}
                             }
                         }
-                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_clone(key, cx),
+                        (ProjectStep::Sources, "pageup" | "pagedown" | "home" | "end")
+                            if !modifiers.modified()
+                                && matches!(
+                                    this.model.read(cx).agent.project().panel,
+                                    agent::controller::ProjectPanel::ReviewMove { .. }
+                                        | agent::controller::ProjectPanel::Moved(_)
+                                        | agent::controller::ProjectPanel::Recover { .. }
+                                ) =>
+                        {
+                            taken = this.scroll_project_review(key, cx)
+                        }
+                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_project_review(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
                         _ => taken = false,
                     }

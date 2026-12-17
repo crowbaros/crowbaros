@@ -757,10 +757,12 @@ impl AgentState {
                     return changed;
                 }
                 let prev_active = self.active_instance().map(str::to_string);
-                if let Some(cwd) = cwd
-                    && self.cwd() != Some(cwd.as_str())
-                {
-                    self.set_cwd(Some(cwd));
+                if let Some(cwd) = cwd {
+                    if self.cwd() == Some(cwd.as_str()) {
+                        self.forget_folder_catalog();
+                    } else {
+                        self.set_cwd(Some(cwd));
+                    }
                     changed = true;
                 }
                 let mut instance_changed = false;

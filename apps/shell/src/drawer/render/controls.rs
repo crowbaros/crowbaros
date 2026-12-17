@@ -72,6 +72,15 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             };
             format!("project-{app}:{project}:{index}")
         }
+        ThreadAction::AskMove(_) => "move-thread".into(),
+        ThreadAction::SetMoveExcerpt(_) => "move-excerpt".into(),
+        ThreadAction::MoveConversation => "move-conversation".into(),
+        ThreadAction::StartFresh => "start-fresh".into(),
+        ThreadAction::UndoMove => "undo-move".into(),
+        ThreadAction::RecoverFolder(path) => format!("recover-folder:{path}"),
+        ThreadAction::BrowseRecovery { locate: true } => "locate-folder".into(),
+        ThreadAction::BrowseRecovery { locate: false } => "change-folder".into(),
+        ThreadAction::ConfirmRecovery => "confirm-recovery".into(),
         ThreadAction::AskChooseProject => "choose-project".into(),
         ThreadAction::ChooseProject(id) => format!("choose-project:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::AskMakeProject => "make-project".into(),
@@ -323,6 +332,7 @@ impl AgentSurface {
                 | ThreadAction::OpenClone
                 | ThreadAction::FindDestination { .. }
                 | ThreadAction::InspectProject(_)
+                | ThreadAction::AskMove(_)
                 | ThreadAction::AskChooseProject
                 | ThreadAction::ConfirmMakeProject
         ) && !matches!(

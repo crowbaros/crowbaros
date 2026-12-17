@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod drafts;
+mod moves;
 
 use super::*;
 use crate::agent::controller::ProjectPanel;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod clone;
+mod moves;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{
