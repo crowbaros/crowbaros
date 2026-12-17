@@ -54,6 +54,24 @@ fn visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn a_side_has_no_move_control(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 640.);
+    let label = "Move conversation or start fresh from an excerpt";
+    assert!(has(win, Role::Button, label));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{
+            "thread":"first","title":"Book plans","project":"one","cwd":"/work/Books/Notes","turns":1,"state":"done",
+            "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"}
+        }]}),
+    );
+    assert!(!has(win, Role::Button, label));
+    win.simulate_keystrokes("ctrl-shift-m");
+    assert!(!has(win, Role::Dialog, "Move or start fresh in…"));
+}
+
+#[gpui::test]
 fn a_selected_passage_opens_a_fresh_draft_by_keyboard_and_keeps_the_first_keystroke(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 640.);
     assert!(has(

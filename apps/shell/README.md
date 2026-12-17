@@ -1162,7 +1162,9 @@ historical behavior evidence, not a current Fedora workflow.
   - **Move conversation** keeps the thread and its history. Agents in the
     destination project can find it. Agents in the old project lose that
     access. At home the thread shares no history with other home threads.
-    Finish current work and requests first. Shares and root allowances
+    Finish current work and requests first. A Side stays where it was
+    asked, and a conversation with an attached Side moves once you archive
+    the Side or make it independent. Shares and root allowances
     end. Waits pause until your next message. **Undo move** returns to
     the previous folder if the thread and folder still match. It cannot
     recall information already read, restore grants or replay work.

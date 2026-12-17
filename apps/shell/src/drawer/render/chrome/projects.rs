@@ -332,7 +332,8 @@ impl AgentSurface {
                     .child(label),
             );
         }
-        if thread.is_some_and(|t| !t.archived && t.parent.is_none() && t.project_choices.is_empty()) {
+        if thread.is_some_and(|t| !t.archived && t.parent.is_none() && t.side.is_none() && t.project_choices.is_empty())
+        {
             bar = bar.child(
                 self.button("move-thread", "Move…", ThreadAction::AskMove(None), enabled, p, cx)
                     .flex_none()

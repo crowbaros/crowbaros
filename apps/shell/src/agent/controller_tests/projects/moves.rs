@@ -155,6 +155,36 @@ fn stale_reviews_and_interrupted_moves_never_start_another_thread_or_replay() {
     assert_eq!(ctrl.draft_for("t-1"), Some("Keep this private"));
 }
 
+fn become_side(ctrl: &mut AgentController) {
+    let mut thread = ctrl.state().threads()[0].clone();
+    thread.side = Some(Box::new(crowbar_protocol::lever::SideOrigin {
+        thread: "t-2".into(),
+        turn: 1,
+        independent: false,
+        context: crowbar_protocol::lever::SideContext::Handoff,
+    }));
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![thread],
+        finished: false,
+    });
+}
+
+#[test]
+fn a_side_offers_no_move_and_a_review_opened_before_it_never_sends_one() {
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), None);
+    become_side(&mut ctrl);
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+    assert_eq!(
+        ctrl.project().error.as_deref(),
+        Some("The thread or folder changed. Review the destination again.")
+    );
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    let opened = act(&mut ctrl, ThreadAction::AskMove(None));
+    assert!(!opened.contains(&AgentEffect::ProjectFormOpened));
+    assert!(!ctrl.project().picking_destination());
+}
+
 #[test]
 fn a_lost_move_reply_drops_one_time_shares_before_the_next_send() {
     use crate::agent::controller::ClipboardShareMode;

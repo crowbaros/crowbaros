@@ -346,6 +346,7 @@ impl AgentController {
                                 && !t.archived
                                 && t.project_choices.is_empty()
                                 && t.parent.is_none()
+                                && t.side.is_none()
                         }) else {
                             return false;
                         };
