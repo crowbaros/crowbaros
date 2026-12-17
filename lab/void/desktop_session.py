@@ -347,7 +347,11 @@ class DesktopSession:
 
     def type(self, text):
         for seq in qmp_keys_for_text(text):
-            self.key(*seq)
+            if len(seq) == 1:
+                self.tap(seq[0])
+                time.sleep(0.15)
+            else:
+                self.key(*seq)
 
     def button(self, down):
         self.qmp.command('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': 'left'}}])

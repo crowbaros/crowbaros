@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import desktop_check
+from desktop_session import DesktopSession
 from scenarios import draft_relay, drafts
 from scenarios.agent_threads import StubModelSession
 
@@ -107,9 +108,11 @@ class DraftRelay(unittest.TestCase):
 
 
 class DraftJourney(unittest.TestCase):
-    def test_a_model_search_releases_each_letter_before_waiting_for_the_guest(self):
+    @patch('desktop_session.time.sleep', return_value=None)
+    def test_a_model_search_releases_each_letter_before_waiting_for_the_guest(self, _sleep):
         stub = Mock()
         session = stub.session
+        session.type.side_effect = lambda text: DesktopSession.type(session, text)
         session.wait.side_effect = InterruptedError
         with self.assertRaises(InterruptedError):
             drafts.pick(stub, 'spare', 'spare/spare-1', effort='high')
