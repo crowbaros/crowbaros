@@ -131,3 +131,84 @@ fn a_palette_is_one_local_source_and_mixed_or_malformed_arguments_create_nothing
     }
     assert!(!home.appearance_paths().config_dir().exists());
 }
+
+#[test]
+fn base16_is_discoverable_and_both_inputs_preserve_the_scheme_through_export() {
+    let home = TempHome::new("import-base16");
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let create = catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "theme" && a.act == "create")
+        .unwrap();
+    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    assert!(formats.as_array().unwrap().iter().any(|f| f == "base16"));
+    let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
+    for text in ["base16", "YAML", "omarchy", "colors.toml"] {
+        assert!(help.contains(text), "{help}");
+    }
+    let path = home.root.join("Original file.yaml");
+    fs::write(
+        &path,
+        include_str!("../../../../src/appearance/drafts/tests/base16/light.yml"),
+    )
+    .unwrap();
+    let before = success(&home, &["appearance", "get", "--json"]);
+    let one = success(
+        &home,
+        &[
+            "theme",
+            "create",
+            "Paper",
+            "--import",
+            "base16",
+            path.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let args = json!({"name":"Day","import":{"format":"base16","path":path}});
+    let two = success(&home, &["theme", "create", "--input", &args.to_string(), "--json"]);
+    assert_eq!(one["import"], two["import"]);
+    assert_eq!(one["import"]["source"], "Base16 · Linen");
+    assert_eq!(one["import"]["export"], "private-pictures");
+    assert_eq!(one["pictures"], 0);
+    assert!(!one.to_string().contains("Original file"));
+    fs::remove_file(&path).unwrap();
+    let detail = success(&home, &["theme", "drafts", "--colors", "paper", "--json"]);
+    assert_eq!(detail["drafts"][0]["import"], one["import"]);
+    assert_eq!(detail["colors"]["roles"]["number"]["value"], "#8e4708");
+    assert_eq!(detail["colors"]["roles"]["ansi15"]["value"], "#10100c");
+    let target = home.root.join("Copy");
+    let flags = [
+        "theme",
+        "export",
+        "--draft",
+        "paper",
+        "--expected-revision",
+        "1",
+        "--author",
+        "Shore Studio",
+        "--license",
+        "CC-BY-4.0",
+        "--to",
+        target.to_str().unwrap(),
+        "--json",
+    ];
+    let review = success(&home, &flags);
+    assert!(!target.exists());
+    let done = success(
+        &home,
+        &[&flags[..], &["--confirm", review["review"].as_str().unwrap()]].concat(),
+    );
+    assert_eq!(done["written"], true);
+    let data = fs::read_to_string(target.join("theme.json")).unwrap();
+    assert!(data.contains("Linen · Weaver's Guild"));
+    for field in ["Original file", "A study in blue", "description", "private-pictures"] {
+        assert!(!data.contains(field));
+    }
+    assert_eq!(
+        success(&home, &["theme", "validate", target.to_str().unwrap(), "--json"])["id"],
+        "paper"
+    );
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
+}
