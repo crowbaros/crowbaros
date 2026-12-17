@@ -1907,7 +1907,7 @@ impl Service {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && !busy
+            && (!busy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (per_folder
                 || meta.needs_history && self.history_catalog_dir(tid).is_some_and(|dir| dir != default_cwd()))
