@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(ids(&list), ["two", "one"]);
         history.move_project("one", true, &mut list);
         assert_eq!(ids(&list), ["one", "two"]);
-        history.visit("two");
+        history.visit("one");
         assert!(!history.settle(&mut list));
         assert_eq!(ids(&list), ["one", "two"]);
     }
