@@ -4,6 +4,13 @@ use super::*;
 use std::fs;
 
 impl History {
+    fn initialize_after_move(&mut self, sent: &Value) {
+        assert_eq!(sent["turn"], 2, "{sent}");
+        drive_harness_start(&mut self.svc, &mut self.log, sent["thread"].as_str().unwrap());
+        self.handle.push_event(HarnessEvent::Initialized);
+        self.svc.on_harness_readable(&mut self.log);
+    }
+
     fn place(&mut self, project: &Value, cwd: &str) -> Value {
         let saved = self.person(json!({"op":"projects"}));
         let owner = saved["projects"]
@@ -56,7 +63,7 @@ fn moving_an_idle_thread_changes_discovery_and_hands_off_the_next_turn_without_m
     )));
     assert!(!calls.iter().any(|call| matches!(call, RecordedCall::SendPrompt { .. })));
     let sent = h.person(json!({"op":"send","thread":h.target,"text":"Continue in Book"}));
-    assert_eq!(sent["turn"], 2, "{sent}");
+    h.initialize_after_move(&sent);
     assert!(h.handle.take_calls().iter().any(|call| matches!(call,
         RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if cwd == &to["cwd"]
     )));

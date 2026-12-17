@@ -62,7 +62,7 @@ fn retry_checks_the_original_and_locate_follows_a_rename_without_losing_the_subf
     h.assert_at(&restored);
     h.check_hidden();
     let sent = h.person(json!({"op":"send","thread":h.target,"text":"Continue here"}));
-    assert_eq!(sent["turn"], 2, "{sent}");
+    h.initialize_after_move(&sent);
     assert!(h.handle.take_calls().iter().any(|call| matches!(call,
         RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if cwd == &restored["cwd"]
     )));
@@ -101,7 +101,7 @@ fn changing_a_replacement_rechecks_the_reviewed_identity_and_every_affected_thre
     assert_eq!(count, 2);
     h.assert_at(&request["from"]);
     let sent = h.person(send);
-    assert_eq!(sent["turn"], 2, "{sent}");
+    h.initialize_after_move(&sent);
     assert!(h.handle.take_calls().iter().any(|call| matches!(call,
         RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if cwd == &request["from"]["cwd"]
     )));
@@ -222,7 +222,7 @@ fn a_renamed_folder_recovers_a_thread_opened_through_a_broken_alias() {
         h.dir.0.join("Manual/Pictures")
     );
     let sent = h.person(json!({"op":"send","thread":h.caller,"text":"Continue"}));
-    assert_eq!(sent["turn"], 2, "{sent}");
+    h.initialize_after_move(&sent);
     assert!(h.handle.take_calls().iter().any(|call| matches!(call,
         RecordedCall::EnsureSession { cwd, existing_session_id: None, .. } if std::path::Path::new(cwd) == renamed.join("Pictures")
     )));

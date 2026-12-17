@@ -431,6 +431,52 @@ fn project_starts_check_the_folder_and_model_before_turn_one() {
 }
 
 #[test]
+fn a_replacement_folder_at_the_same_path_cannot_reuse_cached_harness_instructions() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let book = home.join("Book");
+    let art = home.join("Art");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir_all(&art).unwrap();
+    let instructions = |text: &str| {
+        let echo = json!({"steps":[{"kind":"text","text":text}]});
+        write_script(&dir.0, &json!({"turns":vec![echo; 2]}))
+    };
+    let script = instructions("Original instructions");
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &book);
+    let other = open(&mut drawer, &art);
+    let mut begin = |id: &Value, path: &Path| {
+        let sent = ask_lever(&mut drawer, json!({"op":"send","project":id,"cwd":path,"text":"Begin"}));
+        let thread = sent["thread"].as_str().unwrap();
+        assert_eq!(text_of(&turn_events(&mut drawer, thread, 1)), "Original instructions");
+        thread.to_string()
+    };
+    let moved = begin(&project, &book);
+    let untouched = begin(&other, &art);
+    let identity = DirectoryIdentity::from(&fs::metadata(&book).unwrap());
+    fs::rename(&book, home.join("Old")).unwrap();
+    fs::create_dir(&book).unwrap();
+    instructions("Replacement instructions");
+    let listing = ask_lever(&mut drawer, json!({"op":"list-dirs","path":book,"exact":true}));
+    let saved = ask_lever(
+        &mut drawer,
+        json!({"op":"recover-project-folder","project":project,
+        "path":book,"identity":identity,"action":{"kind":"change","path":book,"identity":listing["identity"]}}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    for (thread, expected) in [
+        (moved, "Replacement instructions"),
+        (untouched, "Original instructions"),
+    ] {
+        let sent = ask_lever(&mut drawer, json!({"op":"send","thread":thread,"text":"Continue"}));
+        assert_eq!(sent["turn"], 2, "{sent}");
+        assert_eq!(text_of(&turn_events(&mut drawer, &thread, 2)), expected);
+    }
+}
+
+#[test]
 fn a_move_survives_a_lost_reply_and_only_the_moved_session_receives_the_original_history() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

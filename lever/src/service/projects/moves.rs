@@ -1,3 +1,4 @@
+use super::super::HarnessKey;
 use super::super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
 use super::{Service, answer};
 use crate::log::Log;
@@ -75,7 +76,7 @@ impl Service {
             .recover_project_folder(&request, &recovered.folder, &threads)?;
         let mut broadcasts = self.moved_waits(&held);
         for thread in threads {
-            broadcasts.extend(self.moved_thread(&thread.id, thread.turn, thread.cwd));
+            broadcasts.extend(self.moved_thread(&thread.id, thread.turn, thread.cwd, log));
         }
         self.schedule_project_matches();
         let mut result = self.project_saved(Some(request.project))?;
@@ -120,7 +121,7 @@ impl Service {
         let session = self.project_session(&request.thread, &meta);
         let held = self.record().move_to_project(&request, folders, session.as_deref())?;
         let mut broadcasts = self.moved_waits(&held);
-        broadcasts.extend(self.moved_thread(&request.thread, meta.latest_turn, request.to.cwd));
+        broadcasts.extend(self.moved_thread(&request.thread, meta.latest_turn, request.to.cwd, log));
         Ok(RequestOutcome {
             broadcasts,
             ..answer(Reply::ProjectSaved {
@@ -129,11 +130,12 @@ impl Service {
         })
     }
 
-    fn moved_thread(&mut self, thread: &str, turn: Option<u64>, cwd: String) -> Vec<Broadcast> {
+    fn moved_thread(&mut self, thread: &str, turn: Option<u64>, cwd: String, log: &mut Log) -> Vec<Broadcast> {
         self.revoke_moved_shares(thread);
         self.forget_thread_file_scopes(thread);
         self.forget_thread_commands(thread);
         self.retire_session_for_move(thread, turn, false);
+        self.stop_harness_slot(&HarnessKey::Thread(thread.into()), "after a project folder change", log);
         let mut broadcasts = self.cancel_suggestions(Some(thread));
         broadcasts.push(thread_updated(
             thread,

@@ -3323,8 +3323,9 @@ requests and queued messages first. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
 allowances end. Active waits are held as `moved` until the person’s next
-message. The next turn checks the new working folder and starts a fresh
-harness session with a bounded handoff. An old link confers no access.
+message. Lever stops the thread’s harness so it cannot reuse cached folder
+instructions. The next turn checks the new working folder and starts a
+fresh session with a bounded handoff. An old link confers no access.
 
 ```json
 {"reply":"project-saved","project":"p-book"}
