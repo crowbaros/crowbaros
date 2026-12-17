@@ -330,6 +330,23 @@ fn streamed_files_distinguish_binary_data_after_a_text_header_from_split_unicode
 }
 
 #[test]
+fn the_diff_budget_counts_each_line_once_for_all_line_endings() {
+    for ending in ["\r\n", "\n", "\r"] {
+        let text = ending.repeat(MAX_DIFF_LINES);
+        let diff = |body| {
+            difference(
+                None,
+                Some(&Contents::Text(body)),
+                MAX_DIFF,
+                Instant::now() + COMPARE_TIME,
+            )
+        };
+        assert!(diff(text.clone()).is_some(), "{ending:?}");
+        assert!(diff(text + "x").is_none(), "{ending:?}");
+    }
+}
+
+#[test]
 fn change_and_diff_budgets_apply_to_utf8_and_many_small_files() {
     let p = Project::new();
     let before = p.capture();

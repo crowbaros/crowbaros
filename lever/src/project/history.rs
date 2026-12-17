@@ -30,6 +30,7 @@ const MAX_CHANGES: usize = 128;
 const MAX_CHANGE_PATHS: usize = 64 * 1024;
 const MAX_DIFF: usize = 64 * 1024;
 const MAX_DIFFS: usize = 256 * 1024;
+const MAX_DIFF_LINES: usize = 16_384;
 const CAPTURE_TIME: Duration = Duration::from_millis(500);
 const COMPARE_TIME: Duration = Duration::from_millis(250);
 
@@ -433,6 +434,16 @@ pub(crate) fn compare(before: Snapshot, after: Snapshot) -> Comparison {
     result
 }
 
+fn too_many_lines(text: &str) -> bool {
+    let breaks = text
+        .match_indices(['\r', '\n'])
+        .filter(|(i, c)| *c != "\r" || text.as_bytes().get(i + 1) != Some(&b'\n'))
+        .take(MAX_DIFF_LINES + 1)
+        .count();
+    let unterminated = !text.is_empty() && !text.ends_with(['\r', '\n']);
+    breaks + usize::from(unterminated) > MAX_DIFF_LINES
+}
+
 fn difference(
     old: Option<&Contents>,
     new: Option<&Contents>,
@@ -444,11 +455,7 @@ fn difference(
         c.map_or(Some(""), Contents::text)
     }
     let (old, new) = (text(old)?, text(new)?);
-    if limit < CLIPPED.len()
-        || [old, new]
-            .iter()
-            .any(|s| s.split_inclusive(['\n', '\r']).take(16_385).count() > 16_384)
-    {
+    if limit < CLIPPED.len() || too_many_lines(old) || too_many_lines(new) {
         return None;
     }
     if old.is_empty() && new.is_empty() {
