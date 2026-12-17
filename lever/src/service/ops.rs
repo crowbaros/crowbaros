@@ -2640,11 +2640,15 @@ impl Service {
                 effort: None,
             },
         };
+        let mut permit = permit.clone();
         let outcome = if delivery != Delivery::Queue
             && let Some((turn, session)) = self.steerable_turn(thread_id)
         {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
+            if !permit.caller.bind_queue(self, &permit.owner) {
+                return super::thread_access::stale();
+            }
             self.queue_message(client, input, log)
         } else {
             return error_outcome(ErrorCode::Working, "The active turn cannot take this message.");
@@ -2662,7 +2666,7 @@ impl Service {
             self.turns.keep_delivery(
                 id,
                 Box::new(ThreadDelivery {
-                    permit: permit.clone(),
+                    permit,
                     check: Default::default(),
                     peer: None,
                 }),

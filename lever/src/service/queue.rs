@@ -499,6 +499,10 @@ impl Service {
                     return Effects::default();
                 }
                 std::task::Poll::Ready(Ok(())) => {
+                    if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
+                        pending.stopped = true;
+                        return self.finish_untaken(pending, false, log);
+                    }
                     delivery.check = Default::default();
                     self.turns.keep_delivery(id.clone(), delivery);
                     return self.finish_untaken(pending, false, log);

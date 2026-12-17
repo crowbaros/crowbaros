@@ -1609,6 +1609,93 @@ fn the_main_claude_session_can_send_to_and_stop_codex_but_its_native_helper_cann
 }
 
 #[test]
+fn a_queued_claude_message_needs_the_calling_turn_after_the_tool_returns() {
+    for state in ["active", "ended", "revoked"] {
+        let dir = TempDir::new();
+        let fulcrum = manager_with_allowances(&dir.0);
+        let book = dir.0.join("Book");
+        fs::create_dir(&book).unwrap();
+        let script = crate::common::write_script(&dir.0, &json!({"version":"2.1.345"}));
+        let log = dir.0.join("claude.log");
+        let claude =
+            crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, Some(&log));
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &book);
+        let mut target = handshake(&lever.person);
+        let chapter = send_in_mode(&mut target, &book, "unrestricted", "Chapter");
+        wait_for_project(&mut peer, &chapter, &project);
+        let rename = call(&mut peer, json!({"op":"rename","thread":chapter,"title":"Chapter one"}));
+        assert_eq!(rename["reply"], "ok", "{rename}");
+        let first = call(&mut target, json!({"op":"send","thread":chapter,"text":"run"}));
+        assert_eq!(first["reply"], "sent", "{first}");
+        let request = read_until(&mut target, |f| {
+            matches!(f["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(request["event"], "request", "{request}");
+        let mut steps = vec![
+            json!({"step":"call_mcp","id":"send","server":"crowbar","tool":"send_thread",
+                "arguments":{"thread_id":chapter,"message":"Read the ending","delivery":"queue"}}),
+            json!({"step":"text","text":"Receipt received."}),
+        ];
+        if state != "ended" {
+            steps.push(json!({"step":"await_steer","timeout_ms":15000}));
+        }
+        crate::common::write_script(
+            &dir.0,
+            &json!({"version":"2.1.345","rules":[{"contains":"Manage the chapter","steps":steps}]}),
+        );
+        let index = call(
+            &mut peer,
+            json!({"op":"send","instance":"claude","cwd":book,"mode":"full-access","text":"Index"}),
+        );
+        let parent = index["thread"].as_str().unwrap();
+        assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
+        wait_for_project(&mut peer, parent, &project);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Manage the chapter"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let receipt = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("text" | "done" | "failed"))
+        });
+        assert_eq!(receipt["text"], "Receipt received.", "{receipt}");
+        let calls: Vec<_> = crate::common::live_log_entries(&log)
+            .into_iter()
+            .filter(|v| v["event"] == "mcp")
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["ok"], true, "{state}: {calls:?}");
+        if state == "ended" {
+            assert_eq!(turn_events(&mut peer, parent, 2).last().unwrap()["event"], "done");
+        } else if state == "revoked" {
+            fulcrum.state.lock().unwrap().thread_allowances = Some(false);
+        }
+        let queued = read_until(&mut target, |f| f["event"] == "queued");
+        assert_eq!(queued["state"], "queued", "{queued}");
+        let answer = call(
+            &mut peer,
+            json!({"op":"answer","thread":chapter,"request":request["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let delivery = read_until(&mut target, |f| f["event"] == "queued" && f["state"] != "queued");
+        assert_eq!(delivery["queued"], queued["queued"]);
+        if state == "active" {
+            assert_eq!(delivery["state"], "sent", "{delivery}");
+            assert_eq!(text_of(&turn_events(&mut target, &chapter, 3)), "answered");
+            assert_eq!(resume(&mut target, &chapter)["turns"][2]["message"], "Read the ending");
+        } else {
+            assert_eq!(delivery["state"], "dropped", "{state}: {delivery}");
+            assert_eq!(resume(&mut target, &chapter)["turns"].as_array().unwrap().len(), 2);
+        }
+        if state != "ended" {
+            assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        }
+    }
+}
+
+#[test]
 fn queued_work_rechecks_the_live_claude_folder_for_sessions_opened_before_registration() {
     for replace in [false, true] {
         let dir = TempDir::new();

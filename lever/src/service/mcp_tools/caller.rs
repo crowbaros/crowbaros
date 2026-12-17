@@ -1,5 +1,5 @@
 use super::super::RequestSender;
-use super::super::decode::MainCaller;
+use super::super::decode::{MainCaller, MainProof};
 use super::super::turns::TurnDispatch;
 use super::{HarnessKey, McpCall, Service};
 use crowbar_protocol::lever::{AccessMode, WriteScope};
@@ -25,7 +25,10 @@ impl MainCaller {
     }
 
     pub(in super::super) fn action_mode(&self, service: &Service, thread: &str) -> Option<String> {
-        let peer = self.process?;
+        let peer = match self.proof {
+            MainProof::Call { process, .. } => process?,
+            MainProof::Queued(process) => process,
+        };
         if !matches!(service.classify_sender(Some(peer)), RequestSender::Thread(owner) if owner == thread)
             || crate::sys::start_time(peer.pid) != peer.start_time
             || !service.allows_machine_turns(thread)
@@ -59,6 +62,23 @@ impl MainCaller {
             }
             _ => None,
         }
+    }
+
+    pub(in super::super) fn bind_queue(&mut self, service: &Service, thread: &str) -> bool {
+        let Some(harness) = service.thread_harness(thread) else {
+            return false;
+        };
+        let (Some(pid), Some(started)) = (harness.pid(), harness.start_time()) else {
+            return false;
+        };
+        if !matches!(self.proof, MainProof::Call { .. }) || self.action_mode(service, thread).is_none() {
+            return false;
+        }
+        self.proof = MainProof::Queued(crate::channel::PeerProcess {
+            pid,
+            start_time: Some(started),
+        });
+        self.action_mode(service, thread).is_some()
     }
 
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
@@ -101,7 +121,12 @@ impl MainCaller {
             && parent.cwd == active.cwd
             && parent.harness_session_id.as_ref() == Some(&self.session)
             && session_id == &self.session
-            && harness.review_call_current(session_id, &self.evidence)
+            && match &self.proof {
+                MainProof::Call { evidence, .. } => harness.review_call_current(session_id, evidence),
+                MainProof::Queued(process) => {
+                    harness.pid() == Some(process.pid) && harness.start_time() == process.start_time
+                }
+            }
             && !harness.is_subagent_session(session_id)
             && harness.session_for_thread(thread) == Some(session_id.as_str())
             && harness.thread_for_session(session_id) == Some(thread)
@@ -125,10 +150,12 @@ impl Service {
         let session = harness.session_for_thread(thread).map(str::to_owned)?;
         let turn = self.recorded().working_turn_number(thread)?;
         let caller = Box::new(MainCaller {
-            process: self.peers.request_process(),
+            proof: MainProof::Call {
+                process: self.peers.request_process(),
+                evidence: evidence.into(),
+            },
             turn,
             session,
-            evidence: evidence.into(),
             auth: call.auth.into(),
             token: call.session.into(),
         });

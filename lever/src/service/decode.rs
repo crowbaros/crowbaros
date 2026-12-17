@@ -41,13 +41,21 @@ pub(super) struct McpCall<'a> {
 }
 
 #[derive(Clone)]
+pub(super) enum MainProof {
+    Call {
+        process: Option<crate::channel::PeerProcess>,
+        evidence: String,
+    },
+    Queued(crate::channel::PeerProcess),
+}
+
+#[derive(Clone)]
 pub(super) struct MainCaller {
-    pub(super) process: Option<crate::channel::PeerProcess>,
+    pub(super) proof: MainProof,
     pub(super) turn: u64,
     pub(super) auth: String,
     pub(super) token: String,
     pub(super) session: String,
-    pub(super) evidence: String,
 }
 
 /// A message for a thread, or one that begins a thread, that passed the
