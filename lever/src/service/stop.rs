@@ -25,6 +25,7 @@ impl Service {
             Vec::new()
         });
         let threads = self.threads_to_stop(queued);
+        broadcasts.extend(self.stop_action_steers(log));
         broadcasts.extend(self.cancel_suggestions(None));
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));

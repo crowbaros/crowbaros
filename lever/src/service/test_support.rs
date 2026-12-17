@@ -397,6 +397,15 @@ impl Service {
         self.slot_is_stale(&HarnessKey::Thread(thread.into()))
     }
 
+    pub fn expire_steer(&mut self, steer: u64) {
+        let mut pending = self.turns.take_pending_steer(steer).unwrap();
+        let super::SendCaller::Action { deadline, .. } = &mut pending.caller else {
+            panic!("expected a thread action");
+        };
+        *deadline = std::time::Instant::now();
+        self.turns.push_pending_steer(pending);
+    }
+
     pub fn check_steers_after(&mut self, elapsed: Duration, log: &mut Log) -> Effects {
         self.advance_steers(std::time::Instant::now() + elapsed, log).into()
     }

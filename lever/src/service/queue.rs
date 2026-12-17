@@ -487,16 +487,33 @@ impl Service {
 
     pub(super) fn advance_steers(&mut self, now: Instant, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        for mut pending in self.turns.take_due_steers(now) {
+        for pending in self.turns.take_due_steers(now) {
             if pending.deadline().is_some_and(|deadline| deadline <= now) {
-                let uncertain = !pending.checking_queue;
-                pending.stopped = true;
-                effects.extend(self.finish_untaken(pending, uncertain, log));
+                effects.extend(self.stop_action_steer(pending, log));
             } else {
                 effects.extend(self.check_steer_fallback(pending, log));
             }
         }
         effects
+    }
+
+    fn stop_action_steer(&mut self, mut pending: PendingSteer, log: &mut Log) -> Effects {
+        let uncertain = !pending.checking_queue;
+        pending.stopped = true;
+        self.finish_untaken(pending, uncertain, log)
+    }
+
+    pub(super) fn stop_action_steers(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut effects = Effects::default();
+        for pending in self.turns.take_pending_steers() {
+            if matches!(pending.caller, SendCaller::Action { .. }) {
+                effects.extend(self.stop_action_steer(pending, log));
+            } else {
+                self.turns.push_pending_steer(pending);
+            }
+        }
+        self.reply_later_all(effects.replies);
+        effects.broadcasts
     }
 
     fn check_steer_fallback(&mut self, mut pending: PendingSteer, log: &mut Log) -> Effects {
@@ -849,17 +866,12 @@ impl Service {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
             return Effects::default();
         };
+        if pending.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+            return self.stop_action_steer(pending, log);
+        }
         if taken.is_err() {
-            let mut pending = pending;
-            if let SendCaller::Action {
-                steer_only: false,
-                deadline,
-            } = pending.caller
-            {
-                if Instant::now() < deadline {
-                    return self.check_steer_fallback(pending, log);
-                }
-                pending.stopped = true;
+            if matches!(pending.caller, SendCaller::Action { steer_only: false, .. }) {
+                return self.check_steer_fallback(pending, log);
             }
             return self.finish_untaken(pending, false, log);
         }

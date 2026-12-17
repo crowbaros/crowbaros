@@ -2476,7 +2476,7 @@ incomparable access or a new Codex access policy in the drawer.
 
 The result includes `thread_id`, `link`, `state` and `delivered`. A
 `started` or `steered` message includes `turn`. A `queued` message includes
-`queued_id` and a reminder to keep the calling turn open. Lever checks
+`queued_id` and a `note` to keep the calling turn open. Lever checks
 the caller's session and authority again before delivery. Ending the
 calling turn or restarting Lever drops the message. Use the returned
 link verbatim in a reply.
@@ -2521,8 +2521,9 @@ YOLO mode is on. A machine-wide Stop blocks both tools. A missing or older
 Fulcrum manager also blocks them. The action transfers no shares or allowances.
 Lever admits up to 16 pending calls. Each call has 180 seconds, including
 time spent waiting for the person to approve it and for a harness to
-acknowledge a steer. If the harness does not answer in time, delivery is
-uncertain. Check the thread before retrying. Lever keeps up to 64 messages
+acknowledge a steer. If the deadline or Stop All arrives before the
+acknowledgement, delivery is uncertain. A late answer cannot queue the
+message. Check the thread before retrying. Lever keeps up to 64 messages
 awaiting queue or steering delivery. A queued receipt ends the call.
 
 #### `list_harnesses`
