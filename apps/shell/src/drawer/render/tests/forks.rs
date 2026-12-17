@@ -1002,3 +1002,35 @@ fn the_more_button_says_whether_its_menu_is_open(cx: &mut TestAppContext) {
     press(win, "escape");
     assert_eq!(expanded(win), Some(false));
 }
+
+#[gpui::test]
+fn a_command_that_stays_in_the_list_returns_to_the_row_ctrl_k_came_from(cx: &mut TestAppContext) {
+    for (query, command) in [
+        ("thread id", "Copy thread ID"),
+        ("folder path", "Copy folder path"),
+        ("copy thread", "Copy thread"),
+    ] {
+        let (view, win) = drawer(cx, 360., "source", Some(2));
+        win.simulate_keystrokes("ctrl-l");
+        win.run_until_parked();
+        if view.read_with(win, |v, _| {
+            !controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "thread:source")
+        }) {
+            click_drawer_control(&view, win, "project-heading:site");
+        }
+        arrow_to_row(win, "Choose a day");
+        win.simulate_keystrokes("ctrl-k");
+        win.simulate_input(query);
+        win.run_until_parked();
+        check_action(win, command, true);
+        press(win, "enter");
+        assert!(view.read_with(win, |v, _| v.thread_menu.is_none()), "{query}");
+        assert!(
+            focused_label(win).is_some_and(|l| l.starts_with("Choose a day")),
+            "{query}: {:?}",
+            focused_label(win)
+        );
+    }
+}

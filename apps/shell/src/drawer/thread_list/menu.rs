@@ -297,12 +297,7 @@ impl AgentSurface {
 
     fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.thread_menu.take() {
-            let source = match menu.kind {
-                RowKind::Thread => format!("thread:{}", menu.id),
-                RowKind::Draft => menu.id,
-                RowKind::Project { source } => source,
-            };
-            self.restore_row(&source, window, cx);
+            self.restore_row(&menu.source(), window, cx);
             cx.notify();
         }
     }
@@ -356,7 +351,7 @@ impl AgentSurface {
         let Some(menu) = self.thread_menu.clone() else {
             return;
         };
-        let thread = menu.id;
+        let thread = menu.id.clone();
         let copy = |what| ThreadAction::Copy {
             thread: thread.clone(),
             what,
@@ -411,7 +406,9 @@ impl AgentSurface {
         };
         log::info!("SHELL agent-thread-menu item={}", item.id());
         self.thread_menu = None;
-        if menu.query.is_some() && !self.model.read(cx).agent.state().list_view() {
+        if menu.from_row {
+            self.restore_row(&menu.source(), window, cx);
+        } else if menu.query.is_some() && !self.model.read(cx).agent.state().list_view() {
             self.focus_composer(window, cx);
         }
         self.action(action, window, cx);

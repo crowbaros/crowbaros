@@ -114,6 +114,15 @@ pub(crate) struct ThreadMenu {
 }
 
 impl ThreadMenu {
+    /// The control of the row the menu belongs to.
+    fn source(&self) -> String {
+        match &self.kind {
+            RowKind::Thread => format!("thread:{}", self.id),
+            RowKind::Draft => self.id.clone(),
+            RowKind::Project { source } => source.clone(),
+        }
+    }
+
     fn groups(&self, row: &agent::types::ThreadSummary, connected: bool) -> Vec<Vec<MenuEntry>> {
         if self.message.is_some() {
             return rows::message_menu(connected);
