@@ -139,6 +139,21 @@ fn an_aliased_state_directory_inside_the_project_stays_out_of_saved_comparisons(
     assert_eq!(summary, json!({"files":1,"incomplete":false}));
     assert_eq!(h.patch(1, 0)["diff"], "@@ -1 +1 @@\n-first draft\n+revision\n");
     assert!(h.patch(1, 1).get("diff").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read the next chapter"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    let moved = h.root.0.join("moved-data");
+    fs::rename(&data, &moved).unwrap();
+    fs::write(moved.join("session"), "relocated").unwrap();
+    fs::write(h.root.0.join("next"), "another chapter").unwrap();
+    let summary = h.finish(2, TurnOutcome::Done);
+    fs::rename(&moved, &data).unwrap();
+    assert_eq!(
+        h.files(2)["files"],
+        json!([{"path":"next","kind":"added","detail":"text"}])
+    );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(h.patch(2, 1).get("diff").is_none());
     h.svc.shutdown(&mut h.log).unwrap();
 }
 
@@ -458,12 +473,24 @@ fn a_new_nested_project_invalidates_a_capture_and_stays_out_of_the_next_turn() {
     assert_eq!(sent["turn"], 2);
     h.wait_for_prompt(2);
     fs::write(other.join("notes"), "later change").unwrap();
+    let renamed = h.root.0.join("Renamed");
+    fs::rename(&other, &renamed).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes"), "replacement").unwrap();
     fs::write(h.root.0.join("Other-notes"), "part of the book").unwrap();
-    assert_eq!(h.finish(2, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
+    let summary = h.finish(2, TurnOutcome::Done);
     assert_eq!(
         h.files(2)["files"],
         json!([{"path":"Other-notes","kind":"added","detail":"text"}])
     );
+    assert_eq!(summary, json!({"files":1,"incomplete":false}));
+    assert!(!h.patch(2, 0)["diff"].as_str().unwrap().contains("later change"));
+    assert!(h.patch(2, 1).get("diff").is_none());
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Check once more"}));
+    assert_eq!(sent["turn"], 3);
+    h.wait_for_prompt(3);
+    fs::write(renamed.join("notes"), "changed again").unwrap();
+    assert_eq!(h.finish(3, TurnOutcome::Done), json!({"files":0,"incomplete":false}));
     h.svc.shutdown(&mut h.log).unwrap();
 }
 

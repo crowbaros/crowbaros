@@ -1,6 +1,6 @@
 use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
-use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder};
+use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
@@ -38,6 +38,7 @@ pub(crate) struct Scope {
     pub(crate) cwd: String,
     pub(crate) folders: Vec<Folder>,
     pub(crate) excluded: BTreeSet<PathBuf>,
+    pub(crate) excluded_identities: BTreeSet<String>,
 }
 
 pub(crate) struct Comparison {
@@ -101,9 +102,10 @@ impl Scope {
     fn verified_base(&self) -> Option<&Path> {
         let first = self.folders.first()?;
         let ancestors = Folder::ancestors(&self.cwd);
-        let current = Path::new(&ancestors.first()?.path);
         if !ancestors.iter().any(|folder| self.folders.contains(folder))
-            || self.excluded.iter().any(|path| current.starts_with(path))
+            || ancestors.iter().any(|folder| {
+                self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity)
+            })
         {
             return None;
         }
@@ -175,6 +177,7 @@ impl Scan<'_> {
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
         if root.parent().is_none()
             || std::env::home_dir().as_deref() == Some(root)
+            || self.scope.excluded_identities.contains(&folder.identity)
             || self.scope.excluded.iter().any(|path| root.starts_with(path))
             || root.ancestors().any(|p| {
                 matches!(
@@ -263,8 +266,12 @@ impl Scan<'_> {
                 if depth >= MAX_DEPTH {
                     return Err(unavailable());
                 }
-                let (child, _) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
-                if git_metadata(&child)?
+                let (child, meta) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
+                if self
+                    .scope
+                    .excluded_identities
+                    .contains(&DirectoryIdentity::from(&meta).0)
+                    || git_metadata(&child)?
                     || match statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(_) => true,
                         Err(Errno::NOENT) => false,

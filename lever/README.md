@@ -3495,9 +3495,17 @@ the archive. Deleting the turn removes its comparison.
 
 At both ends of the turn Lever resolves the working folder, including
 any alias, and checks the registered project folder's path and identity.
-Inside the project it skips links, Git metadata, ignored, sensitive and
-generated files, its own state and other nested projects. Local ignore
-rules also apply to tracked files because capture never reads the index.
+Lever skips links, Git metadata, sensitive and generated files. It
+recognizes its own state folder and other nested projects by both path
+and directory identity, so renaming one keeps it out of the comparison.
+The comparison allows up to 32 project folders and 256 excluded folders,
+including Lever's state.
+
+Lever reads `.gitignore` in and below each registered folder. When that
+folder is the root of a Git working tree, it also reads `info/exclude`.
+Ignore rules above the registered folder have no effect. Local rules
+apply to tracked files too because capture never reads the index.
+
 Up to six turns can hold snapshots or compare files at once. Lever
 reports changes as unavailable for a turn that starts while all six
 slots are taken. Each scan has half a second to visit up to 16,384

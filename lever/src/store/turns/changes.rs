@@ -35,30 +35,40 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut excluded = BTreeSet::new();
-        if let Some(state) = self.path().parent() {
-            excluded.insert(state.to_owned());
-        }
+        let state = self
+            .path()
+            .parent()
+            .ok_or_else(|| ProjectError::Storage("Missing Lever state folder.".into()))?;
         let mut nested = self.conn.prepare_cached(
-            "SELECT DISTINCT f.path FROM project_folders f
+            "SELECT DISTINCT f.path,f.identity FROM project_folders f
              WHERE f.path>=?1||'/' AND f.path<?1||'0' AND f.project<>?2
              AND NOT EXISTS (SELECT 1 FROM project_folders own WHERE own.project=?2 AND own.path=f.path)
              ORDER BY f.path LIMIT ?3",
         )?;
-        let mut scope = Scope { cwd, folders, excluded };
+        let mut scope = Scope {
+            cwd,
+            folders,
+            excluded: BTreeSet::from([state.to_owned()]),
+            excluded_identities: BTreeSet::from([self.state_identity.0.clone()]),
+        };
         if scope.folders.len() > MAX_FOLDERS {
             scope.folders.clear();
         }
         for root in &scope.folders {
             let paths = nested.query_map(params![root.path, project, (MAX_EXCLUDED + 1) as i64], |row| {
-                row.get::<_, String>(0)
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
-            for path in paths {
-                scope.excluded.insert(PathBuf::from(path?));
-            }
-            if scope.excluded.len() > MAX_EXCLUDED {
-                scope.folders.clear();
-                break;
+            for (index, entry) in paths.enumerate() {
+                let (path, identity) = entry?;
+                scope.excluded.insert(PathBuf::from(path));
+                scope.excluded_identities.insert(identity);
+                if index >= MAX_EXCLUDED
+                    || scope.excluded.len() > MAX_EXCLUDED
+                    || scope.excluded_identities.len() > MAX_EXCLUDED
+                {
+                    scope.folders.clear();
+                    return Ok(Some(ChangeTarget { id, project, scope }));
+                }
             }
         }
         Ok(Some(ChangeTarget { id, project, scope }))
