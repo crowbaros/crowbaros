@@ -70,6 +70,14 @@ impl AgentState {
                     .iter()
                     .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
                 {
+                    if selected.archived
+                        || !selected.project_choices.is_empty()
+                        || self.threads.iter().any(|old| {
+                            old.thread == selected.thread && old.project.is_some() && old.project != selected.project
+                        })
+                    {
+                        self.forget_changes();
+                    }
                     self.thread_instance.parent = selected.parent.clone();
                     self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
                     if !selected.cwd.is_empty() {

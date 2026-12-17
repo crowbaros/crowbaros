@@ -117,6 +117,33 @@ fn a_late_reply_cannot_replace_a_different_file_or_reopen_a_closed_view() {
 }
 
 #[test]
+fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff() {
+    for moved in [
+        json!({"reply":"project-made","thread":"t-1","cwd":"/work/other","created":true}),
+        json!({"event":"thread-updated","thread":"t-1","cwd":"/work/other"}),
+        json!({"event":"threads","threads":[{"thread":"t-1","project":"other","cwd":"/work/book"}]}),
+        json!({"event":"threads","threads":[{"thread":"t-1","project_choices":["book","other"],"cwd":"/work/book"}]}),
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        let listing = json!({"event":"threads","threads":[{"thread":"t-1","project":"book","cwd":"/work/book"}]});
+        ctrl.handle_event(event(listing.clone()));
+        ctrl.handle_event(event(
+            json!({"reply":"resumed","thread":"t-1","cwd":"/work/book","turns":[
+                {"turn":1,"message":"Revise chapter","state":"done","changes":{"files":3,"incomplete":false}}
+            ]}),
+        ));
+        act(&mut ctrl, read(None));
+        ctrl.handle_event(files());
+        ctrl.handle_event(event(listing));
+        assert!(ctrl.render_snapshot().changes.is_some());
+        ctrl.handle_event(event(moved.clone()));
+        assert!(ctrl.state().turns()[0].changes.is_none(), "{moved}");
+        assert!(ctrl.render_snapshot().changes.is_none());
+        assert!(!reads(&act(&mut ctrl, read(None)), None));
+    }
+}
+
+#[test]
 fn file_changes_leave_with_the_thread_its_project_or_the_connection() {
     for end in [
         AgentEvent::Disconnected,
