@@ -70,7 +70,9 @@ impl AgentSurface {
         let choices = links
             .iter()
             .filter_map(|link| {
-                let thread = threads.get(link.thread.as_str())?;
+                let thread = threads
+                    .get(link.thread.as_str())
+                    .filter(|thread| !thread.archived && thread.waiting)?;
                 let (index, request) = thread
                     .pending
                     .iter()

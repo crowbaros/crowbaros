@@ -1288,6 +1288,12 @@ impl Render for AgentSurface {
             canvas(
                 |_, _, _| {},
                 move |_, (), window, _| {
+                    let scrolled = surface.clone();
+                    window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = scrolled.update(cx, |this, cx| this.cancel_request_open(window, cx));
+                        }
+                    });
                     let moved = surface.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {

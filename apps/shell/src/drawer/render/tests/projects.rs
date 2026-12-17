@@ -926,36 +926,53 @@ fn request_source(owner: &str) -> Value {
 #[gpui::test]
 fn a_request_withdrawn_as_the_count_is_pressed_leaves_the_other_choice_available(cx: &mut TestAppContext) {
     bind(cx);
-    let model = new_thread_before_inventory(cx);
-    let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-    win.simulate_resize(size(px(360.), px(760.)));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(&view, win, projects());
-    deliver(&view, win, waiting_threads(true, true));
-    win.simulate_keystrokes("ctrl-l");
-    assert!(has(win, Role::Status, "2 waiting"));
-    let links = model.read_with(win, |m, _| {
-        crate::drawer::rows::Activity::all(m.agent.state().threads()).links
-    });
-    deliver(&view, win, waiting_threads(false, true));
-    win.update(|w, cx| view.update(cx, |v, cx| v.show_requests(&links, w, cx)));
-    win.run_until_parked();
-    assert!(has(win, Role::Dialog, "Waiting for you"));
-    assert!(control_bounds(&view, win, "waiting:second:1:request:same").is_some());
-    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
-    win.simulate_keystrokes("enter");
-    deliver(&view, win, request_source("second"));
-    assert_eq!(
-        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
-        "second"
-    );
+    let mut archived = waiting_threads(true, true);
+    archived["threads"][1]["archived"] = json!(true);
+    for next in [waiting_threads(false, true), archived] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        deliver(&view, win, waiting_threads(true, true));
+        win.simulate_keystrokes("ctrl-l");
+        assert!(has(win, Role::Status, "2 waiting"));
+        let links = model.read_with(win, |m, _| {
+            crate::drawer::rows::Activity::all(m.agent.state().threads()).links
+        });
+        deliver(&view, win, next);
+        win.update(|w, cx| view.update(cx, |v, cx| v.show_requests(&links, w, cx)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|label| label.contains("No longer waiting")))
+        );
+        assert!(has(win, Role::Dialog, "Waiting for you"));
+        assert!(control_bounds(&view, win, "waiting:second:1:request:same").is_some());
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        win.simulate_keystrokes("enter");
+        deliver(&view, win, request_source("second"));
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+            "second"
+        );
+    }
 }
 
 #[gpui::test]
 fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppContext) {
     bind(cx);
-    for action in ["project-heading:one", "thread-details:other", "down", "filter"] {
+    for action in [
+        "project-heading:one",
+        "thread-details:other",
+        "down",
+        "filter",
+        "scroll",
+    ] {
         let model = new_thread_before_inventory(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
@@ -963,11 +980,30 @@ fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppCon
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         win.simulate_input("Keep this draft");
         deliver(&view, win, projects());
-        deliver(&view, win, waiting_threads(true, true));
+        let mut threads = waiting_threads(true, true);
+        if action == "scroll" {
+            threads["threads"]
+                .as_array_mut()
+                .unwrap()
+                .extend((0..32).map(|n| json!({"thread":format!("item-{n}"),"title":format!("Work {n}")})));
+        }
+        deliver(&view, win, threads);
         win.simulate_keystrokes("ctrl-l");
         click_drawer_control(&view, win, "project-waiting:two");
         if action == "down" {
             win.simulate_keystrokes("down");
+        } else if action == "scroll" {
+            let position = view.read_with(win, |v, _| v.list_scroll().bounds().center());
+            win.simulate_mouse_move(position, None, Default::default());
+            win.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            win.run_until_parked();
+            view.read_with(win, |v, _| assert!(v.list_scroll().offset().y < px(0.)));
         } else {
             click_drawer_control(&view, win, action);
             if action == "filter" {
