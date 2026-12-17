@@ -2594,7 +2594,7 @@ impl Service {
 
     pub(super) fn send_to_thread(
         &mut self,
-        peer: u64,
+        client: SendClient,
         request: &SendRequest,
         delivery: Delivery,
         permit: &ThreadPermit,
@@ -2611,7 +2611,7 @@ impl Service {
             return self.send_message(
                 SendOrigin::Action {
                     permit,
-                    peer: Some(peer),
+                    peer: Some(client.peer_id),
                 },
                 request,
                 None,
@@ -2619,13 +2619,6 @@ impl Service {
                 log,
             );
         }
-        let client = SendClient {
-            peer_id: peer,
-            caller: SendCaller::Action {
-                steer_only: delivery == Delivery::Steer,
-            },
-            from_surface: false,
-        };
         let input = PendingTurnInput {
             request,
             catalog_folder: request.catalog_folder.map(QueuedFolder::Checked),
@@ -2658,7 +2651,7 @@ impl Service {
             None if outcome.reply.is_none() => self
                 .turns
                 .pending_steers()
-                .find(|steer| steer.peer_id == Some(peer) && steer.thread_id == thread_id)
+                .find(|steer| steer.peer_id == Some(client.peer_id) && steer.thread_id == thread_id)
                 .map(|steer| steer.queued.id.clone()),
             _ => None,
         };

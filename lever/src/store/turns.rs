@@ -741,7 +741,8 @@ impl Store {
                         documents,
                         state.as_str(),
                         now,
-                        from_person, requires_caller
+                        from_person,
+                        requires_caller
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;

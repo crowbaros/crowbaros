@@ -148,7 +148,7 @@ enum RequestSender {
 enum SendCaller {
     Person,
     Thread,
-    Action { steer_only: bool },
+    Action { steer_only: bool, deadline: Instant },
 }
 
 #[derive(Clone, Copy)]

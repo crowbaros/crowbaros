@@ -337,6 +337,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         let reply = ask(&mut svc, &mut log, &targets);
         assert_eq!(reply["ok"], eligible, "{reply}");
         if eligible {
+            let send = tools.iter().find(|t| t["name"] == "send_thread").unwrap();
+            assert!(send["description"].as_str().unwrap().contains("calling turn"));
             let delegate = tools.iter().find(|t| t["name"] == "delegate").unwrap();
             let item = &delegate["inputSchema"]["properties"]["assignments"]["items"];
             assert_eq!(item["required"], json!(["instance", "model", "effort", "brief"]));

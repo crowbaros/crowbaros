@@ -280,7 +280,10 @@ pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
             serde_json::json!({"thread_id":thread,"link":link,"delivered":"steered","turn":turn,"state":"working"})
         }
         Some(wire::Reply::Queued { thread, queued, .. }) => {
-            serde_json::json!({"thread_id":thread,"link":link,"delivered":"queued","queued_id":queued,"state":"working"})
+            serde_json::json!({
+                "thread_id": thread, "link": link, "delivered": "queued", "queued_id": queued, "state": "working",
+                "note": "Lever drops this message if the calling turn ends before delivery."
+            })
         }
         _ => return thread_failure(reply),
     };

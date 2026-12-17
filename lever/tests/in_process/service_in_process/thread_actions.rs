@@ -235,6 +235,7 @@ fn full_access_queues_without_steering_then_stop_drops_the_queue() {
     let mut pair = Pair::new("full-access");
     let queued = result(&pair.response(&pair.send("queue")));
     assert_eq!(queued["delivered"], "queued");
+    assert!(queued["note"].as_str().unwrap().contains("calling turn"));
     assert!(queued["queued_id"].as_str().unwrap().starts_with("q-"));
     assert_eq!(queued["thread_id"], pair.target);
     assert_eq!(queued["link"], format!("[Chapter](crowbar-thread://{})", pair.target));
@@ -369,6 +370,113 @@ fn the_harness_must_accept_a_steer_and_an_explicit_steer_never_falls_back_to_the
             assert_eq!(outcome["delivered"], expected);
             assert_eq!(outcome["link"], format!("[Chapter](crowbar-thread://{})", pair.target));
         }
+    }
+}
+
+#[test]
+fn steering_has_a_deadline_and_an_unconfirmed_message_is_never_replayed() {
+    for delivery in ["auto", "steer"] {
+        let mut pair = Pair::new("full-access");
+        assert!(pair.begin(&pair.send(delivery)).is_none());
+        let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+            unreachable!()
+        };
+        let before = pair.service.check_steers_after(Duration::from_secs(120), &mut pair.log);
+        assert!(before.replies.is_empty());
+        let expired = pair.service.check_steers_after(Duration::from_secs(180), &mut pair.log);
+        assert_eq!(expired.replies.len(), 1);
+        let reply = &expired.replies[0];
+        assert_eq!(reply.peer_id, TOOL);
+        assert_eq!(reply.message["ok"], false);
+        assert!(reply.message["text"].as_str().unwrap().contains("may have received"));
+        pair.harness
+            .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+        assert!(pair.service.on_harness_readable(&mut pair.log).replies.is_empty());
+        pair.finish();
+        assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+        assert_eq!(
+            pair.db
+                .query_row("SELECT state FROM queued", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "uncertain"
+        );
+        assert!(
+            !pair
+                .harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+        );
+    }
+}
+
+#[test]
+fn a_refused_steer_has_one_result_even_if_the_harness_also_reports_uncertainty() {
+    for expired in [false, true] {
+        let mut pair = Pair::new("full-access");
+        assert!(pair.begin(&pair.send("auto")).is_none());
+        let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+            unreachable!()
+        };
+        pair.harness.push_event(HarnessEvent::SteerAnswered {
+            steer,
+            taken: Err("too late".into()),
+        });
+        pair.harness.push_event(HarnessEvent::SteerUncertain { steer });
+        assert!(pair.service.on_harness_readable(&mut pair.log).replies.is_empty());
+        if expired {
+            let effects = pair.service.check_steers_after(Duration::from_secs(180), &mut pair.log);
+            assert_eq!(effects.replies.len(), 1);
+            assert_eq!(effects.replies[0].message["ok"], false);
+            assert_eq!(
+                pair.db
+                    .query_row("SELECT state FROM queued", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "dropped"
+            );
+        } else {
+            assert_eq!(result(&pair.next())["delivered"], "queued");
+        }
+        assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    }
+}
+
+#[test]
+fn stop_all_immediately_replies_once_to_pending_thread_actions() {
+    for stage in ["checking", "catalog", "confirmation"] {
+        let mut pair = Pair::new("ask-first");
+        let card = match stage {
+            "checking" => {
+                assert!(pair.begin(&pair.stop()).is_none());
+                None
+            }
+            "catalog" => {
+                pair.start_probe(&pair.switch("restart"));
+                None
+            }
+            _ => Some(pair.request(&pair.send("queue"))),
+        };
+        let outcome = pair
+            .service
+            .handle_request(3, true, false, &json!({"op":"stop-all"}), &mut pair.log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        let replies = pair.service.take_peer_replies();
+        assert_eq!(replies.len(), 1, "{stage}");
+        assert_eq!(replies[0].peer_id, TOOL);
+        assert_eq!(replies[0].message["ok"], false);
+        if let Some(card) = card {
+            assert_eq!(pair.answer(&card, "once")["code"], "no-request");
+        }
+        if stage == "catalog" {
+            pair.catalog("alpha", &["ask-first", "plan"]);
+        }
+        assert!(
+            pair.service
+                .on_wake(&mut pair.log)
+                .replies
+                .iter()
+                .all(|r| r.peer_id != TOOL)
+        );
     }
 }
 

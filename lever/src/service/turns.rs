@@ -673,7 +673,10 @@ impl TurnTracker {
     /// Takes the steered message the harness answered out of those that
     /// wait, by Lever's number for it.
     pub(super) fn take_pending_steer(&mut self, steer: u64) -> Option<PendingSteer> {
-        let at = self.pending_steers.iter().position(|p| p.steer == steer)?;
+        let at = self
+            .pending_steers
+            .iter()
+            .position(|p| p.steer == steer && !p.checking_queue)?;
         Some(self.pending_steers.remove(at))
     }
 
@@ -681,6 +684,14 @@ impl TurnTracker {
     /// [`Self::keep_pending_steers`].
     pub(super) fn take_pending_steers(&mut self) -> Vec<PendingSteer> {
         std::mem::take(&mut self.pending_steers)
+    }
+
+    pub(super) fn take_due_steers(&mut self, now: Instant) -> Vec<PendingSteer> {
+        self.pending_steers
+            .extract_if(.., |p| {
+                p.checking_queue || p.deadline().is_some_and(|deadline| deadline <= now)
+            })
+            .collect()
     }
 
     pub(super) fn keep_pending_steers(&mut self, remaining: Vec<PendingSteer>) {

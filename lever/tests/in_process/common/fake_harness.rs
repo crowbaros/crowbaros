@@ -554,9 +554,6 @@ impl Harness for FakeHarness {
                         HarnessEvent::PermissionWithdrawn { handle } => {
                             self.active_permissions.remove(handle);
                         }
-                        HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } => {
-                            self.active_steers.remove(steer);
-                        }
                         HarnessEvent::SessionDeleted { thread_id, .. } => {
                             self.active_deletes.remove(thread_id);
                         }
@@ -580,6 +577,11 @@ impl Harness for FakeHarness {
                 }
             }
             g.events = kept;
+        }
+        for event in &taken {
+            if let HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } = event {
+                self.active_steers.remove(steer);
+            }
         }
         self.sync();
         taken

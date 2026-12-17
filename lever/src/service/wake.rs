@@ -94,7 +94,7 @@ impl Service {
             self.next_copy_deadline(),
             self.next_thread_action(),
             self.next_authorized_prompt(),
-            self.next_steer_fallback(),
+            self.next_steer_check(),
             self.next_catalog_search(),
             self.next_change_wait(),
             self.next_launch_check(),
@@ -273,7 +273,7 @@ impl Service {
         }
         self.advance_catalog_searches(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
-        effects.extend(self.resume_steer_fallbacks(log));
+        effects.extend(self.advance_steers(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.resume_authorized_prompts(log));
         self.advance_thread_actions(&mut effects, log);
         self.match_known_projects(log);

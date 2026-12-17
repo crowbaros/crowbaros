@@ -397,6 +397,10 @@ impl Service {
         self.slot_is_stale(&HarnessKey::Thread(thread.into()))
     }
 
+    pub fn check_steers_after(&mut self, elapsed: Duration, log: &mut Log) -> Effects {
+        self.advance_steers(std::time::Instant::now() + elapsed, log).into()
+    }
+
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
         broadcasts(self.compact_idle_threads(std::time::Instant::now() + elapsed, log))
     }

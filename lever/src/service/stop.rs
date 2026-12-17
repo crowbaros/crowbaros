@@ -17,6 +17,7 @@ impl Service {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         self.cancel_launches();
+        let mut broadcasts = self.cancel_thread_actions(log);
         self.cancel_saved_starts();
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);
@@ -24,7 +25,7 @@ impl Service {
             Vec::new()
         });
         let threads = self.threads_to_stop(queued);
-        let mut broadcasts = self.cancel_suggestions(None);
+        broadcasts.extend(self.cancel_suggestions(None));
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }

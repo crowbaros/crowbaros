@@ -14,6 +14,7 @@ use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, share_kind_is_use,
 };
+use std::time::{Duration, Instant};
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
@@ -27,6 +28,15 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,
+}
+
+impl PendingSteer {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        match self.caller {
+            SendCaller::Action { deadline, .. } => Some(deadline),
+            SendCaller::Person | SendCaller::Thread => None,
+        }
+    }
 }
 
 impl Service {
@@ -458,24 +468,31 @@ impl Service {
         }
     }
 
-    pub(super) fn next_steer_fallback(&self) -> Option<std::time::Duration> {
+    pub(super) fn next_steer_check(&self) -> Option<Duration> {
+        let now = Instant::now();
         self.turns
             .pending_steers()
-            .filter(|pending| pending.checking_queue)
-            .filter_map(|pending| self.turns.delivery(&pending.queued.id)?.check.wait(self))
+            .filter_map(|pending| {
+                let remaining = pending.deadline()?.saturating_duration_since(now);
+                if pending.checking_queue {
+                    let Some(delivery) = self.turns.delivery(&pending.queued.id) else {
+                        return Some(Duration::ZERO);
+                    };
+                    return Some(delivery.check.wait(self).unwrap_or(remaining).min(remaining));
+                }
+                Some(remaining)
+            })
             .min()
     }
 
-    pub(super) fn resume_steer_fallbacks(&mut self, log: &mut Log) -> Effects {
+    pub(super) fn advance_steers(&mut self, now: Instant, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        let checking: Vec<_> = self
-            .turns
-            .pending_steers()
-            .filter(|pending| pending.checking_queue)
-            .map(|pending| pending.steer)
-            .collect();
-        for steer in checking {
-            if let Some(pending) = self.turns.take_pending_steer(steer) {
+        for mut pending in self.turns.take_due_steers(now) {
+            if pending.deadline().is_some_and(|deadline| deadline <= now) {
+                let uncertain = !pending.checking_queue;
+                pending.stopped = true;
+                effects.extend(self.finish_untaken(pending, uncertain, log));
+            } else {
                 effects.extend(self.check_steer_fallback(pending, log));
             }
         }
@@ -535,7 +552,7 @@ impl Service {
             ..
         } = pending;
         let action = matches!(caller, SendCaller::Action { .. });
-        let strict = matches!(caller, SendCaller::Action { steer_only: true });
+        let strict = matches!(caller, SendCaller::Action { steer_only: true, .. });
         let to = if uncertain {
             QueuedState::Uncertain
         } else if stopped || strict {
@@ -832,13 +849,17 @@ impl Service {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
             return Effects::default();
         };
-        if pending.checking_queue {
-            self.turns.push_pending_steer(pending);
-            return Effects::default();
-        }
         if taken.is_err() {
-            if matches!(pending.caller, SendCaller::Action { steer_only: false }) {
-                return self.check_steer_fallback(pending, log);
+            let mut pending = pending;
+            if let SendCaller::Action {
+                steer_only: false,
+                deadline,
+            } = pending.caller
+            {
+                if Instant::now() < deadline {
+                    return self.check_steer_fallback(pending, log);
+                }
+                pending.stopped = true;
             }
             return self.finish_untaken(pending, false, log);
         }

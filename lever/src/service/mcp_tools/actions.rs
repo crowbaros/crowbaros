@@ -3,6 +3,7 @@ use super::super::decode::SendRequest;
 use super::super::thread_access::{PermissionCheck, ThreadPermit, live_mode, stale, unavailable, within};
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
+use super::super::{SendCaller, SendClient};
 use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
@@ -534,7 +535,15 @@ impl Action {
             self.stage = Stage::Restarting;
             return Poll::Pending;
         }
-        let mut outcome = service.send_to_thread(peer, request, self.delivery, &self.permit, &self.target.meta, log);
+        let client = SendClient {
+            peer_id: peer,
+            caller: SendCaller::Action {
+                steer_only: self.delivery == Delivery::Steer,
+                deadline: self.deadline,
+            },
+            from_surface: false,
+        };
+        let mut outcome = service.send_to_thread(client, request, self.delivery, &self.permit, &self.target.meta, log);
         effects.broadcasts.append(&mut outcome.broadcasts);
         if let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) {
             self.stage = Stage::Starting(turn);
@@ -600,6 +609,25 @@ impl Service {
             });
         }
         Some(Vec::new())
+    }
+
+    pub(in super::super) fn cancel_thread_actions(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for (peer_id, action) in std::mem::take(&mut self.mcp.actions) {
+            if action.confirming() {
+                broadcasts
+                    .extend(self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer_id), log));
+            }
+            if action.choice.is_some() {
+                self.cancel_catalog_lookup(peer_id);
+            }
+            self.reply_later(PeerReply {
+                peer_id,
+                message: mcp_result(false, "The action was stopped.".into(), None),
+                subscribe: None,
+            });
+        }
+        broadcasts
     }
 
     pub(in super::super) fn next_thread_action(&self) -> Option<Duration> {

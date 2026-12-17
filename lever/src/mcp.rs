@@ -409,7 +409,7 @@ pub(crate) fn thread_action_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_SEND_THREAD,
-            "description":"Send a message to another independent thread in this project. Auto starts, steers or queues. Queue waits behind active work. Steer requires a running turn that accepts it. Restart stops the active turn before starting a new one. Change harness, Model, Effort or tighten mode only when idle or restarting. Return the link verbatim.",
+            "description":"Send a message to another independent thread in this project. Auto starts, steers or queues. A queued message waits behind active work and is dropped if the calling turn ends before delivery. Steer requires a running turn that accepts it. Restart stops the active turn before starting a new one. Change harness, Model, Effort or tighten mode only when idle or restarting. Return the link verbatim.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["thread_id","message"],"properties":{
                 "thread_id":id,"message":choice,"delivery":{"type":"string","enum":["auto","queue","steer","restart"],"default":"auto"},
                 "instance":choice,"model":choice,"effort":choice,"mode":choice
