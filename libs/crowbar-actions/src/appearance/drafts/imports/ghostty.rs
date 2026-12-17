@@ -13,6 +13,7 @@ use std::{
     path::Path,
 };
 
+const LABELS: [&str; 4] = ["name", "author", "credits", "license"];
 const COLORS: [&str; 6] = [
     "background",
     "foreground",
@@ -24,7 +25,7 @@ const COLORS: [&str; 6] = [
 
 #[derive(Default)]
 struct Theme<'a> {
-    labels: BTreeMap<String, String>,
+    labels: BTreeMap<&'a str, String>,
     colors: BTreeMap<&'a str, &'a str>,
     slots: BTreeMap<u8, u32>,
     skipped: BTreeSet<&'a str>,
@@ -46,13 +47,15 @@ fn index(text: &str) -> Result<u8, ActionError> {
     u8::from_str_radix(digits, base).map_err(|_| invalid())
 }
 
-fn metadata(line: &str) -> Option<(String, &str)> {
+fn metadata(line: &str) -> Option<(&'static str, &str)> {
     let (key, value) = line.strip_prefix('#')?.split_once(':')?;
-    match key.trim_matches(' ').to_ascii_lowercase().as_str() {
-        "theme" | "name" => Some(("name".into(), value)),
-        key @ ("author" | "credits" | "license") => Some((key.to_owned(), value)),
-        _ => None,
-    }
+    let key = key.trim_matches(' ');
+    let key = if key.eq_ignore_ascii_case("theme") {
+        "name"
+    } else {
+        LABELS.into_iter().find(|id| key.eq_ignore_ascii_case(id))?
+    };
+    Some((key, value))
 }
 
 fn parse(bytes: &[u8]) -> Result<Theme<'_>, ActionError> {
@@ -71,9 +74,7 @@ fn parse(bytes: &[u8]) -> Result<Theme<'_>, ActionError> {
         }
         let line = line.trim_start_matches([' ', '\t']);
         if let Some((key, value)) = metadata(line) {
-            if theme.labels.insert(key, label(value)?).is_some() {
-                return Err(ActionError::invalid_input("Give each Ghostty theme label only once."));
-            }
+            theme.credit(key, value)?;
             continue;
         }
         if line.is_empty() || line.starts_with('#') {
@@ -113,7 +114,9 @@ fn parse(bytes: &[u8]) -> Result<Theme<'_>, ActionError> {
                 "Use at most 128 Ghostty settings besides palette entries.",
             ));
         }
-        if COLORS.contains(&key) {
+        if LABELS.contains(&key) {
+            theme.credit(key, value)?;
+        } else if COLORS.contains(&key) {
             if theme.colors.insert(key, value).is_some() {
                 return Err(ActionError::invalid_input(format!("Give {key} only once.")));
             }
@@ -141,7 +144,14 @@ fn ranges(indices: impl Iterator<Item = u8>) -> String {
     groups.join(", ")
 }
 
-impl Theme<'_> {
+impl<'a> Theme<'a> {
+    fn credit(&mut self, key: &'a str, value: &str) -> Result<(), ActionError> {
+        if self.labels.insert(key, label(value.trim_matches(' '))?).is_some() {
+            return Err(ActionError::invalid_input(format!("Give the Ghostty {key} only once.")));
+        }
+        Ok(())
+    }
+
     fn required(&self, key: &str) -> Result<u32, ActionError> {
         let value = self
             .colors

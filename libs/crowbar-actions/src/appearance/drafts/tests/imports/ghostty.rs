@@ -259,3 +259,58 @@ fn ghostty_checks_public_metadata_and_keeps_a_filename_out_of_the_credit() {
     assert_eq!(report["source"], "Ghostty · Local copy");
     assert_eq!(report["credits"], "Ghostty · Sea Studio");
 }
+
+#[test]
+fn ghostty_credit_fields_and_headers_agree_and_do_not_follow_a_theme_reference() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("Palette");
+    let load = |text: &str| {
+        fs::write(&file, text).unwrap();
+        import_palette(&file, None).map(|d| d.import_report().unwrap().clone())
+    };
+    let settings = HARBOR
+        .replace("# Name: Harbor Light", "name = \"Harbor Light\"")
+        .replace("# Author: Signal House", "author = Signal House")
+        .replace("# Credits: Breakwater", "credits=Breakwater")
+        .replace("# License: CC-BY-4.0", "license = CC-BY-4.0");
+    let reference = "theme = unused/other\n";
+    let expected = load(&format!("{reference}{HARBOR}")).unwrap();
+    let report = load(&format!("{settings}{reference}")).unwrap();
+    assert_eq!(report, expected);
+    let rows = report.rows();
+    assert!(
+        rows.iter()
+            .any(|&(key, value)| key == "Skipped" && value.contains("theme"))
+    );
+    assert!(!rows.iter().any(|&(_, value)| value.contains("unused")));
+    for field in ["name", "author", "credits", "license"] {
+        assert!(load(&format!("{HARBOR}{field} = duplicate")).is_err());
+        assert!(
+            load(&format!(
+                "foreground = ffffff\nbackground = 000000\n{field} = unused/path"
+            ))
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn ghostty_measures_the_public_credit_without_the_header_separator() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("Palette");
+    let name = "x".repeat(128);
+    for header in ["# Name: ", "# Theme: ", "name = "] {
+        let body = format!("{header}{name}\nbackground=#000000\nforeground=#ffffff\n");
+        fs::write(&file, &body).unwrap();
+        let draft = import_palette(&file, None).unwrap();
+        assert_eq!(draft.name, "Imported colors");
+        assert_eq!(draft.import_report().unwrap().rows()[1].1, name);
+        for invalid in [
+            format!("{body}# Author: Shore"),
+            body.replace(&name, &format!("{name}x")),
+        ] {
+            fs::write(&file, invalid).unwrap();
+            assert!(import_palette(&file, None).is_err());
+        }
+    }
+}
