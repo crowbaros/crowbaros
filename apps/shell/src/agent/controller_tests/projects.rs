@@ -1314,6 +1314,10 @@ fn a_hidden_project_model_must_be_available_in_this_folder_but_stays_out_of_the_
             unreachable!()
         };
         settings.instances[1].config.models.hidden = vec!["acme/large".into(), "beta/pro".into()];
+        if only_model {
+            settings.instances[1].state = crowbar_protocol::lever::InstanceState::NotSignedIn;
+            settings.instances[1].config.free_hosted_models = false;
+        }
         ctrl.handle_event(AgentEvent::Instances(settings));
         act(&mut ctrl, ThreadAction::NewInProject("one".into()));
         ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
@@ -1335,6 +1339,7 @@ fn a_hidden_project_model_must_be_available_in_this_folder_but_stays_out_of_the_
         if only_model {
             assert!(choices.is_empty());
             assert!(!ctrl.state().no_models_available());
+            assert_eq!(ctrl.state().instance_unusable(), None);
         } else {
             assert_eq!(
                 choices.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),

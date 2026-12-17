@@ -599,7 +599,8 @@ impl AgentState {
                 InstanceState::NotInstalled => Some(InstanceUnusable::NotInstalled { name }),
                 InstanceState::NotSignedIn => {
                     let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
-                    let has_offer_models = self.offer_models(target_id).is_some_and(|m| !m.is_empty());
+                    let has_offer_models = self.confirmed_hidden_model().is_some()
+                        || self.offer_models(target_id).is_some_and(|m| !m.is_empty());
                     let can_check_folder = self.new_thread.project.is_some() && !self.offer_known;
                     (!free_hosted && !has_offer_models && !can_check_folder)
                         .then_some(InstanceUnusable::NotSignedIn { name })
