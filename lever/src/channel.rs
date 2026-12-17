@@ -740,14 +740,20 @@ impl Peer {
         };
 
         let outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
-        if let Some(thread_id) = outcome.subscribe {
-            self.subscriptions.insert(thread_id);
-        }
         match outcome.reply {
             Some(reply) => {
-                self.queue(&reply);
+                if self.queue(&reply).is_some()
+                    && outcome.subscribe.is_some()
+                    && let ReplyFrame::Reply(message) = &reply
+                    && matches!(message.as_ref(), wire::Reply::List { .. })
+                {
+                    self.missed_list = None;
+                }
             }
             None => self.waiting_reply = true,
+        }
+        if let Some(thread_id) = outcome.subscribe {
+            self.subscriptions.insert(thread_id);
         }
         broadcasts.extend(outcome.broadcasts);
     }

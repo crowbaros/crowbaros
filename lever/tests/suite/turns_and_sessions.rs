@@ -2994,6 +2994,11 @@ fn list_after_a_missed_change() -> Value {
     for peer in &mut watchers {
         assert_eq!(ask_lever(peer, json!({"op":"list","watch":true}))["reply"], "list");
     }
+    let mut rewatch = handshake(&lever.surface);
+    assert_eq!(
+        ask_lever(&mut rewatch, json!({"op":"list","watch":true}))["reply"],
+        "list"
+    );
     let mut writer = handshake(&lever.person);
     db.execute_batch("ALTER TABLE promotions RENAME TO missing_promotions")
         .unwrap();
@@ -3004,6 +3009,8 @@ fn list_after_a_missed_change() -> Value {
     assert_eq!(ask_lever(&mut writer, json!({"op":"status"}))["reply"], "status");
     db.execute_batch("ALTER TABLE missing_promotions RENAME TO promotions")
         .unwrap();
+    let refreshed = ask_lever(&mut rewatch, json!({"op":"list","watch":true}));
+    assert_eq!(refreshed["reply"], "list");
     let mut current = handshake(&lever.surface);
     assert_eq!(
         ask_lever(&mut current, json!({"op":"list","watch":true}))["reply"],
@@ -3017,6 +3024,7 @@ fn list_after_a_missed_change() -> Value {
     assert_eq!(one["event"], "threads");
     assert_eq!(one, two);
     let change = read_frame(&mut current).unwrap();
+    assert_eq!(read_frame(&mut rewatch).unwrap(), change);
     assert_eq!(change["event"], "thread-changes");
     assert_eq!(change["threads"].as_array().unwrap().len(), 1);
     assert_eq!(change["threads"][0]["thread"], "child");
@@ -3028,4 +3036,54 @@ fn list_after_a_missed_change() -> Value {
     assert_eq!(rows.iter().filter(|row| row["unread"] == true).count(), 2);
     lever.kill_and_wait();
     one
+}
+
+#[test]
+fn a_replacement_list_reports_only_work_that_finished_while_each_peer_watched() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns":[{"steps":[{"kind":"text","text":"Done."}]}]
+        }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let watch = || {
+        let mut peer = handshake(&lever.surface);
+        assert_eq!(ask_lever(&mut peer, json!({"op":"list","watch":true}))["reply"], "list");
+        peer
+    };
+    let mut first = watch();
+    db.execute_batch(
+        "CREATE TRIGGER unreadable_summary AFTER INSERT ON threads
+         BEGIN UPDATE threads SET created_at=X'00' WHERE id=NEW.id; END;",
+    )
+    .unwrap();
+    let mut writer = handshake(&lever.person);
+    let (thread, turn) = send(&mut writer, None, "Finish");
+    assert_eq!(turn_events(&mut writer, &thread, turn).last().unwrap()["event"], "done");
+    assert_eq!(ask_lever(&mut writer, json!({"op":"status"}))["reply"], "status");
+    db.execute_batch("DROP TRIGGER unreadable_summary; UPDATE threads SET created_at=1;")
+        .unwrap();
+    let mut second = watch();
+    db.execute_batch("UPDATE threads SET created_at=X'00'").unwrap();
+    assert_eq!(
+        ask_lever(&mut writer, json!({"op":"seen","thread":thread}))["reply"],
+        "ok"
+    );
+    assert_eq!(ask_lever(&mut writer, json!({"op":"status"}))["reply"], "status");
+    db.execute_batch("UPDATE threads SET created_at=1").unwrap();
+    assert_eq!(
+        ask_lever(&mut writer, json!({"op":"mark-unread","thread":thread}))["reply"],
+        "ok"
+    );
+    let one = read_frame(&mut first).unwrap();
+    let two = read_frame(&mut second).unwrap();
+    assert_eq!(one["event"], "threads", "{one}");
+    assert_eq!(two["event"], "threads", "{two}");
+    assert_eq!(one["threads"], two["threads"]);
+    assert_eq!(one["finished"], true);
+    assert_eq!(two["finished"], false);
+    lever.kill_and_wait();
 }

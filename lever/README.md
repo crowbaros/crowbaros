@@ -1458,7 +1458,7 @@ ACP today:
     are never listed twice or promoted to threads.
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
-    started in, and appears in `list` and live `threads` updates. The first
+    started in, and appears in `list` and live `thread-changes` updates. The first
     `resume` (or a direct `send` before `resume`) loads the session through ACP
     `session/load`, records its replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
@@ -3861,8 +3861,8 @@ which the examples below leave out:
   `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
   `effort` (which is `null` for a thread that now has none), `unread`, and
   `titling`. When Stop or Stop All suppresses a task return, the parent
-  can receive this event with no changed fields. List watchers get a
-  fresh `threads` snapshot so they can clear the parent’s activity.
+  can receive this event with no changed fields. List watchers get the
+  affected summaries in `thread-changes` so they can clear the parent’s activity.
   Lever reports a thread's Model and effort as soon as it knows them,
   first when the thread’s initial session begins.
 

@@ -694,6 +694,10 @@ impl<'a> Recorded<'a> {
         self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
     }
 
+    pub(super) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
+        self.store.threads_for_instances(ids)
+    }
+
     pub(super) fn take_list_changes(&self) -> Result<HashSet<String>, String> {
         self.store.take_list_changes()
     }
@@ -737,10 +741,6 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
-    pub(super) fn instance_names_changed(&self, ids: &[&str]) -> Result<(), String> {
-        self.store.instance_names_changed(ids)
-    }
-
     pub(super) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
         self.store.save_copy(request, copy)
     }

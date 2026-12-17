@@ -20,7 +20,7 @@ use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
@@ -33,6 +33,7 @@ pub(super) struct InstanceCoordinator {
     last_desktop_locked: bool,
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
+    pub(super) changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
@@ -117,6 +118,7 @@ impl InstanceCoordinator {
             last_desktop_locked: false,
             probe_runner,
             probed,
+            changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
             copies: Vec::new(),
@@ -641,18 +643,13 @@ impl Service {
     ) -> Effects {
         self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
-        let changed_names = prev
-            .instances
-            .iter()
-            .filter(|old| next.instance(&old.id).is_none_or(|new| new.name != old.name))
-            .chain(next.instances.iter().filter(|new| prev.instance(&new.id).is_none()))
-            .map(|inst| inst.id.as_str())
-            .collect::<Vec<_>>();
-        if !changed_names.is_empty()
-            && let Err(error) = self.record().instance_names_changed(&changed_names)
-        {
-            store_failed(log, &error);
-        }
+        self.instances.changed_names.extend(
+            prev.instances
+                .iter()
+                .filter(|old| next.instance(&old.id).is_none_or(|new| new.name != old.name))
+                .chain(next.instances.iter().filter(|new| prev.instance(&new.id).is_none()))
+                .map(|inst| inst.id.clone()),
+        );
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
 

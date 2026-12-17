@@ -133,3 +133,27 @@ fn one_changed_summary_skips_unrelated_threads_and_finished_tasks() {
     store.list_threads().unwrap();
     assert!(SCANS.get() >= 499);
 }
+
+#[test]
+fn retrying_an_ending_in_the_same_second_tracks_the_unread_change() {
+    let store = store_in_temp("retry-unread");
+    let turn = begin_thread(&store, "target", "Review");
+    store.take_list_changes().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_unread BEFORE UPDATE OF unread ON threads
+         BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+    let finish = || store.finish_turn("target", turn, &TurnState::Done, None, 10);
+    assert!(finish().is_err());
+    assert!(store.take_list_changes().unwrap().is_empty());
+    store.conn.execute_batch("DROP TRIGGER refuse_unread").unwrap();
+    finish().unwrap();
+    let changed = store.take_list_changes().unwrap();
+    assert_eq!(changed, ["target".to_string()].into());
+    let rows = store.changed_threads(&changed).unwrap();
+    assert!(rows[0].unread);
+    assert_eq!(rows[0].updated, 10);
+}

@@ -603,9 +603,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TRIGGER thread_list_order AFTER UPDATE OF updated_at, project_id, project_choices ON main.threads
-         WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.project_id IS NOT OLD.project_id
-           OR NEW.project_choices IS NOT OLD.project_choices
+         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices ON main.threads
+         WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
+           OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;

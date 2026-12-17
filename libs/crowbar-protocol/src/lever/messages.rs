@@ -713,8 +713,11 @@ pub enum Event {
         projects: Vec<ProjectSummary>,
     },
     ThreadChanges {
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         threads: Vec<ThreadSummary>,
+        #[serde(default, deserialize_with = "deserialize_lenient_vec")]
         removed: Vec<String>,
+        #[serde(default)]
         finished: bool,
     },
     Threads {

@@ -2286,16 +2286,16 @@ impl Store {
         Ok(changed > 0)
     }
 
-    pub(crate) fn instance_names_changed(&self, ids: &[&str]) -> Result<(), String> {
+    pub(crate) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
         let ids = serde_json::to_string(ids).map_err(|e| e.to_string())?;
+        let failed = |e| format!("could not read threads for renamed harnesses: {e}");
         self.conn
-            .execute(
-                "INSERT OR IGNORE INTO changed_threads
-             SELECT id FROM threads WHERE harness_instance IN (SELECT value FROM json_each(?1))",
-                [ids],
-            )
-            .map_err(|e| format!("could not track renamed harnesses: {e}"))?;
-        Ok(())
+            .prepare("SELECT id FROM threads WHERE harness_instance IN (SELECT value FROM json_each(?1))")
+            .map_err(failed)?
+            .query_map([ids], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     pub(crate) fn take_list_changes(&self) -> Result<HashSet<String>, String> {

@@ -2942,5 +2942,27 @@ fn renaming_a_harness_updates_the_watchers_of_its_threads() {
     assert_eq!(threads[0]["thread"], "local");
     assert_eq!(threads[1]["thread"], "older");
     assert!(threads.iter().all(|t| t["harness_name"] == "Work"));
+    let unrelated = read_frame(&mut watcher).unwrap();
+    assert_eq!(unrelated["threads"][0]["thread"], "other");
+
+    db.execute_batch("ALTER TABLE threads RENAME COLUMN harness_instance TO missing_instance")
+        .unwrap();
+    instance["name"] = json!("Writing");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert_eq!(ask_lever(&mut person, json!({"op":"status"}))["reply"], "status");
+    db.execute_batch("ALTER TABLE threads RENAME COLUMN missing_instance TO harness_instance")
+        .unwrap();
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"seen","thread":"other"}))["reply"],
+        "ok"
+    );
+    let recovered = read_frame(&mut watcher).unwrap();
+    assert_eq!(recovered["event"], "threads", "{recovered}");
+    let rows = recovered["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().filter(|t| t["harness_name"] == "Writing").count(), 2);
     lever.kill_and_wait();
 }

@@ -43,14 +43,18 @@ impl Service {
     }
 
     pub(crate) fn thread_list_changes(
-        &self,
+        &mut self,
         changes: &[&channel::Broadcast],
         finished: bool,
         watching: bool,
     ) -> Result<Option<EventFrame>, String> {
+        let names = std::mem::take(&mut self.instances.changed_names);
         let mut ids = self.recorded().take_list_changes()?;
         if !watching {
             return Ok(None);
+        }
+        if !names.is_empty() {
+            ids.extend(self.recorded().threads_for_instances(&names)?);
         }
         for change in changes {
             if super::names_a_thread(&change.thread_id) {
