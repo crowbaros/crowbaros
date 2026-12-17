@@ -33,7 +33,7 @@ pub(super) struct InstanceCoordinator {
     last_desktop_locked: bool,
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
-    pub(super) changed_names: HashSet<String>,
+    changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
@@ -301,6 +301,10 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 }
 
 impl Service {
+    pub(super) fn take_renamed_instances(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.instances.changed_names)
+    }
+
     /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.
     pub fn settings_watcher_fd(&self) -> Option<RawFd> {
         self.instances.settings.watcher_fd()

@@ -48,7 +48,7 @@ impl Service {
         finished: bool,
         watching: bool,
     ) -> Result<Option<EventFrame>, String> {
-        let names = std::mem::take(&mut self.instances.changed_names);
+        let names = self.take_renamed_instances();
         let mut ids = self.recorded().take_list_changes()?;
         if !watching {
             return Ok(None);
