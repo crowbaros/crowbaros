@@ -36,6 +36,10 @@ fn review(dir: &Path, peer: &mut UnixStream, args: &Value) -> (String, std::path
     assert_eq!(copies.len(), 1);
     let path = Path::new(copies[0]["path"].as_str().unwrap());
     assert!(detail.contains(path.to_str().unwrap()), "{detail}");
+    assert!(detail.contains(copies[0]["folder"].as_str().unwrap()), "{detail}");
+    if let Some(branch) = copies[0]["branch"].as_str() {
+        assert!(detail.contains(&format!("Git branch    {branch}")), "{detail}");
+    }
     assert!(detail.contains("trust"), "{detail}");
     let thread = detail
         .lines()
@@ -597,4 +601,45 @@ fn an_agent_cannot_start_setup_in_another_root_when_its_own_folder_excludes_it()
     assert!(!extra.join("runs").exists());
     assert!(!work.join("runs").exists());
     assert_eq!(prompts(&dir.0), 0);
+}
+
+#[test]
+fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_exists() {
+    let dir = TempDir::new();
+    let steps = json!([bridge_launch("start"),{"step":"text","text":"Done"}]);
+    let command = "printf once >> runs; printf ready; exec sleep 4";
+    let (lever, mut peer, parent, _) = launch_with_actions(&dir.0, "full-access", steps, command);
+    let mut person = handshake(&lever.person);
+    let mut watcher = watch(&lever);
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
+    let card = next_card(&mut peer);
+    let detail = card["detail"].as_str().unwrap();
+    let thread = detail
+        .lines()
+        .find_map(|line| line.strip_prefix("New thread    "))
+        .unwrap();
+    assert_ne!(thread, parent);
+    simulated_action_group(&dir.0.join("groups"), thread);
+    answer(&mut person, &parent, &card, "once");
+    let running = read_until(&mut watcher, |v| {
+        v["event"] == "project-script" && v["stdout"] == "ready"
+    });
+    assert_eq!(running["thread_id"], thread);
+    let reply = call(&mut person, json!({"op":"stop","thread":parent,"turn":turn}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let stopped = script_event(&mut watcher, "stopped");
+    assert_eq!(stopped["run_id"], running["run_id"]);
+    let kept = project(&mut person);
+    let path = Path::new(kept["copies"][0]["path"].as_str().unwrap());
+    assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
+    assert!(resume(&mut person, thread)["reply"] == "error");
+    assert_eq!(
+        call(&mut person, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(prompts(&dir.0), 0);
+    assert!(!dir.0.join("work/runs").exists());
 }

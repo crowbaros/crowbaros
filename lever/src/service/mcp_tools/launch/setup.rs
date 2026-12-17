@@ -1,5 +1,5 @@
 use super::super::project_actions::{progress, supported};
-use super::request::{detail_text, project_error};
+use super::request::{copy_detail, detail_text, project_error};
 use super::{CHANGED, LaunchChoice, PendingLaunch, RequestOutcome, Service, Stage, refused, respond};
 use crate::project::actions::CopySetup;
 use crowbar_protocol::lever::{LaunchWorkspace, ProjectScript, ProjectScriptRun, ProjectScriptStatus};
@@ -129,10 +129,10 @@ impl PendingLaunch {
         };
         if !trusted && self.source.is_none() {
             return Err(refused(&detail_text(format!(
-                "The copy is kept. Review and trust the exact commands and copy with update-project before retrying. Without a request ID, choose this existing_copy.\nProject    {} ({})\nSeparate copy    {}\n{}",
+                "The copy is kept. Review and trust the exact commands and copy with update-project before retrying. Without a request ID, choose this existing_copy.\nProject    {} ({})\n{}\n{}",
                 project.name,
                 project.id,
-                copy.working.path,
+                copy_detail(copy),
                 setup.detail()
             ))?));
         }

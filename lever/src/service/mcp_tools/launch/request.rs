@@ -91,7 +91,7 @@ fn first_message(args: &LaunchThread) -> String {
     )
 }
 
-fn copy_detail(copy: &ProjectCopy) -> String {
+pub(super) fn copy_detail(copy: &ProjectCopy) -> String {
     let mut lines = vec![
         format!("Source folder    {}", copy.source.path),
         format!("Separate copy    {}", copy.working.path),
