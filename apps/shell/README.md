@@ -927,9 +927,9 @@ historical behavior evidence, not a current Fedora workflow.
   takes one, and Escape closes the menu and returns to More. Other plain
   keys stay with the open menu. A taken item returns the keyboard to More,
   or to the message box when the pointer opened the menu. A click outside
-  the menu only closes it. The request chooser, Ctrl+K, Ctrl+L to the list
-  beside and the model picker put the menu away, and it puts away Share and
-  the model picker. The menu closes when the header
+  the menu only closes it. Opening the menu puts away Share and the model
+  picker. The request chooser, Ctrl+K, Ctrl+L to the list beside and the
+  model picker put the menu away in turn. The menu closes when the header
   grows wide enough to show the three itself, and the keyboard on More or
   in the menu moves to the message box. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
