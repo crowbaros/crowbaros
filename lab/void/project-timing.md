@@ -1,4 +1,4 @@
-# Time the Agent drawer at two sizes
+# Time the Agent drawer
 
 Use the [desktop lab](README.md#check-a-desktop-change) on one quiet host.
 Run one check at a time from the repository root. Each command that measures
@@ -62,3 +62,25 @@ background activity, search, folded work or Stop.
 Report revisions, base on main, counts, timing spread, visible results and
 any states missed. Keep raw captures and logs local. Use `--no-build` only
 to try the driver. Comparison rejects reused images.
+
+## Type and scroll in a long thread
+
+Use `--size long` for one project with one thread. Each of its 160 completed
+turns has eight finished acts and a Markdown answer. The check unfolds the
+project, opens the thread, loads earlier turns until all 160 are present and
+returns to the bottom before taking samples. Keep projects enabled on both
+builds.
+
+Run the first two commands on the baseline, then the last two on the candidate.
+
+```sh
+lab/void/project_timing.py --size long --output .lab/before.json
+lab/void/project_timing.py --size long --output .lab/repeat.json
+lab/void/project_timing.py --size long --output .lab/after.json
+lab/void/project_timing.py compare .lab/before.json .lab/after.json --repeat .lab/repeat.json
+```
+
+In `project-01-type.png`, look for `m` in the message box below Route 160.
+Backspace clears it. In `project-02-scroll.png`, the same turns should
+have moved down after one wheel step up. A wheel step down restores the
+starting view for the next trial. The timing excludes opening and paging.

@@ -13,7 +13,7 @@ from scenarios import project_timing as drawer
 
 class Fixtures(unittest.TestCase):
     def test_each_guest_folder_gets_its_share_of_distinct_completed_threads(self):
-        for size, counts in [('small', (2, 20)), ('large', (30, 600))]:
+        for size, counts in [('small', (2, 20)), ('large', (30, 600)), ('long', (1, 1))]:
             with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
                 folders, rows = drawer.fixture(size)
                 self.assertEqual((len(folders), len(rows)), counts)
@@ -25,11 +25,17 @@ class Fixtures(unittest.TestCase):
                         CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,
                                               title_by,harness_instance,model);
                         CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
+                        CREATE TABLE acts (id PRIMARY KEY,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq,at);
                     ''')
-                    script = drawer.seed_script(database, folders, rows).replace(drawer.ROOT, tmp)
+                    script = drawer.seed_script(database, folders, rows, long=size == 'long').replace(drawer.ROOT, tmp)
                     exec(script, {})
                     done = db.execute("SELECT count(*) FROM turns WHERE state='done'").fetchone()[0]
-                    self.assertEqual(done, counts[1])
+                    self.assertEqual(done, 160 if size == 'long' else counts[1])
+                    if size == 'long':
+                        turns = db.execute("SELECT turn_number, count(*) FROM acts WHERE state='done' "
+                                           "GROUP BY turn_number ORDER BY turn_number").fetchall()
+                        self.assertEqual(turns, [(n, 8) for n in range(1, 161)])
+                        self.assertIn('## Route 160', db.execute('SELECT answer FROM turns WHERE turn_number=160').fetchone()[0])
                     actual = db.execute('SELECT cwd,count(*) FROM threads GROUP BY cwd').fetchall()
                     self.assertEqual(actual, [(p.replace(drawer.ROOT, tmp), counts[1] // counts[0]) for p in folders])
                     self.assertTrue(all(Path(folder).is_dir() for folder, _ in actual))
@@ -125,6 +131,74 @@ class Observations(unittest.TestCase):
             session.qmp.pointer.assert_not_called()
             captures = ['project-01-list', 'project-02-draft', 'project-03-type']
         self.assertEqual([c.args[0] for c in session.capture.call_args_list], captures)
+
+    def test_the_long_thread_opens_both_earlier_pages_then_returns_to_the_end(self):
+        for project in ['book', None]:
+            with self.subTest(project=project):
+                self.check_long_thread(project)
+
+    def check_long_thread(self, project):
+        stub = Mock()
+        stub.control = drawer.StubModelSession.control
+        session = stub.session
+        loaded = 0
+        at_top = False
+
+        def view():
+            controls = [{'id': 'send'}]
+            if loaded and at_top:
+                controls.append({'id': 'earlier-turns' if loaded < 160 else 'newest'})
+            elif loaded:
+                controls.append({'id': 'acts:160', 'y': 610})
+            return dict(draft='', controls=controls,
+                        state=dict(list_view=False, thread='timing-0000' if loaded else None,
+                                   turns=list(range(161 - loaded, 161))))
+
+        def click(cid, **kwargs):
+            nonlocal loaded, at_top
+            if cid == 'project-heading:book':
+                self.assertEqual(project, 'book')
+            elif cid == 'thread:timing-0000':
+                loaded = 64
+            elif cid == 'earlier-turns':
+                self.assertTrue(at_top)
+                loaded = min(160, loaded + 64)
+                at_top = loaded == 160
+            else:
+                self.assertEqual(cid, 'newest')
+                self.assertEqual(loaded, 160)
+                at_top = False
+
+        def wheel(qmp, name):
+            nonlocal at_top
+            self.assertEqual(name, 'wheel-up')
+            at_top = True
+
+        def wait(name, probe, **kwargs):
+            result = probe() or probe()
+            self.assertTrue(result, name)
+            return result
+
+        session.agent_view.side_effect = view
+        session.wait.side_effect = wait
+        stub.click_control.side_effect = click
+        with patch.object(drawer.interactions, 'button', wheel), patch.object(drawer.time, 'sleep'):
+            drawer.open_long_thread(stub, project)
+        heading = ['project-heading:book'] if project else []
+        self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
+                         heading + ['thread:timing-0000', 'earlier-turns', 'earlier-turns', 'newest'])
+
+    def test_the_long_thread_must_be_fully_loaded_and_scroll_up_from_the_bottom(self):
+        view = dict(state=dict(list_view=False, thread='timing-0000', turns=list(range(64))),
+                    controls=[dict(id='send'), dict(id='acts:160', y=610)])
+        self.assertEqual(drawer.long_rows(view), {})
+        view['state']['turns'] = list(range(160))
+        rows = drawer.long_rows(view)
+        self.assertEqual(rows, {'acts:160': 610})
+        view['controls'][1]['y'] += 46
+        self.assertEqual(drawer.displacement(drawer.long_rows(view), rows), 46)
+        view['state']['thread'] = 'other'
+        self.assertEqual(drawer.long_rows(view), {})
 
     def test_chords_arrive_in_one_qmp_command(self):
         qmp = Mock()
@@ -233,6 +307,15 @@ class Reports(unittest.TestCase):
             cli.summarize(data)
         with self.assertRaisesRegex(ValueError, 'project setup'):
             cli.compare(report(), report(4, 2), report(2, 2))
+
+    def test_long_thread_trials_only_time_typing_and_scrolling_and_require_the_same_turns(self):
+        data = report(projects=1)
+        data['workload'] = cli.workload('long', 2)
+        data['trace'] = {name: data['trace'][name] for name in ('type', 'scroll')}
+        metrics = cli.compare(data, data)['metrics']
+        self.assertEqual(set(metrics), {'type_ms', 'scroll_ms', 'sample_interval_ms'})
+        with patch.object(drawer, 'LONG_TURNS', 159), self.assertRaisesRegex(ValueError, 'invalid drawer workload'):
+            cli.summarize(data)
 
     def test_keyboard_only_runs_are_comparable_only_with_each_other(self):
         data = report()

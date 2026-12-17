@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
+use super::AgentSurface;
 use crate::agent::{AgentState, ReadingPlace};
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
+
+const FULL_THREAD_TURNS: usize = 16;
+pub(super) const NEWEST_HEIGHT: f32 = 68.;
 
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 
@@ -13,15 +21,24 @@ pub(super) struct ScrollState {
     pub(super) changes: ScrollHandle,
     pub(super) change_turn: Option<u64>,
     pub(super) composer_focused: bool,
+    pub(super) keyboard: bool,
+    pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
 }
 
 #[derive(Default, Clone)]
 pub(super) struct Reading {
     pub(super) handle: ScrollHandle,
+    pub(super) fade_top: bool,
+    pub(super) show_newest: bool,
+    list: Option<ListState>,
+    align: Option<Rc<Alignment>>,
+    full_position: Rc<Cell<Option<ListOffset>>>,
     thread: Option<String>,
     first: u64,
     size: Size<Pixels>,
     turns: Rc<RefCell<TurnBounds>>,
+    #[cfg(test)]
+    pub(super) built: Rc<std::cell::Cell<usize>>,
 }
 
 impl Reading {
@@ -29,32 +46,126 @@ impl Reading {
         self.size.width
     }
 
-    pub(super) fn track(&self, turn: u64, row: Div) -> Div {
+    pub(super) fn bounds(&self) -> Bounds<Pixels> {
+        self.list
+            .as_ref()
+            .map_or_else(|| self.handle.bounds(), ListState::viewport_bounds)
+    }
+
+    fn offset(&self) -> Pixels {
+        self.list
+            .as_ref()
+            .map_or_else(|| self.handle.offset(), ListState::scroll_px_offset_for_scrollbar)
+            .y
+    }
+
+    pub(super) fn is_list(&self) -> bool {
+        self.list.is_some()
+    }
+
+    pub(super) fn rows(
+        &self,
+        surface: &AgentSurface,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<AgentSurface>,
+        draw: impl Fn(&AgentSurface, Range<usize>, &mut Window, &mut Context<AgentSurface>) -> Div + 'static,
+    ) -> Div {
+        if count <= FULL_THREAD_TURNS {
+            return draw(surface, 0..count, window, cx);
+        }
+        let row = move |surface: &AgentSurface, index, window: &mut Window, cx: &mut Context<AgentSurface>| {
+            div().w_full().child(draw(surface, index..index + 1, window, cx))
+        };
+        let Some(state) = &self.list else {
+            let position = self.full_position.clone();
+            let handle = self.handle.clone();
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children((0..count).map(|i| row(surface, i, window, cx).flex_none()))
+                .on_children_prepainted(move |rows, _, _| {
+                    let top = handle.bounds().top();
+                    position.set(
+                        rows.iter()
+                            .enumerate()
+                            .find(|(_, b)| b.bottom() > top)
+                            .map(|(item_ix, b)| ListOffset {
+                                item_ix,
+                                offset_in_item: (top - b.top()).max(px(0.)),
+                            }),
+                    );
+                });
+        };
+        let view = cx.entity().clone();
+        let list_state = state.clone();
+        let width = state.viewport_bounds().size.width;
         let turns = self.turns.clone();
-        row.relative().child(
+        div()
+            .size_full()
+            .child(
+                list(state.clone(), move |index, window, cx| {
+                    view.update(cx, |surface, cx| row(surface, index, window, cx).into_any_element())
+                })
+                .size_full(),
+            )
+            .on_children_prepainted(move |_, _, _| {
+                if list_state.viewport_bounds().size.width != width {
+                    let visible = turns.borrow();
+                    if let (Some((_, first)), Some((_, last))) = (visible.first(), visible.last()) {
+                        let estimate = (last.bottom() - first.top()) / visible.len() as f32;
+                        list_state.clone().with_uniform_item_height(estimate.max(px(1.)));
+                    }
+                }
+            })
+    }
+
+    pub(super) fn track(&self, turn: u64, row: Div) -> impl IntoElement {
+        #[cfg(test)]
+        self.built.set(self.built.get() + 1);
+        Turn {
+            row: row.into_any_element(),
+            number: turn,
+            turns: self.turns.clone(),
+            target: self.align.as_ref().filter(|a| a.turn == turn).cloned(),
+        }
+    }
+
+    pub(super) fn align(&self) -> Option<Canvas<()>> {
+        let target = self.align.clone()?;
+        let handle = self.handle.clone();
+        Some(
             canvas(
-                move |bounds, _, _| turns.borrow_mut().push((turn, bounds)),
+                move |_, window, _| {
+                    if let Some(layout) = target.layout.get() {
+                        let y = target.top - window.layout_bounds(layout).top();
+                        handle.set_offset(point(px(0.), y));
+                    }
+                },
                 |_, (), _, _| {},
             )
             .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+            .inset_0(),
         )
     }
 
     pub(super) fn near_bottom(&self) -> bool {
+        if let Some(list) = &self.list {
+            return list.logical_scroll_top().item_ix == list.item_count()
+                || list.max_offset_for_scrollbar().y + self.offset() <= px(2.);
+        }
         self.handle.max_offset().y + self.handle.offset().y <= px(2.)
     }
 
     pub(super) fn position(&self, composer: bool) -> Option<(String, ReadingPlace)> {
-        let top = self.handle.bounds().top();
+        let top = self.bounds().top();
         let turns = self.turns.borrow();
         let &(turn, bounds) = turns.iter().find(|(_, b)| b.bottom() > top).or_else(|| turns.last())?;
         Some((
             self.thread.clone()?,
             ReadingPlace {
-                offset: f32::from(self.handle.offset().y).round() as i32,
+                offset: f32::from(self.offset()).round() as i32,
                 turn,
                 distance: f32::from(bounds.top() - top).round() as i32,
                 height: f32::from(bounds.size.height).round() as i32,
@@ -64,22 +175,28 @@ impl Reading {
         ))
     }
 
+    pub(super) fn to_bottom(&self) {
+        if let Some(list) = &self.list {
+            list.scroll_to_end();
+        } else {
+            self.handle.scroll_to_bottom();
+        }
+    }
+
     fn restore(&self, place: ReadingPlace) {
-        let max = self.handle.max_offset().y;
         let turns = self.turns.borrow();
-        let y = if place.at_bottom {
-            -max
-        } else if let Some((_, bounds)) = turns.iter().find(|(n, _)| *n == place.turn) {
-            let mut distance = px(place.distance as f32);
-            if place.distance < 0 && place.height > 0 {
-                distance = bounds.size.height * (place.distance as f32 / place.height as f32);
+        let y = if let Some((_, bounds)) = turns.iter().find(|(n, _)| *n == place.turn) {
+            let delta = bounds.top() - self.bounds().top() - distance(place, *bounds);
+            if let Some(list) = &self.list {
+                list.scroll_by(delta);
+                return;
             }
-            self.handle.offset().y + self.handle.bounds().top() + distance - bounds.top()
+            self.handle.offset().y - delta
         } else {
             px(place.offset as f32)
-        }
-        .clamp(-max, px(0.));
-        self.handle.set_offset(point(px(0.), y));
+        };
+        self.handle
+            .set_offset(point(px(0.), y.clamp(-self.handle.max_offset().y, px(0.))));
     }
 
     pub(super) fn prepare(
@@ -88,12 +205,15 @@ impl Reading {
         width: f32,
         saved: Option<ReadingPlace>,
         bottom: bool,
+        all: bool,
         window: &mut Window,
     ) {
         let size = size(px(width), window.viewport_size().height);
         let thread = state.filter(|s| !s.turns().is_empty()).and_then(AgentState::thread);
-        let first = state.and_then(|s| s.turns().first()).map_or(0, |t| t.turn);
+        let turns = state.map_or(&[][..], AgentState::turns);
+        let first = turns.first().map_or(0, |t| t.turn);
         let changed = self.thread.as_deref() != thread;
+        let use_list = turns.len() > FULL_THREAD_TURNS && !all;
         let restore = if changed {
             *self = Self {
                 thread: thread.map(str::to_owned),
@@ -102,23 +222,141 @@ impl Reading {
             thread.and(saved)
         } else if first < self.first && saved.is_some_and(|p| p.turn < self.first) {
             saved
-        } else if size != self.size || first != self.first {
+        } else if !bottom && (size != self.size || first != self.first || use_list != self.is_list()) {
             self.position(false).map(|(_, p)| p)
         } else {
             None
         };
+        let switching = !changed && size == self.size && first == self.first && use_list != self.is_list();
+        self.fade_top = self.offset() < px(-1.);
+        self.show_newest =
+            thread.is_some() && !bottom && !self.near_bottom() && self.bounds().size.height >= px(NEWEST_HEIGHT);
+        let from_row = self.full_position.take().filter(|_| switching);
+        self.align = None;
+        if !use_list {
+            self.list = None;
+        } else if self.list.is_none() || first != self.first {
+            self.list = Some(ListState::new(turns.len(), ListAlignment::Bottom, px(320.)));
+        } else if let Some(list) = &self.list {
+            let old = list.item_count();
+            if old != turns.len() {
+                let common = old.min(turns.len());
+                list.splice(common..old, turns.len() - common);
+            }
+        }
         self.first = first;
         self.size = size;
-        self.turns.borrow_mut().clear();
-        if let Some(place) = restore {
-            let reading = self.clone();
-            window.on_next_frame(move |window, _| {
-                reading.restore(place);
-                window.refresh();
-            });
-        } else if bottom || (changed && thread.is_some()) {
-            self.handle.scroll_to_bottom();
+        #[cfg(test)]
+        self.built.set(0);
+        if let Some(place) = restore.filter(|p| !p.at_bottom) {
+            if switching && !use_list {
+                self.align = self
+                    .turns
+                    .borrow()
+                    .iter()
+                    .find(|(turn, _)| *turn == place.turn)
+                    .map(|(turn, bounds)| {
+                        Rc::new(Alignment {
+                            turn: *turn,
+                            top: bounds.top(),
+                            layout: Cell::default(),
+                        })
+                    });
+            } else if let (Some(list), Some(offset)) = (&self.list, from_row) {
+                list.scroll_to(offset);
+            } else {
+                if let Some(list) = &self.list
+                    && let Ok(item_ix) = turns.binary_search_by_key(&place.turn, |t| t.turn)
+                {
+                    list.scroll_to(ListOffset {
+                        item_ix,
+                        offset_in_item: px(0.),
+                    });
+                }
+                let reading = self.clone();
+                window.on_next_frame(move |window, _| {
+                    reading.restore(place);
+                    window.refresh();
+                });
+            }
+        } else if bottom || restore.is_some() || (changed && thread.is_some()) {
+            self.to_bottom();
         }
+        self.turns.borrow_mut().clear();
+    }
+}
+
+fn distance(place: ReadingPlace, bounds: Bounds<Pixels>) -> Pixels {
+    if place.distance < 0 && place.height > 0 {
+        bounds.size.height * (place.distance as f32 / place.height as f32)
+    } else {
+        px(place.distance as f32)
+    }
+}
+
+struct Alignment {
+    turn: u64,
+    top: Pixels,
+    layout: Cell<Option<LayoutId>>,
+}
+
+struct Turn {
+    row: AnyElement,
+    number: u64,
+    turns: Rc<RefCell<TurnBounds>>,
+    target: Option<Rc<Alignment>>,
+}
+
+impl Element for Turn {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let id = self.row.request_layout(window, cx);
+        if let Some(target) = &self.target {
+            target.layout.set(Some(id));
+        }
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.turns.borrow_mut().push((self.number, bounds));
+        self.row.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.row.paint(window, cx);
     }
 }
 

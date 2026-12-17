@@ -10,6 +10,7 @@ use crate::drawer::style::Layout;
 
 mod changes;
 mod thread_links;
+mod visible_turns;
 
 #[test]
 fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {

@@ -1,16 +1,32 @@
 """Time ordinary drawer navigation over synthetic, completed threads in a disposable guest."""
 from pathlib import Path
 import tempfile
+import time
 
 from scenarios import interactions
 from scenarios.agent_threads import StubModelSession
 
 
 ROOT = '/tmp/crowbar-project-timing'
-SIZES = {'small': (2, 20), 'large': (30, 600)}
+SIZES = {'small': (2, 20), 'large': (30, 600), 'long': (1, 1)}
+LONG_TURNS = 160
+LONG_ACTS = 8
+LONG_ANSWER = '''## Route {number}
+
+The north path passes **three bridges** before the station.
+
+- Follow the river to the market.
+- Turn left at the stone wall.
+
+```text
+market -> station
+```
+'''
 
 
-def actions(scroll):
+def actions(scroll, long=False):
+    if long:
+        return ('type', 'scroll') if scroll else ('type',)
     return ('list', 'scroll', 'draft', 'type') if scroll else ('list', 'draft', 'type')
 
 
@@ -22,7 +38,7 @@ def fixture(size):
     return folders, rows
 
 
-def seed_script(database, folders, rows, *, answers=None):
+def seed_script(database, folders, rows, *, answers=None, long=False):
     return f"""
 from contextlib import closing
 from pathlib import Path
@@ -37,8 +53,15 @@ with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) a
     for thread, title, cwd, stamp in {rows!r}:
         db.execute('''INSERT INTO threads (id,title,cwd,created_at,updated_at,title_by,harness_instance,model)
                       VALUES (?,?,?,?,?,'person','opencode','stub/stub-1')''', (thread,title,cwd,stamp,stamp+1))
-        db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
-                      VALUES (?,1,?,?,'done',?,?)''', (thread,title,answers.get(thread, 'The route is ready.'),stamp,stamp+1))
+        for number in range(1, {LONG_TURNS + 1 if long else 2}):
+            answer = {LONG_ANSWER!r}.format(number=number) if {long!r} else answers.get(thread, 'The route is ready.')
+            db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+                          VALUES (?,?,?,?,'done',?,?)''', (thread,number,title,answer,stamp,stamp+1))
+            for i in range({LONG_ACTS if long else 0}):
+                key = f'route-{{number}}-{{i}}'
+                db.execute('''INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq,at)
+                              VALUES (?,?,?,?,'read','route.md','done','Read the directions',?,0)''',
+                           (key,thread,number,key,i+1))
 """
 
 
@@ -54,8 +77,8 @@ def register_projects(request, folders):
     return ids
 
 
-def verify_threads(threads, rows, projects):
-    expected = [(tid, title, cwd, projects.get(cwd), 1, 'done') for tid, title, cwd, _ in rows]
+def verify_threads(threads, rows, projects, turns=1):
+    expected = [(tid, title, cwd, projects.get(cwd), turns, 'done') for tid, title, cwd, _ in rows]
     actual = [(t['thread'], t['title'], t['cwd'], t.get('project'), t['turns'], t['state']) for t in threads]
     if actual != expected:
         raise AssertionError('Lever did not list the expected threads, order, folders and project membership')
@@ -72,7 +95,7 @@ def seed(stub, size, baseline):
     session.run('sv stop /var/service/crowbar-lever')
     try:
         database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
-        session.python(seed_script(database, folders, rows), stub.person)
+        session.python(seed_script(database, folders, rows, long=size == 'long'), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
     session.wait('Lever reopened the fixture', ready)
@@ -84,7 +107,7 @@ def seed(stub, size, baseline):
         return threads if all(t.get('project') or t['cwd'] not in projects for t in threads) else None
 
     threads = session.wait('Lever recognized the project of each thread', placed)
-    verify_threads(threads, rows, projects)
+    verify_threads(threads, rows, projects, LONG_TURNS if size == 'long' else 1)
     session.log(f'Verified {len(threads)} threads, {len(folders)} folders and {len(projects)} projects')
     return len(projects), threads
 
@@ -130,10 +153,49 @@ def composer(view, text=''):
             and view['draft'] == text and StubModelSession.control(view, 'send'))
 
 
-def exercise(session, read, runs, scroll=True):
+def long_rows(view):
+    state = view['state']
+    if (state['list_view'] or state['thread'] != 'timing-0000' or len(state['turns']) != LONG_TURNS
+            or not StubModelSession.control(view, 'send')):
+        return {}
+    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith('acts:')}
+
+
+def open_long_thread(stub, project):
+    session = stub.session
+    session.key('ctrl', 'n')
+    session.wait('a fresh draft before choosing the long thread', lambda: composer(session.agent_view()))
+    session.key('ctrl', 'l')
+    if project:
+        stub.click_control('project-heading:' + project, click=session.click)
+    stub.click_control('thread:timing-0000', click=session.click)
+    loaded = session.wait('the drawer opens the long thread',
+                          lambda: len(session.agent_view()['state']['turns']))
+    while loaded < LONG_TURNS:
+        session.qmp.pointer(1170 / 1280, 480 / 960)
+
+        def earlier():
+            if stub.control(session.agent_view(), 'earlier-turns'):
+                return True
+            for _ in range(interactions.WHEEL_HZ):
+                interactions.button(session.qmp, 'wheel-up')
+                time.sleep(1 / interactions.WHEEL_HZ)
+            return False
+
+        session.wait('Show earlier turns is visible', earlier, timeout=60)
+        stub.click_control('earlier-turns', click=session.click)
+        loaded = session.wait('the drawer prepends older turns',
+                              lambda: (n := len(session.agent_view()['state']['turns'])) > loaded and n)
+    if stub.control(session.agent_view(), 'newest'):
+        stub.click_control('newest', click=session.click)
+    session.wait('the newest completed turn is in view',
+                 lambda: f'acts:{LONG_TURNS}' in long_rows(session.agent_view()))
+
+
+def exercise(session, read, runs, scroll=True, long=False):
     qmp = session.qmp
     reference = {}
-    sequence = actions(scroll)
+    sequence = actions(scroll, long)
     trace = {key: [] for key in sequence}
 
     def expect(label, matches):
@@ -160,6 +222,24 @@ def exercise(session, read, runs, scroll=True):
 
     if scroll:
         qmp.pointer(1268 / 1280, 480 / 960)
+    if long:
+        def ready(view, text=''):
+            return view['draft'] == text and long_rows(view)
+
+        for trial in range(runs + 1):
+            step('type', lambda: session.tap('m'), lambda view: ready(view, 'm'))
+            session.tap('backspace')
+            rows = long_rows(expect('Backspace clears the thread draft', ready))
+            empty = session.wait('the empty draft is visible', lambda: (p := read()) != reference['type'] and p)
+            if scroll:
+                moved = step('scroll', lambda: interactions.button(qmp, 'wheel-up'),
+                             lambda view: displacement(long_rows(view), rows) > 0)
+                if trial:
+                    trace['scroll'][-1]['distance_px'] = round(displacement(long_rows(moved), rows), 1)
+                interactions.button(qmp, 'wheel-down')
+                expect('the same rows return to the bottom', lambda view: ready(view) == rows)
+                session.wait('the newest turn is visible again', lambda: read() == empty, timeout=5)
+        return trace
     session.key('ctrl', 'n')
     expect('an empty draft before opening the list', composer)
     for trial in range(runs + 1):
@@ -198,9 +278,11 @@ def run(session, size, baseline, runs, scroll):
         starts = harness_starts(stub)
         session.check('Lever recorded the setup probe', starts > 0)
         session.run(f'touch {stub.tmp}/stub.jsonl')
+        if size == 'long':
+            open_long_thread(stub, threads[0].get('project'))
         with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp:
             raw = Path(tmp) / 'drawer.ppm'
-            trace = exercise(session, lambda: read_drawer(session.qmp, raw), runs, scroll)
+            trace = exercise(session, lambda: read_drawer(session.qmp, raw), runs, scroll, size == 'long')
         idle = {'harness_starts': harness_starts(stub) - starts,
                 'model_requests': int(session.run(f'wc -l < {stub.tmp}/stub.jsonl'))}
         session.check('Drawer navigation starts no harness and sends no Model request',
