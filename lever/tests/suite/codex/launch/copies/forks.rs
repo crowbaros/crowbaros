@@ -15,7 +15,7 @@ fn existing(copy: &Value) -> Value {
 }
 
 #[test]
-fn upgrading_a_fork_receipt_keeps_its_history_without_displacing_a_copy_owner_or_replaying_setup() {
+fn upgrading_an_earlier_fork_table_leaves_the_fork_an_ordinary_thread_and_its_copy_unowned() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
@@ -25,82 +25,50 @@ fn upgrading_a_fork_receipt_keeps_its_history_without_displacing_a_copy_owner_or
     let source = send_in_mode(&mut peer, &root, "read-only", "First draft");
     let child = fork(&mut peer, &source, "revise");
     let copy = prepared(&mut peer, &project);
-    let receipt = call(&mut peer, existing(&copy));
-    let owner = receipt["thread_id"].as_str().unwrap();
     lever.kill_and_wait();
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let setup = || -> Option<String> {
+        db.query_row("SELECT setup FROM project_copies", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = setup();
     db.execute_batch(
         "ALTER TABLE thread_forks DROP COLUMN folder_identity;
          ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
          ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
          UPDATE thread_forks SET copy_id=(SELECT id FROM project_copies);
-         UPDATE project_copies SET setup=NULL;
          UPDATE threads SET cwd=(SELECT json_extract(details,'$.working.path') FROM project_copies)
             WHERE id IN (SELECT thread_id FROM thread_forks);
-         UPDATE meta SET value='38' WHERE key='schema_version';",
+         UPDATE meta SET value='39' WHERE key='schema_version';",
     )
     .unwrap();
     for _ in 0..2 {
         let mut restarted = start(&dir.0);
         let mut peer = handshake(&restarted.person);
-        assert_eq!(fork(&mut peer, &source, "revise"), child);
         let saved = resume(&mut peer, &child);
         assert_eq!(saved["turns"][0]["message"], "First draft");
-        assert!(saved["fork"].get("copy").is_none() && saved.get("copy_id").is_none());
-        assert_eq!(resume(&mut peer, owner)["copy_id"], copy["id"]);
-        assert_eq!(call(&mut peer, choose(&child, &copy, false))["reply"], "error");
-        let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Do not enter"}));
+        assert!(saved.get("fork").is_none() && saved.get("copy_id").is_none(), "{saved}");
+        assert_eq!(saved["cwd"], json!(copy_path(&copy)));
+        assert_eq!(setup(), before);
+        let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Continue here"}));
         assert_eq!(sent["code"], "project-error", "{sent}");
-        let (_, turn) = send(&mut peer, Some(owner), "Continue here");
-        assert_eq!(text_of(&turn_events(&mut peer, owner, turn)), "answered");
-        let setup: String = db
-            .query_row("SELECT setup FROM project_copies", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(setup, r#""used""#);
+        assert_eq!(
+            sent["message"],
+            "The working folder changed. Check its location and try again."
+        );
         restarted.kill_and_wait();
     }
-}
-
-#[test]
-fn upgrading_a_fork_receipt_keeps_an_unclaimed_copy_reserved_for_that_fork() {
-    let dir = TempDir::new();
-    let root = dir.0.join("Book");
-    fs::create_dir(&root).unwrap();
-    let mut lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let project = open(&mut peer, &root);
-    let source = send_in_mode(&mut peer, &root, "read-only", "First draft");
-    let child = fork(&mut peer, &source, "revise");
-    let second = fork(&mut peer, &source, "again");
-    let copy = prepared(&mut peer, &project);
-    lever.kill_and_wait();
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute_batch(
-        "ALTER TABLE thread_forks DROP COLUMN folder_identity;
-         ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
-         ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
-         UPDATE thread_forks SET copy_id=(SELECT id FROM project_copies);
-         UPDATE threads SET cwd=(SELECT json_extract(details,'$.working.path') FROM project_copies)
-            WHERE id IN (SELECT thread_id FROM thread_forks);
-         UPDATE meta SET value='38' WHERE key='schema_version';",
-    )
-    .unwrap();
-    let (owner, other) = if child < second {
-        (&child, &second)
-    } else {
-        (&second, &child)
-    };
-    for _ in 0..2 {
-        let mut restarted = start(&dir.0);
-        let mut peer = handshake(&restarted.person);
-        let saved = resume(&mut peer, owner);
-        assert_eq!(saved["copy_id"], copy["id"], "{saved}");
-        assert_eq!(saved["turns"][0]["message"], "First draft");
-        assert!(resume(&mut peer, other).get("copy_id").is_none());
-        assert_eq!(call(&mut peer, existing(&copy))["reply"], "error");
-        assert_eq!(call(&mut peer, choose(other, &copy, false))["reply"], "error");
-        restarted.kill_and_wait();
-    }
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let fresh = fork(&mut peer, &source, "revise");
+    assert_ne!(fresh, child);
+    assert_eq!(resume(&mut peer, &fresh)["fork"]["thread"], json!(source));
+    assert_eq!(call(&mut peer, existing(&copy))["code"], "refused");
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":child}))["reply"],
+        "deleted"
+    );
+    assert_eq!(call(&mut peer, existing(&copy))["copy_id"], copy["id"]);
 }
 
 #[test]

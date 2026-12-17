@@ -650,6 +650,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         )
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
+    if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
+        migration
+            .execute("DROP TABLE thread_forks", [])
+            .map_err(|e| format!("could not replace the earlier thread forks: {e}"))?;
+    }
     migration
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS thread_forks (
@@ -683,35 +688,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE project_state IN ('opening','pending');",
         )
         .map_err(|e| format!("could not index project folders: {e}"))?;
-    if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
-        migration
-            .execute_batch(
-                "CREATE TEMP TABLE earlier_fork_copies AS
-                   WITH chosen AS (
-                     SELECT f.thread_id,f.copy_id,t.cwd,t.project_id FROM thread_forks f JOIN threads t ON t.id=f.thread_id
-                     WHERE f.copy_id IS NOT NULL AND t.copy_id IS NULL
-                       AND t.project_state='chosen' AND t.project_choices IS NULL)
-                   SELECT e.thread_id,e.copy_id,json_extract(c.details,'$.working.identity') AS identity
-                   FROM chosen e JOIN project_copies c ON c.id=e.copy_id
-                   WHERE e.project_id=c.project AND e.cwd=json_extract(c.details,'$.working.path')
-                     AND json_extract(c.details,'$.working.identity') IS NOT NULL
-                     AND (c.setup IS NULL OR c.setup='\"used\"')
-                     AND NOT EXISTS(SELECT 1 FROM threads o WHERE o.copy_id=e.copy_id)
-                     AND NOT EXISTS(SELECT 1 FROM launch_requests r WHERE r.preparing_copy=e.copy_id)
-                     AND e.thread_id=(SELECT min(g.thread_id) FROM chosen g
-                       WHERE g.copy_id=e.copy_id AND g.cwd=e.cwd AND g.project_id=e.project_id);
-                 UPDATE threads SET copy_id=(SELECT copy_id FROM earlier_fork_copies WHERE thread_id=threads.id)
-                   WHERE id IN (SELECT thread_id FROM earlier_fork_copies);
-                 UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL
-                   AND id IN (SELECT copy_id FROM thread_forks WHERE copy_id IS NOT NULL)
-                   AND id IN (SELECT copy_id FROM threads WHERE copy_id IS NOT NULL);
-                 UPDATE thread_forks SET folder_identity=(SELECT identity FROM earlier_fork_copies e WHERE e.thread_id=thread_forks.thread_id)
-                   WHERE thread_id IN (SELECT thread_id FROM earlier_fork_copies);
-                 DROP TABLE earlier_fork_copies;
-                 ALTER TABLE thread_forks DROP COLUMN copy_id;",
-            )
-            .map_err(|e| format!("could not upgrade thread forks: {e}"))?;
-    }
     if prev_schema_version.is_none_or(|v| v < 27) {
         migration
             .execute(
