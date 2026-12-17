@@ -70,7 +70,7 @@ impl Service {
         let idle = self.next_idle_wait();
         let own = self.own_next_wait();
         let machine_timeout = self.machine_next_timeout();
-        let later_timeout = self.later_next_timeout();
+        let later_timeout = self.later_next_timeout(|thread| self.checking_automatic_start(thread));
         let queue_drain = self.queue_drain_next_timeout();
         let capture_expiry = self.next_capture_expiry();
         let departure = self.next_departure_wait();
@@ -137,6 +137,7 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         effects.replies.extend(self.advance_copies(log));
+        let mut starts = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
@@ -145,6 +146,10 @@ impl Service {
                 ProjectCheck::Destination {
                     client, request, cwd, ..
                 } => self.checked_destination(client, *request, &cwd, result.destination, log),
+                ProjectCheck::Automatic { start, .. } => {
+                    starts.push((start, result.destination.and_then(Result::ok)));
+                    continue;
+                }
                 ProjectCheck::Catalog { .. } => {
                     if let Some(peer) = peer_id {
                         self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));
@@ -256,8 +261,8 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         self.reap_stale_and_idle_harnesses(log);
         effects.broadcasts.extend(self.finish_tasks(log));
-        effects.broadcasts.extend(self.drain_queues(log));
-        effects.broadcasts.extend(self.run_machine_turns(log));
+        effects.broadcasts.extend(self.drain_queues(&starts, log));
+        effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));

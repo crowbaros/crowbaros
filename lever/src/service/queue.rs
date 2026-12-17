@@ -17,6 +17,7 @@ use crowbar_protocol::lever::{
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) peer_id: Option<u64>,
+    pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) thread_id: &'a str,
     pub(super) turn: u64,
     pub(super) text: &'a str,
@@ -179,8 +180,10 @@ impl Service {
         let requires_confirmation = self
             .thread_harness(thread_id)
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
+        let catalog_folder = self.session_catalog_folder(thread_id);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
+            catalog_folder,
             turn_number: turn,
             text,
             context: None,
@@ -429,6 +432,7 @@ impl Service {
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),
+                catalog_folder: request.catalog_folder,
                 thread_id,
                 turn,
                 text,
@@ -542,6 +546,7 @@ impl Service {
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
         let QueuedMessage {
             peer_id,
+            catalog_folder,
             thread_id,
             turn,
             text,
@@ -564,8 +569,10 @@ impl Service {
         let documents_json = (!documents.is_empty())
             .then(|| serde_json::to_string(&documents).ok())
             .flatten();
+        let catalog_folder = catalog_folder.or_else(|| self.session_catalog_folder(thread_id));
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
+            catalog_folder,
             turn_number: turn,
             text,
             context: None,

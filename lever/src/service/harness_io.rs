@@ -82,7 +82,7 @@ impl Service {
         let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {
             let mut effects = self.on_harness_exited_for(key, log);
-            effects.broadcasts.extend(self.drain_queues(log));
+            effects.broadcasts.extend(self.drain_queues(&[], log));
             effects.broadcasts.extend(self.activity_changed());
             effects.replies.extend(self.drain_peer_replies());
             return effects;
@@ -146,7 +146,7 @@ impl Service {
         effects.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
         self.reap_stale_and_idle_harnesses(log);
-        effects.broadcasts.extend(self.drain_queues(log));
+        effects.broadcasts.extend(self.drain_queues(&[], log));
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects

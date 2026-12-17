@@ -661,6 +661,7 @@ impl Service {
         self.queue(
             super::queue::QueuedMessage {
                 peer_id: None,
+                catalog_folder: None,
                 thread_id,
                 turn,
                 text,

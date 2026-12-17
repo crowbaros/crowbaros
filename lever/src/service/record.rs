@@ -644,6 +644,10 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::project::FolderFingerprint>, String> {
+        self.store.queued_folder(id)
+    }
+
     pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
         self.store.queued_threads()
     }

@@ -4,7 +4,7 @@
 use super::catalog::CatalogSource;
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
-use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
+use super::instances::{AutomaticStart, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
@@ -33,6 +33,20 @@ use crowbar_protocol::lever::{
     SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
+
+type CheckedStarts = [(AutomaticStart, Option<Vec<Folder>>)];
+
+enum StartFolder {
+    Ready(Option<FolderFingerprint>),
+    Checking,
+    Retry,
+    Changed,
+}
+
+enum Drain<'a> {
+    Automatic(&'a CheckedStarts),
+    Person(Option<FolderFingerprint>),
+}
 
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
     match request {
@@ -415,6 +429,7 @@ impl Service {
             .threads_wanting_drain()
             .filter_map(|(tid, delay)| {
                 if self.turns.is_drain_stuck(tid)
+                    || self.checking_automatic_start(tid)
                     || self.turns.has_working_turn(tid)
                     || self.turns.has_pending_steer(tid)
                     || self.turns.has_waiting_subagent_request(tid)
@@ -438,11 +453,11 @@ impl Service {
     /// its own turn: one whose turn ended done or failed, or to which the
     /// person sent another message, once nothing of the thread holds it. One
     /// Lever cannot begin now is tried again at the next pass.
-    pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn drain_queues(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()).collect();
         for thread_id in wanted {
-            self.drain_queue(&thread_id, false, &mut broadcasts, log);
+            self.drain_queue(&thread_id, Drain::Automatic(checked), &mut broadcasts, log);
         }
         broadcasts
     }
@@ -476,7 +491,57 @@ impl Service {
         self.needs_access_choice(thread, &meta, &instance)
     }
 
-    fn drain_queue(&mut self, thread_id: &str, person_retry: bool, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+    fn automatic_folder(&mut self, thread: &str, queued: Option<&str>, checked: &CheckedStarts) -> StartFolder {
+        if self.checking_automatic_start(thread) {
+            return StartFolder::Checking;
+        }
+        let Ok(Some(meta)) = self.recorded().meta(thread) else {
+            return StartFolder::Retry;
+        };
+        let Some(instance) = self.resolve_thread_instance(&meta) else {
+            return StartFolder::Retry;
+        };
+        if self.models_dir(&instance, Some(&meta.cwd)) == default_cwd() {
+            return StartFolder::Ready(None);
+        }
+        let start = AutomaticStart {
+            thread: thread.to_owned(),
+            instance,
+            cwd: meta.cwd,
+            queued: queued.map(str::to_owned),
+        };
+        if let Some((_, folders)) = checked.iter().find(|(target, _)| *target == start) {
+            let Some(folders) = folders
+                .as_ref()
+                .filter(|f| self.recorded().catalog_folder_matches(thread, f))
+            else {
+                return StartFolder::Changed;
+            };
+            let folder = FolderFingerprint::checked(folders);
+            let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
+                return StartFolder::Retry;
+            };
+            return if self.automatic_folder_matches(thread, &start.instance, &start.cwd, folder, expected.flatten()) {
+                StartFolder::Ready(Some(folder))
+            } else {
+                StartFolder::Changed
+            };
+        }
+        let Ok(reserved) = self.recorded().reserved_project_folders() else {
+            return StartFolder::Retry;
+        };
+        if reserved.is_empty() {
+            return StartFolder::Ready(None);
+        }
+        let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
+        if outcome.reply.is_some() {
+            StartFolder::Retry
+        } else {
+            StartFolder::Checking
+        }
+    }
+
+    fn drain_queue(&mut self, thread_id: &str, drain: Drain<'_>, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
             return;
@@ -507,6 +572,7 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
+        let person_retry = matches!(drain, Drain::Person(_));
         if !person_retry || !queued.from_person {
             match self.queue_needs_person(thread_id) {
                 Ok(false) => {}
@@ -521,6 +587,32 @@ impl Service {
                 }
             }
         }
+        let folder = match drain {
+            Drain::Person(folder) => {
+                if let Some(folder) = folder
+                    && !self
+                        .recorded()
+                        .queued_folder(&queued.id)
+                        .is_ok_and(|saved| saved.is_none_or(|expected| expected == folder))
+                {
+                    self.turns.drain_done(thread_id);
+                    return;
+                }
+                folder
+            }
+            Drain::Automatic(checked) => match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+                StartFolder::Ready(folder) => folder,
+                StartFolder::Checking => return,
+                StartFolder::Retry => {
+                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                    return;
+                }
+                StartFolder::Changed => {
+                    self.turns.drain_done(thread_id);
+                    return;
+                }
+            },
+        };
         match self.record().queued_goes(thread_id, &queued.id) {
             Ok(true) => {}
             Ok(false) => return,
@@ -556,7 +648,10 @@ impl Service {
             queued.images.clone(),
             queued.documents.clone(),
         ) {
-            Ok(request) => self.send_message(origin, &request, effective_share, None, log),
+            Ok(mut request) => {
+                request.catalog_folder = folder;
+                self.send_message(origin, &request, effective_share, None, log)
+            }
             Err(outcome) => outcome,
         };
         if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
@@ -579,6 +674,7 @@ impl Service {
     fn return_reviews(
         &mut self,
         ready: Vec<ReviewReturn>,
+        checked: &CheckedStarts,
         started: &mut HashSet<String>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
@@ -614,8 +710,18 @@ impl Service {
                     continue;
                 }
             };
+            let folder = match self.automatic_folder(parent, None, checked) {
+                StartFolder::Ready(folder) => folder,
+                status => {
+                    self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                    continue;
+                }
+            };
             let outcome = match SendRequest::to_thread(parent, &text) {
-                Ok(request) => self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log),
+                Ok(mut request) => {
+                    request.catalog_folder = folder;
+                    self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log)
+                }
                 Err(outcome) => outcome,
             };
             let reply = outcome.reply.as_ref();
@@ -629,7 +735,7 @@ impl Service {
         }
     }
 
-    pub(super) fn run_machine_turns(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
         let (mut broadcasts, due) = self.look_at_later_waits(log);
         let mut started_threads = HashSet::new();
         let (after, before) = self.record().take_returns().into_iter().partition(|target| {
@@ -639,20 +745,27 @@ impl Service {
                     Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
                 )
         });
-        self.return_reviews(before, &mut started_threads, &mut broadcasts, log);
+        self.return_reviews(before, checked, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match SendRequest::to_thread(&start.record.thread_id, &start.text) {
-                Ok(request) => self.send_message(SendOrigin::Wait(&start.record), &request, None, None, log),
-                Err(outcome) => outcome,
+            let outcome = match self.automatic_folder(&start.record.thread_id, None, checked) {
+                StartFolder::Checking => continue,
+                StartFolder::Retry | StartFolder::Changed => RequestOutcome::default(),
+                StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {
+                    Ok(mut request) => {
+                        request.catalog_folder = folder;
+                        self.send_message(SendOrigin::Wait(&start.record), &request, None, None, log)
+                    }
+                    Err(outcome) => outcome,
+                },
             };
             if let Some(thread_id) = self.later_turn_sent(start.record, outcome, &mut broadcasts) {
                 started_threads.insert(thread_id);
             }
         }
-        self.return_reviews(after, &mut started_threads, &mut broadcasts, log);
+        self.return_reviews(after, checked, &mut started_threads, &mut broadcasts, log);
         broadcasts
     }
 
@@ -1170,7 +1283,12 @@ impl Service {
                 && !self.thread_busy(thread)
                 && self.queue_needs_person(thread) == Ok(true)
             {
-                self.drain_queue(thread, true, &mut outcome.broadcasts, log);
+                self.drain_queue(
+                    thread,
+                    Drain::Person(request.catalog_folder),
+                    &mut outcome.broadcasts,
+                    log,
+                );
             }
         }
         outcome

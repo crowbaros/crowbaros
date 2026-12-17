@@ -104,7 +104,7 @@ impl Service {
         self.peers.request_sender = Some(sender);
         let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
         self.peers.request_sender = None;
-        outcome.broadcasts.extend(self.drain_queues(log));
+        outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
         outcome.broadcasts.extend(self.activity_changed());

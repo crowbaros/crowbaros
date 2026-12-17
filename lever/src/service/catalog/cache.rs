@@ -163,6 +163,10 @@ impl CatalogState {
 }
 
 impl Service {
+    pub(in super::super) fn session_catalog_folder(&self, thread: &str) -> Option<FolderFingerprint> {
+        self.catalog.session_folders.get(thread).copied()
+    }
+
     pub(in super::super) fn needs_send_folder_check(&self, thread: &str, instance: &str, dir: &str) -> bool {
         self.models_dir(instance, Some(dir)) != default_cwd()
             && (self.catalog.session_folders.contains_key(thread)
@@ -171,6 +175,36 @@ impl Service {
                     .instance(instance)
                     .is_some_and(|slot| slot.offers.contains_key(dir) || slot.unverified.contains_key(dir))
                 || self.harness_would_start(&HarnessKey::Thread(thread.into()), instance))
+    }
+
+    pub(in super::super) fn automatic_folder_matches(
+        &self,
+        thread: &str,
+        instance: &str,
+        dir: &str,
+        folder: FolderFingerprint,
+        queued_folder: Option<FolderFingerprint>,
+    ) -> bool {
+        if queued_folder.is_some_and(|expected| expected != folder) {
+            return false;
+        }
+        if !self.harness_would_start(&HarnessKey::Thread(thread.into()), instance)
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| h.session_for_thread(thread).is_some())
+        {
+            return self.catalog.session_folders.get(thread) == Some(&folder);
+        }
+        queued_folder.is_some()
+            || self
+                .catalog
+                .instance(instance)
+                .and_then(|slot| {
+                    slot.offers
+                        .get(dir)
+                        .or_else(|| slot.unverified.get(dir).map(|(_, entry)| entry))
+                })
+                .is_none_or(|entry| entry.folder.is_none_or(|saved| saved == folder))
     }
 
     pub(in super::super) fn select_session_folder(

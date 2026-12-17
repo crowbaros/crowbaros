@@ -2513,6 +2513,11 @@ been replaced, Lever asks the harness again. It also asks again for
 choices it read without a folder check before the first project was
 registered.
 
+Before a queued message, a wait or a task result starts a turn with
+per-folder Models, Lever checks the working folder again. While the
+check runs, the message stays in the queue, the wait keeps its event
+and the result stays with the task. Stop still applies.
+
 If a probe waits for a harness to start, Lever checks the folder again
 before asking for Models or efforts. It also checks before saving or
 returning the answer. A folder change stops the probe and leaves the
@@ -3245,6 +3250,11 @@ person sends lifts the hold a Stop put on the thread's waits, as
 the person's Stop, waits for the person: their next message goes behind it,
 and all go. Messages that wait are in the record, and outlast Lever. The
 person takes one back with `unqueue`.
+
+For a checked working folder, the queued message keeps the folder’s
+fingerprint across restarts. If the folder goes missing or another
+folder takes its place, the message stays queued. Refreshing Models
+for the replacement cannot redirect the message.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one

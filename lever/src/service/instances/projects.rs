@@ -58,11 +58,23 @@ pub(in super::super) struct ProjectMove {
     pub(in super::super) expected: ProjectSource,
 }
 
+#[derive(PartialEq, Eq)]
+pub(in super::super) struct AutomaticStart {
+    pub(in super::super) thread: String,
+    pub(in super::super) instance: String,
+    pub(in super::super) cwd: String,
+    pub(in super::super) queued: Option<String>,
+}
+
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
         request: Box<ClientRequest>,
         cwd: String,
+        reserved: Vec<Folder>,
+    },
+    Automatic {
+        start: AutomaticStart,
         reserved: Vec<Folder>,
     },
     Catalog {
@@ -127,9 +139,12 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Destination { .. } | Self::Catalog { .. } | Self::Probe { .. } | Self::Folders(_) | Self::Make(_) => {
-                (None, Vec::new())
-            }
+            Self::Destination { .. }
+            | Self::Automatic { .. }
+            | Self::Catalog { .. }
+            | Self::Probe { .. }
+            | Self::Folders(_)
+            | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
@@ -381,6 +396,12 @@ impl Service {
         self.start_project_check(Some(peer), check)
     }
 
+    pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
+        self.instances.projects.iter().any(
+            |job| matches!(&job.request, Some((_, ProjectCheck::Automatic { start, .. })) if start.thread == thread),
+        )
+    }
+
     pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
         ReviewFolders {
             cwd,
@@ -472,6 +493,7 @@ impl Service {
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
         let destination = match &mut check {
+            ProjectCheck::Automatic { start, reserved } => Some((start.cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::Destination { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),

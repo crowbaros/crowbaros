@@ -1,3 +1,4 @@
+mod automatic;
 mod history;
 mod reviews;
 
@@ -14,10 +15,23 @@ fn assert_continued(handle: &FakeHarnessHandle) {
 }
 
 fn resumed_session(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str, effort: &str) {
+    start_neon(svc, handle, log, thread, "main", "plan", effort);
+    assert_continued(handle);
+}
+
+fn start_neon(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    thread: &str,
+    session: &str,
+    mode: &str,
+    effort: &str,
+) {
     drive_harness_start(svc, log, thread);
-    handle.set_session_mode("main", "plan");
+    handle.set_session_mode(session, mode);
     handle.set_session_effort(
-        "main",
+        session,
         EffortSelector {
             current: effort.into(),
             options: levels(effort),
@@ -27,13 +41,12 @@ fn resumed_session(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log,
     svc.on_harness_readable(log);
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: thread.into(),
-        session_id: "main".into(),
+        session_id: session.into(),
         afresh: false,
         catalog: Some(neon()),
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(log);
-    assert_continued(handle);
 }
 
 fn check_offers(svc: &mut Service, log: &mut Log, dir: &TempDir, model: &str, name: &str, effort: &str) {
@@ -386,5 +399,6 @@ fn a_busy_project_rejects_choices_before_reading_offers_and_keeps_steering_and_q
     });
     assert_eq!(svc.on_harness_readable(&mut log).replies[0].message["reply"], "queued");
     finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    finish_checks(&mut svc, &mut log, idle);
     assert_continued(&handle);
 }

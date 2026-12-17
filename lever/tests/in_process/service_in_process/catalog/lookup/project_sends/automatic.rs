@@ -1,0 +1,288 @@
+use super::*;
+
+fn saved_queue(dir: &TempDir, book: &TempDir, cwd: &TempDir) -> (String, String) {
+    let (mut svc, handle, mut log, path) = build_service(dir, full_capabilities(), None);
+    let store = Store::open(&path, unix_now()).unwrap();
+    register(&mut svc, &mut log, book);
+    let caller = Caller::start(&mut svc, &handle, &mut log, cwd);
+    read_neon(&mut svc, &handle, &mut log, cwd);
+    handle.set_decline_steer(true);
+    let message = json!({"op":"send","thread":caller.thread,"text":"continue"});
+    let queued = svc.handle_request(5, true, false, &message, &mut log).reply.unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    store
+        .finish_turn(&caller.thread, 1, &TurnState::Done, None, unix_now())
+        .unwrap();
+    (caller.thread, queued["queued"].as_str().unwrap().to_owned())
+}
+
+fn restart(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, usize) {
+    let (mut svc, handle, mut log) = with_version(dir, "2.4.1", vec![instance()]);
+    settle_instances(&mut svc, &mut log);
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    (svc, handle, log, idle)
+}
+
+#[test]
+fn a_saved_queue_starts_once_and_updates_the_verified_catalog_after_restart() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let (thread, _) = saved_queue(&dir, &book, &chapter);
+    let (mut svc, handle, mut log, _) = restart(&dir);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    resumed_session(&mut svc, &handle, &mut log, &thread, "low");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    svc.on_wake(&mut log);
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::EnsureSession { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(handle.spawns(), 1);
+    drop(svc);
+    let (mut svc, handle, mut log, _) = restart(&dir);
+    check_offers(&mut svc, &mut log, &chapter, "org/neon-8", "Neon 8", "low");
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_saved_queue_waits_on_a_replaced_project_or_subfolder_and_survives_another_restart() {
+    for replace_root in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let chapter = TempDir(book.0.join("Chapter"));
+        std::fs::create_dir(&chapter.0).unwrap();
+        let (thread, queued) = saved_queue(&dir, &book, &chapter);
+        let replaced = if replace_root { &book } else { &chapter };
+        replace_project(&dir, replaced);
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.spawns(), 0);
+        let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+        let waiting = &record["turns"][0]["queued"][0];
+        assert_eq!(waiting["queued"], queued, "{record}");
+        assert_eq!(waiting["text"], "continue");
+        assert_eq!(waiting["state"], "queued");
+        assert_ne!(svc.poll_timeout_ms(), 0);
+        drop(svc);
+        std::fs::remove_dir(&replaced.0).unwrap();
+        std::fs::rename(dir.0.join("Original"), &replaced.0).unwrap();
+        let (mut svc, handle, mut log, _) = restart(&dir);
+        resumed_session(&mut svc, &handle, &mut log, &thread, "high");
+    }
+}
+
+#[test]
+fn a_saved_queue_can_be_taken_back_or_stopped_while_its_folder_is_checked() {
+    for op in ["unqueue", "stop", "stop-all"] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (thread, queued) = saved_queue(&dir, &book, &book);
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        assert_eq!(handle.spawns(), 0, "{op}");
+        let request = match op {
+            "unqueue" => json!({"op":op,"thread":thread,"queued":queued}),
+            "stop" => json!({"op":op,"thread":thread}),
+            _ => json!({"op":op}),
+        };
+        let reply = svc.handle_request(7, true, false, &request, &mut log).reply.unwrap();
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.spawns(), 0);
+        drop(svc);
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.spawns(), 0);
+    }
+}
+
+#[test]
+fn new_offers_for_a_replaced_subfolder_cannot_redirect_a_saved_message() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let chapter = TempDir(book.0.join("Chapter"));
+    std::fs::create_dir(&chapter.0).unwrap();
+    let (thread, queued) = saved_queue(&dir, &book, &chapter);
+    replace_project(&dir, &chapter);
+    {
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        read_catalog(
+            &mut svc,
+            &handle,
+            &mut log,
+            chapter.0.to_str().unwrap(),
+            "revised",
+            "low",
+        );
+    }
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"][0]["queued"][0]["queued"], queued, "{record}");
+    check_offers(&mut svc, &mut log, &chapter, "revised", "revised", "low");
+}
+
+#[test]
+fn a_rejected_queue_commit_keeps_the_checked_folder_for_one_retry() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (thread, queued) = saved_queue(&dir, &book, &book);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    let saved = || {
+        db.query_row(
+            "SELECT count(*) FROM meta WHERE key='queued_folder:' || ?1",
+            [&queued],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(saved(), 1);
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    svc.on_wake(&mut log);
+    resumed_session(&mut svc, &handle, &mut log, &thread, "low");
+    assert_eq!(saved(), 0);
+    assert_eq!(handle.spawns(), 1);
+}
+
+fn save_wait(dir: &TempDir, thread: &str) {
+    Store::open(&dir.0.join("lever.db"), unix_now())
+        .unwrap()
+        .insert_wait(&crowbar_lever::store::WaitRecord {
+            id: "w-0123456789ac".into(),
+            thread_id: thread.to_owned(),
+            kind: "time".into(),
+            spec: r#"{"every":3600}"#.into(),
+            what: "Every hour".into(),
+            repeat: true,
+            held: None,
+            held_at: None,
+            lifted_at: None,
+            next_at: Some(unix_now() - 1),
+            pending: None,
+            fired: Vec::new(),
+            turns: 0,
+            created_at: unix_now(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_wait_checks_its_project_before_claiming_the_event_and_refreshes_offers_once() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let thread = saved_project_thread(&dir, &book, &book);
+    save_wait(&dir, &thread);
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    assert_eq!(handle.spawns(), 0);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    assert!(svc.wait_poll_fds().len() > idle);
+    start_neon(&mut svc, &handle, &mut log, &thread, "main", "plan", "low");
+    assert!(
+        handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, text, .. } if text.contains("Every hour")))
+    );
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    svc.on_wake(&mut log);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(record["turns"][1]["origin"], "wait");
+    check_offers(&mut svc, &mut log, &book, "org/neon-8", "Neon 8", "low");
+}
+
+#[test]
+fn a_wait_keeps_its_event_when_the_project_changes_and_obeys_a_stop_during_verification() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let thread = saved_project_thread(&dir, &book, &book);
+    save_wait(&dir, &thread);
+    replace_project(&dir, &book);
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    drop(svc);
+    let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
+    let wait = store.wait("w-0123456789ac").unwrap().unwrap();
+    assert!(wait.pending.is_some() && wait.fired.is_empty());
+    assert_eq!(wait.turns, 0);
+    std::fs::remove_dir(&book.0).unwrap();
+    std::fs::rename(dir.0.join("Original"), &book.0).unwrap();
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    assert!(svc.wait_poll_fds().len() > idle);
+    let stop = send_reply(&mut svc, &mut log, &json!({"op":"stop","thread":thread}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+}
+
+#[test]
+fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents_catalog() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+        let idle = svc.wait_poll_fds().len();
+        let cwd = book.0.to_str().unwrap();
+        db.execute("UPDATE threads SET cwd=?1,mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent'", [cwd]).unwrap();
+        db.execute("UPDATE tasks SET cwd=?1", [cwd]).unwrap();
+        db.execute(
+            "UPDATE task_groups SET delivery='collecting',folder_id=?1",
+            [folder_identity(&book.0)],
+        )
+        .unwrap();
+        register(&mut svc, &mut log, &book);
+        finish_checks(&mut svc, &mut log, idle);
+        handle.take_calls();
+        read_neon(&mut svc, &handle, &mut log, &book);
+        handle.take_calls();
+        let idle = svc.wait_poll_fds().len();
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        svc.on_wake(&mut log);
+        assert_eq!(task_delivery(&db), "ready");
+        assert!(svc.wait_poll_fds().len() > idle);
+        if stop {
+            let reply = send_reply(&mut svc, &mut log, &json!({"op":"stop","thread":"parent"}));
+            assert_eq!(reply["reply"], "ok");
+            finish_checks(&mut svc, &mut log, idle);
+            assert_ne!(task_delivery(&db), "delivered");
+            assert!(
+                !handle
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, RecordedCall::EnsureSession { thread_id, .. } if thread_id == "parent"))
+            );
+            continue;
+        }
+        start_neon(&mut svc, &handle, &mut log, "parent", "s-parent", "full-access", "low");
+        assert_eq!(task_delivery(&db), "delivered");
+        svc.on_wake(&mut log);
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.calls().iter().filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 2, text, .. } if thread_id == "parent" && text.contains("ok-1"))).count(), 1);
+        check_offers(&mut svc, &mut log, &book, "org/neon-8", "Neon 8", "low");
+    }
+}
