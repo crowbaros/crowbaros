@@ -106,13 +106,29 @@ class DraftRelay(unittest.TestCase):
 
 
 class DraftJourney(unittest.TestCase):
+    def test_returning_from_the_window_waits_until_the_compositor_shows_the_drawer(self):
+        session = Mock()
+        session.agent_view.return_value = {'drawer_up': True, 'popped_out': False, 'drawer_output': 'Virtual-1'}
+        session.snapshot.return_value = {'active': {'address': ''}}
+        session.count.side_effect = [2, 2, 3]
+
+        def wait(_name, probe):
+            session.key.assert_called_once_with('ctrl', 'o')
+            self.assertFalse(probe())
+            self.assertTrue(probe())
+
+        session.wait.side_effect = wait
+        drafts.show_drawer(session, 'ctrl', 'o')
+        self.assertEqual(session.count.call_count, 3)
+
     def test_a_restarted_shell_must_reach_the_compositor_before_the_drawer_shortcut(self):
         session = Mock()
         session.agent_view.side_effect = [
             {'drawer_up': False, 'state': {'connected': False}},
             {'drawer_up': False},
-            {'drawer_up': True},
+            {'drawer_up': True, 'popped_out': False, 'drawer_output': 'Virtual-1'},
         ]
+        session.count.side_effect = [0, 1]
         session.run.side_effect = ['10', '', '11']
         session.wait.side_effect = lambda name, probe: self.assertTrue(probe(), name)
         session.key.side_effect = lambda *keys: session.ready.assert_called_once_with()

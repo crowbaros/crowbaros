@@ -36,12 +36,23 @@ def on_disk(session, text):
                         and record['active'] == d['id'] and d)
 
 
+def show_drawer(session, *keys):
+    shown = 'agent surface shown output=Virtual-1'
+    before = session.count(shown)
+    session.key(*keys)
+    session.wait('the drawer is visible and has the keyboard',
+                 lambda: session.count(shown) > before and (v := session.agent_view())
+                 and v['drawer_up'] and not v['popped_out'] and v['drawer_output'] == 'Virtual-1'
+                 and not session.snapshot()['active']['address'])
+
+
 def open_drawer(session):
     session.ready()
     if not session.agent_view()['drawer_up']:
-        session.key('meta_l', 'spc')
-    session.wait('the drawer takes the keyboard', lambda: session.agent_view()['drawer_up']
-                 and not session.snapshot()['active']['address'])
+        show_drawer(session, 'meta_l', 'spc')
+    else:
+        session.wait('the drawer takes the keyboard', lambda: session.agent_view()['drawer_up']
+                     and not session.snapshot()['active']['address'])
 
 
 def restart_shell(session, *, connected=True):
@@ -221,10 +232,7 @@ Path({note!r}).write_text({SOURCE!r})
     session.type('b')
     composer(session, FIRST + 'ab', folder)
     session.capture('drawer-drafts-03-window')
-    session.key('ctrl', 'o')
-    session.wait('the same draft returns to the drawer',
-                 lambda: (v := session.agent_view()) and v['drawer_up'] and not v['popped_out']
-                 and v['drawer_output'] == 'Virtual-1')
+    show_drawer(session, 'ctrl', 'o')
     session.type('c')
     on_disk(session, FIRST + 'abc')
     for instance in instances:
