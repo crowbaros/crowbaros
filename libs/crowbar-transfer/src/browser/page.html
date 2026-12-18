@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Browser Drop · CrowbarOS</title>
+<style>
+:root {
+  --canvas: #f4f7f9;
+  --surface: #eaf0f3;
+  --text: #17212b;
+  --muted: #3e515d;
+  --line: #708291;
+  --accent: #086a78;
+  --on-accent: #fff;
+  --focus: #003c48;
+  --error: #a02c28;
+  --hover: #d8e5ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #080d12;
+    --surface: #17212b;
+    --text: #d8e5ec;
+    --muted: #a8bac7;
+    --line: #718591;
+    --accent: #49d7e8;
+    --on-accent: #080d12;
+    --focus: #79eafa;
+    --error: #ffaca4;
+    --hover: #233542;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font: 1rem/1.5 Manrope, system-ui, sans-serif;
+  accent-color: var(--accent);
+}
+main { max-width: 58rem; padding: 48px 32px; margin: auto }
+header { margin-bottom: 32px }
+h1, h2, p, ul { margin: 0 }
+h1, h2 { letter-spacing: -.025em; line-height: 1.25 }
+h1 { display: flex; align-items: center; gap: 12px; font-size: 1.875rem }
+h1 svg { width: 32px; height: 32px; color: var(--accent) }
+h2 { font-size: 1.15rem; font-weight: 650 }
+p, small { font-size: .9rem; color: var(--muted) }
+header p { margin-top: 8px }
+svg { flex: none; width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8 }
+.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px }
+section { min-width: 0 }
+.heading, .row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.heading { min-height: 44px; margin-bottom: 12px }
+button, textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 10px }
+button, a { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; font-weight: 600; text-decoration: none }
+button { padding: 8px 16px; background: var(--surface); cursor: pointer; flex: none }
+button[aria-disabled="true"] { opacity: .75; cursor: wait }
+a, #refresh { color: var(--accent) }
+#refresh { border: none; background: transparent; padding: 8px 4px; font-size: .9rem }
+#choose { background: var(--accent); color: var(--on-accent); border-color: var(--accent) }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+@media (hover: hover) {
+  button:not([aria-disabled="true"]):hover { background: var(--hover) }
+  #choose:not([aria-disabled="true"]):hover { filter: brightness(1.08) }
+  #refresh:not([aria-disabled="true"]):hover, a:hover bdi { text-decoration: underline }
+}
+button:not([aria-disabled="true"]):active { transform: translateY(1px) }
+#drop { padding: 28px 16px; text-align: center; background: var(--surface); border: 2px dashed var(--line); border-radius: 12px }
+#drop.over { border-color: var(--accent); background: var(--hover) }
+#drop p { margin-top: 8px }
+label { display: block; font-weight: 600; margin: 20px 0 8px }
+textarea { display: block; width: 100%; padding: 12px; resize: vertical; min-height: 88px; margin-bottom: 12px; background: var(--surface) }
+textarea::placeholder { color: var(--muted); opacity: 1 }
+ul { padding: 0; list-style: none }
+li { margin-bottom: 8px }
+bdi { min-width: 0; overflow-wrap: anywhere }
+small { font-variant-numeric: tabular-nums; flex: none }
+#uploads:not(:empty) { margin-top: 16px; max-height: 15rem; overflow-y: auto }
+#uploads li { font-size: .9rem }
+progress { display: block; width: 100%; height: .65rem; margin-top: 4px }
+#files a { width: 100%; background: var(--surface); padding: 12px 16px; border-radius: 10px; justify-content: space-between; gap: 12px }
+#files a:hover { background: var(--hover) }
+#files small { display: block; font-weight: 400; margin-top: 4px }
+#files span { min-width: 0 }
+#downloads, #file-status:not(:empty) { margin-top: 8px }
+.error { color: var(--error) }
+@media (max-width: 48rem) {
+  main { max-width: 34rem; padding: 24px 20px }
+  header { margin-bottom: 16px }
+  .columns { grid-template-columns: minmax(0, 1fr); gap: 20px }
+  .heading { margin-bottom: 8px }
+  #drop { padding: 20px 12px }
+  #refresh svg { display: none }
+}
+@media (max-width: 23rem) {
+  main { padding: 20px 16px }
+  .heading { gap: 8px }
+  h1 { font-size: 1.625rem }
+  h2 { font-size: 1.0625rem }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-5-5M21 16H4l5 5"/></svg>
+      Browser Drop
+    </h1>
+    <p>Keep this link private. Transfers over this network are unencrypted.</p>
+  </header>
+  <noscript>Turn on JavaScript and reload to send or download files.</noscript>
+  <div class="columns">
+    <section aria-labelledby="send-heading">
+      <div class="heading"><h2 id="send-heading">Send to CrowbarOS</h2></div>
+      <div id="drop">
+        <input type="file" id="picker" multiple hidden aria-label="Files to send">
+        <button id="choose" type="button" aria-describedby="drop-help">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          Choose files
+        </button>
+        <p id="drop-help">Choose or drop files here to send them immediately.</p>
+      </div>
+      <ul id="uploads" aria-label="File transfers"></ul>
+      <p id="file-status" role="status"></p>
+      <label for="text">Text or link</label>
+      <textarea id="text" rows="3" placeholder="Type or paste here" aria-describedby="text-status"></textarea>
+      <div class="row">
+        <p id="text-status" role="status"></p>
+        <button type="button" id="send">Send text</button>
+      </div>
+    </section>
+    <section aria-labelledby="download-heading">
+      <div class="heading">
+        <h2 id="download-heading">Download from CrowbarOS</h2>
+        <button type="button" id="refresh">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
+          Refresh
+        </button>
+      </div>
+      <ul id="files"></ul>
+      <p id="downloads" role="status">Checking for files…</p>
+      <template id="file-row">
+        <li>
+          <a download>
+            <span><bdi></bdi><small></small></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          </a>
+        </li>
+      </template>
+    </section>
+  </div>
+</main>
+<script>
+'use strict';
+const root = location.pathname;
+const element = id => document.getElementById(id);
+const choose = element('choose');
+const picker = element('picker');
+const drop = element('drop');
+const files = element('files');
+const refresh = element('refresh');
+const input = element('text');
+const send = element('send');
+const lost = 'Cannot reach CrowbarOS. Check the network or scan a new code.';
+let maxText, maxFile;
+
+function busy(button) {
+  return button.getAttribute('aria-disabled') === 'true';
+}
+
+function setBusy(button, value) {
+  button.setAttribute('aria-disabled', String(value));
+  button.setAttribute('aria-busy', String(value));
+}
+
+function statusMessage(id, message, error = false) {
+  const node = element(id);
+  node.textContent = message;
+  node.classList.toggle('error', error);
+}
+
+function size(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let index = 0;
+  while (bytes >= 1024 && index < units.length - 1) {
+    bytes /= 1024;
+    index++;
+  }
+  return bytes.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[index];
+}
+
+async function listFiles() {
+  if (busy(refresh)) return;
+  setBusy(refresh, true);
+  try {
+    const response = await fetch(root + '/state', { cache: 'no-store' });
+    if (!response.ok) throw new Error();
+    const state = await response.json();
+    maxText = Math.min(state.max_text_bytes, state.max_upload_bytes);
+    maxFile = state.max_upload_bytes;
+    files.replaceChildren();
+    for (const file of state.files) {
+      const item = element('file-row').content.cloneNode(true);
+      const link = item.querySelector('a');
+      link.href = root + '/download/' + encodeURIComponent(file.id);
+      link.download = file.name;
+      item.querySelector('bdi').textContent = file.name;
+      item.querySelector('small').textContent = size(file.length);
+      files.append(item);
+    }
+    statusMessage('downloads', state.files.length ? '' : 'No files shared yet. Add files in Transfer, then refresh.');
+  } catch {
+    files.replaceChildren();
+    statusMessage('downloads', lost, true);
+  } finally {
+    setBusy(refresh, false);
+  }
+}
+
+function upload(file) {
+  const item = document.createElement('li');
+  const row = document.createElement('div');
+  const name = document.createElement('bdi');
+  const result = document.createElement('small');
+  const progress = document.createElement('progress');
+  row.className = 'row';
+  name.textContent = file.name;
+  progress.setAttribute('aria-label', 'Sending ' + file.name);
+  progress.max = file.size || 1;
+  progress.value = 0;
+  result.textContent = 'Sending…';
+  row.append(name, result);
+  item.append(row, progress);
+  element('uploads').prepend(item);
+  return new Promise(resolve => {
+    function finish(message, ok) {
+      result.textContent = message;
+      result.classList.toggle('error', !ok);
+      progress.remove();
+      resolve(ok);
+    }
+    if (file.size > maxFile) return finish('Over ' + size(maxFile), false);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', root + '/upload');
+    xhr.setRequestHeader('X-Crowbar-Filename', encodeURIComponent(file.name));
+    xhr.upload.onprogress = event => {
+      if (!event.lengthComputable) return;
+      progress.value = event.loaded;
+      result.textContent = event.loaded < event.total
+        ? Math.floor(100 * event.loaded / event.total) + '%' : 'Saving…';
+    };
+    xhr.onload = () => {
+      if (xhr.status === 201) finish('Sent', true);
+      else finish(xhr.status === 413 ? 'Too large' : 'Not sent', false);
+    };
+    xhr.onabort = xhr.onerror = () => finish('Interrupted', false);
+    xhr.send(file);
+  });
+}
+
+async function sendFiles(batch) {
+  if (busy(choose) || !batch.length) return;
+  setBusy(choose, true);
+  element('uploads').replaceChildren();
+  statusMessage('file-status', 'Sending files…');
+  let sent = 0;
+  try {
+    for (const file of batch) {
+      if (await upload(file)) sent++;
+    }
+    const failed = sent !== batch.length;
+    const summary = batch.length === 1
+      ? (failed ? 'File not sent.' : 'File sent.')
+      : sent + ' of ' + batch.length + ' files sent.';
+    statusMessage('file-status', summary + (failed ? ' Check the size and connection, then try again.' : ''), failed);
+  } catch {
+    statusMessage('file-status', lost, true);
+  } finally {
+    setBusy(choose, false);
+  }
+}
+
+choose.onclick = () => { if (!busy(choose)) picker.click(); };
+picker.onchange = () => {
+  const batch = Array.from(picker.files);
+  picker.value = '';
+  sendFiles(batch);
+};
+drop.ondragover = event => {
+  event.preventDefault();
+  if (!busy(choose)) drop.classList.add('over');
+};
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = event => {
+  event.preventDefault();
+  drop.classList.remove('over');
+  sendFiles(Array.from(event.dataTransfer.files));
+};
+
+input.oninput = () => statusMessage('text-status', '');
+send.onclick = async () => {
+  if (busy(send)) return;
+  const text = input.value;
+  if (!text) {
+    statusMessage('text-status', 'Enter text or a link first.', true);
+    input.focus();
+    return;
+  }
+  if (new TextEncoder().encode(text).length > maxText) {
+    statusMessage('text-status', 'Shorten the text to ' + size(maxText) + ' or less.', true);
+    input.focus();
+    return;
+  }
+  setBusy(send, true);
+  statusMessage('text-status', 'Sending…');
+  try {
+    const response = await fetch(root + '/text', { method: 'POST', body: text });
+    if (!response.ok) throw new Error();
+    if (input.value === text) input.value = '';
+    statusMessage('text-status', 'Text sent.');
+  } catch {
+    statusMessage('text-status', lost, true);
+  } finally {
+    setBusy(send, false);
+  }
+};
+refresh.onclick = listFiles;
+window.addEventListener('pageshow', listFiles);
+</script>
+</body>
+</html>
