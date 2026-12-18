@@ -1743,6 +1743,15 @@ and cycling through pictures cannot do that. The separate
 
 ### Desktop previews
 
+[LivePreview](src/appearance/trials/live.rs) owns a connected preview
+for a Settings or Theme Studio window. Each edit supersedes any work
+still pending. A worker checks the picture and sends the resolved
+palette and any new pixels to the launcher. A matching digest lets
+edits reuse the same pixels as a thumbnail arrives. No source path
+travels with them. The window can still edit locally when a preview
+ends or the launcher is unavailable. Save and Apply use the ordinary
+checked writers and never commit the overlay.
+
 In an unlocked CrowbarOS session, try a theme for up to 30 seconds.
 The shell, window frames and participating native apps follow the trial.
 Studio Mode stays neutral. A personal photo stays in place unless you
@@ -1858,9 +1867,12 @@ change. A replaced source cannot silently stand in for a picture the
 person previewed.
 
 Viewer and Files call `set_personal_wallpaper` with normalized pixels.
-Settings and the command use `pin_wallpaper` for a local file. Each
-editor checks the displayed revision before conversion. To release the
-pin, `follow_theme_wallpaper` checks the design and picture again. An overlapping edit returns
+The command uses `pin_wallpaper` for a local file. Settings stages the
+normalized pixels with `PersonalPicture::read` and reviews a return to
+theme artwork with `PhotoEdit::follow`. Save checks the displayed
+revision and commits the pin or release with the other edits. A
+background selected underneath a pin is remembered for that design.
+The command `follow_theme_wallpaper` checks the design and picture again. An overlapping edit returns
 `AppearanceError::Conflict` with the affected fields and latest revision.
 The caller keeps its draft for review.
 

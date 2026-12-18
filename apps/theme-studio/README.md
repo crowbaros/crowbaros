@@ -6,6 +6,18 @@ library. [**Export…**](#export-a-theme) prepares a folder you can share.
 **Compare** lets you try a saved draft temporarily. Only **Apply**
 changes the saved desktop.
 
+While you edit a design, **Desktop preview** means the shell and
+participating apps show it too. Type a valid hex color, change the tone
+or try a wallpaper to see the result as you work. A pinned desktop
+picture stays in place. Personal locks, Studio Mode and high contrast
+still apply. An app with its own palette keeps its colors.
+
+Undoing your visual edits, closing the window or saving the private
+draft releases the preview. A lock or two minutes without another edit
+also ends it. You can keep editing locally if the desktop is unavailable.
+[Compare](#compare-drafts) has its own controls for trying a saved side.
+Artwork from the Agent stays in review until you keep it.
+
 To explore an existing design, [compare three warmer versions](#compare-warmer-versions).
 You can open the same suggestions here after asking the Agent for them.
 
@@ -517,9 +529,9 @@ screen readers.
 Choose **Try A on desktop** or **Try B on desktop** (Ctrl+T). The shell
 and participating apps show the chosen tone for up to two minutes.
 The desktop keeps a pinned photo and honors your personal locks.
-An unsaved side stays in the simulator. In a narrow window the toolbar
-shows a save reminder in place of **Try**. Return to the editor and save
-the draft if you want to try it on the desktop.
+An unsaved side stays in the simulator while Compare is open. In a
+narrow window the toolbar shows a save reminder in place of **Try**.
+Return to the editor to see unsaved changes on the desktop.
 
 ![A light draft on the desktop with Cancel desktop preview focused above the comparison.](docs/assets/compare-trial.webp)
 

@@ -93,12 +93,19 @@ links none of what is here (`xtask` checks it,
   `DraftReview` with the draft ID, revision, tone and fingerprint. Only
   the owner's `TrialInfo` includes the optional `draft` choice. A draft
   receipt can cancel its trial and cannot commit a desktop change.
+  A personal editor sends `preview_edit` and waits for `EditReady`
+  before sending a bounded `EditPreview<Active>` line. A new picture
+  follows as a wallpaper record with the declared length. A matching
+  wallpaper revision in `EditReady` allows the editor to omit that
+  transfer. This trial also supports cancellation only.
   The shell's connected `browse` adds a `TrialReview`
   to check the staged choice. `customize_theme` invites Studio Settings
   to send `accept` on the person's socket and receive a `TrialDraft`.
   `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
   lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
   lines up to 8 KiB with a sequence and a required nullable palette.
+  For live edits the optional `edit` field carries the base revision,
+  reduced motion preference and optional Editor palette.
   The shell's `reset_appearance` request takes no arguments.
   `Themes.active_in_catalog` records whether the displayed design matches
   its catalog entry. The direct `set_background` request supplies its
