@@ -289,3 +289,71 @@ impl TransferApp {
         .detach();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::transfer::{TransferRecord, TrustedPeer};
+
+    #[gpui::test]
+    fn external_settings_preserve_unsaved_edits_and_disconnect_ends_the_review(cx: &mut gpui::TestAppContext) {
+        cx.update(crowbar_ui::bootstrap_app);
+        let (app, window) = cx.add_window_view(|w, cx| TransferApp::new(Vec::new(), w, cx));
+        window.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let mut config = TransferConfig::with_defaults("Studio", "/downloads");
+                config.discoverable = true;
+                let pin = "ef".repeat(32);
+                let peer = Peer {
+                    alias: "Tablet".into(),
+                    device_type: "mobile".into(),
+                    model: "Tablet".into(),
+                    address: "192.0.2.5".into(),
+                    protocol: "https".into(),
+                    port: 53317,
+                    expires_at: 0,
+                    trusted: false,
+                    fingerprint: pin.clone(),
+                };
+                app.receive(
+                    Update::Connected(Snapshot {
+                        devices: vec![peer],
+                        status: TransferStatus {
+                            config: config.clone(),
+                            ..Default::default()
+                        },
+                    }),
+                    cx,
+                );
+                assert!(app.model.select_peer(&pin));
+                assert_eq!(app.alias.read(cx).text(), "Studio");
+                app.alias.update(cx, |input, cx| input.set_text("Draft", cx));
+                config.download_dir = "/documents".into();
+                config.alias = "Other".into();
+                config.trusted_peers.push(TrustedPeer {
+                    fingerprint: pin,
+                    ..Default::default()
+                });
+                app.receive(Update::Event(Event::ConfigChanged { config: config.clone() }), cx);
+                assert_eq!(app.alias.read(cx).text(), "Draft");
+                assert_eq!(app.download_dir.read(cx).text(), "/documents");
+                assert!(app.model.peers[0].trusted);
+                config.discoverable = false;
+                app.receive(Update::Event(Event::ConfigChanged { config }), cx);
+                assert!(app.model.peers.is_empty());
+                assert!(app.model.selected_peer.is_none());
+                app.model.pending.push(TransferRecord {
+                    id: "pending".into(),
+                    verified: true,
+                    ..Default::default()
+                });
+                app.trust_pending = Some("pending".into());
+                app.receive(Update::Disconnected, cx);
+                assert!(!app.session.connected);
+                assert!(app.trust_pending.is_none());
+                assert!(app.model.pending.is_empty());
+                assert_eq!(app.alias.read(cx).text(), "Draft");
+            });
+        });
+    }
+}

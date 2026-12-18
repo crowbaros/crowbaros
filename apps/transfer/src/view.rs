@@ -86,18 +86,28 @@ fn description(model: &str, kind: &str) -> String {
         .join(" · ")
 }
 
+fn preview(text: &str) -> String {
+    if text.len() > 1024 {
+        format!("{}…", &text[..text.floor_char_boundary(1024)])
+    } else {
+        text.to_owned()
+    }
+}
+
+fn contents(record: &TransferRecord) -> String {
+    record.text.as_deref().map_or_else(
+        || format!("{} · {}", size(record.total_bytes), record.paths.join(", ")),
+        preview,
+    )
+}
+
 fn payload(record: &TransferRecord, p: UiPalette) -> Div {
     if let Some(text) = &record.text {
-        let preview = if text.len() > 1024 {
-            format!("{}…", &text[..text.floor_char_boundary(1024)])
-        } else {
-            text.clone()
-        };
         return stack()
             .rounded(px(8.))
             .p_3()
             .bg(rgb(p.canvas))
-            .child(div().child(preview))
+            .child(div().child(preview(text)))
             .when(text.len() > 1024, |d| {
                 d.child(caption(p, "Showing the first 1 KiB of text"))
             });
@@ -182,7 +192,7 @@ impl TransferApp {
         )
     }
 
-    fn review(&mut self, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn review(&mut self, w: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let record = self.model.pending.first()?.clone();
         let p = self.palette;
         let details = description(&record.model, &record.device_type);
@@ -216,6 +226,14 @@ impl TransferApp {
         let count = self.model.pending.len();
         Some(
             panel(p, w)
+                .id("transfer-review")
+                .role(Role::Group)
+                .aria_label(heading.clone())
+                .aria_value(format!(
+                    "{details} · {} · {} · {trust_help}",
+                    contents(&record),
+                    record.fingerprint
+                ))
                 .flex_none()
                 .border_color(rgb(p.accent))
                 .child(
@@ -461,7 +479,7 @@ impl TransferApp {
             .child(progress)
     }
 
-    fn receipt(&mut self, record: TransferRecord, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn receipt(&mut self, record: TransferRecord, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let id = record.id.clone();
         let mut actions = row().flex_wrap();
@@ -474,13 +492,15 @@ impl TransferApp {
             actions = actions.child(self.button(Control::Open(id.clone()), "Open in Files", Secondary, true, w, cx));
         }
         actions = actions.child(self.button(Control::AskAgent(id), "Ask Agent", Secondary, true, w, cx));
+        let heading = format!("Received from {}", record.sender);
+        let when = timestamp(record.timestamp);
         panel(p, w)
+            .id(SharedString::from(format!("receipt-{}", record.id)))
+            .role(Role::Group)
+            .aria_label(heading.clone())
+            .aria_value(format!("{when} · {}", contents(&record)))
             .flex_none()
-            .child(section_header(
-                format!("Received from {}", record.sender),
-                Some(&timestamp(record.timestamp)),
-                p,
-            ))
+            .child(section_header(heading, Some(&when), p))
             .child(payload(&record, p))
             .child(actions)
     }
@@ -696,6 +716,8 @@ impl Render for TransferApp {
             .overflow_y_scroll();
         div()
             .id("transfer-root")
+            .role(Role::Group)
+            .aria_label("Transfer")
             .key_context("Transfer")
             .track_focus(&self.focus)
             .size_full()

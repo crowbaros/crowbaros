@@ -68,6 +68,7 @@ fn the_keyboard_visits_and_activates_tabs_fields_and_peer_selection(cx: &mut Tes
     let (app, cx) = window(cx);
     cx.simulate_keystrokes("tab tab enter");
     let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Group, "Transfer").is_some());
     assert_eq!(tree.find(Role::Tab, "Recent").unwrap().selected, Some(true));
     cx.simulate_keystrokes("tab space");
     let tree = assert_window_tree(cx);
@@ -120,6 +121,10 @@ fn trust_is_a_separate_choice_and_can_only_be_selected_for_a_verified_device(cx:
     cx.run_until_parked();
     cx.simulate_keystrokes("tab tab tab tab space");
     let tree = assert_window_tree(cx);
+    let review = tree.find(Role::Group, "Incoming transfer from Studio").unwrap();
+    let details = review.value.as_deref().unwrap();
+    assert!(details.contains("Check this first"));
+    assert!(details.contains(&"ab".repeat(32)));
     assert_eq!(
         tree.find(Role::Switch, "Trust this device").unwrap().toggled,
         Some(true.into())
@@ -161,6 +166,7 @@ fn arrival_does_not_replace_the_clipboard_and_only_a_web_link_can_open(cx: &mut 
     });
     cx.simulate_keystrokes("ctrl-2");
     let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Group, "Received from Studio").is_some());
     assert!(tree.find(Role::Button, "Open").is_none());
     assert!(tree.find(Role::Button, "Ask Agent").is_some());
     assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("previous"));
