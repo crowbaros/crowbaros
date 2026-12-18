@@ -164,7 +164,8 @@ have no inferred siblings. A specific theme keeps its catalog ID and
 origin. The appearance revision keeps each selected palette through
 catalog updates, rollback or removal. Selecting the theme again takes
 its current edition. A desktop switch resolves tone preferences again.
-A missing variant falls back to the desktop without discarding the
+Undo resolves a tone against the desktop it leaves in place. An automatic
+variant change belongs to the desktop edit in history. A missing variant falls back to the desktop without discarding the
 preference. Resolve the selected palette with its accent adjustment,
 the global lock, Studio Mode and accessibility. Keep the desktop's fonts
 and other settings. Editor follows desktop trials only in Follow desktop.

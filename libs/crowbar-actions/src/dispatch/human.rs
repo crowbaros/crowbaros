@@ -175,13 +175,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 ];
                 for (program, appearance) in &app.apps {
                     let design = appearance.theme_id.as_deref().unwrap_or("no updates");
-                    let status = if !appearance.available {
-                        "Choice unavailable. Following desktop."
-                    } else if appearance.theme_id.is_none() {
-                        "No file changes or reloads."
-                    } else {
-                        appearance.support.description()
-                    };
+                    let status = appearance.status();
                     lines.push(format!(
                         "{}: {} · {design} · {status}",
                         program.label(),

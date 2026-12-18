@@ -121,7 +121,7 @@ fn app_choices() -> Value {
             "properties":{
                 "choice":app_choice(true),
                 "theme_id":{"type":["string","null"]},
-                "available":{"type":"boolean"},
+                "available":{"type":"boolean"},"retained":{"type":"boolean"},
                 "dark_available":{"type":"boolean"},"light_available":{"type":"boolean"},
                 "support":{"enum":["live","new-window","reload","not-configured","personal-config","unavailable"]}
             }

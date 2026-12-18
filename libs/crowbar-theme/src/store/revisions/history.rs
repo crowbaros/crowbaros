@@ -8,7 +8,7 @@ use super::{
     AppearanceField, AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper,
     committed, retention, wallpaper,
 };
-use crate::applications::AppChoices;
+use crate::applications::{AppChoices, Application};
 use crate::cursor::Cursor;
 use crate::icons::Icons;
 use crate::personalization::{Accent, Resolved, Source};
@@ -149,6 +149,7 @@ pub struct HistoryPlan {
 
 impl HistoryPlan {
     fn undo(
+        store: &ThemeStore,
         current: &SavedAppearance,
         head: &Head,
         record: String,
@@ -169,8 +170,12 @@ impl HistoryPlan {
         skipped_fonts.exclude_overlaps(&undo.fonts);
         skipped_icons.exclude_overlaps(&undo.icons);
         skipped_cursor.exclude_overlaps(&undo.cursor);
-        let next = undo.reverse(&saved, current);
-        let replacement = (!conflicts.is_empty()).then(|| Box::new(saved.before.clone().reverse(&saved, current)));
+        let next = undo.reverse(store, &saved, current)?;
+        let replacement = if conflicts.is_empty() {
+            None
+        } else {
+            Some(Box::new(saved.before.clone().reverse(store, &saved, current)?))
+        };
         Ok(HistoryPlan {
             base: head.record.clone(),
             revision: saved.revision,
@@ -178,7 +183,7 @@ impl HistoryPlan {
             source: ChangeSource::Undo,
             source_from_agent: saved.from_agent,
             replacement,
-            fields: Before::between(current, &next).fields(),
+            fields: Before::between(current, &next).fields(&next),
             conflicts,
             accent_conflicts: withheld.describe(&current.personalization),
             font_conflicts: skipped_fonts.describe(&current.personalization),
@@ -320,7 +325,15 @@ impl Before {
         }
     }
 
-    fn fields(&self) -> Vec<AppearanceField> {
+    fn automatic_tone(&self, app: Application, after: &SavedAppearance) -> bool {
+        self.design.is_some()
+            && self
+                .apps
+                .get(&app)
+                .is_some_and(|prior| prior.choice.follows_tone() && &prior.choice == after.personalization.app(app))
+    }
+
+    fn fields(&self, after: &SavedAppearance) -> Vec<AppearanceField> {
         [
             self.design.as_ref().map(|_| AppearanceField::Theme),
             (!self.accents.is_empty()).then_some(AppearanceField::Accent),
@@ -331,7 +344,13 @@ impl Before {
         ]
         .into_iter()
         .flatten()
-        .chain(self.apps.keys().copied().map(AppearanceField::App))
+        .chain(
+            self.apps
+                .keys()
+                .copied()
+                .filter(|&app| !self.automatic_tone(app, after))
+                .map(AppearanceField::App),
+        )
         .chain(self.visuals.fields().map(AppearanceField::Visual))
         .chain(self.fonts.fields())
         .chain(self.icons.fields())
@@ -368,7 +387,12 @@ impl Before {
         }
     }
 
-    fn reverse(mut self, saved: &SavedAppearance, current: &SavedAppearance) -> SavedAppearance {
+    fn reverse(
+        mut self,
+        store: &ThemeStore,
+        saved: &SavedAppearance,
+        current: &SavedAppearance,
+    ) -> io::Result<SavedAppearance> {
         let mut next = current.clone();
         let combine = match (self.design.is_some(), self.artwork.is_some()) {
             (true, false) => saved.artwork != current.artwork,
@@ -379,21 +403,32 @@ impl Before {
             _ => false,
         };
         self.apply(&mut next);
+        let restored_context = saved.before.design.as_ref().unwrap_or(&saved.design) != &next.design;
+        let retained_context = !next.same_design(current);
+        next.resolve_apps(store, &Default::default(), |app| {
+            if self.apps.contains_key(&app) {
+                restored_context
+            } else {
+                retained_context
+            }
+        })?;
         if combine && next.artwork.picture.is_none() && next.matches_theme(&next.preferences().theme.builtin()) {
             next.background = CatalogBackground {
                 filename: Some(next.artwork.wallpaper.background_filename().to_owned()),
                 revision: None,
             };
         }
-        next
+        Ok(next)
     }
 
     fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
         let mut conflicts = Vec::new();
         let later = Self::between(saved, current);
-        for app in later.apps.keys() {
-            if self.apps.remove(app).is_some() {
-                conflicts.push(AppearanceField::App(*app));
+        for &app in later.apps.keys() {
+            if self.automatic_tone(app, saved) {
+                self.apps.remove(&app);
+            } else if !later.automatic_tone(app, current) && self.apps.remove(&app).is_some() {
+                conflicts.push(AppearanceField::App(app));
             }
         }
         if self.accents.exclude_overlaps(&later.accents) {
@@ -495,7 +530,7 @@ impl SavedAppearance {
                 .map(|instant| instant.with_timezone(&Local).fixed_offset()),
             source: self.source,
             from_agent: self.from_agent,
-            fields: self.before.fields(),
+            fields: self.before.fields(self),
             accent_changes: self.accent_changes_from(&prior),
             font_changes: self.font_changes_from(&prior),
             icon_changes: self.icon_changes_from(&prior),
@@ -548,7 +583,7 @@ impl ThemeStore {
             let (record, saved) = retention::retained(dir, head, revision..=revision)?
                 .pop()
                 .ok_or_else(not_retained)?;
-            let plan = HistoryPlan::undo(&current, head, record, saved, None)?;
+            let plan = HistoryPlan::undo(self, &current, head, record, saved, None)?;
             plan.next.wallpaper_bytes(self)?;
             Ok((current, plan))
         })?
@@ -693,7 +728,7 @@ impl AppearanceLock {
             source: ChangeSource::Restore,
             source_from_agent: next.from_agent,
             replacement: None,
-            fields: Before::between(&self.current, &next).fields(),
+            fields: Before::between(&self.current, &next).fields(&next),
             conflicts: Vec::new(),
             accent_conflicts: Vec::new(),
             font_conflicts: Vec::new(),
@@ -716,7 +751,7 @@ impl AppearanceLock {
     fn undo(&self, revision: u64, reviewed: Option<u64>) -> io::Result<HistoryPlan> {
         let head = self.history_head()?;
         let (record, saved) = self.retained_change(&head, revision)?;
-        let plan = HistoryPlan::undo(&self.current, &head, record, saved, reviewed)?;
+        let plan = HistoryPlan::undo(&self.store, &self.current, &head, record, saved, reviewed)?;
         plan.next.wallpaper_bytes(&self.store)?;
         Ok(plan)
     }

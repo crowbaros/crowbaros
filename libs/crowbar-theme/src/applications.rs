@@ -106,6 +106,10 @@ pub enum AppDesign<'a> {
 }
 
 impl AppChoice {
+    pub(crate) fn follows_tone(&self) -> bool {
+        matches!(self, Self::AlwaysDark | Self::AlwaysLight)
+    }
+
     pub fn specific(theme: &Theme) -> Self {
         Self::Specific {
             id: theme.id.clone(),

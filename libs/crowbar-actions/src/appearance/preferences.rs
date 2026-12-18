@@ -223,11 +223,16 @@ fn commit_preferences(
     } else {
         WallpaperEdit::Keep
     };
+    let first_desktop = lock.current().revision() == 0
+        && (changes.studio.is_some()
+            || changes.reduced_motion.is_some()
+            || changes.high_contrast.is_some()
+            || !edits.is_some_and(PersonalizationDraft::only_apps));
     let sync_apps = selected
         || changes.studio.is_some()
         || changes.high_contrast.is_some()
         || edits.is_some_and(PersonalizationDraft::edits_accents)
-        || (lock.current().revision() == 0 && edits.is_none_or(|draft| draft.edited_apps().next().is_none()));
+        || first_desktop;
     with_motion(motion, draft.skip_transitions(), || {
         if selected {
             lock.commit_builtin(&draft, picture)
@@ -236,7 +241,7 @@ fn commit_preferences(
         }
     })?;
     let sync_apps = sync_apps || lock.current().changed_app_choices();
-    let projection = if selected {
+    let projection = if selected || first_desktop {
         super::projection::Projection::All
     } else {
         super::projection::Projection::Changes

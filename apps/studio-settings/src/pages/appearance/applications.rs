@@ -129,7 +129,14 @@ impl Controls {
 }
 
 impl Program {
-    fn row(&self, rows: &Rows<'_>, field: &Field, current: &AppChoice, options: Vec<(String, AppChoice)>) -> Div {
+    fn row(
+        &self,
+        rows: &Rows<'_>,
+        field: &Field,
+        current: &AppChoice,
+        options: Vec<(String, AppChoice)>,
+        selected: bool,
+    ) -> Div {
         let app = self.app;
         let value = options
             .iter()
@@ -137,7 +144,7 @@ impl Program {
             .map_or_else(|| current.to_string(), |(name, _)| name.clone());
         let labels = options
             .iter()
-            .map(|(name, choice)| (name.clone(), choice == current))
+            .map(|(name, choice)| (name.clone(), selected && choice == current))
             .collect::<Vec<_>>();
         rows.row(field, value, labels, move |this, index, cx| {
             editor::edit(this, cx, |state| {
@@ -175,6 +182,7 @@ impl Program {
         if self.app != Application::Editor {
             modes.push((AppChoice::LeaveUnchanged.to_string(), AppChoice::LeaveUnchanged));
         }
+        let changed = state.app_edition_changed(self.app);
         let row = div()
             .flex()
             .flex_col()
@@ -183,9 +191,9 @@ impl Program {
             .border_t_1()
             .border_color(rgb(p.line))
             .pt_1()
-            .child(self.row(&editor.rows, &self.mode, current, modes))
+            .child(self.row(&editor.rows, &self.mode, current, modes, specific || !changed))
             .when(specific, |d| {
-                d.child(self.row(&editor.rows, &self.theme, current, options.themes.clone()))
+                d.child(self.row(&editor.rows, &self.theme, current, options.themes.clone(), !changed))
             });
         let Some(revision) = state.latest_revision() else {
             return row;
@@ -199,14 +207,19 @@ impl Program {
                 p.muted,
             ));
         }
-        let retained = state.retained_palette(self.app);
-        let theme = retained.as_ref().or_else(|| match design {
-            AppDesign::Selected(theme) => Some(theme),
-            _ => state.chosen_design(),
-        });
+        let palette = state.app_palette(self.app);
+        let theme = palette.as_ref().or_else(|| state.chosen_design());
         let name = theme.map_or_else(|| state.saved_name(), |theme| theme.name.clone());
-        let message = if retained.is_some() {
-            format!("Using saved {name} colors. That edition is unavailable.")
+        let message = if changed && palette.is_some() {
+            let edited = state
+                .selection
+                .personalization
+                .as_ref()
+                .is_some_and(|draft| draft.edited_apps().any(|app| app == self.app));
+            let source = if edited { "reviewed" } else { "saved" };
+            format!("Using {source} {name} colors. That edition is unavailable.")
+        } else if changed && matches!(design, AppDesign::Selected(_)) {
+            format!("Using the desktop ({name}). Select {current} again to use the new variant.")
         } else if design == AppDesign::Unavailable {
             format!("{current} is unavailable. Using the desktop ({name}).")
         } else {

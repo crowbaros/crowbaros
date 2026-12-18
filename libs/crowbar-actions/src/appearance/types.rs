@@ -173,12 +173,37 @@ pub struct AppAppearance {
     pub choice: AppChoice,
     pub theme_id: Option<String>,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retained: bool,
     pub dark_available: bool,
     pub light_available: bool,
     pub support: AppSupport,
 }
 
 impl AppAppearance {
+    pub(crate) fn status(&self) -> String {
+        if self.theme_id.is_none() {
+            return "No file changes or reloads.".into();
+        }
+        let support = self.support.description();
+        if self.available {
+            return support.into();
+        }
+        let new_variant = match self.choice {
+            AppChoice::AlwaysDark => self.dark_available,
+            AppChoice::AlwaysLight => self.light_available,
+            _ => false,
+        };
+        let status = if self.retained {
+            "Edition unavailable. Using saved colors."
+        } else if new_variant {
+            "Following desktop. Repeat the choice to use the new variant."
+        } else {
+            "Choice unavailable. Following desktop."
+        };
+        format!("{status} {support}")
+    }
+
     fn choices(saved: &SavedAppearance, store: &ThemeStore) -> std::collections::BTreeMap<Application, Self> {
         let catalog = store.app_themes();
         let resolve = |choice: &AppChoice| saved.app_design(choice, None, &catalog);
@@ -190,12 +215,14 @@ impl AppAppearance {
                 let choice = saved.personalization().app(app).clone();
                 let design = resolve(&choice);
                 let theme_id = saved.app_theme(app).map(|active| active.theme_id);
+                let available = saved.personalization().app_matches(app, design);
                 (
                     app,
                     Self {
                         choice,
                         theme_id,
-                        available: saved.app_matches(app, design),
+                        available,
+                        retained: !available && saved.personalization().app_palette(app).is_some(),
                         dark_available,
                         light_available,
                         support: AppSupport::inspect(store, saved, app),

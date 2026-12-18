@@ -1322,11 +1322,13 @@ theme shares an ID with an installed one. Terminals also accept `leave-unchanged
 
 Each result gives the saved `choice`, resolved `theme_id` (null for
 opt-out), and `dark_available` and `light_available` for the desktop
-theme. A new selection needs a matching design. If a saved edition changes or disappears,
-`available` becomes false. The app keeps its saved colors. Choose the
-theme again to adopt a new edition. A desktop switch that lacks the
-requested dark or light variant uses desktop colors for that app. `support` reports how the app receives a palette
-or why a file will stay untouched. The separate `applications` report
+theme. A new selection needs a matching design. If a saved edition
+changes or disappears, `available` becomes false and `retained: true`
+means the app keeps its saved colors. Choose the theme again to adopt
+a new edition. On a desktop without the requested variant the app uses
+desktop colors. If a new variant becomes available, repeat the choice
+to adopt it. `support` reports how the app receives a palette or why a
+file will stay untouched. The separate `applications` report
 describes the writes and reloads for one commit.
 
 ### Retrying application settings

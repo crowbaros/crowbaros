@@ -68,26 +68,28 @@ impl SavedAppearance {
         companion.map_or(AppDesign::Unavailable, AppDesign::Selected)
     }
 
-    pub(in crate::store::revisions) fn resolve_apps(&mut self, previous: &Self, store: &ThemeStore) -> io::Result<()> {
+    pub(in crate::store::revisions) fn resolve_apps(
+        &mut self,
+        store: &ThemeStore,
+        requested: &std::collections::BTreeSet<Application>,
+        context_changed: impl Fn(Application) -> bool,
+    ) -> io::Result<()> {
         let catalog = std::cell::LazyCell::new(|| store.app_themes());
         for app in Application::ALL {
             let Some(selection) = self.personalization.apps.get(&app) else {
                 continue;
             };
             let choice = &selection.choice;
-            let requested = previous.personalization.apps.get(&app) != Some(selection);
-            let follows_tone = matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight);
-            if !requested && (!follows_tone || self.same_design(previous)) {
+            let requested = requested.contains(&app);
+            let follow = choice.follows_tone() && context_changed(app);
+            if !requested && !follow {
                 continue;
             }
             let palette = match choice {
                 AppChoice::FollowDesktop | AppChoice::LeaveUnchanged => None,
                 _ => match self.app_design(choice, None, &*catalog) {
                     AppDesign::Selected(theme) => {
-                        if requested
-                            && !follows_tone
-                            && selection.palette.as_ref().is_some_and(|p| !p.matches_theme(theme))
-                        {
+                        if requested && !follow && selection.palette.as_ref().is_some_and(|p| !p.matches_theme(theme)) {
                             return Err(io::Error::new(
                                 io::ErrorKind::WouldBlock,
                                 "The app theme changed. Refresh and review its colors.",
@@ -112,20 +114,6 @@ impl SavedAppearance {
             }
         }
         Ok(())
-    }
-
-    /// Whether the catalog still offers the edition this program uses.
-    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
-        let palette = self
-            .personalization
-            .apps
-            .get(&app)
-            .and_then(|value| value.palette.as_ref());
-        match design {
-            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
-            AppDesign::Unavailable => false,
-            _ => palette.is_none(),
-        }
     }
 
     /// Resolve the committed colors without reopening catalog files or loading artwork.
@@ -158,5 +146,29 @@ impl SavedAppearance {
             background_revision: None,
             ..self.active_without_path()
         })
+    }
+}
+
+impl super::Personalization {
+    pub fn same_app(&self, app: Application, other: &Self) -> bool {
+        self.apps.get(&app) == other.apps.get(&app)
+    }
+
+    /// Whether the catalog still offers the edition this program uses.
+    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
+        let palette = self.apps.get(&app).and_then(|value| value.palette.as_ref());
+        match design {
+            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
+            AppDesign::Unavailable => false,
+            _ => palette.is_none(),
+        }
+    }
+
+    pub(super) fn app_label(&self, app: Application) -> String {
+        let choice = self.app(app);
+        let Some(palette) = self.apps.get(&app).and_then(|selection| selection.palette.as_ref()) else {
+            return choice.to_string();
+        };
+        format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
     }
 }

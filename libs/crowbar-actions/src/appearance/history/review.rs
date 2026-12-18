@@ -16,10 +16,25 @@ pub struct UndoValue {
 
 impl UndoValue {
     fn distinguish_designs(&mut self, current: &SavedAppearance, proposed: &SavedAppearance) {
-        if self.current != self.proposed || current.same_design(proposed) {
+        if self.current != self.proposed {
             return;
         }
-        let mut colors = differences(current.colors(), proposed.colors());
+        let palettes;
+        let (from, to) = match self.field {
+            AppearanceField::App(app) => {
+                palettes = (
+                    current.personalization().app_palette(app),
+                    proposed.personalization().app_palette(app),
+                );
+                (
+                    palettes.0.as_ref().map_or(current.colors(), |p| &p.colors),
+                    palettes.1.as_ref().map_or(proposed.colors(), |p| &p.colors),
+                )
+            }
+            AppearanceField::Theme if !current.same_design(proposed) => (current.colors(), proposed.colors()),
+            _ => return,
+        };
+        let mut colors = differences(from, to);
         if let Some(first) = colors.next() {
             let role = first.role.label();
             let more = match colors.count() {
@@ -149,9 +164,7 @@ impl HistoryResult {
                     current: label(&active, field),
                     proposed: label(&proposed, field),
                 };
-                if field == AppearanceField::Theme {
-                    value.distinguish_designs(current, plan.proposed_choice());
-                }
+                value.distinguish_designs(current, plan.proposed_choice());
                 result.values.push(value);
             }
         }

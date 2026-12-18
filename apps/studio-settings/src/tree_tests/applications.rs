@@ -98,3 +98,72 @@ fn unavailable_variants_and_private_configs_are_explained_in_a_narrow_window(cx:
     focused(cx, Role::Button, "Editor: Follow desktop");
     assert_eq!(std::fs::read(dir.join("theme.ini")).unwrap(), original);
 }
+
+#[gpui::test]
+fn selecting_the_same_theme_by_name_adopts_its_updated_palette_only_on_save(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let store = paths.theme_store();
+    let original = super::add_harbor(&paths);
+    let app = Application::Editor;
+    appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            apps: [(app, AppChoice::specific(&original))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = store.display_appearance().unwrap();
+    store.delete_custom_theme("harbor").unwrap();
+    let updated = store
+        .save_custom_theme(
+            "Harbor",
+            crowbar_theme::builtin::nullkeel_dark().colors,
+            original.appearance,
+            &[],
+        )
+        .unwrap();
+    assert_ne!(original.colors, updated.colors);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-a");
+    let retained = |cx: &mut gpui::VisualTestContext| {
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.contains("Harbor colors. That edition"))
+    };
+    assert!(retained(cx));
+    choose(cx, "Editor theme", "Harbor");
+    assert!(!retained(cx));
+    assert_eq!(store.display_appearance().unwrap(), before);
+    keypress(cx, "ctrl-s");
+    let committed = store.display_appearance().unwrap();
+    assert_eq!(committed.revision(), before.revision() + 1);
+    assert_eq!(
+        committed.personalization().app_palette(app).unwrap().colors,
+        updated.colors
+    );
+    choose(cx, "Foot", "Specific theme");
+    choose(cx, "Foot theme", "Harbor");
+    store.delete_custom_theme("harbor").unwrap();
+    super::add_harbor(&paths);
+    super::tests::notify(cx, &view, &paths);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.contains("Using reviewed Harbor colors"))
+    );
+    choose(cx, "Foot theme", "Harbor");
+    assert_eq!(store.display_appearance().unwrap(), committed);
+    keypress(cx, "ctrl-s");
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(
+        saved.personalization().app_palette(Application::Foot).unwrap().colors,
+        original.colors
+    );
+    assert_eq!(saved.personalization().app_palette(app).unwrap().colors, updated.colors);
+}

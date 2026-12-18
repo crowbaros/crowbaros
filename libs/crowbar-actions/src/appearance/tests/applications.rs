@@ -400,3 +400,108 @@ fn choosing_a_desktop_and_an_app_together_sets_up_the_other_apps_on_a_fresh_acco
     assert_eq!(result.applications.unwrap().foot, AppStatus::RestartRequired);
     assert!(fx.paths.xdg_config_dir().join("gtk-4.0/colors.css").is_file());
 }
+
+#[test]
+fn undo_resolves_tone_choices_against_the_desktop_that_remains() {
+    for (first, switch, mode) in [
+        (Theme::Light, Theme::Dark, AppChoice::AlwaysDark),
+        (Theme::Dark, Theme::Light, AppChoice::AlwaysLight),
+    ] {
+        let fx = Fixture::new("undo-tone");
+        let select = |theme| {
+            set(
+                &fx.paths,
+                &AppearanceSetArgs {
+                    theme: Some(theme),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let undo_revision = |revision| {
+            undo(
+                &fx.paths,
+                &ThemeUndoArgs {
+                    revision: Some(revision),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        select(first);
+        let change = select(switch);
+        let apps = set(&fx.paths, &edit([(Editor, mode.clone()), (Foot, mode.clone())])).unwrap();
+        let reversed = undo_revision(change.revision);
+        assert_eq!(reversed.status, HistoryStatus::Applied);
+        assert_eq!(reversed.appearance.theme, first);
+        for app in [Editor, Foot] {
+            let report = &reversed.appearance.apps[&app];
+            assert_eq!(report.choice, mode);
+            assert_eq!(report.theme_id.as_deref(), Some(switch.theme_id()));
+            assert!(report.available);
+            assert!(!reversed.fields.contains(&AppearanceField::App(app)));
+        }
+        let original = undo_revision(apps.revision);
+        assert_eq!(original.status, HistoryStatus::Applied);
+        assert_eq!(original.appearance.apps[&Editor].choice, AppChoice::FollowDesktop);
+        set(&fx.paths, &edit([(Editor, mode.clone())])).unwrap();
+        let specific = set(&fx.paths, &edit([(Editor, AppChoice::specific(&builtin::nord()))])).unwrap();
+        select(switch);
+        let previous = undo_revision(specific.revision);
+        let editor = &previous.appearance.apps[&Editor];
+        assert_eq!(editor.choice, mode);
+        assert!(editor.available);
+        assert_eq!(editor.theme_id.as_deref(), Some(switch.theme_id()));
+    }
+}
+
+#[test]
+fn an_unreviewed_replacement_cannot_change_a_selected_tone_on_save() {
+    let fx = Fixture::new("review-tone");
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let mut reviewed = builtin::nullkeel_light();
+    reviewed.colors.accent ^= 0xffffff;
+    let mut draft = base.choice().personalization().draft();
+    draft.values.select_app(Editor, AppChoice::AlwaysLight, Some(&reviewed));
+    let edits = AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    let error = save_checked(&fx.paths, base.preferences(), &base, edits, &NoAnimations).unwrap_err();
+    assert!(error.to_string().contains("Refresh and review"), "{error}");
+    assert_eq!(get(&fx.paths).unwrap().revision, 0);
+}
+
+#[test]
+fn a_concurrent_palette_change_is_named_even_when_the_mode_is_unchanged() {
+    let fx = Fixture::new("palette-conflict");
+    set(&fx.paths, &edit([(Editor, AppChoice::AlwaysLight)])).unwrap();
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    draft.values.set_app(Editor, AppChoice::specific(&builtin::nord()));
+    apply_theme(&fx.paths, "nord", None).unwrap();
+    let (latest, _) = load_for_edit(&fx.paths).unwrap();
+    draft.follow(latest.choice().personalization());
+    assert_eq!(
+        draft.conflicting_fields(base.choice(), latest.choice()),
+        [AppearanceField::App(Editor)]
+    );
+    let labels = draft.conflicts(latest.choice(), None);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("Editor") && label.contains("Always light") && label.contains("nord")),
+        "{labels:?}"
+    );
+    assert!(base.check(&latest, &[AppearanceField::App(Editor)]).is_err());
+}
+
+#[test]
+fn a_first_motion_and_app_save_still_sets_up_the_desktop() {
+    let fx = Fixture::new("app-first-motion");
+    let mut args = edit([(Editor, AppChoice::AlwaysLight)]);
+    args.reduced_motion = Some(false);
+    let result = set_with_motion(&fx.paths, &args, &NoAnimations).unwrap();
+    assert_eq!(result.applications.unwrap().foot, AppStatus::RestartRequired);
+    assert!(fx.paths.xdg_config_dir().join("gtk-3.0").exists());
+}

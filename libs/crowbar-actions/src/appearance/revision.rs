@@ -137,9 +137,10 @@ impl AppearanceRevision {
             .iter()
             .copied()
             .filter(|field| match field {
-                AppearanceField::App(app) => {
-                    self.choice.personalization().app(*app) != current.choice.personalization().app(*app)
-                }
+                AppearanceField::App(app) => !self
+                    .choice
+                    .personalization()
+                    .same_app(*app, current.choice.personalization()),
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
                 AppearanceField::InterfaceFont => {

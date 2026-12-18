@@ -151,11 +151,24 @@ fn an_app_keeps_the_reviewed_palette_through_release_updates_and_rollback() {
     assert_eq!(colors(), before);
     let untouched = success(&home, &["appearance", "set", "--reduced-motion", "false", "--json"]);
     assert_eq!(untouched["apps"]["editor"]["available"], false);
+    assert_eq!(untouched["apps"]["editor"]["retained"], true);
+    let human = home.run(&["appearance", "get"], None);
+    let message = String::from_utf8(human.stdout).unwrap();
+    assert!(message.contains("Using saved colors."), "{message}");
+    assert!(message.contains("Open a new Foot window"), "{message}");
+    assert!(!message.contains("Following desktop."), "{message}");
     assert_eq!(colors(), before);
     let after = choose();
     assert_eq!(after["apps"]["editor"]["available"], true);
     let updated = colors();
     assert_ne!(updated, before);
+    let review_id = after["revision"].to_string();
+    let plan = success(&home, &["theme", "undo", &review_id, "--review", "--json"]);
+    let fields = plan["values"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    for field in fields {
+        assert_ne!(field["current"], field["proposed"], "{field}");
+    }
     accept(&home, "--rollback", &review(&home, "--rollback"));
     assert_eq!(colors(), updated);
     choose();
@@ -556,4 +569,37 @@ fn a_reviewed_update_keeps_the_full_wallpaper_filename_at_the_filesystem_limit()
     assert_eq!(fs::read(art).unwrap(), picture(&home));
     accept(&home, "--rollback", &review(&home, "--rollback"));
     assert_eq!(installed(&home)["current"]["version"], "1.0.0");
+}
+
+#[test]
+fn repeating_a_tone_choice_adopts_a_newly_available_companion_only_on_request() {
+    let home = TempHome::new("app-companion");
+    let mut family = harbor();
+    let original = bundle(&home, "first", &family);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let choose = ["appearance", "set", "--app", "editor=always-light", "--json"];
+    success(&home, &choose);
+    success(&home, &["theme", "apply", "harbor", "--json"]);
+    let human = home.run(&["appearance", "get"], None);
+    let message = String::from_utf8(human.stdout).unwrap();
+    assert!(message.contains("Choice unavailable. Following desktop."), "{message}");
+    assert!(!message.contains("Using saved colors."), "{message}");
+    family["version"] = json!("2.0.0");
+    family["variants"]["day"] = family["variants"]["dark"].clone();
+    family["variants"]["day"]["appearance"] = json!("light");
+    let proposal = bundle(&home, "second", &family);
+    let path = proposal.to_str().unwrap();
+    accept(&home, path, &review(&home, path));
+    let saved = success(&home, &["appearance", "get", "--json"]);
+    assert_eq!(saved["apps"]["editor"]["theme_id"], "harbor");
+    assert_eq!(saved["apps"]["editor"]["light_available"], true);
+    let human = home.run(&["appearance", "get"], None);
+    let message = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        message.contains("Repeat the choice to use the new variant."),
+        "{message}"
+    );
+    let repeated = success(&home, &choose);
+    assert_eq!(repeated["apps"]["editor"]["theme_id"], "harbor-day");
+    assert_eq!(repeated["apps"]["editor"]["available"], true);
 }

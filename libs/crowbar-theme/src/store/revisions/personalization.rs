@@ -159,7 +159,7 @@ impl PersonalizationDraft {
         reset: bool,
     ) -> impl Iterator<Item = AppearanceField> + 'a {
         self.edited_apps()
-            .filter(move |&app| reset || self.reviewed.apps.get(&app) != latest.apps.get(&app))
+            .filter(move |&app| reset || !self.reviewed.same_app(app, latest))
             .map(AppearanceField::App)
     }
 
@@ -171,7 +171,7 @@ impl PersonalizationDraft {
                 let value = latest.apps.get(&app).cloned().unwrap_or_default();
                 self.reviewed.set_selection(app, value.clone());
                 self.values.set_selection(app, value);
-            } else if self.reviewed.apps.get(&app) != latest.apps.get(&app) {
+            } else if !self.reviewed.same_app(app, latest) {
                 self.retained_apps.insert(app);
             }
         }
@@ -180,6 +180,15 @@ impl PersonalizationDraft {
     pub fn apply_style(&mut self, edits: StyleEdits) {
         edits.apply(&mut self.values.visuals);
         self.retained_style = edits.with_defaults(self.retained_style);
+    }
+
+    pub fn only_apps(&self) -> bool {
+        self.edited_apps().next().is_some()
+            && !self.edits_accents()
+            && self.visual_edits().is_empty()
+            && self.font_edits().is_empty()
+            && self.icon_edits().is_empty()
+            && self.cursor_edits().is_empty()
     }
 
     pub fn edits_accents(&self) -> bool {
@@ -280,12 +289,13 @@ impl PersonalizationDraft {
             })
             .collect::<Vec<_>>();
         for app in self.edited_apps() {
-            let saved = latest.personalization().app(app);
-            if self.reviewed.app(app) != saved {
+            let saved = latest.personalization();
+            if !self.reviewed.same_app(app, saved) {
                 labels.push(format!(
-                    "{} · Saved {saved} · Draft {}",
+                    "{} · Saved {} · Draft {}",
                     app.label(),
-                    self.values.app(app)
+                    saved.app_label(app),
+                    self.values.app_label(app)
                 ));
             }
         }
@@ -632,6 +642,11 @@ impl AccentChanges {
     }
 }
 
+pub(super) struct StagedPersonalization {
+    pub(super) values: Personalization,
+    pub(super) requested: BTreeSet<Application>,
+}
+
 impl AppearanceLock {
     /// Merge the reviewed adjustments into the next commit attempt under the writer lock.
     pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
@@ -653,7 +668,10 @@ impl AppearanceLock {
         draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
         next.validate()?;
-        self.staged = Some(next);
+        self.staged = Some(StagedPersonalization {
+            values: next,
+            requested: draft.edited_apps().collect(),
+        });
         Ok(())
     }
 }

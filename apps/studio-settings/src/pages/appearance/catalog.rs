@@ -57,21 +57,31 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
-    pub(super) fn retained_palette(&self, app: Application) -> Option<crowbar_theme::Theme> {
-        let saved = self.latest_revision()?.choice();
-        let prefs = self.personalization()?;
+    pub(super) fn app_edition_changed(&self, app: Application) -> bool {
+        let Some(prefs) = self.personalization() else {
+            return false;
+        };
         let choice = prefs.app(app);
-        if (self.targets_theme() && !matches!(choice, AppChoice::Specific { .. }))
-            || self
-                .selection
-                .personalization
-                .as_ref()
-                .is_some_and(|draft| draft.edited_apps().any(|id| id == app))
-            || saved.app_matches(app, self.app_design(choice))
+        if matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+            && self
+                .chosen_design()
+                .zip(self.latest_revision())
+                .is_some_and(|(design, saved)| !saved.choice().matches_theme(design))
         {
-            return None;
+            return false;
         }
-        prefs.app_palette(app)
+        !prefs.app_matches(app, self.app_design(choice))
+    }
+
+    pub(super) fn app_palette(&self, app: Application) -> Option<Design> {
+        let prefs = self.personalization()?;
+        if self.app_edition_changed(app) {
+            return prefs.app_palette(app);
+        }
+        match self.app_design(prefs.app(app)) {
+            AppDesign::Selected(theme) => Some(theme.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {

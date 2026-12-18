@@ -74,6 +74,7 @@ fn default_apps(id: &str) -> std::collections::BTreeMap<crowbar_theme::applicati
                 choice: Default::default(),
                 theme_id: Some(id.to_owned()),
                 available: true,
+                retained: false,
                 dark_available: true,
                 light_available: matches!(id, "nullkeel-dark" | "nullkeel-light"),
                 support,
