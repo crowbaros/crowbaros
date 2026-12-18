@@ -202,3 +202,32 @@ fn the_agent_receives_the_paths_or_text_in_a_versioned_quote() {
     }
     service.join().unwrap();
 }
+
+#[gpui::test]
+fn keyboard_shortcuts_still_work_when_a_focused_approval_disappears(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.model.pending.push(receipt(Some("Incoming")));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    cx.update(|w, cx| {
+        app.update(cx, |app, cx| {
+            assert!(
+                app.controls
+                    .get(&Control::Accept("incoming".into()))
+                    .unwrap()
+                    .is_focused(w)
+            );
+            app.model.apply_event(Event::TransferStarted { id: "incoming".into() });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-2");
+    let tree = assert_window_tree(cx);
+    assert_eq!(tree.find(Role::Tab, "Recent").unwrap().selected, Some(true));
+}
