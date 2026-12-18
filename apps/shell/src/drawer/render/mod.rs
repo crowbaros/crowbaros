@@ -7,10 +7,10 @@
 pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, bar_mark_asset, code, columns, controls_on_display,
-    project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, ShimmerArea, bar_mark_asset, code, columns,
+    controls_on_display, project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
-    thread_list, tracked,
+    thread_list, track_shimmer, tracked,
 };
 pub(super) use crate::{
     agent::{
@@ -1616,17 +1616,6 @@ impl Render for AgentSurface {
             self.focus_list_start(window, cx);
         }
         let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
-        if !main_mounted {
-            self.reset_shimmer_rendered();
-        } else if self.scroll.active.is_list()
-            && in_thread
-            && changes.is_none()
-            && self.scroll.active.near_bottom()
-            && shimmer_phase.is_some()
-            && state.has_active_turn_shimmer(&controller.collapsed_live_footers)
-        {
-            self.note_shimmer_rendered();
-        }
         let mut keep_tails = std::collections::HashSet::new();
         if main_mounted
             && in_thread
@@ -1640,14 +1629,13 @@ impl Render for AgentSurface {
             }
             if !controller.waits_folded {
                 for act in footer.waiting_commands {
-                    if !act.is_share_read() && act.kind != "wait" {
+                    if act.shows_live_tail() {
                         keep_tails.insert(format!("wait-act:{}", act.id));
                     }
                 }
             }
         }
         self.retain_live_tails(&keep_tails);
-        self.sync_shimmer_ticker(cx);
         root.child({
             let surface = this.clone();
             canvas(
@@ -1706,12 +1694,17 @@ impl Render for AgentSurface {
             let popped = self.popped;
             let list = controller.list_snapshot.clone();
             canvas(
-                move |_, _, cx| {
-                    let (thread_area, parent_area, subagent_area) = {
+                move |_, window, cx| {
+                    let (thread_area, parent_area, subagent_area, shimmer_visible) = {
                         let mut f = frame.borrow_mut();
                         f.parent_area = parent_scroll.as_ref().map(super::reading::Reading::bounds);
-                        (f.thread_area, f.parent_area, f.subagent_area)
+                        let shimmer_visible = f.has_visible_shimmer(window.viewport_size());
+                        (f.thread_area, f.parent_area, f.subagent_area, shimmer_visible)
                     };
+                    let shimmer_surface = surface.clone();
+                    cx.defer(move |cx| {
+                        let _ = shimmer_surface.update(cx, |this, cx| this.finish_shimmer_frame(shimmer_visible, cx));
+                    });
                     let (valid, anchor_changed) = {
                         let mut next = next_sel.borrow_mut();
                         let mut last = last_sel.borrow_mut();

@@ -1497,9 +1497,6 @@ impl AgentSurface {
             WaitingItem::Command { .. } => true,
         });
         let row_phase = any_active.then_some(view.shimmer_phase).flatten();
-        if row_phase.is_some() {
-            self.note_shimmer_rendered();
-        }
         let summary_icon = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => wait_icon(&w.on),
@@ -1635,6 +1632,7 @@ impl AgentSurface {
         });
 
         let header = div()
+            .relative()
             .w_full()
             .px(px(4.))
             .py(px(2.))
@@ -1658,7 +1656,10 @@ impl AgentSurface {
                     .child(shimmer::shimmer_text(summary_text, p, row_phase)),
             )
             .child(details_button)
-            .when_some(single_stop, gpui::ParentElement::child);
+            .when_some(single_stop, gpui::ParentElement::child)
+            .when(row_phase.is_some(), |row| {
+                row.child(track_shimmer(&self.frame, ShimmerArea::Chrome))
+            });
 
         let mut container = div().w_full().flex().flex_col().gap(px(6.)).child(header);
         if !folded {
@@ -1814,9 +1815,16 @@ impl AgentSurface {
                                 )
                                 .when_some(stop, gpui::ParentElement::child),
                         );
-                        if !act.is_share_read() && act.kind != "wait" {
+                        if act.shows_live_tail() {
                             if let Some(tail) = act.formatted_detail() {
-                                block = block.child(self.live_tail_box(&format!("wait-act:{}", act.id), tail, p, cx));
+                                block = block.child(self.live_tail_box(
+                                    state,
+                                    &format!("wait-act:{}", act.id),
+                                    &format!("wait-detail:{}", act.id),
+                                    tail,
+                                    p,
+                                    cx,
+                                ));
                             } else {
                                 block = block.child(
                                     div()

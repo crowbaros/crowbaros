@@ -1156,7 +1156,15 @@ impl AgentController {
             AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
-                self.stop_turn(&mut effects);
+                if self.state.configured()
+                    && let Some(thread) = self.state.thread().map(str::to_string)
+                    && let Some(turn) = self.state.current_turn()
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
+                        thread,
+                        turn: Some(turn),
+                    }));
+                }
             }
             AgentIntent::Action(action) => {
                 self.apply_action(action, &mut effects);

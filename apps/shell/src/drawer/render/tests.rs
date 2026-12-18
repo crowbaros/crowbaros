@@ -6903,6 +6903,62 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
             "working turn with no live rows yet still exposes collapsible working-footer control"
         );
     });
+
+    let long_answer = (1..=24)
+        .map(|i| format!("Paragraph {i}: reviewing earlier thread output for viewport clipping."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Scrolled shimmer",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [
+                    {"turn": 1, "message": "Step 1", "answer": long_answer, "state": "done", "started": crate::agent::unix_now() - 120, "ended": crate::agent::unix_now() - 100},
+                    {"turn": 2, "message": "Step 2", "answer": long_answer, "state": "done", "started": crate::agent::unix_now() - 90, "ended": crate::agent::unix_now() - 70},
+                    {
+                        "turn": 3,
+                        "message": "Step 3",
+                        "answer": "",
+                        "state": "working",
+                        "started": crate::agent::unix_now() - 10,
+                        "thoughts": [{"thought": "th-scroll", "text": "**Working at bottom**", "at": 0, "order": 1}]
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let thread_scroll = view.read_with(win, |v, _| {
+        assert!(
+            v.shimmer_ticking(),
+            "live footer visible at bottom of thread must tick shimmer"
+        );
+        v.scroll.active.handle.clone()
+    });
+    thread_scroll.set_offset(gpui::point(px(0.), px(0.)));
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.shimmer_ticking(),
+            "live footer scrolled out of thread viewport must stop shimmer ticker"
+        );
+    });
+    thread_scroll.scroll_to_bottom();
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(
+            v.shimmer_ticking(),
+            "scrolling live footer back into thread viewport must resume shimmer ticker"
+        );
+    });
 }
 
 #[gpui::test]
@@ -6989,6 +7045,14 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
         assert!(
             (off_y + max_y).abs() <= 2.0,
             "initial live tail must auto-scroll to bottom: off_y={off_y}, max_y={max_y}"
+        );
+        assert!(
+            !v.quote_selection()
+                .last_frame
+                .borrow()
+                .scope_segments("act-detail:a-cmd")
+                .is_empty(),
+            "live command tail must register selectable text for copy/quote"
         );
         (entry.handle.clone(), max_y)
     });
@@ -7410,6 +7474,14 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             v.live_tails().borrow().contains_key("wait-act:a-tail"),
             "expanded Details mounts live tail box for in-turn waiting command"
         );
+        assert!(
+            !v.quote_selection()
+                .last_frame
+                .borrow()
+                .scope_segments("wait-detail:a-tail")
+                .is_empty(),
+            "waiting command live tail must register selectable text for copy/quote"
+        );
     });
     let stop_turn_effects = model.update(win, |m, _| {
         m.agent
@@ -7418,9 +7490,9 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     assert!(
         stop_turn_effects.iter().any(|e| matches!(
             e,
-            AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, .. }) if thread == "parent"
+            AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: Some(2) }) if thread == "parent"
         )),
-        "in-turn command Stop must interrupt active turn: {stop_turn_effects:?}"
+        "in-turn command Stop must target the active turn: {stop_turn_effects:?}"
     );
 
     model.update(win, |m, _| {
@@ -7527,6 +7599,17 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             "rev-1 must not match rev-10 or single unrelated child: {ids:?}"
         );
     });
+    let scoped_turn_stop = model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::StopWaitingTurn))
+    });
+    assert!(
+        scoped_turn_stop.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: Some(3) }) if thread == "parent"
+        )),
+        "StopWaitingTurn with active attached child must still scope Stop to turn 3: {scoped_turn_stop:?}"
+    );
 
     model.update(win, |m, _| {
         m.agent.handle_event(

@@ -139,6 +139,10 @@ impl Act {
         false
     }
 
+    pub(crate) fn shows_live_tail(&self) -> bool {
+        !self.is_share_read() && self.kind != "wait"
+    }
+
     pub(crate) fn live_icon(&self) -> &'static str {
         match self.kind.as_str() {
             "edit" | "write" => "pencil",
@@ -1326,7 +1330,7 @@ impl Turn {
                 .iter()
                 .any(|s| s.at.unwrap_or(0) >= thought_at && s.seq.is_some_and(|seq| seq > thought_seq));
             let task_after = self.tasks.iter().any(|t| {
-                t.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(0) >= thought_at
+                t.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(answer_len) >= thought_at
                     && t.seq.is_some_and(|seq| seq > thought_seq)
             });
             !settled_act_after && !settled_compaction_after && !subagent_after && !task_after

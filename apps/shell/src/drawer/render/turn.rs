@@ -132,12 +132,19 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .child(div().min_w_0().text_ellipsis().child(label))
 }
 
-pub(super) fn live_compaction_row(id: String, label: String, phase: Option<f32>, p: Palette) -> Stateful<Div> {
+pub(super) fn live_compaction_row(
+    frame: &Rc<std::cell::RefCell<ControlFrame>>,
+    id: String,
+    label: String,
+    phase: Option<f32>,
+    p: Palette,
+) -> Stateful<Div> {
     let icon_color = shimmer::shimmer_icon_color(p, phase);
     div()
         .id(SharedString::from(id))
         .role(Role::Status)
         .aria_label(label.clone())
+        .relative()
         .w_full()
         .py(px(2.))
         .flex()
@@ -156,6 +163,9 @@ pub(super) fn live_compaction_row(id: String, label: String, phase: Option<f32>,
                 .text_ellipsis()
                 .child(shimmer::shimmer_text(label, p, phase)),
         )
+        .when(phase.is_some(), |row| {
+            row.child(track_shimmer(frame, ShimmerArea::Thread))
+        })
 }
 
 fn turn_status(label: String, color: u32, waiting: bool) -> Div {
@@ -334,9 +344,6 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
-        if phase.is_some() {
-            self.note_shimmer_rendered();
-        }
         let thread = controller.state.thread();
         let open = controller.expanded_thoughts.contains(&thought.id);
         let headline = thought.live_headline();
@@ -379,6 +386,9 @@ impl AgentSurface {
                 )
                 .child(disclosure_icon(open, p.muted))
                 .child(tracked(&self.frame, control, true))
+                .when(phase.is_some(), |row| {
+                    row.child(track_shimmer(&self.frame, ShimmerArea::Thread))
+                })
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(click.clone(), w, cx);
@@ -441,9 +451,6 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
-        if phase.is_some() {
-            self.note_shimmer_rendered();
-        }
         let label = act.live_label();
         let detail = act.formatted_detail();
         let is_command = !act.is_share_read() && matches!(act.kind.as_str(), "command" | "execute" | "shell" | "bash");
@@ -477,7 +484,10 @@ impl AgentSurface {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .child(shimmer::shimmer_text(label.clone(), p, phase)),
-            );
+            )
+            .when(phase.is_some(), |row| {
+                row.child(track_shimmer(&self.frame, ShimmerArea::Thread))
+            });
         if expandable {
             header = header
                 .role(Role::Button)
@@ -507,7 +517,14 @@ impl AgentSurface {
                 !act.is_share_read() && act.next_detail_offset().is_some() && controller.state.thread().is_some();
             if is_command {
                 let tail_el = match detail {
-                    Some(detail) => self.live_tail_box(&format!("live-act:{}", act.id), detail, p, cx),
+                    Some(detail) => self.live_tail_box(
+                        &controller.state,
+                        &format!("live-act:{}", act.id),
+                        &format!("act-detail:{}", act.id),
+                        detail,
+                        p,
+                        cx,
+                    ),
                     None => div()
                         .w_full()
                         .px(px(8.))
@@ -676,10 +693,8 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(4.));
             if let Some(comp) = footer.compaction {
-                if row_phase.is_some() {
-                    self.note_shimmer_rendered();
-                }
                 rows = rows.child(live_compaction_row(
+                    &self.frame,
                     format!("live-compaction:{}", turn.turn),
                     comp.label(now),
                     row_phase,
@@ -1493,13 +1508,11 @@ impl AgentSurface {
             })
         {
             if working {
-                if shimmer_phase.is_some() {
-                    self.note_shimmer_rendered();
-                }
                 let label = elapsed
                     .as_deref()
                     .map_or_else(|| "Compacting…".into(), |e| format!("Compacting for {e}"));
                 turn_col = turn_col.child(live_compaction_row(
+                    &self.frame,
                     format!("bg-compaction:{}", turn.turn),
                     label,
                     shimmer_phase,
@@ -1593,10 +1606,8 @@ impl AgentSurface {
             turn_col = turn_col.child(match item {
                 agent::TimelineItem::Compaction(c) => {
                     if c.state == CompactionState::InProgress {
-                        if shimmer_phase.is_some() {
-                            self.note_shimmer_rendered();
-                        }
                         live_compaction_row(
+                            &self.frame,
                             format!("compaction:{}", c.id),
                             agent::LiveCompaction::Structured(c).label(now),
                             shimmer_phase,
@@ -1610,10 +1621,8 @@ impl AgentSurface {
                 agent::TimelineItem::LegacyCompaction(a) => {
                     let comp_state = agent::compaction_state_for_legacy_act(&turn.state, a);
                     if comp_state == CompactionState::InProgress {
-                        if shimmer_phase.is_some() {
-                            self.note_shimmer_rendered();
-                        }
                         live_compaction_row(
+                            &self.frame,
                             format!("compaction:{}", a.id),
                             agent::LiveCompaction::Legacy(a).label(now),
                             shimmer_phase,

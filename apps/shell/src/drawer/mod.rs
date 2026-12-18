@@ -128,6 +128,12 @@ pub(crate) fn should_answer_with_alt_digit(is_held: bool, list_view: bool, confi
     !is_held && !list_view && !confirm_delete
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShimmerArea {
+    Thread,
+    Chrome,
+}
+
 /// The controls the drawer lays out in one frame, gathered as it prepaints
 /// so the control socket can say where each is.
 #[derive(Default)]
@@ -136,6 +142,30 @@ pub(crate) struct ControlFrame {
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
     pub(crate) subagent_area: Option<Bounds<Pixels>>,
+    shimmer_targets: Vec<(Bounds<Pixels>, ShimmerArea)>,
+}
+
+impl ControlFrame {
+    pub(super) fn has_visible_shimmer(&self, viewport: Size<Pixels>) -> bool {
+        let screen = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: viewport,
+        };
+        let intersects = |a: Bounds<Pixels>, b: Bounds<Pixels>| {
+            a.size.width > px(0.)
+                && a.size.height > px(0.)
+                && a.right() > b.left()
+                && a.left() < b.right()
+                && a.bottom() > b.top()
+                && a.top() < b.bottom()
+        };
+        self.shimmer_targets.iter().any(|(bounds, area)| match area {
+            ShimmerArea::Thread => self
+                .thread_area
+                .is_some_and(|thread| intersects(*bounds, thread) && intersects(*bounds, screen)),
+            ShimmerArea::Chrome => intersects(*bounds, screen),
+        })
+    }
 }
 
 /// An empty element over its parent that records the parent's bounds under
@@ -144,6 +174,18 @@ pub(crate) fn tracked(frame: &Rc<RefCell<ControlFrame>>, id: String, in_thread: 
     let frame = frame.clone();
     canvas(
         move |bounds, _, _| frame.borrow_mut().controls.push((id, bounds, in_thread)),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+pub(super) fn track_shimmer(frame: &Rc<RefCell<ControlFrame>>, area: ShimmerArea) -> impl IntoElement {
+    let frame = frame.clone();
+    canvas(
+        move |bounds, _, _| frame.borrow_mut().shimmer_targets.push((bounds, area)),
         |_, (), _, _| {},
     )
     .absolute()
@@ -579,7 +621,6 @@ impl AgentSurface {
     }
 
     pub(super) fn prepare_shimmer_frame(&mut self, cx: &mut Context<Self>) {
-        self.scroll.live_motion.shimmer_rendered.set(false);
         let should_prepare = {
             let m = self.model.read(cx);
             let reachable = m.agent.state().configured() && m.agent.state().connected();
@@ -595,17 +636,15 @@ impl AgentSurface {
                 self.scroll.live_motion.shimmer_start = Some(std::time::Instant::now());
             }
         } else {
+            self.scroll.live_motion.shimmer_rendered.set(false);
             self.scroll.live_motion.shimmer_task = None;
             self.scroll.live_motion.shimmer_start = None;
         }
     }
 
-    pub(super) fn reset_shimmer_rendered(&self) {
-        self.scroll.live_motion.shimmer_rendered.set(false);
-    }
-
-    pub(super) fn note_shimmer_rendered(&self) {
-        self.scroll.live_motion.shimmer_rendered.set(true);
+    pub(super) fn finish_shimmer_frame(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.scroll.live_motion.shimmer_rendered.set(visible);
+        self.sync_shimmer_ticker(cx);
     }
 
     pub(super) fn sync_shimmer_ticker(&mut self, cx: &mut Context<Self>) {

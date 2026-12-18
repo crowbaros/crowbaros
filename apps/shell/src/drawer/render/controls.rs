@@ -631,7 +631,15 @@ impl AgentSurface {
             }))
     }
 
-    pub(super) fn live_tail_box(&self, key: &str, text: String, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn live_tail_box(
+        &self,
+        state: &agent::AgentState,
+        key: &str,
+        scope: &str,
+        text: String,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut hasher);
@@ -658,6 +666,7 @@ impl AgentSurface {
         let scroll_handle = handle.clone();
         let tails_scroll = tails.clone();
         let key_scroll = key.to_string();
+        let sel = self.selection_render_ctx(state, &handle, p, cx);
         let mut box_col = div().w_full().flex().flex_col().gap(px(4.)).child(
             div()
                 .id(SharedString::from(format!("tail-scroll:{key}")))
@@ -684,7 +693,7 @@ impl AgentSurface {
                         cx.notify();
                     }
                 }))
-                .child(text),
+                .child(sel.selectable_plain(scope, text, "")),
         );
         if !pinned {
             let control = format!("tail-live:{key}");
