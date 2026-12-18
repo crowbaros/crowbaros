@@ -1022,6 +1022,7 @@ fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
     let two = preview_background(&fx.paths, &builtin, name).unwrap();
     assert_ne!(one.digest, two.digest);
     let mut draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &builtin,
@@ -1060,6 +1061,7 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
     let store = fx.paths.theme_store();
     let theme = store.get_theme("fixture").unwrap();
     let edit = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1087,6 +1089,7 @@ fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
     let mut draft = base.choice().personalization().draft();
     draft.values.set_accent(&theme, Some("#ff8c42".parse().unwrap()));
     let edit = CatalogEdit {
+        photo: None,
         personalization: Some(&draft),
         expected_revision: None,
         theme: &theme,
@@ -1148,6 +1151,7 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     assert_eq!((picture.width, picture.height), (1, 1));
     assert!(!fx.paths.theme_store().appearance_directory().exists());
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1189,6 +1193,7 @@ fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() 
     let theme = store.get_theme("fixture").unwrap();
     let picture = preview_background(&fx.paths, &theme, "second.png").unwrap();
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1242,6 +1247,7 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
     let base = revision(&fx);
     let theme = store.get_theme("fixture").unwrap();
     let mut draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -4276,6 +4282,7 @@ fn an_existing_catalog_picture_and_a_contrast_edit_share_a_revision() {
     let prior = apply_theme_result(&fx.paths, "fixture", Some("first.png")).unwrap();
     let theme = fx.paths.theme_store().get_theme("fixture").unwrap();
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,

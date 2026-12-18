@@ -53,6 +53,8 @@ pub use themes::{
     follow_theme_wallpaper, list_themes, load_identity, preview_background, preview_wallpaper, review_theme_removal,
     save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
+#[cfg(feature = "test-support")]
+pub mod preview_fixture;
 pub use trials::{
     ConnectedTrial, DraftConnection, EditorTrial, LiveEdit, LivePreview, ThemeApplied, TrialWatch, accept_trial,
     apply_named_theme, apply_saved_draft, cancel_trial, connect_draft_trial, connected_trial, current_trial,
@@ -61,7 +63,7 @@ pub use trials::{
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, AppAppearance, Appearance, AppearanceEdits, AppearanceGetArgs,
     AppearancePaths, AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, DraftApplyArgs,
-    DraftPreviewArgs, FontChoice, FontChoices, IconChoices, Motion, NoAnimations, Theme, ThemeApplyArgs,
-    ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs,
-    WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+    DraftPreviewArgs, FontChoice, FontChoices, IconChoices, Motion, NoAnimations, PersonalPicture, PhotoEdit, Theme,
+    ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper,
+    WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };

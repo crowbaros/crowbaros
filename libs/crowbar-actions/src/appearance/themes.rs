@@ -14,8 +14,8 @@ pub(super) use catalog::PersonalDesign;
 pub use catalog::{ThemeRemoval, delete_custom_theme, delete_reviewed_theme, review_theme_removal, save_custom_theme};
 
 use super::{
-    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult, ThemeEntry,
-    ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
+    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, PhotoEdit, SaveResult,
+    ThemeEntry, ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
 use crowbar_theme::store::{AppearanceLock, WallpaperEdit, releases::ReleaseRef};
@@ -143,20 +143,48 @@ pub fn follow_theme_wallpaper(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
 ) -> Result<SaveResult, AppearanceError> {
+    if let Some(prepared) = prepare_follow(paths, expected)? {
+        return prepared.commit(paths);
+    }
+    let asset = paths.theme_store().wallpaper_path(expected.preferences().wallpaper);
+    pictures::follow_builtin(paths, expected, &asset)
+}
+
+impl PhotoEdit {
+    pub fn follow(paths: &AppearancePaths, expected: &AppearanceRevision) -> Result<Self, AppearanceError> {
+        if let Some(prepared) = prepare_follow(paths, expected)? {
+            let picture = prepared
+                .background
+                .ok_or_else(|| ActionError::unavailable("The theme picture is missing."))?;
+            return Ok(Self::FollowTheme {
+                theme: Box::new(prepared.theme),
+                background: picture.name,
+                digest: picture.digest,
+            });
+        }
+        let asset = paths.theme_store().wallpaper_path(expected.preferences().wallpaper);
+        Ok(Self::FollowBuiltin(pictures::builtin_digest(&asset)?))
+    }
+
+    pub fn pinned(&self) -> bool {
+        matches!(self, Self::Pin(_))
+    }
+}
+
+fn prepare_follow(
+    paths: &AppearancePaths,
+    expected: &AppearanceRevision,
+) -> Result<Option<PreparedTheme>, AppearanceError> {
     let saved = expected.choice();
     if !saved.wallpaper_pinned() {
         return Err(ActionError::invalid_input("No personal picture is pinned.").into());
     }
     let store = paths.theme_store();
-    let follow_builtin = || {
-        let asset = store.wallpaper_path(expected.preferences().wallpaper);
-        pictures::follow_builtin(paths, expected, &asset)
-    };
     if expected.uses_builtin_theme()
         && saved.background() == Some(expected.preferences().wallpaper.background_filename())
         && saved.active(&store).background_revision.is_none()
     {
-        return follow_builtin();
+        return Ok(None);
     }
     let theme = store
         .get_theme(saved.theme_id())
@@ -168,7 +196,7 @@ pub fn follow_theme_wallpaper(
         .background()
         .or_else(|| theme.backgrounds.first().map(String::as_str))
     else {
-        return follow_builtin();
+        return Ok(None);
     };
     let name = name.to_owned();
     let prepared = PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?;
@@ -185,7 +213,7 @@ pub fn follow_theme_wallpaper(
         )
         .into());
     }
-    prepared.commit(paths)
+    Ok(Some(prepared))
 }
 
 /// Advance to the next background and report the exact revision committed by this write.

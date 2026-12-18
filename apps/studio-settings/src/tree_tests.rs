@@ -1100,6 +1100,58 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn live_settings_show_the_draft_wallpaper_until_undo_expiry_or_save(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::preview_fixture;
+        use std::os::unix::net::UnixListener;
+        cx.executor().allow_parking();
+        cx.update(crate::bind_settings_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        let socket = dir.path().join("launcher");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let paths = paths.with_launcher_socket(socket);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let showing = |s: &Settings| {
+            matches!(
+                s.pages.appearance.state.preview_scope(),
+                Some(crate::pages::appearance::PreviewScope::Desktop)
+            )
+        };
+        for action in ["ctrl-z", "expire", "ctrl-s"] {
+            let peer = preview_fixture::receive(&listener);
+            keypress(cx, "right");
+            cx.condition(&view, |s, _| showing(s)).await;
+            let shown = peer.join().unwrap();
+            assert_eq!(shown.edit.active.theme_id, "nullkeel-light");
+            assert_eq!(shown.edit.active.background.as_deref(), Some("hoarfrost.png"));
+            assert!(!shown.edit.keep_wallpaper);
+            assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
+            assert_eq!(store.display_appearance().unwrap(), before);
+            if action == "expire" {
+                drop(shown);
+                cx.condition(&view, |s, _| !showing(s)).await;
+                cx.run_until_parked();
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                keypress(cx, "ctrl-z");
+            } else {
+                keypress(cx, action);
+                shown.assert_released();
+            }
+            if action != "ctrl-s" {
+                assert_eq!(store.display_appearance().unwrap(), before);
+            }
+        }
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert_eq!(saved.theme_id(), "nullkeel-light");
+        assert_eq!(saved.background(), Some("hoarfrost.png"));
+    }
+
+    #[gpui::test]
     async fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
         cx: &mut TestAppContext,
     ) {
@@ -1383,6 +1435,18 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("ctrl-shift-w");
         cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
         cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), original);
+        let staged = assert_window_tree(cx);
+        assert!(staged.find(Role::Status, "Personal picture · Pinned").is_some());
+        assert!(staged.find(Role::Button, "Undo").is_some());
+        keypress(cx, "ctrl-z");
+        assert_eq!(store.display_appearance().unwrap(), original);
+        assert!(assert_window_tree(cx).find(Role::Status, "Theme wallpaper").is_some());
+        cx.simulate_keystrokes("ctrl-shift-w");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        cx.run_until_parked();
+        fs::remove_file(&picture).unwrap();
+        keypress(cx, "ctrl-s");
         let pinned = store.display_appearance().unwrap();
         assert_eq!(pinned.revision(), original.revision() + 1);
         assert!(pinned.wallpaper_pinned());
@@ -1412,13 +1476,25 @@ pub(crate) mod tests {
         assert!(details.width() > 60. * scale && details.x1 + 8. * scale <= saved.x0);
         assert!(saved.width() >= 76. * scale, "{saved:?}");
         keypress(cx, "ctrl-z");
-        fs::remove_file(&picture).unwrap();
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
         cx.simulate_keystrokes("ctrl-s");
         assert_eq!(store.display_appearance().unwrap(), pinned);
         assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
-        cx.simulate_keystrokes("ctrl-alt-w");
-        cx.run_until_parked();
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), pinned);
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Unpin and follow theme wallpaper")
+                .is_none()
+        );
+        keypress(cx, "ctrl-z");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Unpin and follow theme wallpaper")
+                .is_some()
+        );
+        keypress(cx, "ctrl-alt-w");
+        keypress(cx, "ctrl-s");
         let restored = store.display_appearance().unwrap();
         assert_eq!(restored.revision(), pinned.revision() + 1);
         assert_eq!(restored.identity(&store).selected_background(), Some("harbor-west.png"));

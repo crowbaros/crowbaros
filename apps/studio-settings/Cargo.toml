@@ -25,6 +25,7 @@ zbus = { workspace = true }
 zvariant = { workspace = true }
 
 [dev-dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions", features = ["test-support"] }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 image = { workspace = true, features = ["png"] }
 gpui = { workspace = true, features = ["test-support"] }

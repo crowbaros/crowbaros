@@ -8,6 +8,7 @@ use std::{ops::Range, sync::Arc};
 #[derive(Clone, PartialEq, Eq)]
 enum Source {
     Saved(String),
+    Personal(appearance::PersonalPicture),
     Builtin(Wallpaper),
     Catalog(Box<Design>, String),
 }
@@ -24,6 +25,13 @@ impl Source {
 
     fn desktop(state: &AppearanceState) -> Option<Self> {
         let latest = state.latest_revision()?;
+        if let Some(photo) = state.pending_photo() {
+            return Some(match photo {
+                appearance::PhotoEdit::Pin(picture) => Self::Personal(picture.clone()),
+                appearance::PhotoEdit::FollowBuiltin(_) => Self::Builtin(latest.preferences().wallpaper),
+                appearance::PhotoEdit::FollowTheme { theme, background, .. } => Self::catalog(theme, background),
+            });
+        }
         if let Some(draft) = &state.catalog_draft {
             if let Some(name) = &draft.background {
                 return Some(Self::catalog(&draft.theme, name));
@@ -58,6 +66,7 @@ impl Source {
     ) -> Option<Thumbnail> {
         let data = match self {
             Self::Saved(_) => appearance::preview_wallpaper(paths, revision, None),
+            Self::Personal(picture) => picture.preview(),
             Self::Builtin(choice) => appearance::preview_wallpaper(paths, revision, Some(*choice)),
             Self::Catalog(design, name) => appearance::preview_background(paths, design, name),
         }

@@ -725,3 +725,52 @@ fn unavailable_redo_keeps_pending_color_input_and_keyboard_focus(cx: &mut TestAp
     cx.update(|_, cx| assert_eq!(studio.read(cx).design.as_ref().unwrap().colors().accent, 0xffb877));
     assert!(!store.active_path().exists());
 }
+
+#[gpui::test]
+async fn a_valid_color_previews_before_enter_and_undo_or_saving_a_draft_releases_it(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    use std::os::unix::net::UnixListener;
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let paths = AppearancePaths::from(&store).with_launcher_socket(socket);
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
+    cx.simulate_keystrokes("ctrl-n b a y ctrl-s");
+    cx.run_until_parked();
+    let original = open_draft(&paths, "bay").unwrap();
+    cx.simulate_keystrokes("ctrl-e ctrl-a");
+    cx.simulate_input("#ab");
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| studio.read(cx).desktop.showing()));
+    let first = preview_fixture::receive(&listener);
+    cx.simulate_input("cdef");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = first.join().unwrap();
+    assert_eq!(shown.edit.active.theme_id, "draft-preview");
+    assert_eq!(shown.edit.active.colors.accent, 0xabcdef);
+    assert!(shown.edit.settings.editor.is_none());
+    assert!(shown.edit.keep_wallpaper);
+    assert!(shown.pixels.is_empty());
+    assert_eq!(
+        cx.read(|cx| studio.read(cx).design.as_ref().unwrap().colors()),
+        original.colors()
+    );
+    assert_eq!(open_draft(&paths, "bay").unwrap().colors(), original.colors());
+    cx.simulate_keystrokes("enter ctrl-z");
+    cx.run_until_parked();
+    shown.assert_released();
+    let second = preview_fixture::receive(&listener);
+    cx.simulate_keystrokes("ctrl-y");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = second.join().unwrap();
+    assert_eq!(shown.edit.active.colors.accent, 0xabcdef);
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    shown.assert_released();
+    assert_eq!(open_draft(&paths, "bay").unwrap().colors().accent, 0xabcdef);
+    assert!(store.saved_appearance().unwrap().is_none());
+}

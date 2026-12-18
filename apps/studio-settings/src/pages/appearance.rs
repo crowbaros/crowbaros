@@ -188,6 +188,7 @@ impl PendingSave {
     fn run(self) -> Result<SavedAppearance, AppearanceError> {
         let saved = if let Some(choice) = self.catalog_draft {
             let edit = appearance::CatalogEdit {
+                photo: self.selection.photo.as_ref(),
                 theme: &choice.theme,
                 personalization: self.selection.personalization.as_ref(),
                 expected_revision: None,
@@ -713,27 +714,56 @@ impl AppearanceState {
         if self.load_error {
             return None;
         }
-        Some(self.latest_revision()?.choice().wallpaper_status())
+        let mut status = self.latest_revision()?.choice().wallpaper_status();
+        if let Some(edit) = &self.selection.photo {
+            status.origin = match edit {
+                appearance::PhotoEdit::Pin(_) => Some(appearance::WallpaperOrigin::Personal),
+                appearance::PhotoEdit::FollowBuiltin(_) => None,
+                appearance::PhotoEdit::FollowTheme { .. } => Some(appearance::WallpaperOrigin::Bundled),
+            };
+        }
+        Some(status)
+    }
+
+    fn pending_photo(&self) -> Option<&appearance::PhotoEdit> {
+        self.selection
+            .photo
+            .as_ref()
+            .filter(|edit| edit.pinned() || (!self.selection.wallpaper && !self.selection.theme))
     }
 
     fn can_change_picture(&self) -> bool {
         !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
     }
 
-    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, AppearanceError>>) -> bool {
-        if let Some(result) = result {
-            let outcome = self.finish_save(result);
-            if outcome != SaveOutcome::Failed {
-                return outcome == SaveOutcome::Refresh;
+    fn finish_picture(&mut self, result: Option<Result<appearance::PhotoEdit, AppearanceError>>) {
+        self.busy = false;
+        self.status.clear();
+        match result {
+            Some(Ok(edit)) => {
+                if self
+                    .external
+                    .as_ref()
+                    .zip(self.revision.as_ref())
+                    .is_some_and(|(latest, base)| {
+                        latest.choice().wallpaper_status() != base.choice().wallpaper_status()
+                    })
+                {
+                    self.error = Some("The desktop changed. Review the wallpaper and try again.".into());
+                } else {
+                    self.selection.photo = Some(edit);
+                    self.mark_changed();
+                    return;
+                }
             }
-        } else {
-            self.busy = false;
-            self.status.clear();
+            Some(Err(error)) => {
+                self.finish_save(Err(error));
+            }
+            None => {}
         }
         if let Some(current) = self.external.take() {
             self.adopt(current);
         }
-        false
     }
 
     fn finish_save(&mut self, result: Result<SavedAppearance, AppearanceError>) -> SaveOutcome {
@@ -1180,7 +1210,7 @@ impl AppearancePage {
         let paths = self.state.paths.clone();
         self.state.busy = true;
         self.state.status = if follow {
-            "Following theme wallpaper…"
+            "Loading theme wallpaper…"
         } else {
             "Choose a picture to use across themes."
         }
@@ -1188,7 +1218,7 @@ impl AppearancePage {
         self.wallpaper.focus(window, cx);
         self.scroll.scroll_to_item(0);
         cx.notify();
-        wallpaper::save(paths, shown, follow, cx);
+        wallpaper::stage(paths, shown, follow, cx);
     }
 
     pub(crate) fn finish_open(
@@ -2670,7 +2700,7 @@ mod tests {
         let replacement = publish_accent(&fx.paths, "#587dfb");
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), active);
-        assert!(!state.finish_picture(Some(Err(failure))));
+        state.finish_picture(Some(Err(failure)));
         assert_eq!(state.accent(), Some(replacement.accent));
         let paths = state.begin_store_check().unwrap();
         state.finish_store_check(appearance::load_for_edit(&paths));

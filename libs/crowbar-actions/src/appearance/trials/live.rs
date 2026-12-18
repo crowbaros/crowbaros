@@ -35,6 +35,7 @@ impl PartialEq for ReviewedPicture {
 enum PictureSource {
     Keep,
     Builtin,
+    Personal(crate::appearance::PersonalPicture),
     Catalog(Box<Theme>, String, Option<[u8; 32]>),
     Draft(ReviewedPicture),
     Study(Recipe),
@@ -68,6 +69,11 @@ impl LiveEdit {
             })),
             picture: PictureSource::Keep,
         }
+    }
+
+    pub fn personal(mut self, picture: &crate::appearance::PersonalPicture) -> Self {
+        self.picture = PictureSource::Personal(picture.clone());
+        self
     }
 
     pub fn builtin(mut self) -> Self {
@@ -133,9 +139,11 @@ impl LiveEdit {
                 }
             }
         };
+        let editor_follows = edit.settings.editor.as_ref() == Some(&edit.active);
         edit.keep_wallpaper = picture == PictureSource::Keep;
         let pixels = match picture {
             PictureSource::Keep | PictureSource::Builtin => None,
+            PictureSource::Personal(photo) => Some(photo.0),
             _ => {
                 if cache.as_ref().is_none_or(|cached| cached.source != picture) {
                     *cache = Some(Cached::load(paths, picture)?);
@@ -149,6 +157,9 @@ impl LiveEdit {
             edit.wallpaper_bytes = bytes.len() as u32;
         } else if !edit.keep_wallpaper {
             edit.active.background_revision = None;
+        }
+        if editor_follows {
+            edit.settings.editor = Some(edit.active.clone());
         }
         Ok(Prepared { edit, pixels })
     }

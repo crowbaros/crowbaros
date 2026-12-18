@@ -2,7 +2,8 @@
 
 use super::revision::{lock, read_locked, store_error};
 use super::{
-    AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, SaveResult, WallpaperOrigin, store::saved,
+    AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, PersonalPicture, SaveResult,
+    WallpaperOrigin, store::saved,
 };
 use crate::ActionError;
 use crowbar_theme::{
@@ -202,15 +203,26 @@ pub fn pin_wallpaper(
     expected: &AppearanceRevision,
     path: &Path,
 ) -> Result<SaveResult, AppearanceError> {
-    if !path.is_absolute() {
-        return Err(ActionError::invalid_input("Choose an absolute local image path.").into());
+    let photo = PersonalPicture::read(path)?;
+    replace_checked(paths, expected, Some(&photo.0), &[AppearanceField::Wallpaper])
+}
+
+impl PersonalPicture {
+    pub fn preview(&self) -> Result<BackgroundPreview, ActionError> {
+        BackgroundPreview::stored(&self.0)
     }
-    let source = images::read(path)
-        .map_err(|_| ActionError::invalid_input("Choose a readable image file of at most 64 MiB."))?;
-    let image = images::wallpaper_pixels(source)
-        .map_err(|_| ActionError::invalid_input("This image is damaged, too large or unsupported."))?;
-    let bytes = encode(WallpaperOrigin::Personal, image.width(), image.height(), image.as_raw())?;
-    replace_checked(paths, expected, Some(&bytes), &[AppearanceField::Wallpaper])
+
+    pub fn read(path: &Path) -> Result<Self, ActionError> {
+        if !path.is_absolute() {
+            return Err(ActionError::invalid_input("Choose an absolute local image path."));
+        }
+        let source = images::read(path)
+            .map_err(|_| ActionError::invalid_input("Choose a readable image file of at most 64 MiB."))?;
+        let image = images::wallpaper_pixels(source)
+            .map_err(|_| ActionError::invalid_input("This image is damaged, too large or unsupported."))?;
+        let bytes = encode(WallpaperOrigin::Personal, image.width(), image.height(), image.as_raw())?;
+        Ok(Self(Arc::new(bytes)))
+    }
 }
 
 /// Publish bounded, normalized RGBA pixels supplied by the person.
@@ -230,19 +242,24 @@ pub fn restore_wallpaper(paths: &AppearancePaths, expected: &AppearanceRevision)
     replace_checked(paths, expected, None, &[AppearanceField::Wallpaper]).map(drop)
 }
 
+pub(super) fn builtin_digest(asset: &Path) -> Result<[u8; 32], ActionError> {
+    let unavailable =
+        || ActionError::unavailable("The built-in wallpaper is missing or damaged. Your picture is still pinned.");
+    let bytes = images::read(asset).map_err(|_| unavailable())?;
+    images::validate(&bytes).map_err(|_| unavailable())?;
+    Ok(Sha256::digest(&bytes).into())
+}
+
 pub(super) fn follow_builtin(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
     asset: &Path,
 ) -> Result<SaveResult, AppearanceError> {
-    let unavailable =
-        || ActionError::unavailable("The built-in wallpaper is missing or damaged. Your picture is still pinned.");
-    let bytes = images::read(asset).map_err(|_| unavailable())?;
-    images::validate(&bytes).map_err(|_| unavailable())?;
+    let digest = builtin_digest(asset)?;
     let mut lock = lock(paths)?;
     let (current, _) = read_locked(paths, &lock);
     expected.check(&current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
-    if images::read(asset).map_err(|_| unavailable())? != bytes {
+    if builtin_digest(asset)? != digest {
         return Err(ActionError::conflict("The built-in wallpaper changed. Review it and try again.").into());
     }
     lock.commit(current.preferences(), None, WallpaperEdit::Restore)

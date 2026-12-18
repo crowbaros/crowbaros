@@ -85,7 +85,14 @@ impl AppearanceState {
         active.typography = self.typography();
         active.cursor = self.cursor();
         active.icons = self.icons();
-        if let Some(draft) = &self.catalog_draft {
+        if let Some(photo) = self.pending_photo() {
+            active.background = match photo {
+                appearance::PhotoEdit::Pin(_) => None,
+                appearance::PhotoEdit::FollowBuiltin(_) => Some(prefs.wallpaper.background_filename().into()),
+                appearance::PhotoEdit::FollowTheme { background, .. } => Some(background.clone()),
+            };
+            active.background_revision = None;
+        } else if let Some(draft) = &self.catalog_draft {
             active.background.clone_from(&draft.background);
             active.background_revision = None;
         } else if self.selection.wallpaper {
@@ -104,17 +111,25 @@ impl AppearanceState {
             editor.background_revision = None;
         }
         let edit = appearance::LiveEdit::settings(saved.revision(), active, editor, prefs.reduced_motion);
-        Some(
-            if let Some(draft) = &self.catalog_draft
-                && let Some(name) = &draft.background
-            {
-                edit.catalog(&draft.theme, name, draft.digest)
-            } else if self.selection.wallpaper || (self.catalog_draft.is_some() && !self.photo_lock()) {
-                edit.builtin()
-            } else {
-                edit
-            },
-        )
+        Some(if let Some(photo) = self.pending_photo() {
+            match photo {
+                appearance::PhotoEdit::Pin(picture) => edit.personal(picture),
+                appearance::PhotoEdit::FollowBuiltin(_) => edit.builtin(),
+                appearance::PhotoEdit::FollowTheme {
+                    theme,
+                    background,
+                    digest,
+                } => edit.catalog(theme, background, Some(*digest)),
+            }
+        } else if let Some(draft) = &self.catalog_draft
+            && let Some(name) = &draft.background
+        {
+            edit.catalog(&draft.theme, name, draft.digest)
+        } else if self.selection.wallpaper || (self.catalog_draft.is_some() && !self.photo_lock()) {
+            edit.builtin()
+        } else {
+            edit
+        })
     }
 
     pub(super) fn app_edition_changed(&self, app: Application) -> bool {
@@ -256,6 +271,13 @@ impl AppearanceState {
     }
 
     pub(super) fn selected_picture(&self) -> Option<&str> {
+        if let Some(edit) = self.pending_photo() {
+            return match edit {
+                appearance::PhotoEdit::Pin(_) => None,
+                appearance::PhotoEdit::FollowBuiltin(_) => Some(self.latest().wallpaper.background_filename()),
+                appearance::PhotoEdit::FollowTheme { background, .. } => Some(background),
+            };
+        }
         if let Some(draft) = &self.catalog_draft {
             return draft.background.as_deref();
         }
@@ -286,8 +308,12 @@ impl AppearanceState {
             let remembered = self
                 .latest_revision()
                 .map(appearance::AppearanceRevision::choice)
-                .filter(|saved| !saved.wallpaper_pinned() && !saved.matches_theme(&theme))
-                .and_then(|saved| saved.background_for(&theme))
+                .filter(|saved| !self.photo_lock() && !saved.matches_theme(&theme))
+                .and_then(|saved| {
+                    saved
+                        .background_for(&theme)
+                        .or_else(|| theme.backgrounds.first().map(String::as_str))
+                })
                 .and_then(|name| theme.backgrounds.iter().position(|entry| entry == name));
             let changed = self.select_theme(preset);
             if let Some(index) = remembered {

@@ -70,6 +70,7 @@ pub fn preview_wallpaper(
 /// background keeps a personal picture. An explicit one replaces it.
 #[derive(Clone, Copy)]
 pub struct CatalogEdit<'a> {
+    pub photo: Option<&'a super::PhotoEdit>,
     pub theme: &'a Theme,
     pub personalization: Option<&'a crowbar_theme::store::PersonalizationDraft>,
     pub expected_revision: Option<u64>,
@@ -93,13 +94,29 @@ pub fn save_catalog_checked(
     if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
         return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
     }
-    let prepared = PreparedTheme::prepare(
-        &store,
-        expected.clone(),
-        edit.theme.clone(),
-        edit.background,
-        Selection::Theme,
-    )?;
+    let pin = match edit.photo {
+        Some(super::PhotoEdit::Pin(image)) => Some(image),
+        _ => None,
+    };
+    let mut prepared = if pin.is_some() {
+        PreparedTheme {
+            selection: Selection::KeepPhoto,
+            expected: expected.clone(),
+            theme: edit.theme.clone(),
+            background: None,
+        }
+    } else {
+        PreparedTheme::prepare(
+            &store,
+            expected.clone(),
+            edit.theme.clone(),
+            edit.background,
+            Selection::Theme,
+        )?
+    };
+    if edit.photo.is_some() && pin.is_none() && prepared.theme.backgrounds.is_empty() {
+        prepared.selection = Selection::Theme;
+    }
     if edit
         .digest
         .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
@@ -151,7 +168,11 @@ pub fn save_catalog_checked(
     saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
     saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
     with_motion(motion, saved.skip_transitions(), || {
-        lock.commit(&saved, Some(active), prepared.picture())
+        let picture = pin.map_or_else(
+            || prepared.picture(),
+            |image| crowbar_theme::store::WallpaperEdit::Replace(&image.0),
+        );
+        lock.commit(&saved, Some(active), picture)
     })?;
     Ok(finish(paths, lock))
 }

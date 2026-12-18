@@ -17,6 +17,37 @@ use crowbar_theme::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Normalized pixels held only by the editor until Save.
+#[derive(Clone)]
+pub struct PersonalPicture(pub(super) Arc<Vec<u8>>);
+
+impl std::fmt::Debug for PersonalPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersonalPicture").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PersonalPicture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PersonalPicture {}
+
+/// An explicit picture edit kept with the other unsaved appearance choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhotoEdit {
+    Pin(PersonalPicture),
+    FollowBuiltin([u8; 32]),
+    FollowTheme {
+        theme: Box<crowbar_theme::Theme>,
+        background: String,
+        digest: [u8; 32],
+    },
+}
 
 /// Schema version of an appearance preference draft.
 pub const APPEARANCE_SCHEMA_VERSION: u32 = crowbar_theme::SCHEMA_VERSION;
@@ -682,6 +713,7 @@ impl From<&ThemeStore> for AppearancePaths {
 /// starting revision but differ from a more recent change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppearanceEdits {
+    pub photo: Option<PhotoEdit>,
     pub personalization: Option<PersonalizationDraft>,
     pub theme: bool,
     pub wallpaper: bool,
@@ -692,7 +724,8 @@ pub struct AppearanceEdits {
 
 impl AppearanceEdits {
     pub fn any(&self) -> bool {
-        self.personalization.is_some()
+        self.photo.is_some()
+            || self.personalization.is_some()
             || self.theme
             || self.wallpaper
             || self.studio
