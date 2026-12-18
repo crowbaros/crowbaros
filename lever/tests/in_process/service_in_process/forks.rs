@@ -429,3 +429,137 @@ fn a_live_fork_keeps_the_request_and_queue_with_the_source_and_stop_leaves_the_f
     assert_eq!(finished["turns"][1]["answer"], "Independent answer", "{finished}");
     assert_eq!(finished["turns"][1]["state"], "done");
 }
+
+#[test]
+fn failed_ownership_lookup_skips_native_fork_and_falls_back_to_handoff() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let start = call(&mut svc, &mut log, json!({"op":"send","text":"Birds"}));
+    let source = start["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &source, "original", "ask-first");
+    handle.push_events([
+        HarnessEvent::TurnBound {
+            thread_id: source.clone(),
+            turn: 1,
+            reference: "turn-1".into(),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: source.clone(),
+            text: "Initial answer".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: source.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+
+    let ok_child = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"fork-thread","thread":source,"key":"ok"}),
+    )["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fallback_child = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"fork-thread","thread":source,"key":"fallback"}),
+    )["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":ok_child,"text":"Try native"}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+
+    handle.push_events([
+        HarnessEvent::CheckForkDiscard {
+            thread_id: ok_child.clone(),
+            session_id: "original".into(),
+        },
+        HarnessEvent::CheckForkDiscard {
+            thread_id: ok_child.clone(),
+            session_id: "fresh-orphan".into(),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    let calls = handle.calls();
+    assert!(calls.contains(&RecordedCall::ResolveForkDiscard {
+        session_id: "original".into(),
+        allowed: false,
+    }));
+    assert!(calls.contains(&RecordedCall::ResolveForkDiscard {
+        session_id: "fresh-orphan".into(),
+        allowed: true,
+    }));
+
+    let db = Connection::open(path).unwrap();
+    let ignored_schema: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='ignored_sessions'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute_batch("DROP TABLE ignored_sessions;").unwrap();
+
+    handle.push_event(HarnessEvent::CheckForkDiscard {
+        thread_id: ok_child.clone(),
+        session_id: "fresh-orphan-after-error".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(handle.calls().contains(&RecordedCall::ResolveForkDiscard {
+        session_id: "fresh-orphan-after-error".into(),
+        allowed: false,
+    }));
+
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":fallback_child,"text":"Follow up"}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+
+    db.execute_batch(&ignored_schema).unwrap();
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: fallback_child.clone(),
+        session_id: "fresh-fallback".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::ModeSet {
+        thread_id: fallback_child.clone(),
+        turn: Some(2),
+    });
+    svc.on_harness_readable(&mut log);
+    let calls = handle.calls();
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            RecordedCall::SendPrompt {
+                thread_id,
+                context: Some(context),
+                text,
+                ..
+            } if thread_id == &fallback_child
+                && text == "Follow up"
+                && context.contains("<thread-history>")
+                && context.contains("Birds")
+                && context.contains("Initial answer")
+        )),
+        "{calls:?}"
+    );
+}

@@ -56,7 +56,7 @@ impl Codex {
                 self.protocol.models.clear();
             }
             if let Some(sid) = self.protocol.fork_candidate.take() {
-                self.discard_fork(sid, message, false);
+                self.request_fork_discard(sid, message, false);
             } else {
                 self.protocol.fail(&message);
             }
@@ -65,6 +65,42 @@ impl Codex {
     }
 
     fn reply(&mut self, id: u64, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
+        if let Some(discard) = self.protocol.discarding_fork.as_ref() {
+            match &discard.phase {
+                DiscardPhase::AwaitingForkReply { open_id } if *open_id == id => {
+                    let fork = self.protocol.fork.take();
+                    let sid = (error.is_none() && result.is_object())
+                        .then(|| {
+                            fork.as_ref()
+                                .and_then(|fork| fork::discard_id(fork, &result))
+                                .map(str::to_string)
+                        })
+                        .flatten();
+                    if let Some(sid) = sid {
+                        if let Some(discard) = self.protocol.discarding_fork.as_mut() {
+                            discard.phase = DiscardPhase::AwaitingApproval {
+                                session_id: sid.clone(),
+                            };
+                        }
+                        self.protocol.events.push(Event::CheckForkDiscard {
+                            thread_id: self.protocol.thread.clone(),
+                            session_id: sid,
+                        });
+                    } else {
+                        self.finish_fork_discard(DiscardEnd::NoCandidate);
+                    }
+                }
+                DiscardPhase::Archiving { request_id } if *request_id == id => {
+                    self.finish_fork_discard(if error.is_some() || !result.is_object() {
+                        DiscardEnd::Failed
+                    } else {
+                        DiscardEnd::Done
+                    });
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         match task {
             Pending::Suggestion(turn, expected) => {
                 if error.is_none()
@@ -106,22 +142,7 @@ impl Codex {
                 }
                 return Ok(());
             }
-            Pending::Interrupt | Pending::Unsubscribe => return Ok(()),
-            Pending::DiscardFork => {
-                if self
-                    .protocol
-                    .discarding_fork
-                    .as_ref()
-                    .is_some_and(|discard| discard.request_id == id)
-                {
-                    self.finish_fork_discard(if error.is_some() {
-                        DiscardEnd::Failed
-                    } else {
-                        DiscardEnd::Done
-                    });
-                }
-                return Ok(());
-            }
+            Pending::Interrupt | Pending::Unsubscribe | Pending::DiscardFork => return Ok(()),
             Pending::Turn(n) | Pending::Compact(n) | Pending::Settings(n, _) if self.protocol.turn != Some(n) => {
                 return Ok(());
             }
@@ -769,6 +790,17 @@ impl Protocol {
 }
 
 impl Codex {
+    pub(super) fn queue_fork_archive(&mut self, sid: &str, tracked: bool) -> Option<u64> {
+        let id = self.protocol.next();
+        if tracked {
+            self.protocol.pending.insert(id, Pending::DiscardFork);
+        }
+        self.process
+            .queue_line(&json!({"id":id,"method":"thread/archive","params":{"threadId":sid}}));
+        self.protocol.fork_archive_unflushed = true;
+        tracked.then_some(id)
+    }
+
     pub(super) fn call(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
         let id = self.protocol.next();
         self.protocol.pending.insert(id, pending);
@@ -916,13 +948,9 @@ impl Codex {
         if !matches!(self.protocol.work, Some(Work::Open { .. })) {
             return Ok(());
         }
-        if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
-        }
         let p = &mut self.protocol;
-        if let Some(discard) = p.discarding_fork.take() {
-            p.pending.remove(&discard.request_id);
-        }
+        p.fork_candidate = None;
+        p.clear_discard();
         let Some(Work::Open { servers, .. }) = &p.work else {
             return Ok(());
         };
@@ -981,18 +1009,47 @@ impl Codex {
         }
     }
 
-    fn discard_fork(&mut self, sid: String, message: String, stop_for_access: bool) {
+    fn request_fork_discard(&mut self, sid: String, message: String, stop_for_access: bool) {
         let p = &mut self.protocol;
         p.fork = None;
         p.forked = false;
         p.loading = None;
         p.fork_candidate = None;
         p.prune_open_pending();
-        let request_id = self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
-        self.protocol.discarding_fork = Some(ForkDiscard {
-            request_id,
+        p.discarding_fork = Some(ForkDiscard {
+            phase: DiscardPhase::AwaitingApproval {
+                session_id: sid.clone(),
+            },
             message,
             stop_for_access,
+            deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+        });
+        p.events.push(Event::CheckForkDiscard {
+            thread_id: p.thread.clone(),
+            session_id: sid,
+        });
+    }
+
+    fn await_fork_reply_for_discard(&mut self, open_id: u64, message: String) {
+        let p = &mut self.protocol;
+        p.forked = false;
+        p.loading = None;
+        p.fork_candidate = None;
+        p.pending.retain(|id, task| {
+            *id == open_id
+                || !matches!(
+                    task,
+                    Pending::Open
+                        | Pending::ForkScope
+                        | Pending::ForkTurns
+                        | Pending::ForkGoal(_)
+                        | Pending::ReviewTools(_)
+                )
+        });
+        p.discarding_fork = Some(ForkDiscard {
+            phase: DiscardPhase::AwaitingForkReply { open_id },
+            message,
+            stop_for_access: true,
             deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
         });
     }
@@ -1001,10 +1058,19 @@ impl Codex {
         let Some(discard) = self.protocol.discarding_fork.take() else {
             return;
         };
-        self.protocol.pending.remove(&discard.request_id);
+        match discard.phase {
+            DiscardPhase::AwaitingForkReply { open_id } => {
+                self.protocol.pending.remove(&open_id);
+            }
+            DiscardPhase::Archiving { request_id } => {
+                self.protocol.pending.remove(&request_id);
+            }
+            DiscardPhase::AwaitingApproval { .. } => {}
+        }
+        self.protocol.fork = None;
         if !self.unsaved && !self.protocol.thread.is_empty() {
             let note = match end {
-                DiscardEnd::Done => None,
+                DiscardEnd::Done | DiscardEnd::Refused | DiscardEnd::NoCandidate => None,
                 DiscardEnd::Failed => Some("Codex did not archive the unused forked session."),
                 DiscardEnd::TimedOut => Some("Codex did not finish archiving the unused forked session in time."),
                 DiscardEnd::Exited => {
@@ -1027,7 +1093,18 @@ impl Codex {
 
     fn stop_for_access(&mut self, message: &str) {
         if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.discard_fork(sid, message.into(), true);
+            self.request_fork_discard(sid, message.into(), true);
+            return;
+        }
+        if self.protocol.fork.is_some()
+            && self.protocol.discarding_fork.is_none()
+            && let Some(open_id) = self
+                .protocol
+                .pending
+                .iter()
+                .find_map(|(id, task)| matches!(task, Pending::Open).then_some(*id))
+        {
+            self.await_fork_reply_for_discard(open_id, message.into());
             return;
         }
         let p = &mut self.protocol;

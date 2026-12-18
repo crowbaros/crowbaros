@@ -123,6 +123,7 @@ struct Protocol {
     fork: Option<crate::harness::NativeFork>,
     fork_candidate: Option<String>,
     discarding_fork: Option<ForkDiscard>,
+    fork_archive_unflushed: bool,
     forked: bool,
     model: Option<String>,
     effort: Option<EffortSelector>,
@@ -145,8 +146,14 @@ struct Protocol {
     child_turns: HashMap<String, String>,
 }
 
+enum DiscardPhase {
+    AwaitingForkReply { open_id: u64 },
+    AwaitingApproval { session_id: String },
+    Archiving { request_id: u64 },
+}
+
 struct ForkDiscard {
-    request_id: u64,
+    phase: DiscardPhase,
     message: String,
     stop_for_access: bool,
     deadline: Instant,
@@ -155,6 +162,8 @@ struct ForkDiscard {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiscardEnd {
     Done,
+    Refused,
+    NoCandidate,
     Failed,
     TimedOut,
     Exited,
@@ -333,15 +342,27 @@ impl Protocol {
         });
     }
 
+    fn clear_discard(&mut self) {
+        if let Some(discard) = self.discarding_fork.take() {
+            match discard.phase {
+                DiscardPhase::AwaitingForkReply { open_id } => {
+                    self.pending.remove(&open_id);
+                }
+                DiscardPhase::Archiving { request_id } => {
+                    self.pending.remove(&request_id);
+                }
+                DiscardPhase::AwaitingApproval { .. } => {}
+            }
+        }
+    }
+
     fn fail(&mut self, message: &str) {
         let thread_id = self.thread.clone();
         let message = message.to_string();
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
-        if let Some(discard) = self.discarding_fork.take() {
-            self.pending.remove(&discard.request_id);
-        }
+        self.clear_discard();
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
@@ -438,7 +459,11 @@ impl Harness for Codex {
         self.process.wants_write()
     }
     fn on_writable(&mut self) -> bool {
-        self.process.on_writable()
+        let ok = self.process.on_writable();
+        if !self.process.wants_write() {
+            self.protocol.fork_archive_unflushed = false;
+        }
+        ok
     }
     fn on_readable(&mut self) -> Vec<Event> {
         let mut lines = Vec::new();
@@ -476,18 +501,11 @@ impl Harness for Codex {
         self.process.kill_tree(keep_pids);
     }
     fn stop(mut self: Box<Self>) -> Vec<Departing> {
-        let mut flush = self.protocol.discarding_fork.is_some()
-            || self
-                .protocol
-                .pending
-                .values()
-                .any(|task| matches!(task, Pending::DiscardFork));
-        if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
-            flush = true;
-        }
-        if flush {
+        if self.protocol.fork_archive_unflushed {
             let _ = self.process.on_writable();
+            if !self.process.wants_write() {
+                self.protocol.fork_archive_unflushed = false;
+            }
         }
         self.process.stop().into_iter().collect()
     }
@@ -528,6 +546,8 @@ impl Harness for Codex {
         self.protocol
             .session
             .iter()
+            .chain(self.protocol.loading.iter())
+            .chain(self.protocol.fork_candidate.iter())
             .chain(self.protocol.children.keys())
             .cloned()
             .collect()
@@ -582,14 +602,47 @@ impl Harness for Codex {
     fn forked_session(&self, session: &str) -> bool {
         self.protocol.forked && self.protocol.session.as_deref() == Some(session)
     }
+    fn same_session_id(&self, a: &str, b: &str) -> bool {
+        fork::same_thread_id(a, b)
+    }
+    fn pending_fork_discard(&self) -> Option<&str> {
+        match self.protocol.discarding_fork.as_ref() {
+            Some(ForkDiscard {
+                phase: DiscardPhase::AwaitingApproval { session_id },
+                ..
+            }) => Some(session_id.as_str()),
+            _ => self.protocol.fork_candidate.as_deref(),
+        }
+    }
+    fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
+        if let Some(ForkDiscard {
+            phase: DiscardPhase::AwaitingApproval { session_id: expected },
+            ..
+        }) = self.protocol.discarding_fork.as_ref()
+            && expected == session_id
+        {
+            if allowed {
+                if let Some(request_id) = self.queue_fork_archive(session_id, true)
+                    && let Some(discard) = self.protocol.discarding_fork.as_mut()
+                {
+                    discard.phase = DiscardPhase::Archiving { request_id };
+                }
+            } else {
+                self.finish_fork_discard(DiscardEnd::Refused);
+            }
+            return;
+        }
+        if self.protocol.fork_candidate.as_deref() == Some(session_id) {
+            self.protocol.fork_candidate = None;
+            if allowed {
+                self.queue_fork_archive(session_id, false);
+            }
+        }
+    }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
-        if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
-        }
         let p = &mut self.protocol;
-        if let Some(discard) = p.discarding_fork.take() {
-            p.pending.remove(&discard.request_id);
-        }
+        p.fork_candidate = None;
+        p.clear_discard();
         p.prune_session_pending();
         p.forked = false;
         if existing.is_some() || self.unsaved {
@@ -638,12 +691,8 @@ impl Harness for Codex {
         if let Some(sid) = self.protocol.session.take() {
             self.call("thread/unsubscribe", json!({"threadId":sid}), Pending::Unsubscribe);
         }
-        if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
-        }
-        if let Some(discard) = self.protocol.discarding_fork.take() {
-            self.protocol.pending.remove(&discard.request_id);
-        }
+        self.protocol.fork_candidate = None;
+        self.protocol.clear_discard();
         self.protocol.prune_session_pending();
         self.protocol.forked = false;
         self.protocol.children.clear();

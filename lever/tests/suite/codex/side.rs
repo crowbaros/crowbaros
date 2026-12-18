@@ -267,6 +267,39 @@ fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() 
 }
 
 #[test]
+fn access_violation_before_fork_reply_still_archives_the_created_fork_and_preserves_the_error() {
+    for (marker, expected_message, should_archive) in [
+        ("changed-before-fork-reply", "changed settings before identifying", true),
+        ("helper-before-fork-reply", "started a helper", true),
+        ("changed-before-fork-hang", "changed settings before identifying", false),
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        std::fs::write(dir.0.join(marker), "").unwrap();
+        let child = ask(&mut drawer, &parent, 1, "Withheld question");
+        let events = turn_events(&mut drawer, &child, 1);
+        let last = events.last().unwrap();
+        assert_eq!(last["event"], "failed", "{marker} {events:?}");
+        assert!(
+            last["message"].as_str().unwrap_or_default().contains(expected_message),
+            "{marker} {last}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{marker}");
+        assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+        let expected = if should_archive {
+            vec![format!("native-{child}")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(archived(&dir.0), expected, "{marker}");
+        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
+    }
+}
+
+#[test]
 fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);

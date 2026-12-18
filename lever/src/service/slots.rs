@@ -211,10 +211,18 @@ impl HarnessSlots {
         &'a self,
         peer_instances: &'a [String],
     ) -> impl Iterator<Item = String> + 'a {
+        self.own_session_ids_of_peers_except(peer_instances, None)
+    }
+
+    pub(super) fn own_session_ids_of_peers_except<'a>(
+        &'a self,
+        peer_instances: &'a [String],
+        exclude: Option<&'a HarnessKey>,
+    ) -> impl Iterator<Item = String> + 'a {
         self.slots
-            .values()
-            .filter(move |s| peer_instances.iter().any(|p| p == &s.instance_id))
-            .flat_map(|s| s.harness.own_session_ids())
+            .iter()
+            .filter(move |(k, s)| exclude != Some(*k) && peer_instances.iter().any(|p| p == &s.instance_id))
+            .flat_map(|(_, s)| s.harness.own_session_ids())
     }
 
     pub(super) fn disputed_sessions_of_peers<'a>(
@@ -676,7 +684,12 @@ impl Service {
         self.harnesses.session_owned_by_other(&peers, thread_id, session_id)
     }
 
-    pub(super) fn known_sessions_for_fork(&self, instance_id: &str, continuation_key: &str) -> Option<Vec<String>> {
+    pub(super) fn known_sessions_for_fork_excluding(
+        &self,
+        instance_id: &str,
+        continuation_key: &str,
+        exclude: Option<&HarnessKey>,
+    ) -> Option<Vec<String>> {
         let (peers, ck) = self.continuation_peers(instance_id);
         let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
         let key = if continuation_key.is_empty() {
@@ -685,9 +698,48 @@ impl Service {
             continuation_key
         };
         let mut known = self.recorded().known_sessions_for_peers(&peer_refs, key)?;
-        known.extend(self.harnesses.own_session_ids_of_peers(&peers));
+        known.extend(self.harnesses.own_session_ids_of_peers_except(&peers, exclude));
         known.extend(self.harnesses.disputed_sessions_of_peers(&peers).map(str::to_string));
         Some(known.into_iter().collect())
+    }
+
+    pub(super) fn can_discard_fork(&self, key: &HarnessKey, session_id: &str) -> bool {
+        let Some(instance_id) = self.harnesses.instance_of(key) else {
+            return false;
+        };
+        let Some(harness) = self.harnesses.harness(key) else {
+            return false;
+        };
+        let continuation_key = self.session_store_key(key).unwrap_or_default();
+        let Some(known) = self.known_sessions_for_fork_excluding(instance_id, continuation_key, Some(key)) else {
+            return false;
+        };
+        !known.iter().any(|owned| harness.same_session_id(session_id, owned))
+    }
+
+    pub(super) fn resolve_fork_discard(&mut self, key: &HarnessKey, thread_id: &str, session_id: &str) {
+        if key.thread_id() != Some(thread_id) {
+            return;
+        }
+        let allowed = self.can_discard_fork(key, session_id);
+        if let Some(harness) = self.harnesses.harness_mut(key) {
+            harness.resolve_fork_discard(session_id, allowed);
+        }
+    }
+
+    pub(super) fn resolve_pending_fork_discard(&mut self, key: &HarnessKey) {
+        let Some(session_id) = self
+            .harnesses
+            .harness(key)
+            .and_then(Harness::pending_fork_discard)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let allowed = self.can_discard_fork(key, &session_id);
+        if let Some(harness) = self.harnesses.harness_mut(key) {
+            harness.resolve_fork_discard(&session_id, allowed);
+        }
     }
 
     /// Resolves the harness instance owning `thread_id`'s session from its live
@@ -1137,6 +1189,7 @@ impl Service {
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
         self.forget_hold(key);
+        self.resolve_pending_fork_discard(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {

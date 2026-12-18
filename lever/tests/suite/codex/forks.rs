@@ -245,6 +245,64 @@ fn an_owned_sibling_session_returned_by_thread_fork_is_rejected_and_never_archiv
 }
 
 #[test]
+fn concurrent_fork_cannot_archive_a_sibling_session_established_while_fork_is_in_flight() {
+    for (case, uppercase) in [("exact", false), ("upper", true)] {
+        let dir = TempDir::new();
+        let (lever, mut peer_a, source) = setup(&dir.0);
+        let mut peer_b = handshake(&lever.person);
+        peer_a
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        peer_b
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let fork_a = fork(&mut peer_a, &source, "fork-a");
+        let fork_b = fork(&mut peer_b, &source, "fork-b");
+
+        let hold_a = dir.0.join(format!("hold-fork-{fork_a}"));
+        std::fs::write(&hold_a, "").unwrap();
+        let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+        crate::common::wait_until("fork A held in thread/fork", || {
+            dir.0.join(format!("fork-held-{fork_a}")).exists()
+        });
+
+        let (_, turn_b) = send(&mut peer_b, Some(&fork_b), "establish sibling");
+        assert_eq!(
+            text_of(&turn_events(&mut peer_b, &fork_b, turn_b)),
+            "answered",
+            "{case}"
+        );
+        let sibling_sid = format!("native-{fork_b}");
+        let returned_id = if uppercase {
+            sibling_sid.to_uppercase()
+        } else {
+            sibling_sid.clone()
+        };
+
+        std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        std::fs::write(dir.0.join("bad-fork-turn"), "").unwrap();
+        std::fs::remove_file(&hold_a).unwrap();
+
+        let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+        assert!(text_of(&events_a).is_empty(), "{case} {events_a:?}");
+        assert_eq!(resume(&mut peer_a, &fork_a)["turns"][1]["state"], "failed", "{case}");
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
+
+        std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+        std::fs::remove_file(dir.0.join("bad-fork-turn")).unwrap();
+
+        let (_, next_b) = send(&mut peer_b, Some(&fork_b), "still alive");
+        assert_eq!(
+            text_of(&turn_events(&mut peer_b, &fork_b, next_b)),
+            "answered",
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);

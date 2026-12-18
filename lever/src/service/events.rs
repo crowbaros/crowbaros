@@ -121,6 +121,10 @@ impl Service {
                 }
                 Effects::default()
             }
+            HarnessEvent::CheckForkDiscard { thread_id, session_id } => {
+                self.resolve_fork_discard(key, &thread_id, &session_id);
+                Effects::default()
+            }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => {
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)

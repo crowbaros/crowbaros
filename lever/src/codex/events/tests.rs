@@ -1,5 +1,29 @@
 use super::*;
 
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "crowbar-codex-{label}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn join(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn replay_and_identical_item_ids_in_two_sessions_do_not_mix() {
     let mut p = Protocol::default();
@@ -120,6 +144,17 @@ fn finish_departing(mut departing: Vec<Departing>) {
         departing.retain_mut(|d| d.advance(now).is_none());
         if !departing.is_empty() {
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn flush_writes(codex: &mut Codex) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while codex.wants_write() {
+        assert!(Instant::now() < deadline, "stdin write never drained");
+        assert!(codex.on_writable());
+        if codex.wants_write() {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -293,50 +328,52 @@ fn codex_streams_reasoning_command_output_and_structured_compaction_without_gene
 }
 
 #[test]
-fn same_thread_id_is_an_equivalence_relation_across_case_whitespace_and_uuid_forms() {
-    let ids = [
-        "source-1",
-        "SOURCE-1",
-        "  source-1  ",
-        "550e8400-e29b-41d4-a716-446655440000",
-        "550E8400-E29B-41D4-A716-446655440000",
-        "550e8400e29b41d4a716446655440000",
-        "{550E8400-E29B-41D4-A716-446655440000}",
-        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
-        "URN:UUID:550E8400-E29B-41D4-A716-446655440000",
-        "  {550e8400e29b41d4a716446655440000} ",
-        "550e8400-e29b-41d4-a716-446655440001",
-        "other-thread",
-        "🦀🦀🦀🦀",
-        "éééééééééé",
+fn same_thread_id_matches_exact_independent_equivalence_classes() {
+    let classes: &[&[&str]] = &[
+        &["source-1", "SOURCE-1", "  source-1  ", "\tSoUrCe-1\n"],
+        &[
+            "550e8400-e29b-41d4-a716-446655440000",
+            "550E8400-E29B-41D4-A716-446655440000",
+            "550e8400e29b41d4a716446655440000",
+            "550E8400E29B41D4A716446655440000",
+            "{550e8400-e29b-41d4-a716-446655440000}",
+            "{550E8400-E29B-41D4-A716-446655440000}",
+            "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+            "URN:UUID:550E8400-E29B-41D4-A716-446655440000",
+            "urn:uuid:550e8400e29b41d4a716446655440000",
+            "  {550e8400e29b41d4a716446655440000} ",
+        ],
+        &["550e8400-e29b-41d4-a716-446655440001"],
+        &["550e8400-e29b-41d4-a716-44665544000g"],
+        &["other-thread"],
+        &["🦀🦀🦀🦀"],
+        &["éééééééééé"],
     ];
-    for a in ids {
-        assert!(fork::same_thread_id(a, a), "reflexive failed for {a}");
-        for b in ids {
-            assert_eq!(
-                fork::same_thread_id(a, b),
-                fork::same_thread_id(b, a),
-                "symmetric failed for {a} and {b}"
-            );
-            for c in ids {
-                if fork::same_thread_id(a, b) && fork::same_thread_id(b, c) {
-                    assert!(fork::same_thread_id(a, c), "transitive failed for {a}, {b}, {c}");
+    for (class_a, members_a) in classes.iter().enumerate() {
+        for &a in *members_a {
+            for (class_b, members_b) in classes.iter().enumerate() {
+                for &b in *members_b {
+                    assert_eq!(
+                        fork::same_thread_id(a, b),
+                        class_a == class_b,
+                        "same_thread_id({a:?}, {b:?}) expected {}",
+                        class_a == class_b
+                    );
                 }
             }
         }
     }
-    assert!(fork::same_thread_id(
-        "550e8400-e29b-41d4-a716-446655440000",
-        "URN:UUID:550E8400-E29B-41D4-A716-446655440000"
-    ));
-    assert!(!fork::same_thread_id(
-        "550e8400-e29b-41d4-a716-446655440000",
-        "550e8400-e29b-41d4-a716-446655440001"
-    ));
 }
 
 #[test]
 fn fork_discard_id_invariants_hold_across_identities_provenance_and_known_sessions() {
+    #[derive(Clone, Copy)]
+    enum CandidateKind {
+        Source,
+        Sibling,
+        Fresh,
+    }
+
     let sources = [
         ("source-1", vec!["source-1", "SOURCE-1", "  source-1  "]),
         (
@@ -382,23 +419,23 @@ fn fork_discard_id_invariants_hold_across_identities_provenance_and_known_sessio
             ] {
                 assert_eq!(fork::discard_id(&fork, &bad), None, "{bad}");
             }
-            let candidates: Vec<&str> = source_aliases
+            let candidates: Vec<(&str, CandidateKind)> = source_aliases
                 .iter()
-                .copied()
-                .chain(sibling_aliases.iter().copied())
-                .chain(fresh_ids.iter().copied())
+                .map(|&id| (id, CandidateKind::Source))
+                .chain(sibling_aliases.iter().map(|&id| (id, CandidateKind::Sibling)))
+                .chain(fresh_ids.iter().map(|&id| (id, CandidateKind::Fresh)))
                 .collect();
-            let origins: [Option<Value>; 7] = [
-                None,
-                Some(Value::Null),
-                Some(json!(source)),
-                Some(json!(source_aliases.last().copied().unwrap())),
-                Some(json!("other")),
-                Some(json!("")),
-                Some(json!(42)),
+            let origins: [(Option<Value>, bool); 7] = [
+                (None, true),
+                (Some(Value::Null), true),
+                (Some(json!(source)), true),
+                (Some(json!(source_aliases.last().copied().unwrap())), true),
+                (Some(json!("other")), false),
+                (Some(json!("")), false),
+                (Some(json!(42)), false),
             ];
-            for candidate in &candidates {
-                for origin in &origins {
+            for &(candidate, kind) in &candidates {
+                for (origin, origin_ok) in &origins {
                     let mut thread = serde_json::Map::new();
                     thread.insert("id".into(), json!(candidate));
                     if let Some(origin_val) = origin {
@@ -406,34 +443,12 @@ fn fork_discard_id_invariants_hold_across_identities_provenance_and_known_sessio
                     }
                     let reply = Value::Object(serde_json::Map::from_iter([("thread".into(), Value::Object(thread))]));
                     let got = fork::discard_id(&fork, &reply);
-                    let is_source = fork::same_thread_id(candidate, source);
-                    let is_known = known
-                        .as_ref()
-                        .is_some_and(|list| list.iter().any(|owned| fork::same_thread_id(candidate, owned)));
-                    let origin_ok = match origin {
-                        None | Some(Value::Null) => true,
-                        Some(Value::String(from)) => fork::same_thread_id(from, source),
-                        _ => false,
-                    };
-                    let expected = if known.is_some() && !is_source && !is_known && origin_ok {
-                        Some(*candidate)
-                    } else {
-                        None
+                    let expected = match (known, kind, *origin_ok) {
+                        (Some(_), CandidateKind::Fresh, true) => Some(candidate),
+                        (Some(list), CandidateKind::Sibling, true) if list.is_empty() => Some(candidate),
+                        _ => None,
                     };
                     assert_eq!(got, expected, "source={source} known={known:?} reply={reply}");
-                    if let Some(id) = got {
-                        assert!(!id.trim().is_empty());
-                        assert!(!fork::same_thread_id(id, &fork.session));
-                        assert!(fork.known_sessions.is_some());
-                        assert!(
-                            !fork
-                                .known_sessions
-                                .as_ref()
-                                .unwrap()
-                                .iter()
-                                .any(|owned| fork::same_thread_id(id, owned))
-                        );
-                    }
                 }
             }
         }
@@ -446,7 +461,7 @@ fn discard_deadline_reports_pending_wait_until_expired() {
     assert!(p.discard_timeout().is_none());
     assert!(!p.discard_timed_out());
     p.discarding_fork = Some(ForkDiscard {
-        request_id: 1,
+        phase: DiscardPhase::Archiving { request_id: 1 },
         message: "failed".into(),
         stop_for_access: false,
         deadline: Instant::now() + Duration::from_secs(60),
@@ -454,7 +469,7 @@ fn discard_deadline_reports_pending_wait_until_expired() {
     assert!(p.discard_timeout().is_some_and(|wait| !wait.is_zero()));
     assert!(!p.discard_timed_out());
     p.discarding_fork = Some(ForkDiscard {
-        request_id: 1,
+        phase: DiscardPhase::Archiving { request_id: 1 },
         message: "failed".into(),
         stop_for_access: false,
         deadline: Instant::now()
@@ -463,6 +478,21 @@ fn discard_deadline_reports_pending_wait_until_expired() {
     });
     assert_eq!(p.discard_timeout(), Some(Duration::ZERO));
     assert!(p.discard_timed_out());
+}
+
+#[test]
+fn own_session_ids_includes_fork_candidate_and_loading_session() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.session = Some("main-1".into());
+    codex.protocol.loading = Some("loading-1".into());
+    codex.protocol.fork_candidate = Some("candidate-1".into());
+    codex.protocol.children.insert("child-1".into(), "main-1".into());
+    let ids = codex.own_session_ids();
+    assert!(ids.contains(&"main-1".to_string()));
+    assert!(ids.contains(&"loading-1".to_string()));
+    assert!(ids.contains(&"candidate-1".to_string()));
+    assert!(ids.contains(&"child-1".to_string()));
+    finish_departing(Box::new(codex).stop());
 }
 
 #[test]
@@ -523,24 +553,23 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     codex.protocol.session = Some("fork-2".into());
     codex.protocol.forked = true;
     assert!(codex.forked_session("fork-2"));
-    codex.discard_fork("fork-2".into(), "discarded".into(), false);
+    codex.request_fork_discard("fork-2".into(), "discarded".into(), false);
     assert!(!codex.forked_session("fork-2"));
 
     finish_departing(Box::new(codex).stop());
 }
 
 #[test]
-fn stop_flushes_fork_archive_without_flushing_unrelated_writes() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-codex-stop-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+fn stop_flushes_exact_unflushed_fork_archives_without_flushing_unrelated_writes() {
+    let dir = TempDir::new("stop");
 
     let case_a = dir.join("a.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&case_a));
     codex.protocol.fork_candidate = Some("fork-a".into());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-a"));
+    codex.resolve_fork_discard("fork-a", true);
+    assert!(codex.protocol.fork_candidate.is_none());
+    assert!(codex.protocol.pending.is_empty());
     finish_departing(Box::new(codex).stop());
     let lines_a: Vec<Value> = std::fs::read_to_string(&case_a)
         .unwrap()
@@ -553,7 +582,8 @@ fn stop_flushes_fork_archive_without_flushing_unrelated_writes() {
 
     let case_b = dir.join("b.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&case_b));
-    codex.discard_fork("fork-b".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-b".into(), "failed".into(), false);
+    codex.resolve_fork_discard("fork-b", true);
     finish_departing(Box::new(codex).stop());
     let lines_b: Vec<Value> = std::fs::read_to_string(&case_b)
         .unwrap()
@@ -570,11 +600,59 @@ fn stop_flushes_fork_archive_without_flushing_unrelated_writes() {
     finish_departing(Box::new(codex).stop());
     assert!(std::fs::read_to_string(&case_c).unwrap().is_empty());
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let case_d = dir.join("d.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&case_d));
+    codex.protocol.fork_candidate = Some("fork-d".into());
+    codex.resolve_fork_discard("fork-d", true);
+    assert!(codex.protocol.pending.is_empty());
+    flush_writes(&mut codex);
+    assert!(!codex.protocol.fork_archive_unflushed);
+    codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
+    finish_departing(Box::new(codex).stop());
+    let lines_d: Vec<Value> = std::fs::read_to_string(&case_d)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines_d.len(), 1, "{lines_d:?}");
+    assert_eq!(lines_d[0]["method"], "thread/archive");
+    assert_eq!(lines_d[0]["params"]["threadId"], "fork-d");
+
+    let case_e = dir.join("e.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&case_e));
+    codex.request_fork_discard("fork-e".into(), "failed".into(), false);
+    codex.resolve_fork_discard("fork-e", true);
+    codex.forget_session("t-1");
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(codex.protocol.pending.is_empty());
+    assert!(codex.protocol.fork_archive_unflushed);
+    finish_departing(Box::new(codex).stop());
+    let lines_e: Vec<Value> = std::fs::read_to_string(&case_e)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines_e.len(), 1, "{lines_e:?}");
+    assert_eq!(lines_e[0]["method"], "thread/archive");
+    assert_eq!(lines_e[0]["params"]["threadId"], "fork-e");
+
+    let case_f = dir.join("f.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&case_f));
+    codex.protocol.fork_candidate = Some("fork-f".into());
+    codex.resolve_fork_discard("fork-f", false);
+    assert!(codex.protocol.fork_candidate.is_none());
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&case_f).unwrap().is_empty());
+
+    let case_g = dir.join("g.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&case_g));
+    codex.protocol.fork_candidate = Some("fork-unauthorized".into());
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&case_g).unwrap().is_empty());
 }
 
 #[test]
-fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores_requests() {
+fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_response_shape() {
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.work = Some(Work::Open {
         turn: 1,
@@ -597,12 +675,6 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
     assert!(codex.protocol.fork_candidate.is_none());
     assert!(!codex.protocol.pending.contains_key(&goal_id));
     assert!(!codex.protocol.pending.contains_key(&tools_id));
-    let old_archive_id = *codex
-        .protocol
-        .pending
-        .iter()
-        .find_map(|(id, task)| matches!(task, Pending::DiscardFork).then_some(id))
-        .expect("forget_session must queue archive for fork_candidate");
 
     codex.receive(Frame {
         id: Some(json!(goal_id)),
@@ -626,12 +698,28 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
         servers: Vec::new(),
         recovered: false,
     });
-    codex.discard_fork("fork-new".into(), "second failure".into(), false);
-    let new_archive_id = codex.protocol.discarding_fork.as_ref().unwrap().request_id;
-    assert_ne!(old_archive_id, new_archive_id);
+    let stale_archive_id = codex.call(
+        "thread/archive",
+        json!({"threadId": "fork-stale"}),
+        Pending::DiscardFork,
+    );
+    codex.request_fork_discard("fork-new".into(), "second failure".into(), false);
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [Event::CheckForkDiscard { thread_id, session_id }] if thread_id == "t-1" && session_id == "fork-new"
+    ));
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-new", true);
+    let DiscardPhase::Archiving {
+        request_id: new_archive_id,
+    } = codex.protocol.discarding_fork.as_ref().unwrap().phase
+    else {
+        panic!("expected Archiving phase");
+    };
+    assert_ne!(stale_archive_id, new_archive_id);
 
     codex.receive(Frame {
-        id: Some(json!(old_archive_id)),
+        id: Some(json!(stale_archive_id)),
         method: None,
         params: Value::Null,
         result: json!({}),
@@ -666,13 +754,76 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
         ] if plain_text.contains("did not archive") && message == "second failure"
     ));
 
+    for bad_result in [Value::Null, json!("not-an-object"), json!([]), json!(42)] {
+        codex.protocol.events.clear();
+        codex.protocol.work = Some(Work::Open {
+            turn: 3,
+            servers: Vec::new(),
+            recovered: false,
+        });
+        codex.request_fork_discard("fork-malformed".into(), "malformed archive".into(), false);
+        codex.protocol.events.clear();
+        codex.resolve_fork_discard("fork-malformed", true);
+        let DiscardPhase::Archiving { request_id: archive_id } = codex.protocol.discarding_fork.as_ref().unwrap().phase
+        else {
+            panic!("expected Archiving phase");
+        };
+        codex.receive(Frame {
+            id: Some(json!(archive_id)),
+            method: None,
+            params: Value::Null,
+            result: bad_result.clone(),
+            error: None,
+        });
+        assert!(codex.protocol.discarding_fork.is_none(), "{bad_result}");
+        assert!(
+            matches!(
+                codex.protocol.events.as_slice(),
+                [
+                    Event::UnknownUpdate { plain_text, .. },
+                    Event::SessionFailed { turn: 3, message, .. }
+                ] if plain_text.contains("did not archive") && message == "malformed archive"
+            ),
+            "{bad_result} {:?}",
+            codex.protocol.events
+        );
+    }
+
     codex.protocol.events.clear();
     codex.protocol.work = Some(Work::Open {
-        turn: 3,
+        turn: 4,
         servers: Vec::new(),
         recovered: false,
     });
-    codex.discard_fork("fork-access".into(), "access changed".into(), true);
+    codex.request_fork_discard("fork-refused".into(), "owned by sibling".into(), true);
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-refused", false);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(
+        !codex
+            .protocol
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::UnknownUpdate { .. }))
+    );
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::AccessChanged { .. },
+            Event::SessionFailed { turn: 4, message, .. },
+            Event::Exited
+        ] if message == "owned by sibling"
+    ));
+
+    codex.protocol.events.clear();
+    codex.protocol.work = Some(Work::Open {
+        turn: 5,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-access".into(), "access changed".into(), true);
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-access", true);
     codex.finish_fork_discard(DiscardEnd::TimedOut);
     let exited_count = codex
         .protocol
@@ -693,19 +844,7 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
             .protocol
             .events
             .iter()
-            .any(|e| matches!(e, Event::SessionFailed { turn: 3, message, .. } if message == "access changed"))
-    );
-
-    codex.protocol.events.clear();
-    codex.protocol.fork_candidate = Some("fork-stale".into());
-    codex.ensure_session("t-1", 4, "/tmp", None, &[]);
-    assert!(codex.protocol.fork_candidate.is_none());
-    assert!(
-        codex
-            .protocol
-            .pending
-            .values()
-            .any(|task| matches!(task, Pending::DiscardFork))
+            .any(|e| matches!(e, Event::SessionFailed { turn: 5, message, .. } if message == "access changed"))
     );
 
     codex.protocol.events.clear();
@@ -714,6 +853,11 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
         continuation_key: "key".into(),
         turns: Vec::new(),
         known_sessions: Some(vec!["source-1".into()]),
+    });
+    codex.protocol.work = Some(Work::Open {
+        turn: 6,
+        servers: Vec::new(),
+        recovered: false,
     });
     let open_id = codex.call("thread/fork", json!({}), Pending::Open);
     codex.receive(Frame {
@@ -726,7 +870,120 @@ fn forget_session_prunes_stale_checks_and_discard_matches_request_id_and_ignores
     assert!(codex.protocol.discarding_fork.is_none());
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 4, .. }]
+        [Event::SessionFailed { turn: 6, .. }]
+    ));
+
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        cwd: "/tmp".into(),
+        model: "fixture".into(),
+        effort: "high".into(),
+    }));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.protocol.fork = Some(crate::harness::NativeFork {
+        session: "source-1".into(),
+        continuation_key: "key".into(),
+        turns: Vec::new(),
+        known_sessions: Some(vec!["source-1".into()]),
+    });
+    let open_id = codex.call("thread/fork", json!({}), Pending::Open);
+
+    codex.receive(Frame {
+        id: None,
+        method: Some("thread/settings/updated".into()),
+        params: json!({"threadId": "fork-early", "threadSettings": {"model": "other", "reasoningEffort": "high"}}),
+        result: Value::Null,
+        error: None,
+    });
+    assert!(codex.protocol.events.is_empty());
+    assert!(matches!(
+        codex.protocol.discarding_fork.as_ref().map(|d| &d.phase),
+        Some(DiscardPhase::AwaitingForkReply { open_id: id }) if *id == open_id
+    ));
+    assert!(codex.protocol.discard_timeout().is_some());
+
+    codex.receive(Frame {
+        id: Some(json!(open_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({
+            "thread": {
+                "id": "fork-early",
+                "cwd": "/tmp",
+                "forkedFromId": "source-1",
+                "source": "appServer",
+                "ephemeral": false,
+                "turns": []
+            }
+        }),
+        error: None,
+    });
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [Event::CheckForkDiscard { thread_id, session_id }] if thread_id == "t-1" && session_id == "fork-early"
+    ));
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-early", true);
+    let DiscardPhase::Archiving { request_id: archive_id } = codex.protocol.discarding_fork.as_ref().unwrap().phase
+    else {
+        panic!("expected Archiving phase");
+    };
+    codex.receive(Frame {
+        id: Some(json!(archive_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({}),
+        error: None,
+    });
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::SessionFailed { turn: 1, message, .. },
+            Event::Exited
+        ] if message.contains("changed settings before identifying")
+    ));
+
+    codex.protocol.events.clear();
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.protocol.fork = Some(crate::harness::NativeFork {
+        session: "source-1".into(),
+        continuation_key: "key".into(),
+        turns: Vec::new(),
+        known_sessions: Some(vec!["source-1".into()]),
+    });
+    let _hang_open_id = codex.call("thread/fork", json!({}), Pending::Open);
+    codex.receive(Frame {
+        id: None,
+        method: Some("thread/started".into()),
+        params: json!({"thread": {"id": "helper-1", "parentThreadId": "fork-hang"}}),
+        result: Value::Null,
+        error: None,
+    });
+    assert!(codex.protocol.events.is_empty());
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(codex.protocol.fork.is_none());
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::UnknownUpdate { plain_text, .. },
+            Event::SessionFailed { turn: 2, message, .. },
+            Event::Exited
+        ] if plain_text.contains("in time") && message.contains("started a helper")
     ));
 
     finish_departing(Box::new(codex).stop());

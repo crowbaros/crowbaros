@@ -386,6 +386,10 @@ for line in sys.stdin:
             turn = int(params["lastTurnId"])
             turns = saved[:turn]
             history.write_text(json.dumps(turns))
+            if owner and (home / f"hold-fork-{owner}").exists():
+                (home / f"fork-held-{owner}").touch()
+                while (home / f"hold-fork-{owner}").exists():
+                    time.sleep(.01)
             if (home / "non-object-fork").exists():
                 send(id=i, result="bad")
                 continue
@@ -408,6 +412,14 @@ for line in sys.stdin:
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():
                 result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
+            if review and (home / "changed-before-fork-reply").exists():
+                emit("thread/settings/updated", threadSettings={"model": "other", "reasoningEffort": "high"})
+            if review and (home / "helper-before-fork-reply").exists():
+                emit("thread/started", thread={"id": "unexpected", "parentThreadId": sid})
+                time.sleep(.02)
+            if review and (home / "changed-before-fork-hang").exists():
+                emit("thread/settings/updated", threadSettings={"model": "other", "reasoningEffort": "high"})
+                continue
         if review and (home / "different-model").exists():
             result["model"] = "other"
         if review and (home / "different-effort").exists():

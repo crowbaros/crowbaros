@@ -465,6 +465,10 @@ pub enum HarnessEvent {
         session_id: String,
         turn: u64,
     },
+    CheckForkDiscard {
+        thread_id: String,
+        session_id: String,
+    },
     SessionDeleted {
         thread_id: String,
         result: Result<(), String>,
@@ -875,6 +879,16 @@ pub trait Harness {
     fn forked_session(&self, _session: &str) -> bool {
         false
     }
+
+    fn same_session_id(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    fn pending_fork_discard(&self) -> Option<&str> {
+        None
+    }
+
+    fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}
 
     fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
