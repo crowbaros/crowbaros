@@ -21,6 +21,15 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
     serde_json::to_string(value).map_err(|_| ProjectError::Storage("Could not record the copy choices.".into()))
 }
 
+struct ReviewCopy {
+    parent: String,
+    cwd: String,
+    folder_id: String,
+    independent: bool,
+    exact_root: bool,
+    copy: Box<ProjectCopy>,
+}
+
 impl Store {
     /// The threads, including those reserved for copy setup, whose project
     /// actions this Lever may have started.
@@ -348,18 +357,47 @@ impl Store {
             .optional()?)
     }
 
-    fn review_copy_with_owner(&self, thread: &str) -> Result<Option<(String, bool, Box<ProjectCopy>)>, ProjectError> {
+    fn copy_id_in_path(&self, cwd: &str) -> Result<Option<(String, bool)>, ProjectError> {
+        let copies = self.copies_directory()?;
+        let Ok(relative) = Path::new(cwd).strip_prefix(&copies) else {
+            return Ok(None);
+        };
+        let mut parts = relative.components();
+        let Some(std::path::Component::Normal(name)) = parts.next() else {
+            return Ok(None);
+        };
+        let mut exact_root = true;
+        for part in parts {
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return Err(invalid("The thread no longer matches its copy. Check its location."));
+            }
+            exact_root = false;
+        }
+        let id = name
+            .to_str()
+            .ok_or_else(|| invalid("The thread no longer matches its copy. Check its location."))?;
+        Ok(Some((id.to_owned(), exact_root)))
+    }
+
+    fn copy_by_id(&self, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
+        let project: String = self
+            .conn
+            .query_row("SELECT project FROM project_copies WHERE id=?1", [id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| invalid("Choose a managed copy listed for this project."))?;
+        self.managed_copy(&project, id)
+    }
+
+    fn review_copy_with_owner(&self, thread: &str) -> Result<Option<ReviewCopy>, ProjectError> {
         let Some((parent, cwd, folder_id, independent)) = self
             .conn
             .query_row(
-                "SELECT p.parent_thread,p.cwd,p.folder_id,1 FROM promotions p JOIN threads c ON c.id=p.child_thread
-                  WHERE p.child_thread=?1 AND c.cwd=p.cwd
-                 UNION ALL
-                 SELECT g.parent_thread,t.cwd,g.folder_id,0
-                   FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN threads c ON c.id=t.child_thread
-                  WHERE t.child_thread=?1 AND c.cwd=t.cwd
-                    AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
-                    AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)",
+                &format!(
+                    "{} SELECT r.parent_thread,r.cwd,r.folder_id,r.independent
+                     FROM reviews r JOIN threads c ON c.id=r.child_thread
+                     WHERE r.child_thread=?1 AND c.cwd=r.cwd",
+                    crate::store::threads::REVIEW_THREADS
+                ),
                 [thread],
                 |row| {
                     Ok((
@@ -374,59 +412,124 @@ impl Store {
         else {
             return Ok(None);
         };
-        let copy = if independent {
-            let copies = self.copies_directory()?;
-            if Path::new(&cwd).parent() != Some(&copies) {
-                return Ok(None);
-            }
-            let id = Path::new(&cwd)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("The thread no longer matches its copy. Check its location."))?;
-            let project: String = self
-                .conn
-                .query_row("SELECT project FROM project_copies WHERE id=?1", [id], |row| row.get(0))
-                .optional()?
-                .ok_or_else(|| invalid("Choose a managed copy listed for this project."))?;
-            self.managed_copy(&project, id)?
-        } else {
-            let Some(copy) = self.thread_copy(&parent)? else {
-                return Ok(None);
-            };
-            copy
+        let Some((id, exact_root)) = self.copy_id_in_path(&cwd)? else {
+            return Ok(None);
         };
-        if copy.working.path != cwd || folder_id.as_deref() != Some(copy.working.identity.as_str()) {
+        let copy = if !independent && let Some(owned) = self.thread_copy(&parent)? {
+            owned
+        } else {
+            self.copy_by_id(&id)?
+        };
+        let Some(folder_id) = folder_id else {
+            return Err(invalid("The thread no longer matches its copy. Check its location."));
+        };
+        let matches_copy = if exact_root {
+            copy.id == id && copy.working.path == cwd && folder_id == copy.working.identity
+        } else {
+            copy.id == id && Path::new(&cwd).starts_with(&copy.working.path)
+        };
+        if !matches_copy {
             return Err(invalid("The thread no longer matches its copy. Check its location."));
         }
-        Ok(Some((parent, independent, copy)))
+        Ok(Some(ReviewCopy {
+            parent,
+            cwd,
+            folder_id,
+            independent,
+            exact_root,
+            copy,
+        }))
+    }
+
+    fn direct_copy(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
+        let Some(cwd) = self
+            .conn
+            .query_row(
+                "SELECT cwd FROM threads WHERE id=?1 AND copy_id IS NULL",
+                [thread],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let Some((id, exact_root)) = self.copy_id_in_path(&cwd)? else {
+            return Ok(None);
+        };
+        let copy = self.copy_by_id(&id)?;
+        let matches_copy = if exact_root {
+            copy.working.path == cwd
+        } else {
+            Path::new(&cwd).starts_with(&copy.working.path)
+        };
+        if !matches_copy {
+            return Err(invalid("The thread no longer matches its copy. Check its location."));
+        }
+        Ok(Some((copy, exact_root)))
+    }
+
+    fn direct_parent_matches(&self, parent: &str, cwd: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        let Some(current) = self
+            .conn
+            .query_row(
+                "SELECT cwd,project_id,project_choices,project_state FROM threads
+                 WHERE id=?1 AND copy_id IS NULL AND cwd=?2",
+                params![parent, cwd],
+                |r| {
+                    Ok(super::Membership {
+                        cwd: r.get(0)?,
+                        owner: r.get(1)?,
+                        choices: r.get(2)?,
+                        state: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        current.matches_folders(&self.conn, folders)
     }
 
     pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {
         if let Some(owned) = self.owned_copy_folder_matches(thread, None, folders)? {
             return Ok(Some(owned));
         }
-        if let Some((parent, independent, copy)) = self.review_copy_with_owner(thread)? {
+        if let Some(review) = self.review_copy_with_owner(thread)? {
             let working_ok = folders
                 .first()
-                .is_some_and(|folder| folder.path == copy.working.path && folder.identity == copy.working.identity);
-            self.check_direct_folder(folders.iter().skip(1))?;
-            let owner_ok = if !independent {
-                self.owned_copy_folder_matches(&parent, Some(&copy.id), folders)? == Some(true)
-            } else {
-                self.owned_copy_folder_matches(&parent, Some(&copy.id), folders)?
-                    .unwrap_or(true)
-            };
+                .is_some_and(|folder| folder.path == review.cwd && folder.identity == review.folder_id)
+                && if review.exact_root {
+                    folders.first().is_some_and(|folder| {
+                        folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
+                    })
+                } else {
+                    folders.iter().any(|folder| {
+                        folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
+                    })
+                };
+            let owner_ok =
+                if let Some(owned) = self.owned_copy_folder_matches(&review.parent, Some(&review.copy.id), folders)? {
+                    self.check_direct_folder(folders.iter().skip(1))?;
+                    owned
+                } else {
+                    self.check_direct_folder(folders)?;
+                    review.independent || self.direct_parent_matches(&review.parent, &review.cwd, folders)?
+                };
             return Ok(Some(working_ok && owner_ok));
         }
         self.check_direct_folder(folders)?;
         Ok(None)
     }
 
-    pub(crate) fn copy_for_thread(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
+    pub(crate) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         if let Some(copy) = self.thread_copy(thread)? {
-            return Ok(Some(copy));
+            return Ok(Some((copy, true)));
         }
-        Ok(self.review_copy_with_owner(thread)?.map(|(_, _, copy)| copy))
+        if let Some(review) = self.review_copy_with_owner(thread)? {
+            return Ok(Some((review.copy, review.exact_root)));
+        }
+        self.direct_copy(thread)
     }
 
     pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {

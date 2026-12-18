@@ -649,7 +649,8 @@ impl Service {
             match self.recorded().check_catalog_folder(thread, folders) {
                 Ok(true) => {}
                 Ok(false) => return StartFolder::Changed,
-                Err(_) => return StartFolder::Retry,
+                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+                Err(_) => return StartFolder::Changed,
             }
             let folder = FolderFingerprint::checked(folders);
             let expected = match expected {
@@ -674,10 +675,10 @@ impl Service {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
-        if outcome.reply.is_some() {
-            StartFolder::Retry
-        } else {
-            StartFolder::Checking
+        match outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) {
+            None => StartFolder::Checking,
+            Some(ErrorCode::InvalidRequest | ErrorCode::ProjectError) => StartFolder::Changed,
+            Some(_) => StartFolder::Retry,
         }
     }
 

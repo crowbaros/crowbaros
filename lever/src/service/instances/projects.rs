@@ -408,7 +408,7 @@ impl FolderCheck {
     ) -> Option<Vec<Folder>> {
         let folders = self.verified_folders(home, reserved)?;
         if let Some(copy) = copy {
-            verify_copy_destination(&folders, home, reserved, copy, rules, Some(&mut self.matches)).ok()?;
+            verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut self.matches)).ok()?;
         }
         Some(folders)
     }
@@ -419,6 +419,7 @@ fn verify_copy_destination(
     home: &Path,
     reserved: &[Folder],
     copy: &ProjectCopy,
+    exact_root: bool,
     rules: &[PathBuf],
     matches: Option<&mut [bool]>,
 ) -> Result<(), ProjectError> {
@@ -428,7 +429,12 @@ fn verify_copy_destination(
                 .into(),
         )
     };
-    let working = folders.first().ok_or_else(invalid)?;
+    let working = if exact_root {
+        folders.first()
+    } else {
+        folders.iter().find(|folder| folder.path == copy.working.path)
+    }
+    .ok_or_else(invalid)?;
     if working.path != copy.working.path || working.identity != copy.working.identity {
         return Err(invalid());
     }
@@ -835,7 +841,17 @@ impl Service {
                 "Project folders are being checked. Try again shortly.",
             );
         }
-        let failed = || error_outcome(ErrorCode::ProjectError, "Lever could not check the project folders.");
+        let automatic = matches!(check, ProjectCheck::Automatic { .. });
+        let failed = || {
+            error_outcome(
+                if automatic {
+                    ErrorCode::Refused
+                } else {
+                    ErrorCode::ProjectError
+                },
+                "Lever could not check the project folders.",
+            )
+        };
         let Ok((wake, signal)) = UnixStream::pair() else {
             return failed();
         };
@@ -982,12 +998,13 @@ impl Service {
                         .map(Ok),
                     None => destination.map(|(path, reserved)| {
                         let checked = Folder::for_start(&path, &home, &reserved)?;
-                        if let Some(copy) = destination_copy {
+                        if let Some((copy, exact_root)) = destination_copy {
                             verify_copy_destination(
                                 &checked,
                                 &home,
                                 &reserved,
                                 &copy,
+                                exact_root,
                                 &folders,
                                 resolved.as_mut().map(|check| check.matches.as_mut_slice()),
                             )?;

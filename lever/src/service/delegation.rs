@@ -472,6 +472,12 @@ impl Service {
         let folders = match &result.destination {
             Some(Ok(folders))
                 if thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                    && self.recorded().copies_directory().is_ok_and(|copies| {
+                        std::path::Path::new(cwd).starts_with(&copies)
+                            || !folders
+                                .iter()
+                                .any(|folder| std::path::Path::new(&folder.path).parent() == Some(copies.as_path()))
+                    })
                     && result.folder().is_none_or(|folder| {
                         folders
                             .first()
@@ -667,9 +673,13 @@ impl Service {
             let parent = self.review_parent(&source.thread)?;
             self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
         };
-        let owner = (!source.independent)
-            .then_some(source.thread.as_str())
-            .or_else(|| source.task.is_some().then_some(child));
+        let owner = if !source.independent {
+            Some(source.thread.as_str())
+        } else if source.task.is_some() && record.in_managed_copy(child, &session.cwd).map_err(storage)? {
+            Some(child)
+        } else {
+            None
+        };
         let directory = self.review_directory(owner, &session.cwd, result)?;
         if session.cwd != default_cwd()
             && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
@@ -913,6 +923,15 @@ impl Service {
         }
         if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
             return outcome;
+        }
+        match self.recorded().copy_for_thread(&thread) {
+            Ok(_) => {}
+            Err(error @ crate::project::ProjectError::Storage(_)) => {
+                return error_outcome(error.code(), error.message());
+            }
+            Err(_) => {
+                return self.review_targets(&thread, instance.as_deref(), parent, None, None);
+            }
         }
         self.check_project_folders(
             peer,

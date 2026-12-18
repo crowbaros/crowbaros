@@ -163,6 +163,14 @@ impl Membership {
         )?)
     }
 
+    fn matches_folders(&self, conn: &Connection, folders: &[Folder]) -> Result<bool, ProjectError> {
+        match (&self.owner, &self.choices) {
+            (Some(project), _) => Ok(candidates(conn, folders)?.contains(project)),
+            (None, Some(choices)) => Ok(candidates(conn, folders)?.join(",") == *choices),
+            (None, None) => Ok(true),
+        }
+    }
+
     fn check_agent_choice(&self) -> Result<(), ProjectError> {
         let settled = match self.state.as_str() {
             "matched" => true,
@@ -305,11 +313,7 @@ impl Store {
             return Ok(matches);
         }
         let current = Membership::read(&self.conn, thread)?;
-        match (current.owner, current.choices) {
-            (Some(project), _) => Ok(candidates(&self.conn, folders)?.contains(&project)),
-            (None, Some(choices)) => Ok(candidates(&self.conn, folders)?.join(",") == choices),
-            (None, None) => Ok(true),
-        }
+        current.matches_folders(&self.conn, folders)
     }
 
     pub(crate) fn confirm_change_project(

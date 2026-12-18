@@ -142,7 +142,7 @@ impl<'a> Recorded<'a> {
         self.store.thread_copy(thread)
     }
 
-    pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
+    pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_for_thread(thread)
     }
 

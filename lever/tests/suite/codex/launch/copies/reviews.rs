@@ -1,5 +1,6 @@
 use super::*;
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn set_limits(peer: &mut UnixStream, old: &Value, new: &Value) {
     let saved = call(
@@ -45,12 +46,28 @@ fn research_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str,
     frame
 }
 
+fn delegate_call(key: &str, instance: &str, brief: &str, is_research: bool) -> Value {
+    let mut arguments = json!({
+        "key": key,
+        "assignments": [{
+            "instance": instance,
+            "model": "fixture",
+            "effort": "high",
+            "brief": brief
+        }]
+    });
+    if is_research {
+        arguments["research"] = json!({});
+    }
+    json!({"name": "delegate", "arguments": arguments})
+}
+
 fn launch_copy_parent(
     dir: &Path,
     instances: Vec<Value>,
     shelf: &Path,
     root: &Path,
-) -> (RunningLever, UnixStream, String, PathBuf) {
+) -> (RunningLever, UnixStream, String, String, PathBuf) {
     fs::create_dir_all(shelf).unwrap();
     repo(root);
     fs::write(dir.join("full"), "").unwrap();
@@ -72,7 +89,7 @@ fn launch_copy_parent(
     let parent = receipt["thread_id"].as_str().unwrap().to_owned();
     let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
     finished(&mut peer, &parent);
-    (lever, peer, parent, path)
+    (lever, peer, project, parent, path)
 }
 
 fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
@@ -85,6 +102,42 @@ fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
     resume(peer, thread)["turns"][turn - 1].clone()
 }
 
+fn turn_count(peer: &mut UnixStream, thread: &str) -> usize {
+    resume(peer, thread)["turns"].as_array().unwrap().len()
+}
+
+fn wait_parent_turns(peer: &mut UnixStream, parent: &str, expected: usize) {
+    wait_until("the parent return turn to finish", || {
+        resume(peer, parent)["turns"]
+            .as_array()
+            .is_some_and(|turns| turns.len() == expected && turns[expected - 1]["state"] == "done")
+    });
+}
+
+fn swap_folder(saved: &Path, location: &Path, child: Option<&Path>) {
+    fs::rename(location, saved).unwrap();
+    fs::create_dir(location).unwrap();
+    if let Some(child) = child {
+        let name = child.file_name().unwrap();
+        fs::rename(saved.join(name), child).unwrap();
+    }
+}
+
+fn restore_folder(saved: &Path, location: &Path, child: Option<&Path>) {
+    if let Some(child) = child {
+        let name = child.file_name().unwrap();
+        fs::rename(child, saved.join(name)).unwrap();
+    }
+    fs::remove_dir(location).unwrap();
+    fs::rename(saved, location).unwrap();
+}
+
+fn folder_identity(path: &Path) -> Value {
+    json!(crowbar_protocol::lever::DirectoryIdentity::from(
+        &fs::metadata(path).unwrap()
+    ))
+}
+
 #[test]
 fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_verification() {
     let dir = TempDir::new();
@@ -92,7 +145,7 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
     let root = shelf.join("Book");
     let desk = dir.0.join("desk");
     fs::create_dir(&desk).unwrap();
-    let (_lever, mut peer, parent, path) =
+    let (_lever, mut peer, _project, parent, path) =
         launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
     assert_eq!(
         call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
@@ -116,24 +169,34 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
         "refused"
     );
 
-    let delegate_desk = json!([{
-        "name": "delegate",
-        "arguments": {
-            "key": "bridge-desk",
-            "research": {},
-            "assignments": [{
-                "instance": "desk",
-                "model": "fixture",
-                "effort": "high",
-                "brief": "Check through bridge"
-            }]
-        }
-    }]);
-    let n = send_calls(&dir.0, &mut peer, &parent, delegate_desk);
-    assert!(
-        tool_results(&mut peer, &parent, n)["replies"][0]["error"].is_string(),
-        "bridge delegation should respect source limits"
-    );
+    let restricted_calls = json!([
+        delegate_call("bridge-rev-desk", "desk", "Review through bridge", false),
+        delegate_call("bridge-res-desk", "desk", "Research through bridge", true)
+    ]);
+    let n = send_calls(&dir.0, &mut peer, &parent, restricted_calls);
+    let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
+    for index in [0, 1] {
+        let error = replies[index]["error"].as_str().unwrap_or_else(|| panic!("{replies}"));
+        assert!(
+            error.contains("this project does not allow delegation to this harness"),
+            "{replies}"
+        );
+    }
+
+    let mut parent_turns = n as usize;
+    for (key, is_research) in [("bridge-rev-ok", false), ("bridge-res-ok", true)] {
+        let m = send_calls(
+            &dir.0,
+            &mut peer,
+            &parent,
+            json!([delegate_call(key, "fixture", "Allowed through bridge", is_research)]),
+        );
+        let receipt = tool_results(&mut peer, &parent, m)["replies"][0].clone();
+        let child = receipt["child"].as_str().unwrap_or_else(|| panic!("{receipt}"));
+        assert_eq!(turn_done(&mut peer, child, 1)["state"], "done");
+        parent_turns = m as usize + 1;
+        wait_parent_turns(&mut peer, &parent, parent_turns);
+    }
 
     let conflicting = json!([
         {"folder": shelf, "allowed": ["fixture"]},
@@ -143,7 +206,10 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
     for instance in ["fixture", "desk"] {
         assert_eq!(target_status(&mut peer, &parent, instance), "project-restricted");
         assert_eq!(
-            call(&mut peer, review_req(&parent, 1, "conflict", instance, "Check"))["code"],
+            call(
+                &mut peer,
+                review_req(&parent, parent_turns as u64, "conflict", instance, "Check")
+            )["code"],
             "refused"
         );
     }
@@ -152,13 +218,16 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
     git(&path, &["switch", "-c", "other"]);
     assert_eq!(target_status(&mut peer, &parent, "fixture"), "project-unavailable");
     assert_eq!(
-        call(&mut peer, review_req(&parent, 1, "bad-branch", "fixture", "Check"))["code"],
+        call(
+            &mut peer,
+            review_req(&parent, parent_turns as u64, "bad-branch", "fixture", "Check")
+        )["code"],
         "refused"
     );
     assert_eq!(
         call(
             &mut peer,
-            research_req(&parent, 1, "bad-branch-r", "fixture", "Check", None)
+            research_req(&parent, parent_turns as u64, "bad-branch-r", "fixture", "Check", None)
         )["code"],
         "refused"
     );
@@ -166,35 +235,41 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
 
     let saved = dir.0.join("saved");
     for kind in ["source", "enclosing"] {
-        let location = if kind == "source" { &root } else { &shelf };
-        fs::rename(location, &saved).unwrap();
-        fs::create_dir(location).unwrap();
-        if kind == "enclosing" {
-            fs::rename(saved.join("Book"), &root).unwrap();
-        }
+        let (location, child) = if kind == "source" {
+            (root.as_path(), None)
+        } else {
+            (shelf.as_path(), Some(root.as_path()))
+        };
+        swap_folder(&saved, location, child);
         assert_eq!(
             target_status(&mut peer, &parent, "fixture"),
             "project-unavailable",
             "{kind}"
         );
         assert_eq!(
-            call(&mut peer, review_req(&parent, 1, kind, "fixture", "Check"))["code"],
+            call(
+                &mut peer,
+                review_req(&parent, parent_turns as u64, kind, "fixture", "Check")
+            )["code"],
             "refused",
             "{kind}"
         );
         assert_eq!(
             call(
                 &mut peer,
-                research_req(&parent, 1, &format!("{kind}-r"), "fixture", "Check", None)
+                research_req(
+                    &parent,
+                    parent_turns as u64,
+                    &format!("{kind}-r"),
+                    "fixture",
+                    "Check",
+                    None
+                )
             )["code"],
             "refused",
             "{kind}"
         );
-        if kind == "enclosing" {
-            fs::rename(&root, saved.join("Book")).unwrap();
-        }
-        fs::remove_dir(location).unwrap();
-        fs::rename(&saved, location).unwrap();
+        restore_folder(&saved, location, child);
     }
     assert_eq!(target_status(&mut peer, &parent, "fixture"), "available");
 }
@@ -216,7 +291,7 @@ fn review_and_research_first_prompt_withholds_when_source_limits_or_copy_change(
         let root = shelf.join("Book");
         let desk = dir.0.join("desk");
         fs::create_dir(&desk).unwrap();
-        let (_lever, mut peer, parent, path) =
+        let (_lever, mut peer, _project, parent, path) =
             launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
         assert_eq!(
             call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
@@ -248,16 +323,12 @@ fn review_and_research_first_prompt_withholds_when_source_limits_or_copy_change(
                 git(&path, &["switch", "-c", "other"]);
             }
             _ => {
-                let location = match action {
-                    "copy" => &path,
-                    "source" => &root,
-                    _ => &shelf,
+                let (location, nested) = match action {
+                    "copy" => (path.as_path(), None),
+                    "source" => (root.as_path(), None),
+                    _ => (shelf.as_path(), Some(root.as_path())),
                 };
-                fs::rename(location, &saved).unwrap();
-                fs::create_dir(location).unwrap();
-                if action == "enclosing" {
-                    fs::rename(saved.join("Book"), &root).unwrap();
-                }
+                swap_folder(&saved, location, nested);
             }
         }
         fs::remove_file(dir.0.join("hold-review")).unwrap();
@@ -278,7 +349,7 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
         let root = shelf.join("Book");
         let desk = dir.0.join("desk");
         fs::create_dir(&desk).unwrap();
-        let (_lever, mut peer, parent, path) =
+        let (_lever, mut peer, _project, parent, path) =
             launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
         assert_eq!(
             call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
@@ -305,12 +376,14 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
         });
 
         let steer = json!({"op":"send","thread":child,"text":"Check the branch"});
-        let restricted = json!([{"folder": shelf, "allowed": ["desk"]}]);
-        set_limits(&mut peer, &json!([]), &restricted);
-        let refused = call(&mut peer, steer.clone());
-        assert_eq!(refused["code"], "refused", "{refused}");
-        assert!(!dir.0.join("review-steer").exists());
-        set_limits(&mut peer, &restricted, &json!([]));
+        for folder in [&shelf, &path] {
+            let restricted = json!([{"folder": folder, "allowed": ["desk"]}]);
+            set_limits(&mut peer, &json!([]), &restricted);
+            let refused = call(&mut peer, steer.clone());
+            assert_eq!(refused["code"], "refused", "{refused}");
+            assert!(!dir.0.join("review-steer").exists());
+            set_limits(&mut peer, &restricted, &json!([]));
+        }
 
         git(&path, &["switch", "-c", "other"]);
         let refused = call(&mut peer, steer.clone());
@@ -319,21 +392,17 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
         git(&path, &["switch", "edition"]);
 
         let saved = dir.0.join("saved");
-        for kind in ["source", "enclosing"] {
-            let location = if kind == "source" { &root } else { &shelf };
-            fs::rename(location, &saved).unwrap();
-            fs::create_dir(location).unwrap();
-            if kind == "enclosing" {
-                fs::rename(saved.join("Book"), &root).unwrap();
-            }
+        for kind in ["copy", "source", "enclosing"] {
+            let (location, nested) = match kind {
+                "copy" => (path.as_path(), None),
+                "source" => (root.as_path(), None),
+                _ => (shelf.as_path(), Some(root.as_path())),
+            };
+            swap_folder(&saved, location, nested);
             let refused = call(&mut peer, steer.clone());
             assert_eq!(refused["code"], "refused", "{kind}: {refused}");
             assert!(!dir.0.join("review-steer").exists());
-            if kind == "enclosing" {
-                fs::rename(&root, saved.join("Book")).unwrap();
-            }
-            fs::remove_dir(location).unwrap();
-            fs::rename(&saved, location).unwrap();
+            restore_folder(&saved, location, nested);
         }
 
         let steered = call(&mut peer, steer);
@@ -344,22 +413,18 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
         );
         let settled = turn_done(&mut peer, &child, 1);
         assert_eq!(settled["state"], "done", "{settled}");
-        wait_until("the parent return turn to finish", || {
-            resume(&mut peer, &parent)["turns"]
-                .as_array()
-                .is_some_and(|turns| turns.len() == 2 && turns[1]["state"] == "done")
-        });
+        wait_parent_turns(&mut peer, &parent, 2);
     }
 }
 
 #[test]
-fn later_turns_recheck_reuse_and_promoted_children_keep_working_and_enforce_copy_checks() {
+fn later_turns_recheck_and_reuse_enforce_copy_checks_and_limits() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");
     let root = shelf.join("Book");
     let desk = dir.0.join("desk");
     fs::create_dir(&desk).unwrap();
-    let (lever, mut peer, parent, path) =
+    let (lever, mut peer, _project, parent, path) =
         launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
     let mut drawer = handshake(&lever.surface);
     assert_eq!(
@@ -372,11 +437,7 @@ fn later_turns_recheck_reuse_and_promoted_children_keep_working_and_enforce_copy
     let rev_child = accepted["child"].as_str().unwrap().to_owned();
     let rev_task = accepted["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &rev_child, 1)["state"], "done");
-    wait_until("the review return turn to finish", || {
-        resume(&mut peer, &parent)["turns"]
-            .as_array()
-            .is_some_and(|turns| turns.len() == 2 && turns[1]["state"] == "done")
-    });
+    wait_parent_turns(&mut peer, &parent, 2);
 
     let sent = call(
         &mut peer,
@@ -396,21 +457,34 @@ fn later_turns_recheck_reuse_and_promoted_children_keep_working_and_enforce_copy
 
     git(&path, &["switch", "-c", "other"]);
     let bad_branch = call(&mut peer, json!({"op":"send","thread":rev_child,"text":"Wrong branch"}));
-    assert_eq!(bad_branch["reply"], "error", "{bad_branch}");
+    assert_eq!(bad_branch["code"], "project-error", "{bad_branch}");
+    assert_eq!(turn_count(&mut peer, &rev_child), 3);
     git(&path, &["switch", "edition"]);
 
-    let restricted = json!([{"folder": shelf, "allowed": ["desk"]}]);
-    set_limits(&mut peer, &json!([]), &restricted);
-    let limited = call(&mut peer, json!({"op":"send","thread":rev_child,"text":"Disallowed"}));
-    assert_eq!(limited["reply"], "sent", "{limited}");
-    assert_eq!(limited["turn"], 4);
-    assert_eq!(turn_done(&mut peer, &rev_child, 4)["state"], "failed");
-    assert!(
-        !fs::read_to_string(dir.0.join("reviews"))
-            .unwrap()
-            .contains("Disallowed")
-    );
-    set_limits(&mut peer, &restricted, &json!([]));
+    let saved = dir.0.join("saved");
+    for kind in ["copy", "source", "enclosing"] {
+        let (location, nested) = match kind {
+            "copy" => (path.as_path(), None),
+            "source" => (root.as_path(), None),
+            _ => (shelf.as_path(), Some(root.as_path())),
+        };
+        swap_folder(&saved, location, nested);
+        let refused = call(&mut peer, json!({"op":"send","thread":rev_child,"text":"Swapped"}));
+        assert_eq!(refused["code"], "project-error", "{kind}: {refused}");
+        assert_eq!(turn_count(&mut peer, &rev_child), 3);
+        restore_folder(&saved, location, nested);
+    }
+
+    for (next_turn, (folder, label)) in (4usize..).zip([(&shelf, "Disallowed source"), (&path, "Disallowed copy")]) {
+        let restricted = json!([{"folder": folder, "allowed": ["desk"]}]);
+        set_limits(&mut peer, &json!([]), &restricted);
+        let limited = call(&mut peer, json!({"op":"send","thread":rev_child,"text":label}));
+        assert_eq!(limited["reply"], "sent", "{limited}");
+        assert_eq!(limited["turn"], next_turn);
+        assert_eq!(turn_done(&mut peer, &rev_child, next_turn)["state"], "failed");
+        assert!(!fs::read_to_string(dir.0.join("reviews")).unwrap().contains(label));
+        set_limits(&mut peer, &restricted, &json!([]));
+    }
 
     let res1 = call(
         &mut peer,
@@ -419,94 +493,568 @@ fn later_turns_recheck_reuse_and_promoted_children_keep_working_and_enforce_copy
     assert_eq!(res1["reply"], "research-accepted", "{res1}");
     let res_child = res1["child"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &res_child, 1)["state"], "done");
-    wait_until("the first research return to finish", || {
-        resume(&mut peer, &parent)["turns"]
-            .as_array()
-            .is_some_and(|turns| turns.len() == 3 && turns[2]["state"] == "done")
-    });
+    wait_parent_turns(&mut peer, &parent, 3);
 
     let res2 = call(
         &mut peer,
         research_req(&parent, 3, "res-2", "fixture", "Second question", Some(&res_child)),
     );
     assert_eq!(res2["reply"], "research-accepted", "{res2}");
-    let res2_task = res2["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &res_child, 2)["state"], "done");
-    wait_until("the second research return to finish", || {
-        resume(&mut peer, &parent)["turns"]
+    wait_parent_turns(&mut peer, &parent, 4);
+}
+
+#[test]
+fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_and_copy_checks() {
+    for in_subfolder in [false, true] {
+        let dir = TempDir::new();
+        let shelf = dir.0.join("Shelf");
+        let root = shelf.join("Book");
+        let desk = dir.0.join("desk");
+        fs::create_dir_all(root.join("Notes")).unwrap();
+        fs::create_dir(&desk).unwrap();
+        repo(&root);
+        fs::write(root.join("Notes/chapter"), "draft").unwrap();
+        git(&root, &["add", "Notes/chapter"]);
+        git(&root, &["commit", "-m", "notes"]);
+        fs::write(dir.0.join("full"), "").unwrap();
+        let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+        let mut peer = handshake(&lever.person);
+        let mut drawer = handshake(&lever.surface);
+        open(&mut peer, &shelf);
+        let project = open(&mut peer, &root);
+        let created = call(
+            &mut peer,
+            json!({"op":"create-project-copy","project":project,"key":"direct","branch":"edition"}),
+        );
+        assert_eq!(created["reply"], "project-copy", "{created}");
+        let copy_root = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+        let cwd = if in_subfolder {
+            copy_root.join("Notes")
+        } else {
+            copy_root.clone()
+        };
+        let parent = send_in_mode(&mut peer, &cwd, "unrestricted", "Inspect direct copy");
+        assert!(resume(&mut peer, &parent).get("copy_id").is_none());
+        call(&mut peer, json!({"op":"instances"}));
+        assert_eq!(
+            call(&mut peer, json!({"op":"models","instance":"fixture","cwd":cwd}))["reply"],
+            "models"
+        );
+        assert_eq!(
+            call(&mut peer, json!({"op":"models","instance":"desk","cwd":cwd}))["reply"],
+            "models"
+        );
+
+        let before = resume(&mut peer, &parent);
+        let side = call(
+            &mut drawer,
+            json!({
+                "op": "ask-side",
+                "draft_key": format!("{:032x}", if in_subfolder { 2 } else { 1 }),
+                "text": "Ask in Side",
+                "source": {
+                    "thread": parent,
+                    "instance": "fixture",
+                    "cwd": cwd,
+                    "model": before["model"],
+                    "effort": before["effort"],
+                    "project": Value::Null
+                }
+            }),
+        );
+        assert_eq!(side["code"], "refused", "{side}");
+
+        let source_only = json!([{"folder": shelf, "allowed": ["fixture"]}]);
+        set_limits(&mut peer, &json!([]), &source_only);
+        assert_eq!(target_status(&mut peer, &parent, "fixture"), "available");
+        assert_eq!(target_status(&mut peer, &parent, "desk"), "project-restricted");
+        assert_eq!(
+            call(&mut peer, review_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
+            "refused"
+        );
+        assert_eq!(
+            call(&mut peer, research_req(&parent, 1, "res-desk", "desk", "Check", None))["code"],
+            "refused"
+        );
+
+        git(&copy_root, &["switch", "-c", "other"]);
+        assert_eq!(target_status(&mut peer, &parent, "fixture"), "project-unavailable");
+        assert_eq!(
+            call(&mut peer, review_req(&parent, 1, "bad-branch", "fixture", "Check"))["code"],
+            "refused"
+        );
+        let bad_send = call(&mut peer, json!({"op":"send","thread":parent,"text":"Wrong branch"}));
+        assert_eq!(bad_send["code"], "project-error", "{bad_send}");
+        assert_eq!(turn_count(&mut peer, &parent), 1);
+        git(&copy_root, &["switch", "edition"]);
+
+        fs::write(dir.0.join("hold-review"), "").unwrap();
+        let held = call(&mut peer, review_req(&parent, 1, "held", "fixture", "Do not send"));
+        assert_eq!(held["reply"], "review-accepted", "{held}");
+        let held_child = held["child"].as_str().unwrap().to_owned();
+        wait_until("the direct copy review check to pause", || {
+            dir.0.join("checking-review").exists()
+        });
+        let deny_fixture = json!([{"folder": shelf, "allowed": ["desk"]}]);
+        set_limits(&mut peer, &source_only, &deny_fixture);
+        fs::remove_file(dir.0.join("hold-review")).unwrap();
+        assert_eq!(turn_done(&mut peer, &held_child, 1)["state"], "failed");
+        assert!(!dir.0.join("reviews").exists());
+        wait_parent_turns(&mut peer, &parent, 2);
+        set_limits(&mut peer, &deny_fixture, &json!([]));
+
+        let steerable = call(&mut peer, review_req(&parent, 2, "steer", "fixture", "wait"));
+        assert_eq!(steerable["reply"], "review-accepted", "{steerable}");
+        let child = steerable["child"].as_str().unwrap().to_owned();
+        wait_until("the direct copy child turn to be steerable", || {
+            resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
+        });
+        let steer = json!({"op":"send","thread":child,"text":"Steer direct copy"});
+        set_limits(&mut peer, &json!([]), &deny_fixture);
+        assert_eq!(call(&mut peer, steer.clone())["code"], "refused");
+        assert!(!dir.0.join("review-steer").exists());
+        set_limits(&mut peer, &deny_fixture, &json!([]));
+
+        git(&copy_root, &["switch", "other"]);
+        assert_eq!(call(&mut peer, steer.clone())["code"], "refused");
+        assert!(!dir.0.join("review-steer").exists());
+        git(&copy_root, &["switch", "edition"]);
+
+        assert_eq!(call(&mut peer, steer)["reply"], "steered");
+        assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
+        wait_parent_turns(&mut peer, &parent, 3);
+
+        let moved = call(&mut peer, json!({"op":"make-project","thread":parent,"path":root}));
+        assert_eq!(moved["reply"], "project-made", "{moved}");
+        let after_move = call(&mut peer, json!({"op":"send","thread":child,"text":"Parent moved"}));
+        assert_eq!(after_move["code"], "project-error", "{after_move}");
+        assert_eq!(turn_count(&mut peer, &child), 1);
+    }
+
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir_all(&shelf).unwrap();
+    fs::create_dir(&desk).unwrap();
+    repo(&root);
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let created = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"key":"alias","branch":"edition"}),
+    );
+    let copy_root = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+    let alias = dir.0.join("Alias");
+    symlink(&copy_root, &alias).unwrap();
+    let aliased = send_in_mode(&mut peer, &alias, "unrestricted", "Aliased direct copy");
+    call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"desk","cwd":alias}))["reply"],
+        "models"
+    );
+    set_limits(
+        &mut peer,
+        &json!([]),
+        &json!([{"folder": shelf, "allowed": ["fixture"]}]),
+    );
+    assert_eq!(target_status(&mut peer, &aliased, "desk"), "project-unavailable");
+    assert_eq!(
+        call(&mut peer, review_req(&aliased, 1, "alias-rev", "desk", "Check"))["code"],
+        "refused"
+    );
+}
+
+#[test]
+fn parent_moved_out_of_copy_blocks_unpromoted_child_synchronously_while_promoted_child_keeps_copy_checks() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let edition = dir.0.join("Edition");
+    let desk = dir.0.join("desk");
+    fs::create_dir(&edition).unwrap();
+    fs::create_dir(&desk).unwrap();
+    let (mut lever, mut peer, project, parent, path) =
+        launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    let destination = open(&mut peer, &edition);
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
+        "models"
+    );
+
+    let attached = call(
+        &mut peer,
+        review_req(&parent, 1, "attached", "fixture", "Attached review"),
+    );
+    assert_eq!(attached["reply"], "review-accepted", "{attached}");
+    let unpromoted = attached["child"].as_str().unwrap().to_owned();
+    let unpromoted_task = attached["task"].as_str().unwrap().to_owned();
+    assert_eq!(turn_done(&mut peer, &unpromoted, 1)["state"], "done");
+    wait_parent_turns(&mut peer, &parent, 2);
+
+    let independent = call(
+        &mut peer,
+        research_req(&parent, 2, "ind", "fixture", "Independent research", None),
+    );
+    assert_eq!(independent["reply"], "research-accepted", "{independent}");
+    let promoted = independent["child"].as_str().unwrap().to_owned();
+    let promoted_task = independent["task"].as_str().unwrap().to_owned();
+    assert_eq!(turn_done(&mut peer, &promoted, 1)["state"], "done");
+    wait_parent_turns(&mut peer, &parent, 3);
+
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"promote","thread":promoted,"task":promoted_task})
+        )["reply"],
+        "ok"
+    );
+
+    let projects = call(&mut peer, json!({"op":"projects"}));
+    let identities = |id: &str| {
+        projects["projects"]
             .as_array()
-            .is_some_and(|turns| turns.len() == 4 && turns[3]["state"] == "done")
-    });
-
-    let promoted = call(&mut peer, json!({"op":"promote","thread":res_child,"task":res2_task}));
-    assert_eq!(promoted["reply"], "ok", "{promoted}");
-    let t3 = call(
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["folder_identities"]
+            .clone()
+    };
+    let moved = call(
         &mut peer,
-        json!({"op":"send","thread":res_child,"text":"After promote"}),
+        json!({
+            "op": "move-to-project",
+            "thread": parent,
+            "turns": 3,
+            "from": {"project": project, "cwd": path, "folder_identity": identities(&project)},
+            "to": {"project": destination, "cwd": edition, "folder_identity": identities(&destination)[edition.to_str().unwrap()]}
+        }),
     );
-    assert_eq!(t3["reply"], "sent", "{t3}");
-    assert_eq!(t3["turn"], 3);
-    assert_eq!(turn_done(&mut peer, &res_child, 3)["state"], "done");
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+    assert!(resume(&mut peer, &parent).get("copy_id").is_none());
 
+    lever.kill_and_wait();
+    let _ = fs::remove_file(dir.0.join("review-opened"));
+    let restarted = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&restarted.person);
+    let mut drawer = handshake(&restarted.surface);
     assert_eq!(
-        call(&mut peer, json!({"op":"delete","thread":rev_child}))["reply"],
-        "deleted"
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
+        "models"
     );
-    assert_eq!(
-        call(&mut peer, json!({"op":"archive","thread":parent}))["reply"],
-        "archived"
-    );
-    let removed = call(&mut peer, json!({"op":"delete","thread":parent}));
-    assert_eq!(removed["reply"], "deleted", "{removed}");
-    let t4 = call(
-        &mut peer,
-        json!({"op":"send","thread":res_child,"text":"After parent deleted"}),
-    );
-    assert_eq!(t4["reply"], "sent", "{t4}");
-    assert_eq!(t4["turn"], 4);
-    assert_eq!(turn_done(&mut peer, &res_child, 4)["state"], "done");
 
-    git(&path, &["switch", "other"]);
-    let bad_after_delete = call(
+    let denied_send = call(
         &mut peer,
-        json!({"op":"send","thread":res_child,"text":"Wrong branch after delete"}),
+        json!({"op":"send","thread":unpromoted,"text":"After parent moved"}),
     );
-    assert_eq!(bad_after_delete["reply"], "error", "{bad_after_delete}");
+    assert_eq!(denied_send["code"], "project-error", "{denied_send}");
+    assert_eq!(turn_count(&mut peer, &unpromoted), 1);
+
+    let denied_recheck = call(
+        &mut drawer,
+        json!({"op":"recheck","thread":unpromoted,"task":unpromoted_task,"text":"Recheck after parent moved"}),
+    );
+    assert_eq!(denied_recheck["code"], "project-error", "{denied_recheck}");
+    assert_eq!(turn_count(&mut peer, &unpromoted), 1);
+    assert!(!dir.0.join("review-opened").exists());
+
+    let ok_promoted = call(
+        &mut peer,
+        json!({"op":"send","thread":promoted,"text":"Continue after parent moved"}),
+    );
+    assert_eq!(ok_promoted["reply"], "sent", "{ok_promoted}");
+    assert_eq!(ok_promoted["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &promoted, 2)["state"], "done");
+
+    git(&path, &["switch", "-c", "other"]);
+    let bad_branch = call(&mut peer, json!({"op":"send","thread":promoted,"text":"Wrong branch"}));
+    assert_eq!(bad_branch["code"], "project-error", "{bad_branch}");
+    assert_eq!(turn_count(&mut peer, &promoted), 2);
     git(&path, &["switch", "edition"]);
 
-    set_limits(&mut peer, &json!([]), &restricted);
-    let limited_after_delete = call(
+    let saved = dir.0.join("saved");
+    swap_folder(&saved, &root, None);
+    let bad_source = call(
         &mut peer,
-        json!({"op":"send","thread":res_child,"text":"Blocked after delete"}),
+        json!({"op":"send","thread":promoted,"text":"Swapped source"}),
     );
-    assert_eq!(limited_after_delete["reply"], "sent", "{limited_after_delete}");
-    assert_eq!(limited_after_delete["turn"], 5);
-    assert_eq!(turn_done(&mut peer, &res_child, 5)["state"], "failed");
+    assert_eq!(bad_source["code"], "project-error", "{bad_source}");
+    assert_eq!(turn_count(&mut peer, &promoted), 2);
+    restore_folder(&saved, &root, None);
+
+    let restricted = json!([{"folder": shelf, "allowed": ["desk"]}]);
+    set_limits(&mut peer, &json!([]), &restricted);
+    let blocked = call(
+        &mut peer,
+        json!({"op":"send","thread":promoted,"text":"Blocked after move"}),
+    );
+    assert_eq!(blocked["reply"], "sent", "{blocked}");
+    assert_eq!(blocked["turn"], 3);
+    assert_eq!(turn_done(&mut peer, &promoted, 3)["state"], "failed");
     assert!(
         !fs::read_to_string(dir.0.join("reviews"))
             .unwrap()
-            .contains("Blocked after delete")
+            .contains("Blocked after move")
     );
-    set_limits(&mut peer, &restricted, &json!([]));
+}
+
+#[test]
+fn queued_followups_reject_changed_copy_and_settle_cleanly_on_source_folder_recovery() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir(&desk).unwrap();
+    let (_lever, mut peer, project, parent, path) =
+        launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
+        "models"
+    );
+
+    let res = call(&mut peer, research_req(&parent, 1, "res", "fixture", "First", None));
+    assert_eq!(res["reply"], "research-accepted", "{res}");
+    let child = res["child"].as_str().unwrap().to_owned();
+    let task = res["task"].as_str().unwrap().to_owned();
+    assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
+    wait_parent_turns(&mut peer, &parent, 2);
+    assert_eq!(
+        call(&mut peer, json!({"op":"promote","thread":child,"task":task}))["reply"],
+        "ok"
+    );
 
     fs::write(dir.0.join("hold-review"), "").unwrap();
-    let t6 = call(&mut peer, json!({"op":"send","thread":res_child,"text":"Hold turn"}));
-    assert_eq!(t6["reply"], "sent", "{t6}");
-    assert_eq!(t6["turn"], 6);
-    wait_until("the promoted review check to pause", || {
-        dir.0.join("checking-review").exists()
-    });
-    let queued = call(
-        &mut peer,
-        json!({"op":"send","thread":res_child,"text":"Queued follow-up"}),
-    );
+    let t2 = call(&mut peer, json!({"op":"send","thread":child,"text":"Hold happy path"}));
+    assert_eq!(t2["reply"], "sent", "{t2}");
+    wait_until("the review check to pause", || dir.0.join("checking-review").exists());
+    let queued = call(&mut peer, json!({"op":"send","thread":child,"text":"Queued happy"}));
     assert_eq!(queued["reply"], "queued", "{queued}");
     fs::remove_file(dir.0.join("hold-review")).unwrap();
-    assert_eq!(turn_done(&mut peer, &res_child, 6)["state"], "done");
-    assert_eq!(turn_done(&mut peer, &res_child, 7)["state"], "done");
+    assert_eq!(turn_done(&mut peer, &child, 2)["state"], "done");
+    assert_eq!(turn_done(&mut peer, &child, 3)["state"], "done");
     assert!(
         fs::read_to_string(dir.0.join("reviews"))
             .unwrap()
-            .contains("Queued follow-up")
+            .contains("Queued happy")
+    );
+
+    let mut next_turn = 4usize;
+    for kind in ["branch", "source"] {
+        let _ = fs::remove_file(dir.0.join("checking-review"));
+        fs::write(dir.0.join("hold-review"), "").unwrap();
+        let held = call(&mut peer, json!({"op":"send","thread":child,"text":"Hold turn"}));
+        assert_eq!(held["reply"], "sent", "{held}");
+        assert_eq!(held["turn"], next_turn);
+        wait_until("the review check to pause", || dir.0.join("checking-review").exists());
+        let queued = call(
+            &mut peer,
+            json!({"op":"send","thread":child,"text":format!("Queued {kind}")}),
+        );
+        assert_eq!(queued["reply"], "queued", "{queued}");
+        let queued_id = queued["queued"].as_str().unwrap().to_owned();
+        let saved = dir.0.join("saved");
+        if kind == "branch" {
+            git(&path, &["switch", "-c", "other"]);
+        } else {
+            swap_folder(&saved, &root, None);
+        }
+        fs::remove_file(dir.0.join("hold-review")).unwrap();
+        assert_eq!(turn_done(&mut peer, &child, next_turn)["state"], "failed");
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(turn_count(&mut peer, &child), next_turn);
+        if kind == "branch" {
+            git(&path, &["switch", "edition"]);
+        } else {
+            restore_folder(&saved, &root, None);
+        }
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(turn_count(&mut peer, &child), next_turn);
+        assert!(
+            !fs::read_to_string(dir.0.join("reviews"))
+                .unwrap()
+                .contains(&format!("Queued {kind}"))
+        );
+        assert_eq!(
+            call(&mut peer, json!({"op":"unqueue","thread":child,"queued":queued_id}))["reply"],
+            "ok"
+        );
+        next_turn += 1;
+    }
+
+    let _ = fs::remove_file(dir.0.join("checking-review"));
+    fs::write(dir.0.join("hold-review"), "").unwrap();
+    let held = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Hold before recovery"}),
+    );
+    assert_eq!(held["reply"], "sent", "{held}");
+    assert_eq!(held["turn"], next_turn);
+    wait_until("the review check to pause", || dir.0.join("checking-review").exists());
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Queued before recovery"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    let moved_source = dir.0.join("BookRecovered");
+    fs::create_dir(&moved_source).unwrap();
+    let root_id = folder_identity(&root);
+    let moved_id = folder_identity(&moved_source);
+    let recovered = call(
+        &mut peer,
+        json!({
+            "op": "recover-project-folder",
+            "project": project,
+            "path": root,
+            "identity": root_id,
+            "action": {"kind": "change", "path": moved_source, "identity": moved_id}
+        }),
+    );
+    assert_eq!(recovered["reply"], "project-saved", "{recovered}");
+    assert_eq!(target_status(&mut peer, &parent, "fixture"), "project-unavailable");
+
+    fs::remove_file(dir.0.join("hold-review")).unwrap();
+    assert_eq!(turn_done(&mut peer, &child, next_turn)["state"], "failed");
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(turn_count(&mut peer, &child), next_turn);
+
+    let restored = call(
+        &mut peer,
+        json!({
+            "op": "recover-project-folder",
+            "project": project,
+            "path": moved_source,
+            "identity": moved_id,
+            "action": {"kind": "change", "path": root, "identity": root_id}
+        }),
+    );
+    assert_eq!(restored["reply"], "project-saved", "{restored}");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(turn_count(&mut peer, &child), next_turn);
+    assert!(
+        !fs::read_to_string(dir.0.join("reviews"))
+            .unwrap()
+            .contains("Queued before recovery")
+    );
+}
+
+#[test]
+fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir_all(&shelf).unwrap();
+    fs::create_dir(&desk).unwrap();
+    repo(&root);
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+
+    let source = send_in_mode(&mut peer, &root, "unrestricted", "Origin");
+    wait_for_project(&mut peer, &source, &project);
+    let forked = call(&mut peer, json!({"op":"fork-thread","thread":source,"key":"edition"}));
+    assert_eq!(forked["reply"], "forked", "{forked}");
+    let fork_parent = forked["thread"].as_str().unwrap().to_owned();
+    let created = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"key":"fork-copy","branch":"edition"}),
+    );
+    assert_eq!(created["reply"], "project-copy", "{created}");
+    let copy_id = created["copy"]["id"].as_str().unwrap().to_owned();
+    let path = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+    let chosen = call(
+        &mut peer,
+        json!({"op":"choose-fork-copy","thread":fork_parent,"project":project,"copy":copy_id,"original":false}),
+    );
+    assert_eq!(chosen["reply"], "fork-folder", "{chosen}");
+    let first = call(
+        &mut peer,
+        json!({"op":"send","thread":fork_parent,"text":"Work in fork copy"}),
+    );
+    assert_eq!(first["reply"], "sent", "{first}");
+    assert_eq!(turn_done(&mut peer, &fork_parent, 2)["state"], "done");
+    call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
+        "models"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"desk","cwd":path}))["reply"],
+        "models"
+    );
+
+    let source_only = json!([{"folder": shelf, "allowed": ["fixture"]}]);
+    set_limits(&mut peer, &json!([]), &source_only);
+    assert_eq!(target_status(&mut peer, &fork_parent, "fixture"), "available");
+    assert_eq!(target_status(&mut peer, &fork_parent, "desk"), "project-restricted");
+    assert_eq!(
+        call(&mut peer, review_req(&fork_parent, 2, "fork-desk", "desk", "Check"))["code"],
+        "refused"
+    );
+    set_limits(&mut peer, &source_only, &json!([]));
+
+    git(&path, &["switch", "-c", "other"]);
+    assert_eq!(target_status(&mut peer, &fork_parent, "fixture"), "project-unavailable");
+    assert_eq!(
+        call(
+            &mut peer,
+            review_req(&fork_parent, 2, "fork-branch", "fixture", "Check")
+        )["code"],
+        "refused"
+    );
+    git(&path, &["switch", "edition"]);
+
+    let accepted = call(
+        &mut peer,
+        review_req(&fork_parent, 2, "fork-rev", "fixture", "Review fork copy"),
+    );
+    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    let child = accepted["child"].as_str().unwrap().to_owned();
+    let task = accepted["task"].as_str().unwrap().to_owned();
+    assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
+    wait_parent_turns(&mut peer, &fork_parent, 3);
+
+    assert_eq!(
+        call(&mut peer, json!({"op":"promote","thread":child,"task":task}))["reply"],
+        "ok"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"archive","thread":fork_parent,"archived":true}))["reply"],
+        "archived"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":fork_parent}))["reply"],
+        "deleted"
+    );
+
+    let t2 = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"After fork parent deleted"}),
+    );
+    assert_eq!(t2["reply"], "sent", "{t2}");
+    assert_eq!(t2["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &child, 2)["state"], "done");
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM project_copies WHERE id=?1", [&copy_id])
+            .unwrap(),
+        1
+    );
+    drop(db);
+
+    let missing_row = call(&mut peer, json!({"op":"send","thread":child,"text":"Missing copy row"}));
+    assert_eq!(missing_row["reply"], "error", "{missing_row}");
+    assert_eq!(missing_row["code"], "invalid-request", "{missing_row}");
+    assert_eq!(turn_count(&mut peer, &child), 2);
+    assert!(
+        !fs::read_to_string(dir.0.join("reviews"))
+            .unwrap()
+            .contains("Missing copy row")
     );
 }
