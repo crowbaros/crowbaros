@@ -61,9 +61,17 @@ fn records() -> Value {
 
 fn status() -> Value {
     json!({
-        "type":"object", "required":["config","active","pending","recent"],
+        "type":"object", "required":["config","active","pending","recent","outgoing"],
         "properties":{
             "config":config(), "pending":records(), "recent":records(),
+            "outgoing":{"type":"array", "items":{
+                "type":"object","required":["id","alias","fingerprint","timestamp","result"],
+                "properties":{
+                    "id":{"type":"string"}, "alias":alias(), "fingerprint":pin(), "timestamp":{"type":"integer"},
+                    "result":{"type":"string","enum":["completed","failed","cancelled"]},
+                    "message":{"type":"string","description":"Reason for a failed send."}
+                }
+            }},
             "active":{"type":"array", "items":{
                 "type":"object", "properties":{
                     "id":{"type":"string"}, "sending":{"type":"boolean"}, "received":{"type":"integer"},
@@ -115,7 +123,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     let (summary, description, mutates, input_schema, output_schema) = match action {
         Action::Status => (
             "Show transfer settings and activity.",
-            "Read this device's settings, trusted devices, active transfers, requests awaiting review and recent receipts.",
+            "Read settings, trusted devices, active transfers, pending requests, recent receipts and completed, failed or cancelled sends.",
             false,
             empty_input_schema(),
             bounded(status()),
@@ -139,7 +147,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         ),
         Action::Send => (
             "Send files, folders, text or URLs to a nearby device.",
-            "Start an encrypted transfer to a LocalSend device by fingerprint or unique alias. The returned ID identifies the job in transfer status while it runs.",
+            "Start an encrypted transfer by fingerprint or unique alias. Check the ID in transfer status under active, then outgoing for the result. Only completed confirms delivery.",
             true,
             send(),
             json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
@@ -178,6 +186,11 @@ mod tests {
             assert!(desc.output_schema["properties"][key].is_object());
         }
         let set = descriptor_for(ActionId::TransferSet);
+        let status_action = descriptor_for(ActionId::TransferStatus);
+        assert_eq!(
+            status_action.output_schema["properties"]["outgoing"]["items"]["properties"]["result"]["enum"],
+            json!(["completed", "failed", "cancelled"])
+        );
         assert_eq!(set.input_schema["minProperties"], 1);
         assert!(set.input_schema["properties"].get("trust_peer").is_none());
         assert_eq!(set.output_schema, bounded(status()["properties"]["config"].clone()));

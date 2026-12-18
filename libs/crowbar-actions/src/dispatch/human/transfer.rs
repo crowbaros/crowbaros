@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::transfer::{TransferDevices, TransferView};
-use crowbar_protocol::transfer::{TransferConfig, TransferRecord, TransferStatus};
+use crowbar_protocol::transfer::{SendOutcome, TransferConfig, TransferRecord, TransferStatus};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -76,6 +76,17 @@ pub(super) fn status(output: &Value) -> String {
         }
         records(&mut text, "Pending", &status.pending);
         records(&mut text, "Recent", &status.recent);
+        let _ = write!(text, "\nFinished sends: {}", status.outgoing.len());
+        for item in &status.outgoing {
+            let _ = write!(text, "\n  {}  {}  ", item.id.escape_debug(), item.alias.escape_debug());
+            match &item.outcome {
+                SendOutcome::Completed => text.push_str("completed"),
+                SendOutcome::Cancelled => text.push_str("cancelled"),
+                SendOutcome::Failed { message } => {
+                    let _ = write!(text, "failed  {}", message.escape_debug());
+                }
+            }
+        }
         text
     })
 }

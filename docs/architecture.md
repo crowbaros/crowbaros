@@ -296,7 +296,7 @@ that takes no other program's word for who is asking.
   `crowbar-ctrl-alt-del` as root. Everything else runs as the person's
   account: the launcher service, every app, Lever, every harness, and the
   `crowbar` command ([Base's accounts](../base/README.md#the-desktops-accounts)).
-- **A peer is who the kernel says it is.** Every listener reads its peer's
+- **Local sockets use the kernel's account identity.** Each Unix listener reads its peer's
   user ID from the kernel and serves the account it is for, in a
   directory closed to the other accounts. In Fulcrum, a client's identity is
   fixed when the connection is made, from the socket it reached and that
@@ -304,6 +304,16 @@ that takes no other program's word for who is asking.
   ([`identity.rs`](../compositor/src/identity.rs)).
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
+- **A nearby device proves its key.** Transfer listens for LocalSend only
+  when the person turns on discovery. It starts off. An announcement
+  supplies a name and address for discovery. An outgoing transfer checks
+  the selected fingerprint against the server's TLS certificate. A name
+  saved with a trusted fingerprint cannot silently select a different
+  certificate. An incoming sender needs the person's approval for that
+  request unless it proves possession of a trusted certificate's key.
+  A sender without that proof cannot gain lasting trust. A nearby device
+  can offer items for the configured folder or send text for review.
+  It cannot choose a local destination, read files or start a send.
 - **The shell is apart from the person.** It cannot read or write the
   person's home. The launcher service runs as the person. It reads and
   saves settings for the shell, opens files in their default app, clones

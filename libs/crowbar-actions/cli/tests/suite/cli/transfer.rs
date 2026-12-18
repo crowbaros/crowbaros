@@ -2,8 +2,8 @@
 
 use super::{TempHome, Value};
 use crowbar_protocol::transfer::{
-    MAX_ITEMS, MAX_TEXT, Peer, Progress, Reply, Request, SOCKET_ENV, TransferConfig, TransferItem, TransferRecord,
-    TransferStatus, TrustedPeer, read_request, write_reply,
+    MAX_ITEMS, MAX_TEXT, Peer, Progress, Reply, Request, SOCKET_ENV, SendOutcome, SendRecord, TransferConfig,
+    TransferItem, TransferRecord, TransferStatus, TrustedPeer, read_request, write_reply,
 };
 use serde_json::json;
 use std::io::{self, BufReader, Write};
@@ -103,6 +103,7 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
             text: Some("hello".into()),
             ..TransferRecord::default()
         }],
+        ..TransferStatus::default()
     };
     let reply = Reply::Status { status };
     let out = exchange(
@@ -141,6 +142,52 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
     let out = exchange(&home, &["transfer", "devices"], None, Request::Devices, Some(reply));
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("Phone  Example  trusted") && text.contains(&peer().fingerprint));
+}
+
+#[test]
+fn a_declined_send_can_be_identified_by_its_id_after_the_job_ends() {
+    let home = TempHome::new("transfer-declined");
+    let id = "declined-job";
+    let sent = exchange(
+        &home,
+        &["transfer", "send", "Phone", "--text", "example", "--json"],
+        None,
+        Request::Send {
+            peer: "Phone".into(),
+            items: vec![TransferItem::Text { text: "example".into() }],
+        },
+        Some(Reply::Sent { id: id.into() }),
+    );
+    let job = json_output(&sent);
+    let reply = Reply::Status {
+        status: TransferStatus {
+            config: config(),
+            outgoing: vec![SendRecord {
+                id: id.into(),
+                alias: peer().alias,
+                fingerprint: peer().fingerprint,
+                timestamp: 123,
+                outcome: SendOutcome::Failed {
+                    message: "Declined by the device".into(),
+                },
+            }],
+            ..TransferStatus::default()
+        },
+    };
+    let out = exchange(
+        &home,
+        &["transfer", "status", "--json"],
+        None,
+        Request::Status,
+        Some(reply.clone()),
+    );
+    let status = json_output(&out);
+    assert_eq!(status["outgoing"][0]["id"], job["id"]);
+    assert_eq!(status["outgoing"][0]["result"], "failed");
+    assert_eq!(status["outgoing"][0]["message"], "Declined by the device");
+    let out = exchange(&home, &["transfer", "status"], None, Request::Status, Some(reply));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(id) && text.contains("Declined by the device"));
 }
 
 #[test]
@@ -325,6 +372,7 @@ fn large_replies_fit_lever_and_mark_omissions_without_losing_active_or_pending_i
         }],
         pending: vec![record.clone()],
         recent: vec![record; 3],
+        ..TransferStatus::default()
     };
     let out = exchange(
         &home,

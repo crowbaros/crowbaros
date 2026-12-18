@@ -2,12 +2,13 @@
 
 use crate::desktop::Notice;
 use crowbar_protocol::transfer::{
-    Event, MAX_FRAME, Peer, Progress, TransferConfig, TransferRecord, TransferStatus, TrustedPeer, valid_fingerprint,
+    Event, MAX_FRAME, Peer, Progress, SendOutcome, SendRecord, TransferConfig, TransferRecord, TransferStatus,
+    TrustedPeer, valid_fingerprint,
 };
 use crowbar_transfer::{Announcement, Cancellation, ConfigStore, Discovery, Identity, now_seconds};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -15,7 +16,10 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const MAX_ACTIVE: usize = 16;
+const MAX_INCOMING: usize = 16;
+const MAX_OUTGOING: usize = 2;
+const MAX_PENDING: usize = 8;
+const MAX_FROM_ONE_ADDRESS: usize = 2;
 const MAX_RECENT: usize = 64;
 const MAX_PENDING_BYTES: usize = MAX_FRAME / 2;
 
@@ -40,6 +44,7 @@ impl Shared {
                         record,
                         decision,
                         deadline,
+                        ..
                     },
                 cancel,
                 ..
@@ -97,6 +102,7 @@ enum Stage {
         record: TransferRecord,
         decision: SyncSender<PathBuf>,
         deadline: Instant,
+        source: IpAddr,
     },
     Active(Progress),
 }
@@ -104,6 +110,7 @@ enum Stage {
 struct Job {
     stage: Stage,
     cancel: Cancellation,
+    target: Option<Peer>,
     notify: bool,
     last_update: Option<Instant>,
 }
@@ -118,6 +125,7 @@ pub(super) struct State {
     peers: Discovery,
     jobs: BTreeMap<String, Job>,
     recent: VecDeque<TransferRecord>,
+    outgoing: VecDeque<SendRecord>,
     listeners: BTreeMap<RawFd, SyncSender<Arc<Event>>>,
     desktop: SyncSender<Notice>,
 }
@@ -130,6 +138,7 @@ impl State {
             peers: Discovery::new(),
             jobs: BTreeMap::new(),
             recent: VecDeque::new(),
+            outgoing: VecDeque::new(),
             listeners: BTreeMap::new(),
         }
     }
@@ -176,6 +185,13 @@ impl State {
         }
         status.pending.sort_by_key(|record| record.timestamp);
         let mut available = MAX_FRAME.saturating_sub(encoded_size(&status) + 128);
+        for record in &self.outgoing {
+            let Some(left) = available.checked_sub(encoded_size(record) + 1) else {
+                break;
+            };
+            status.outgoing.push(record.clone());
+            available = left;
+        }
         for record in &self.recent {
             let Some(left) = available.checked_sub(encoded_size(record) + 1) else {
                 break;
@@ -225,12 +241,23 @@ impl State {
                 "Several devices share that name. Choose a fingerprint.",
             ));
         }
+        let mut known = self
+            .config
+            .trusted_peers
+            .iter()
+            .filter(|peer| peer.alias == selector)
+            .peekable();
+        if known.peek().is_some() && !known.any(|peer| peer.fingerprint.eq_ignore_ascii_case(&device.fingerprint)) {
+            return Err(io::Error::other(
+                "A trusted device has this name with another fingerprint. Choose a fingerprint.",
+            ));
+        }
         Ok(device)
     }
 
-    pub(super) fn outgoing(&mut self, id: String, cancel: Cancellation) -> io::Result<()> {
-        if self.jobs.len() >= MAX_ACTIVE {
-            return Err(io::Error::other("Too many transfers in progress."));
+    pub(super) fn outgoing(&mut self, id: String, target: &Peer, cancel: Cancellation) -> io::Result<()> {
+        if self.jobs.values().filter(|job| job.target.is_some()).count() >= MAX_OUTGOING {
+            return Err(io::Error::other("Two transfers are already sending."));
         }
         let stage = Stage::Active(Progress {
             id: id.clone(),
@@ -242,6 +269,7 @@ impl State {
             Job {
                 stage,
                 cancel,
+                target: Some(target.clone()),
                 notify: false,
                 last_update: None,
             },
@@ -253,10 +281,14 @@ impl State {
     pub(super) fn incoming(
         &mut self,
         record: &TransferRecord,
+        source: IpAddr,
         cancel: &Cancellation,
         timeout: Duration,
     ) -> Option<Admission> {
-        if !self.config.discoverable || self.jobs.len() >= MAX_ACTIVE || cancel.is_cancelled() {
+        if !self.config.discoverable
+            || self.jobs.values().filter(|job| job.target.is_none()).count() >= MAX_INCOMING
+            || cancel.is_cancelled()
+        {
             return None;
         }
         let id = record.id.clone();
@@ -273,8 +305,18 @@ impl State {
                 Event::TransferStarted { id: id.clone() },
             )
         } else {
-            let pending = self.status().pending;
-            if encoded_size(&pending) + encoded_size(record) > MAX_PENDING_BYTES {
+            let pending: Vec<_> = self
+                .jobs
+                .values()
+                .filter_map(|job| match &job.stage {
+                    Stage::Pending { source, record, .. } => Some((source, record)),
+                    Stage::Active(_) => None,
+                })
+                .collect();
+            if pending.len() >= MAX_PENDING
+                || pending.iter().filter(|(address, _)| **address == source).count() >= MAX_FROM_ONE_ADDRESS
+                || encoded_size(&pending) + encoded_size(record) > MAX_PENDING_BYTES
+            {
                 return None;
             }
             let (decision, receive) = mpsc::sync_channel(1);
@@ -282,6 +324,7 @@ impl State {
                 record: record.clone(),
                 decision,
                 deadline: Instant::now() + timeout,
+                source,
             };
             if pending.is_empty() {
                 let _ = self.desktop.try_send(Notice::Review);
@@ -299,6 +342,7 @@ impl State {
             Job {
                 stage,
                 cancel: cancel.clone(),
+                target: None,
                 notify: trusted,
                 last_update: None,
             },
@@ -313,8 +357,25 @@ impl State {
             .remove(id)
             .ok_or_else(|| io::Error::other("Transfer no longer active."))?;
         job.cancel.cancel();
+        if let Some(peer) = job.target {
+            self.finish_send(id, peer, SendOutcome::Cancelled);
+        }
         self.broadcast(Event::TransferCancelled { id: id.into() });
         Ok(())
+    }
+
+    fn finish_send(&mut self, id: &str, peer: Peer, outcome: SendOutcome) {
+        self.outgoing.push_front(SendRecord {
+            id: id.to_owned(),
+            alias: peer.alias,
+            fingerprint: peer.fingerprint,
+            timestamp: now_seconds(),
+            outcome,
+        });
+        self.outgoing.truncate(MAX_RECENT);
+        while !self.outgoing.is_empty() && encoded_size(&self.outgoing) > MAX_FRAME / 8 {
+            self.outgoing.pop_back();
+        }
     }
 
     pub(super) fn report(&mut self, event: Event) {
@@ -344,7 +405,9 @@ impl State {
                 let Some(job) = self.jobs.remove(&transfer.id) else {
                     return;
                 };
-                if matches!(job.stage, Stage::Active(Progress { sending: false, .. })) {
+                if let Some(peer) = job.target {
+                    self.finish_send(&transfer.id, peer, SendOutcome::Completed);
+                } else if matches!(job.stage, Stage::Active(_)) {
                     if job.notify {
                         let _ = self.desktop.try_send(Notice::Received(transfer.sender.clone()));
                     }
@@ -356,8 +419,18 @@ impl State {
                 }
             }
             Event::TransferFailed { id, .. } | Event::TransferCancelled { id } => {
-                if self.jobs.remove(id).is_none() {
+                let Some(job) = self.jobs.remove(id) else {
                     return;
+                };
+                if let Some(peer) = job.target {
+                    let outcome = if let Event::TransferFailed { message, .. } = &event {
+                        SendOutcome::Failed {
+                            message: message[..message.floor_char_boundary(1024)].to_string(),
+                        }
+                    } else {
+                        SendOutcome::Cancelled
+                    };
+                    self.finish_send(id, peer, outcome);
                 }
             }
             _ => return,
@@ -374,6 +447,97 @@ fn encoded_size(value: &impl serde::Serialize) -> usize {
 mod tests {
     use super::*;
     use crowbar_protocol::transfer::{MAX_TEXT, Reply, write_reply};
+
+    #[test]
+    fn requests_waiting_for_review_leave_room_for_other_senders_and_the_person() {
+        let mut config = TransferConfig::with_defaults("Desk", "/downloads");
+        config.discoverable = true;
+        let mut state = State::new(config, mpsc::sync_channel(1).0);
+        let source = SocketAddr::from(([192, 0, 2, 1], 53317));
+        let target = state
+            .discover(source, Announcement::local("Phone", &"b".repeat(64), source.port()))
+            .unwrap();
+        let admit = |state: &mut State, index: usize, source: IpAddr| {
+            let record = TransferRecord {
+                id: format!("offer-{index}"),
+                ..TransferRecord::default()
+            };
+            state.incoming(&record, source, &Cancellation::default(), Duration::from_secs(20))
+        };
+        for index in 0..=MAX_FROM_ONE_ADDRESS {
+            assert_eq!(
+                admit(&mut state, index, source.ip()).is_some(),
+                index < MAX_FROM_ONE_ADDRESS
+            );
+        }
+        for index in MAX_FROM_ONE_ADDRESS..=MAX_PENDING {
+            let address = IpAddr::from([192, 0, 2, u8::try_from(index + 1).unwrap()]);
+            assert_eq!(admit(&mut state, index, address).is_some(), index < MAX_PENDING);
+        }
+        assert_eq!(state.status().pending.len(), MAX_PENDING);
+        for index in 0..=MAX_OUTGOING {
+            assert_eq!(
+                state
+                    .outgoing(format!("send-{index}"), &target, Cancellation::default())
+                    .is_ok(),
+                index < MAX_OUTGOING
+            );
+        }
+        state.cancel("offer-0").unwrap();
+        assert!(admit(&mut state, 99, source.ip()).is_some());
+    }
+
+    #[test]
+    fn finished_sends_are_bounded_and_newest_first_even_when_errors_are_large() {
+        let mut config = TransferConfig::with_defaults("Desk", "/downloads");
+        config.discoverable = true;
+        let mut state = State::new(config, mpsc::sync_channel(1).0);
+        let source = SocketAddr::from(([192, 0, 2, 1], 53317));
+        let peer = state
+            .discover(source, Announcement::local("Phone", &"b".repeat(64), source.port()))
+            .unwrap();
+        for index in 0..=MAX_RECENT {
+            state
+                .outgoing(index.to_string(), &peer, Cancellation::default())
+                .unwrap();
+            state.report(Event::TransferFailed {
+                id: index.to_string(),
+                message: "\u{1}".repeat(1023) + "雪",
+            });
+        }
+        let status = state.status();
+        assert!(status.outgoing.len() < MAX_RECENT);
+        assert_eq!(status.outgoing[0].id, MAX_RECENT.to_string());
+        assert!(matches!(&status.outgoing[0].outcome, SendOutcome::Failed { message } if message.len() == 1023));
+        write_reply(&mut io::sink(), &Reply::Status { status }).unwrap();
+    }
+
+    #[test]
+    fn a_trusted_alias_cannot_be_used_to_send_to_a_replacement_key() {
+        let mut config = TransferConfig::with_defaults("Desk", "/downloads");
+        config.discoverable = true;
+        let alias = "Phone";
+        let mut state = State::new(config, mpsc::sync_channel(1).0);
+        let source = SocketAddr::from(([127, 0, 0, 1], 53317));
+        let alternate = "b".repeat(64);
+        state
+            .discover(source, Announcement::local(alias, &alternate, source.port()))
+            .unwrap();
+        assert_eq!(state.select(alias).unwrap().fingerprint, alternate.to_uppercase());
+        let saved = TrustedPeer {
+            fingerprint: "a".repeat(64),
+            alias: alias.into(),
+            ..TrustedPeer::default()
+        };
+        pin(&mut state.config, saved.clone());
+        assert!(state.select(alias).is_err());
+        assert_eq!(state.select(&alternate).unwrap().alias, alias);
+        state
+            .discover(source, Announcement::local(alias, &saved.fingerprint, source.port()))
+            .unwrap();
+        assert!(state.select(alias).is_err());
+        assert!(state.select(&saved.fingerprint).unwrap().trusted);
+    }
 
     #[test]
     fn a_fingerprint_never_selects_a_device_by_its_alias() {
@@ -432,7 +596,12 @@ mod tests {
                 }),
                 ..TransferRecord::default()
             };
-            let offer = state.incoming(&transfer, &Cancellation::default(), Duration::from_secs(1));
+            let offer = state.incoming(
+                &transfer,
+                [127, 0, 0, 1].into(),
+                &Cancellation::default(),
+                Duration::from_secs(1),
+            );
             assert!(matches!(offer, Some(Admission::Ready(_))));
             state.report(Event::TransferCompleted { transfer });
             if index == 64 {
@@ -445,7 +614,12 @@ mod tests {
                 text: Some("\u{1}".repeat(MAX_TEXT)),
                 ..TransferRecord::default()
             };
-            let admission = state.incoming(&offer, &Cancellation::default(), Duration::from_secs(1));
+            let admission = state.incoming(
+                &offer,
+                [127, 0, 0, index + 1].into(),
+                &Cancellation::default(),
+                Duration::from_secs(1),
+            );
             assert_eq!(admission.is_some(), index < 2);
         }
         let status = state.status();

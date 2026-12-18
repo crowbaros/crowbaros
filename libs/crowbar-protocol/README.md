@@ -188,6 +188,13 @@ links none of what is here (`xtask` checks it,
   and at most 4096 bytes. Each text or HTTP(S) URL can occupy up to 32 KiB
   of UTF-8 within the line limit.
 
+  A `sent` reply identifies a queued send by ID. Follow that ID in the
+  `active` and `outgoing` arrays of `status`. Each finished send carries
+  its ID, alias, fingerprint, timestamp and `result` (`completed`, `failed`
+  or `cancelled`). A failure carries a `message`. The service keeps up to
+  64 outcomes in memory, newest first, within 128 KiB. The separate
+  `recent` array holds received items.
+
   `subscribe()` sends `events`, reads `subscribed` and returns an iterator
   over `Event` lines tagged by `kind`. Subscribe before reading `status` to
   follow changes to settings, discovery, requests awaiting review, progress,

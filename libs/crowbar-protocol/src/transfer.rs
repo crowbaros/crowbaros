@@ -147,6 +147,24 @@ pub struct Progress {
     pub sending: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SendOutcome {
+    Completed,
+    Failed { message: String },
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendRecord {
+    pub id: String,
+    pub alias: String,
+    pub fingerprint: String,
+    pub timestamp: u64,
+    #[serde(flatten)]
+    pub outcome: SendOutcome,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferStatus {
     pub config: TransferConfig,
@@ -156,6 +174,8 @@ pub struct TransferStatus {
     pub pending: Vec<TransferRecord>,
     #[serde(default)]
     pub recent: Vec<TransferRecord>,
+    #[serde(default)]
+    pub outgoing: Vec<SendRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

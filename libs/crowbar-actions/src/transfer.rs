@@ -105,6 +105,7 @@ fn status_view(status: TransferStatus) -> Result<TransferView<TransferStatus>, A
         trim_details(&mut value.pending, excess)?;
         trim_tail(&mut value.recent, excess)?;
         trim_tail(&mut value.config.trusted_peers, excess)?;
+        trim_tail(&mut value.outgoing, excess)?;
         trim_tail(&mut value.pending, excess)
     })
 }

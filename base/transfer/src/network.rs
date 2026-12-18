@@ -102,7 +102,7 @@ impl Inbox for Link {
             if self.stop.is_cancelled() {
                 return None;
             }
-            state.incoming(offer, cancel, self.shared.timeout)?
+            state.incoming(offer, connection.peer_addr().ok()?.ip(), cancel, self.shared.timeout)?
         };
         let pending = match admission {
             Admission::Ready(destination) => return Some(destination),

@@ -3,7 +3,7 @@
 use super::*;
 use crate::desktop::Notice;
 use crowbar_ipc::line::{line_exchange_stream, read_bounded_line, write_json_line};
-use crowbar_protocol::transfer::{MAX_FRAME, Peer, TransferStatus, TrustedPeer};
+use crowbar_protocol::transfer::{MAX_FRAME, Peer, SendOutcome, TransferStatus, TrustedPeer};
 use crowbar_transfer::{Discovery, announcement_bytes};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -282,7 +282,7 @@ fn unverified_claim_never_auto_accepts_or_creates_a_persistent_pin() {
         .service
         .shared
         .lock()
-        .incoming(&transfer, &Cancellation::default(), WAIT);
+        .incoming(&transfer, local().ip(), &Cancellation::default(), WAIT);
     assert!(matches!(admission, Some(state::Admission::Review(_))));
     let pending = fixture.pending();
     assert!(matches!(
@@ -299,6 +299,55 @@ fn unverified_claim_never_auto_accepts_or_creates_a_persistent_pin() {
         }),
         Reply::Accepted { .. }
     ));
+}
+
+#[test]
+fn status_keeps_the_senders_outcome_after_a_real_decline_or_acceptance() {
+    let sender = Fixture::new(local(), WAIT);
+    let receiver = Fixture::new(local(), WAIT);
+    sender.enable();
+    let address = receiver.enable();
+    let pin = &receiver.peer().fingerprint;
+    sender
+        .service
+        .shared
+        .lock()
+        .discover(address, Announcement::local("Peer", pin, address.port()))
+        .unwrap();
+    let mut events = BufReader::new(sender.events());
+    for accept in [false, true] {
+        let Reply::Sent { id } = sender.call(Request::Send {
+            peer: "Peer".into(),
+            items: vec![message()],
+        }) else {
+            panic!("send not queued")
+        };
+        let pending = receiver.pending();
+        let request = if accept {
+            Request::Accept {
+                id: pending.id,
+                trust: false,
+            }
+        } else {
+            Request::Decline { id: pending.id }
+        };
+        assert!(!matches!(receiver.call(request), Reply::Error { .. }));
+        while !matches!(
+            event(&mut events),
+            Event::TransferFailed { .. } | Event::TransferCompleted { .. }
+        ) {}
+        let status = sender.status();
+        assert!(status.active.is_empty() && status.recent.is_empty());
+        let result = &status.outgoing[0];
+        assert_eq!(result.id, id);
+        assert_eq!(&result.fingerprint, pin);
+        assert_eq!(result.alias, "Peer");
+        if accept {
+            assert_eq!(result.outcome, SendOutcome::Completed);
+        } else {
+            assert!(matches!(&result.outcome, SendOutcome::Failed { message } if message.contains("declined")));
+        }
+    }
 }
 
 #[test]
@@ -344,6 +393,7 @@ fn live_discovery_ambiguous_names_and_cancel_use_the_same_local_service_as_the_c
         Reply::Error { .. }
     ));
     assert!(sender.status().active.is_empty());
+    assert_eq!(sender.status().outgoing[0].outcome, SendOutcome::Cancelled);
     sender.call(toggle(false));
     assert!(matches!(sender.call(Request::Devices), Reply::Devices { devices } if devices.is_empty()));
 }

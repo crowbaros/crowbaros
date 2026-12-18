@@ -96,6 +96,22 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
         config: config(),
         pending: vec![transfer.clone()],
         recent: vec![transfer.clone()],
+        outgoing: [
+            SendOutcome::Completed,
+            SendOutcome::Cancelled,
+            SendOutcome::Failed {
+                message: "The device declined the transfer".into(),
+            },
+        ]
+        .into_iter()
+        .map(|outcome| SendRecord {
+            id: id.clone(),
+            alias: peer().alias,
+            fingerprint: peer().fingerprint,
+            timestamp: 12,
+            outcome,
+        })
+        .collect(),
         active: vec![Progress {
             id: id.clone(),
             received: 7,

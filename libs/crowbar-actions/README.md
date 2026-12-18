@@ -370,8 +370,8 @@ crowbar transfer set --discoverable false
 ```
 
 `status` returns `config` with `schema`, `discoverable`, `alias`, `download_dir`
-and `trusted_peers`, plus `active` progress, `pending` requests and `recent`
-receipts. `devices` returns a `devices` array with each device's name, model,
+and `trusted_peers`, plus `active` progress, `pending` requests, `recent`
+receipts and `outgoing` results. `devices` returns a `devices` array with each device's name, model,
 type, address, port, protocol, certificate fingerprint, expiry and `trusted`
 flag. These two actions take no arguments. `set` changes only the supplied
 settings and returns the resulting configuration. Supply at least one of
@@ -380,8 +380,11 @@ settings and returns the resulting configuration. Supply at least one of
 review client handles approval and granting trust.
 
 `send` takes a device fingerprint or an unambiguous alias and at least one
-item. Use `--` before paths that begin with a dash. The command makes
-relative paths absolute. JSON input requires absolute paths. A file or folder
+item. When a trusted device has that name, the discovered certificate
+fingerprint must match a saved pin for that name. A fingerprint selects
+only that device. Use `--` before paths that begin with a dash. The command
+makes relative paths absolute. JSON input requires absolute paths. Both
+forms reject parent components (`..`) and symbolic links. A file or folder
 item has a `path`, a text item has `text`, and a URL item has `url`. Text and
 HTTP(S) URLs are limited to 32 KiB each. LocalSend represents folders
 through relative paths on files. It omits empty directories. Paths must be
@@ -395,7 +398,12 @@ JSON
 ```
 
 A successful `send` returns the job's `id` as soon as the service starts it.
-Check `status` for active jobs. The [socket contract](../crowbar-protocol/README.md)
+Look up that ID in `status` under `active` while the job runs and `outgoing`
+when it finishes. Each result includes the destination alias, fingerprint,
+timestamp and `result`. Only `completed` confirms delivery. A `failed`
+result includes a `message` with the reason. A `cancelled` result records a
+stopped job. If the ID is missing, the outcome is unknown.
+The [socket contract](../crowbar-protocol/README.md)
 also offers completion and failure events. To keep JSON replies within
 Lever's 256 KiB limit, `status`, `devices` and `set` report `truncated: true`
 when they omit details or list entries. The service keeps its full records.

@@ -686,6 +686,9 @@ also clears nearby devices and cancels transfers.
 When the service starts before the network is ready, it keeps the saved
 choice and retries multicast as the connection comes up. Registration
 can add a device to the nearby list without granting it trust.
+The service allows two sends at a time, independently of incoming
+transfers. Up to eight incoming offers can await review, with at most
+two from the same address. Verified trusted transfers bypass this queue.
 
 The hostname and `~/Downloads` supply the initial name and destination.
 The service saves schema 1 settings and trusted device fingerprints in
@@ -706,8 +709,8 @@ The [LocalSend engine](../libs/crowbar-transfer/) checks each relative path
 and refuses symbolic links. It streams each file to a private `.partial`
 beside the destination. It checks the declared length and any supplied
 SHA-256 before publishing the file, choosing a free suffix on collision.
-The service keeps up to 64 recent receipts in memory, bounded by the socket
-reply size. The only workspace crates allowed to name `ureq` are this
+The service keeps up to 64 recent receipts and 64 outgoing results in
+memory, bounded by the socket reply size. The only workspace crates allowed to name `ureq` are this
 engine, for certificate-pinned LocalSend registration, and
 `crowbar-vendor-apps`, for installer downloads. Only the service links
 the LocalSend engine.

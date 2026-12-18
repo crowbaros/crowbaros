@@ -165,7 +165,7 @@ impl Service {
             let mut state = self.shared.lock();
             let peer = state.select(selector)?;
             let local = Announcement::local(&state.config.alias, &self.shared.identity.fingerprint, address.port());
-            state.outgoing(id.clone(), cancel.clone())?;
+            state.outgoing(id.clone(), &peer, cancel.clone())?;
             (peer, local)
         };
         let shared = Arc::clone(&self.shared);
