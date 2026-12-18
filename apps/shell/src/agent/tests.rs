@@ -243,6 +243,7 @@ fn parses_every_lever_surface_message() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         })
     );
     assert_eq!(
@@ -269,6 +270,7 @@ fn parses_every_lever_surface_message() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         })
     );
     assert_eq!(
@@ -398,6 +400,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -591,6 +594,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -624,6 +628,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -680,6 +685,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -708,6 +714,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -735,6 +742,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -797,6 +805,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -1658,6 +1667,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -1703,6 +1713,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    reviewer: None,
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -1840,6 +1851,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -1903,6 +1915,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    reviewer: None,
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -2252,6 +2265,7 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -2300,6 +2314,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -2443,6 +2458,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    reviewer: None,
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -2520,6 +2536,7 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -2621,6 +2638,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -3106,6 +3124,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -3655,6 +3674,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -3835,6 +3855,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -3881,6 +3902,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -4083,6 +4105,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -4356,6 +4379,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
     });
     assert_eq!(
         server.join().unwrap(),
@@ -5008,6 +5032,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         false,
     );
@@ -5311,6 +5336,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             state: "queued".into(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         }]
     );
     state.apply(
@@ -5387,6 +5413,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             state: "dropped".into(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         }]
     );
     assert_eq!(
@@ -5605,6 +5632,7 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
             origin: Some(crowbar_protocol::lever::TurnOrigin::Wait),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -6299,6 +6327,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         true,
     );
@@ -8115,6 +8144,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: vec![
             act("a1", "edit", "a.rs", Some(at_p2)),
             act("a2", "command", "cargo test", Some(at_p2)),
@@ -8429,6 +8459,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: vec![
             Act {
                 id: "a1".into(),
@@ -8650,6 +8681,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             shares: Vec::new(),
                             images: Vec::new(),
                             documents: Vec::new(),
+                            reviewer: None,
                             acts: vec![
                                 Act {
                                     id: "a1".into(),

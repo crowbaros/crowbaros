@@ -186,6 +186,19 @@ impl Service {
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
+                ProjectCheck::SendReviewer {
+                    client,
+                    request,
+                    folders,
+                } => {
+                    let draft = match request.as_ref() {
+                        crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
+                        _ => None,
+                    };
+                    let mut outcome = self.checked_send_reviewer(client, *request, &folders, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_draft(draft));
+                    outcome
+                }
                 ProjectCheck::Destination {
                     client, request, cwd, ..
                 } => {
@@ -304,14 +317,29 @@ impl Service {
                 }
                 ProjectCheck::Review {
                     thread,
+                    parent_instance,
+                    parent_mode,
                     instance,
                     cwd,
                     rules,
                     caller,
                 } => {
-                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, &result);
+                    let check = || {
+                        self.checked_review_targets(
+                            super::delegation::ReviewTargetsQuery {
+                                thread: thread.as_deref(),
+                                cwd: Some(&cwd),
+                                parent_instance: parent_instance.as_deref(),
+                                parent_mode: parent_mode.as_deref(),
+                                instance: instance.as_deref(),
+                            },
+                            &cwd,
+                            &rules,
+                            &result,
+                        )
+                    };
                     if let Some(caller) = caller {
-                        self.review_targets_reply(if caller.valid(self, &thread) {
+                        self.review_targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
                             check()
                         } else {
                             stale_review_caller()

@@ -127,6 +127,7 @@ mod tests {
                 quotes: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             }),
             ..DraftArchive::default()
         }

@@ -6,11 +6,11 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
-    show_queued, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
+    show_queued, show_request, show_reviewer, show_subagent, show_subagent_act, task_origin, write_answer,
 };
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
-    ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
+    SendReviewer, ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -118,6 +118,7 @@ fn build_send_request(
     thread: Option<&str>,
     cwd: Option<String>,
     selection: &Selection<'_>,
+    reviewer: Option<SendReviewer>,
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
@@ -138,6 +139,7 @@ fn build_send_request(
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer,
     }
 }
 
@@ -148,6 +150,7 @@ fn turn(
     lever: &mut Connection,
     thread: &mut Option<String>,
     selection: &Selection<'_>,
+    reviewer: Option<SendReviewer>,
     message: &str,
     activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
@@ -155,6 +158,7 @@ fn turn(
         thread.as_deref(),
         thread.is_none().then(crate::connection::current_cwd).transpose()?,
         selection,
+        reviewer,
         message,
     );
     let reply = lever.request(&req).inspect_err(|error| {
@@ -654,6 +658,7 @@ fn watch(
             turn: msg_turn,
             text,
             origin,
+            reviewer,
             ..
         } = &event
         {
@@ -672,8 +677,15 @@ fn watch(
             {
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
+                if let Some(reviewer) = reviewer {
+                    show_reviewer(&mut answer, reviewer)?;
+                }
                 turn = Some(*msg_turn);
                 ended = None;
+            } else if Some(*msg_turn) == turn
+                && let Some(reviewer) = reviewer
+            {
+                show_reviewer(&mut answer, reviewer)?;
             }
             continue;
         }
@@ -913,6 +925,9 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
             ResumedItem::PendingMove(pending) => show_pending_move(&mut answer, pending)?,
             ResumedItem::Turn(turn) => {
                 answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
+                if let Some(reviewer) = &turn.reviewer {
+                    show_reviewer(&mut answer, reviewer)?;
+                }
                 for act in &turn.acts {
                     show_act(&mut answer, act)?;
                 }
@@ -997,13 +1012,14 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
     }))
 }
 
-/// `crowbar-agent [--resume ID] [--harness ID] [--model M] "<request>"`: one turn, and out.
+/// `crowbar-agent [--resume ID] [--harness ID] [--model M] [--reviewer TARGET] "<request>"`: one turn, and out.
 pub(crate) fn once(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,
     model: Option<&str>,
     mode: Option<&str>,
+    reviewer: Option<&str>,
     message: &str,
 ) -> Result<Ended> {
     // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
@@ -1021,7 +1037,16 @@ pub(crate) fn once(
         onboarding::show_access(id);
     }
     let mut thread = resumed.map(str::to_string);
-    turn(lever, &mut thread, &selection, message, &mut ThreadActivity::default()).map(|outcome| outcome.ended)
+    let target = reviewer.map(|name| SendReviewer::Named { name: name.to_string() });
+    turn(
+        lever,
+        &mut thread,
+        &selection,
+        target,
+        message,
+        &mut ThreadActivity::default(),
+    )
+    .map(|outcome| outcome.ended)
 }
 
 fn left(last: Ended) -> Ended {
@@ -1118,10 +1143,14 @@ pub(crate) fn repl(
                                 turn: msg_turn,
                                 text,
                                 origin,
+                                reviewer,
                                 ..
                             } => {
                                 answer.end()?;
                                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
+                                if let Some(reviewer) = &reviewer {
+                                    show_reviewer(&mut answer, reviewer)?;
+                                }
                                 let watched = watch(
                                     lever,
                                     &tid,
@@ -1234,7 +1263,7 @@ pub(crate) fn repl(
             last = ended;
             continue;
         }
-        let outcome = turn(lever, &mut thread, &selection, &line, &mut activity)?;
+        let outcome = turn(lever, &mut thread, &selection, None, &line, &mut activity)?;
         last = outcome.ended;
         refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
         if matches!(outcome.selection, NextSelection::Clear) {
@@ -1330,6 +1359,7 @@ mod tests {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -1483,6 +1513,7 @@ mod tests {
                     model: Some("sonnet"),
                     ..Default::default()
                 },
+                None,
                 "continue",
             ),
             ClientRequest::Send {
@@ -1499,6 +1530,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             }
         );
 
@@ -1512,6 +1544,9 @@ mod tests {
                     mode: Some("plan"),
                     project: None
                 },
+                Some(SendReviewer::Named {
+                    name: "codex/gpt-5.4/high".into(),
+                }),
                 "start",
             ),
             ClientRequest::Send {
@@ -1528,6 +1563,9 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: Some(SendReviewer::Named {
+                    name: "codex/gpt-5.4/high".into(),
+                }),
             }
         );
     }
@@ -1578,6 +1616,7 @@ mod tests {
             Some("claude-code"),
             Some("sonnet"),
             None,
+            None,
             "continue here",
         )
         .unwrap();
@@ -1599,6 +1638,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             }]
         );
     }
@@ -1621,6 +1661,7 @@ mod tests {
                 model: Some("sonnet"),
                 ..Default::default()
             },
+            None,
             "move now",
             &mut ThreadActivity::default(),
         )
@@ -1645,12 +1686,72 @@ mod tests {
                 model: Some("sonnet"),
                 ..Default::default()
             },
+            None,
             "move now",
             &mut ThreadActivity::default(),
         )
         .unwrap();
         assert_eq!(outcome.ended, Ended::Failed);
         assert!(matches!(outcome.selection, NextSelection::Keep));
+        drop(lever);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn once_passes_named_reviewer_and_resumed_turn_keeps_matching_reviewer_label() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
+                r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","reviewer":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}"#.to_string(),
+                r#"{"event":"text","thread":"t-1","turn":2,"text":"All good."}"#.to_string(),
+                r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
+            ],
+        );
+        let ended = once(
+            &mut lever,
+            Some("t-1"),
+            None,
+            None,
+            None,
+            Some("codex/gpt-5.4/high"),
+            "check diff",
+        )
+        .unwrap();
+        assert_eq!(ended, Ended::Done);
+        drop(lever);
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![ClientRequest::Send {
+                draft_key: None,
+                expected_start: None,
+                project: None,
+                thread: Some("t-1".into()),
+                text: "check diff".into(),
+                cwd: None,
+                instance: None,
+                mode: None,
+                model: None,
+                effort: None,
+                shares: Vec::new(),
+                images: Vec::new(),
+                documents: Vec::new(),
+                reviewer: Some(SendReviewer::Named {
+                    name: "codex/gpt-5.4/high".into(),
+                }),
+            }]
+        );
+
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","reviewer":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}]}"#.to_string(),
+            ],
+        );
+        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stood.last, Ended::Done);
         drop(lever);
         handle.join().unwrap();
     }

@@ -10,7 +10,9 @@ use super::types::{
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
-use crate::agent::types::{MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument, SendImage, draft_after_send};
+use crate::agent::types::{
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument, SendImage, TurnReviewer, draft_after_send,
+};
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
@@ -29,6 +31,7 @@ pub(super) struct Composer {
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
+    pub(super) reviewers: HashMap<String, TurnReviewer>,
     pub(super) attachment_notice: Option<String>,
     pub(super) current_draft: String,
     pub(super) submitted: Option<Submission>,
@@ -62,6 +65,7 @@ impl Composer {
             quotes: HashMap::new(),
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
+            reviewers: HashMap::new(),
             attachment_notice: None,
             current_draft: String::new(),
             submitted: None,
@@ -135,6 +139,33 @@ impl Composer {
         let key = self.active_key(state);
         self.attached_images.get(&key).is_some_and(|list| !list.is_empty())
             || self.attached_documents.get(&key).is_some_and(|list| !list.is_empty())
+    }
+
+    pub(super) fn current_reviewer(&self, state: &AgentState) -> Option<TurnReviewer> {
+        let key = self.active_key(state);
+        self.reviewers.get(&key).cloned()
+    }
+
+    pub(super) fn set_reviewer(&mut self, state: &AgentState, reviewer: TurnReviewer) {
+        let mut key = self.active_key(state);
+        if key.is_empty() {
+            let id = self.allocate_unsent();
+            self.active_unsent = Some(id.clone());
+            key = id;
+        }
+        if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            self.ensure_unsent_row(state, &key, Some(reviewer.label()));
+        }
+        self.reviewers.insert(key, reviewer);
+    }
+
+    pub(super) fn remove_staged_reviewer(&mut self, state: &AgentState) -> bool {
+        let key = self.active_key(state);
+        let removed = self.reviewers.remove(&key).is_some();
+        if removed {
+            self.prune_unsent_if_empty(&key);
+        }
+        removed
     }
 
     pub(super) fn clear_quotes(&mut self, state: &AgentState) -> bool {
@@ -603,12 +634,14 @@ impl Composer {
         let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
         let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
         let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
-        if !has_text && !has_quotes && !has_images && !has_docs {
+        let has_reviewer = self.reviewers.contains_key(key);
+        if !has_text && !has_quotes && !has_images && !has_docs && !has_reviewer {
             self.drafts.remove(key);
             self.ignored.remove(key);
             self.quotes.remove(key);
             self.attached_images.remove(key);
             self.attached_documents.remove(key);
+            self.reviewers.remove(key);
             self.unsent_threads.retain(|d| d.id != key);
             if self.sticky_quote_target.as_deref() == Some(key) {
                 self.sticky_quote_target = None;
@@ -747,7 +780,8 @@ impl Composer {
             }
             let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
                 || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
-                || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty());
+                || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty())
+                || self.reviewers.contains_key(&id);
             if has_staged || self.pending_owner() == Some(id.as_str()) {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
@@ -775,6 +809,7 @@ impl Composer {
         self.quotes.remove(id);
         self.attached_images.remove(id);
         self.attached_documents.remove(id);
+        self.reviewers.remove(id);
         if self.sticky_quote_target.as_deref() == Some(id) {
             self.sticky_quote_target = None;
         }
@@ -795,6 +830,7 @@ impl Composer {
         reconcile_quotes_on_sent(&mut self.quotes, &owner, thread, &sent.quotes);
         reconcile_staged_images_on_sent(&mut self.attached_images, &owner, thread, &sent.images);
         reconcile_staged_documents_on_sent(&mut self.attached_documents, &owner, thread, &sent.documents);
+        reconcile_staged_reviewer_on_sent(&mut self.reviewers, &owner, thread, sent.reviewer.as_ref());
         let input = open.then_some(self.current_draft.as_str());
         let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
         self.finish_sent_unsent(&owner, thread);
@@ -860,6 +896,11 @@ impl Composer {
                 out.insert(key.clone());
             }
         }
+        for key in self.reviewers.keys() {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) {
+                out.insert(key.clone());
+            }
+        }
         out
     }
 
@@ -870,6 +911,7 @@ impl Composer {
             || has_meaningful_draft_text(&self.current_draft)
             || self.has_current_quotes(state)
             || self.has_current_attachments(state)
+            || self.current_reviewer(state).is_some()
     }
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -1072,6 +1114,25 @@ pub(crate) fn reconcile_staged_documents_on_sent(
             .entry(new_thread_key.to_string())
             .or_default()
             .extend(remaining);
+    }
+}
+
+pub(crate) fn reconcile_staged_reviewer_on_sent(
+    reviewers: &mut HashMap<String, TurnReviewer>,
+    submitted_key: &str,
+    new_thread_key: &str,
+    sent: Option<&TurnReviewer>,
+) {
+    let Some(remaining) = reviewers.remove(submitted_key) else {
+        return;
+    };
+    if sent == Some(&remaining) {
+        return;
+    }
+    if submitted_key == new_thread_key {
+        reviewers.insert(submitted_key.to_string(), remaining);
+    } else {
+        reviewers.entry(new_thread_key.to_string()).or_insert(remaining);
     }
 }
 

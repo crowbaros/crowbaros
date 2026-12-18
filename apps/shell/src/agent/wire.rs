@@ -284,6 +284,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
         WireReply::ProjectCopy { copy } => Some(AgentEvent::ProjectCopy(copy)),
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
+        WireReply::ReviewTargets { thread, targets, .. } => Some(AgentEvent::ReviewTargets {
+            thread: (!thread.is_empty()).then_some(thread),
+            targets,
+        }),
         WireReply::TitleModel { .. }
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
@@ -292,7 +296,6 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ThreadLaunched(_)
         | WireReply::ReviewAccepted(_)
         | WireReply::ResearchAccepted(_)
-        | WireReply::ReviewTargets { .. }
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
         | WireReply::Instance { .. }
@@ -386,6 +389,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             origin,
             images,
             documents,
+            reviewer,
         } => Some(AgentEvent::Message {
             thread,
             turn,
@@ -393,6 +397,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             origin,
             images,
             documents,
+            reviewer,
         }),
         WireEvent::TurnChanges { thread, turn, changes } => Some(AgentEvent::TurnChanges { thread, turn, changes }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
@@ -519,6 +524,7 @@ fn queued_from_wire(q: QueuedWire) -> Queued {
         state: q.state,
         images: q.images,
         documents: q.documents,
+        reviewer: q.reviewer,
     }
 }
 
@@ -710,6 +716,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         shares: t.shares,
         images: t.images,
         documents: t.documents,
+        reviewer: t.reviewer,
         acts: t
             .acts
             .into_iter()

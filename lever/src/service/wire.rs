@@ -562,6 +562,7 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         shares: t.shares.clone(),
         images: t.images.clone(),
         documents: t.documents.clone(),
+        reviewer: t.reviewer.clone(),
         acts: t.acts.iter().map(act_wire).collect(),
         thoughts: t.thoughts.iter().map(thought_wire).collect(),
         compactions: t.compactions.iter().map(compaction_wire).collect(),
@@ -603,6 +604,7 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
         state: q.state.clone(),
         images: q.images.clone(),
         documents: q.documents.clone(),
+        reviewer: q.reviewer.clone(),
     }
 }
 

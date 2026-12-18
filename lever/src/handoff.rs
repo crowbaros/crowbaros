@@ -769,6 +769,7 @@ mod tests {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: answer.to_string(),
             state: TurnState::Done,
             error: None,

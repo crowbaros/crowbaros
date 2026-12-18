@@ -8,6 +8,7 @@ mod changes;
 mod forks;
 mod projects;
 mod requests;
+mod reviewer;
 mod side;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
@@ -477,6 +478,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         origin: None,
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
     });
     assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -648,6 +650,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: String::new(),
             acts: Vec::new(),
             thoughts: Vec::new(),
@@ -1438,6 +1441,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -2044,6 +2048,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -2203,6 +2208,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -2501,6 +2507,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -2810,6 +2817,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         origin: None,
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
     });
     assert!(
         sent_effects
@@ -3058,6 +3066,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
             state: "queued".into(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
@@ -3438,6 +3447,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -5082,6 +5092,7 @@ fn answering_structured_question_emits_answer_question_command() {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: String::new(),
             acts: Vec::new(),
             thoughts: Vec::new(),
@@ -5193,6 +5204,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: String::new(),
             acts: Vec::new(),
             thoughts: Vec::new(),
@@ -5405,6 +5417,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: String::new(),
             acts: Vec::new(),
             thoughts: Vec::new(),
@@ -5640,6 +5653,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
                 answer: String::new(),
                 acts: Vec::new(),
                 thoughts: Vec::new(),
@@ -5836,6 +5850,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
             answer: String::new(),
             acts: Vec::new(),
             thoughts: Vec::new(),
@@ -9305,6 +9320,7 @@ fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_u
             origin: Some(crowbar_protocol::lever::TurnOrigin::TaskResult),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         });
         assert!(has_command(
             &returned,

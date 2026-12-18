@@ -73,6 +73,7 @@ impl CommandSender {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         });
     }
 
@@ -335,6 +336,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetEffort { .. } => "set-effort",
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
+                AgentCommand::FetchReviewTargets { .. } => "review-targets",
                 AgentCommand::Stop { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
@@ -463,6 +465,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    reviewer,
                 } => ClientRequest::Send {
                     draft_key,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
@@ -477,6 +480,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    reviewer,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel {
@@ -499,6 +503,18 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
+                AgentCommand::FetchReviewTargets {
+                    thread,
+                    cwd,
+                    parent_instance,
+                    parent_mode,
+                } => ClientRequest::ReviewTargets {
+                    thread,
+                    cwd,
+                    parent_instance,
+                    parent_mode,
+                    instance: None,
+                },
                 AgentCommand::Answer {
                     thread,
                     request,

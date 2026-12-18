@@ -233,6 +233,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         },
         ClientRequest::ReadAttachment {
             thread: thread(),
@@ -391,7 +392,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             reuse_child: None,
         }),
         ClientRequest::ReviewTargets {
-            thread: thread(),
+            thread: Some(thread()),
+            cwd: None,
+            parent_instance: None,
+            parent_mode: None,
             instance: None,
         },
         ClientRequest::Models {

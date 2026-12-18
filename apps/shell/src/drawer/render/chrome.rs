@@ -2472,7 +2472,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let total = controller.staged_images.len() + controller.staged_documents.len();
-        if total == 0 && controller.attachment_notice.is_none() {
+        if total == 0 && controller.staged_reviewer.is_none() && controller.attachment_notice.is_none() {
             return None;
         }
         let hover_bg = style::hover_fill(p);
@@ -2485,8 +2485,68 @@ impl AgentSurface {
             .flex_col()
             .gap(px(6.));
 
-        if total > 0 {
+        if total > 0 || controller.staged_reviewer.is_some() {
             let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
+            if let Some(reviewer) = &controller.staged_reviewer {
+                let label = reviewer.label();
+                let aria = format!("Reviewer target: {label}");
+                let bg = style::mix(p.surface, p.focus, 0.12);
+                let border = style::mix(p.line, p.focus, 0.45);
+                row = row.child(
+                    div()
+                        .id("staged-reviewer")
+                        .role(Role::Group)
+                        .aria_label(aria)
+                        .relative()
+                        .h(px(26.))
+                        .pl(px(8.))
+                        .pr(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(bg))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(div().flex_none().child(icon("robot", p.focus, 13.)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.focus))
+                                .child("Reviewer"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(260.))
+                                .text_ellipsis()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.text))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id("staged-reviewer-rm")
+                                .role(Role::Button)
+                                .aria_label("Remove reviewer target")
+                                .relative()
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.canvas)))
+                                .child(icon("close", p.muted, 11.))
+                                .child(tracked(&self.frame, "remove-staged-reviewer".into(), false))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.dispatch_intent(AgentIntent::RemoveStagedReviewer, w, cx);
+                                })),
+                        ),
+                );
+            }
             let all_images = controller.staged_images.clone();
             for (idx, img) in controller.staged_images.iter().enumerate() {
                 let img_id = img.id;

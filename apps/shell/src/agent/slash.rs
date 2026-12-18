@@ -9,7 +9,7 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus};
+use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewStatus, TurnReviewer};
 
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +202,7 @@ pub(crate) enum MenuKind {
     Modes,
     DefaultModes,
     FreeModels,
+    Targets,
 }
 
 /// What taking an item does.
@@ -233,6 +234,8 @@ pub(crate) enum Run {
     Archive,
     Delete,
     Side(String),
+    ReferenceFiles { prefix: String },
+    PickReviewer { prefix: String, reviewer: TurnReviewer },
 }
 
 /// One row of a list.
@@ -279,6 +282,8 @@ pub(crate) enum Wants {
     Offer,
     /// A Model's effort levels.
     Efforts(String),
+    /// The folder's available review targets.
+    ReviewTargets,
 }
 
 impl Menu {
@@ -364,10 +369,30 @@ pub(crate) fn is_drawer_command(text: &str) -> bool {
     }
 }
 
+/// Reads an `@` token at the end of `text` for the composer's reviewer and
+/// file-reference menu. File references (`@"/path"`) and embedded `@` signs
+/// (like email addresses) return `None`.
+pub(crate) fn mention(text: &str) -> Option<(&str, &str)> {
+    let (prefix, query) = text.rsplit_once('@')?;
+    if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
+        return None;
+    }
+    if query.contains(char::is_whitespace) || query.starts_with('"') {
+        return None;
+    }
+    Some((prefix, query))
+}
+
 /// The list the message box calls for, if it calls for one: the commands
 /// while a name is typed, and the choices of a command that takes one.
 /// `provider` is the provider picked in the rail of a list of Models.
 pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
+    if let Some((prefix, query)) = mention(text)
+        && !state.in_side()
+        && state.task_parent().is_none()
+    {
+        return Some(targets(prefix, query, state));
+    }
     if let Some((prefix, query)) = text.rsplit_once('$')
         && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
         && !query.contains(char::is_whitespace)
@@ -386,6 +411,120 @@ pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Op
             _ => None,
         },
     }
+}
+
+fn target_status_refusal(name: &str, status: &ReviewStatus) -> String {
+    match status {
+        ReviewStatus::Available => String::new(),
+        ReviewStatus::Off => format!("{name} is turned off."),
+        ReviewStatus::DelegationOff => format!("{name} is disabled for delegation in Lever Settings."),
+        ReviewStatus::ProjectRestricted => format!("{name} is blocked by this folder's delegation limit."),
+        ReviewStatus::IncompatibleAccess => {
+            format!("{name} needs broader parent access before it can run a read-only review.")
+        }
+        _ => format!("{name} is unavailable ({}).", status.label()),
+    }
+}
+
+fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
+    let mut menu = Menu::of(MenuKind::Targets, "Reviewers & files");
+    let file_entry = vec![(
+        Item {
+            id: "target:files".into(),
+            label: "Reference files…".into(),
+            detail: "Insert file paths (@\"/path\")".into(),
+            tag: Some("Files".into()),
+            current: false,
+            refusal: None,
+            take: Take::Run(Run::ReferenceFiles {
+                prefix: prefix.to_owned(),
+            }),
+        },
+        "files reference path".into(),
+    )];
+    let file_items = narrowed(file_entry, query, false);
+
+    if !state.connected() {
+        menu.items = file_items;
+        menu.note = Some("The Agent is not reachable right now.".into());
+        return menu;
+    }
+    if !state.review_targets_known() {
+        menu.items = file_items;
+        menu.wants = Some(Wants::ReviewTargets);
+        if !state.no_harness() {
+            menu.note = Some("Checking available reviewers…".into());
+        }
+        return menu;
+    }
+
+    let mut available: Vec<(Item, String)> = Vec::new();
+    let mut unavailable: Vec<(Item, String)> = Vec::new();
+    for target in state.review_targets() {
+        let display = if target.name.trim().is_empty() {
+            target.instance.as_str()
+        } else {
+            target.name.as_str()
+        };
+        if target.status == ReviewStatus::Available {
+            for model in &target.models {
+                for effort in model.efforts.iter().flatten() {
+                    let reviewer = TurnReviewer {
+                        instance: target.instance.clone(),
+                        name: display.to_owned(),
+                        model: model.id.clone(),
+                        effort: effort.clone(),
+                    };
+                    let label = reviewer.label();
+                    let detail = target.instance.clone();
+                    let search = format!("{} {} {} {}", target.instance, display, model.id, effort);
+                    available.push((
+                        Item {
+                            id: format!("target:{}:{}:{}", target.instance, model.id, effort),
+                            label,
+                            detail,
+                            tag: Some("Reviewer".into()),
+                            current: false,
+                            refusal: None,
+                            take: Take::Run(Run::PickReviewer {
+                                prefix: prefix.to_owned(),
+                                reviewer,
+                            }),
+                        },
+                        search,
+                    ));
+                }
+            }
+        } else {
+            let reason = target_status_refusal(display, &target.status);
+            let search = format!("{} {} {}", target.instance, display, target.status.label());
+            unavailable.push((
+                Item {
+                    id: format!("target-unavailable:{}", target.instance),
+                    label: display.to_owned(),
+                    detail: target.status.label().to_owned(),
+                    tag: Some("Unavailable".into()),
+                    current: false,
+                    refusal: Some(reason.clone()),
+                    take: Take::Refuse(reason),
+                },
+                search,
+            ));
+        }
+    }
+
+    let mut items = narrowed(available, query, false);
+    items.extend(file_items);
+    items.extend(narrowed(unavailable, query, false));
+    if items.is_empty() {
+        menu.note = Some(if query.is_empty() {
+            "No reviewers available for this folder.".into()
+        } else {
+            "No matching reviewer or file reference.".into()
+        });
+    }
+    menu.items = items;
+    menu
 }
 
 fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {

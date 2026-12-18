@@ -103,6 +103,7 @@ pub(super) enum ViewEffect {
     SetProjectFolderText(String),
     SyncComposerMenu { list_open: bool, rail_open: bool },
     Focus(FocusTarget),
+    OpenFileReferencePicker,
     ProjectFormOpened,
     ScrollToBottom,
     ScrollToBottomIfNearBottom,
@@ -181,6 +182,7 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
         }
         AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
+        AgentEffect::OpenFileReferencePicker => RoutedEffect::View(ViewEffect::OpenFileReferencePicker),
         AgentEffect::ProjectFormOpened => RoutedEffect::View(ViewEffect::ProjectFormOpened),
         AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
         AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),

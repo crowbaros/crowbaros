@@ -9,8 +9,26 @@ use crate::project::{FolderFingerprint, ProjectError};
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
-    Reply, ReviewModel, ReviewStatus, ReviewTarget,
+    Reply, ReviewModel, ReviewStatus, ReviewTarget, SendReviewer, TurnReviewer, resolve_review_target,
 };
+
+pub(super) struct ReviewTargetsQuery<'a> {
+    pub(super) thread: Option<&'a str>,
+    pub(super) cwd: Option<&'a str>,
+    pub(super) parent_instance: Option<&'a str>,
+    pub(super) parent_mode: Option<&'a str>,
+    pub(super) instance: Option<&'a str>,
+}
+
+pub(super) struct ReviewerCheck<'a> {
+    pub(super) thread: Option<&'a str>,
+    pub(super) cwd: &'a str,
+    pub(super) parent_instance: Option<&'a str>,
+    pub(super) parent_mode: Option<&'a str>,
+    pub(super) reviewer: &'a SendReviewer,
+    pub(super) folders: Option<&'a ReviewFolders>,
+    pub(super) result: Option<&'a ProjectResult>,
+}
 
 pub(super) enum ReviewDelivery {
     Wait,
@@ -926,28 +944,36 @@ impl Service {
     pub(super) fn handle_review_targets(
         &mut self,
         peer: u64,
-        thread: String,
-        instance: Option<String>,
+        query: ReviewTargetsQuery<'_>,
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
-        let parent = match self.review_parent(&thread) {
-            Ok(parent) => parent,
-            Err(outcome) => return outcome,
+        let (parent, query_cwd) = match query.thread {
+            Some(tid) => match self.review_parent(tid) {
+                Ok(parent) => {
+                    let cwd = parent.cwd.clone();
+                    (Some(parent), cwd)
+                }
+                Err(outcome) => return outcome,
+            },
+            None => (None, query.cwd.map_or_else(default_cwd, str::to_owned)),
         };
         if self.delegation_settings().is_none() {
-            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]), None);
+            return self.review_targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
         }
-        if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
+        if let Err(outcome) = self.instances_for_query(query.instance) {
             return outcome;
         }
-        let copy = match self.recorded().copy_for_thread(&thread) {
-            Ok(copy) => copy,
-            Err(error @ ProjectError::Storage(_)) => {
-                return error_outcome(error.code(), error.message());
-            }
-            Err(_) => {
-                return self.review_targets(&thread, instance.as_deref(), parent, None, None);
-            }
+        let copy = match query.thread {
+            Some(tid) => match self.recorded().copy_for_thread(tid) {
+                Ok(copy) => copy,
+                Err(error @ ProjectError::Storage(_)) => {
+                    return error_outcome(error.code(), error.message());
+                }
+                Err(_) => {
+                    return self.review_targets(&query, parent.as_ref(), &query_cwd, None, None);
+                }
+            },
+            None => None,
         };
         let rules = self.project_delegation();
         if copy.is_none()
@@ -957,18 +983,118 @@ impl Service {
                 .reserved_project_folders()
                 .is_ok_and(|roots| roots.is_empty())
         {
-            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]), None);
+            return self.review_targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
         }
         self.check_project_folders(
             peer,
             ProjectCheck::Review {
                 caller,
-                thread,
-                instance,
-                cwd: parent.cwd,
+                thread: query.thread.map(str::to_owned),
+                parent_instance: query.parent_instance.map(str::to_owned),
+                parent_mode: query.parent_mode.map(str::to_owned),
+                instance: query.instance.map(str::to_owned),
+                cwd: query_cwd,
                 rules: rules.to_vec(),
             },
         )
+    }
+
+    pub(super) fn check_send_reviewer_preflight(
+        &self,
+        thread: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<(String, bool), RequestOutcome> {
+        let (query_cwd, has_copy) = match thread {
+            Some(tid) => {
+                let parent = self.review_parent(tid)?;
+                self.review_capacity(tid)?.require(1)?;
+                let copy = match self.recorded().copy_for_thread(tid) {
+                    Ok(copy) => copy.is_some(),
+                    Err(error @ ProjectError::Storage(_)) => {
+                        return Err(error_outcome(error.code(), error.message()));
+                    }
+                    Err(_) => true,
+                };
+                (parent.cwd, copy)
+            }
+            None => (cwd.map_or_else(default_cwd, str::to_owned), false),
+        };
+        let needs_check = self.delegation_settings().is_some()
+            && (has_copy
+                || !self.project_delegation().is_empty()
+                || !self
+                    .recorded()
+                    .reserved_project_folders()
+                    .is_ok_and(|roots| roots.is_empty()));
+        Ok((query_cwd, needs_check))
+    }
+
+    pub(super) fn resolve_send_reviewer(&self, check: &ReviewerCheck<'_>) -> Result<TurnReviewer, RequestOutcome> {
+        let (parent, effective_cwd) = match check.thread {
+            Some(tid) => {
+                let parent = self.review_parent(tid)?;
+                if self.recorded().being_deleted(tid) || self.recorded().stop_pending(Some(tid)) {
+                    return Err(refused("The parent is being deleted or stopped."));
+                }
+                self.review_capacity(tid)?.require(1)?;
+                let parent_inst = self
+                    .resolve_session_instance(&parent)
+                    .or_else(|| self.resolve_thread_instance(&parent))
+                    .and_then(|id| self.instance_config(&id));
+                if !parent_inst
+                    .is_some_and(|inst| inst.enabled && factory::describe(inst.kind).identifies_review_caller)
+                {
+                    return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
+                }
+                let cwd = parent.cwd.clone();
+                (Some(parent), cwd)
+            }
+            None => {
+                let inst_id = check
+                    .parent_instance
+                    .map(str::to_owned)
+                    .or_else(|| self.default_instance_id());
+                let parent_inst = inst_id.as_deref().and_then(|id| self.instance_config(id));
+                if !parent_inst
+                    .is_some_and(|inst| inst.enabled && factory::describe(inst.kind).identifies_review_caller)
+                {
+                    return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
+                }
+                (None, check.cwd.to_owned())
+            }
+        };
+
+        let (directory, limits_owned): (CatalogDirectory<'_>, Option<Vec<&ProjectDelegation>>) =
+            match (check.folders, check.result) {
+                (Some(folders), Some(result)) => {
+                    let directory = self.review_directory(check.thread, &effective_cwd, result)?;
+                    let limits = self.review_project_limits(&effective_cwd, folders, result.matches())?;
+                    (directory, Some(limits))
+                }
+                _ => {
+                    if !self.project_delegation().is_empty() {
+                        return Err(refused(
+                            "The project or delegation settings changed. Check the task again.",
+                        ));
+                    }
+                    (
+                        CatalogDirectory {
+                            cwd: Some(&effective_cwd),
+                            folders: None,
+                        },
+                        Some(Vec::new()),
+                    )
+                }
+            };
+
+        let (compatible, _) =
+            self.parent_review_access(check.thread, parent.as_ref(), check.parent_instance, check.parent_mode)?;
+        let instances = self.instances_for_query(None)?;
+        let targets: Vec<ReviewTarget> = instances
+            .iter()
+            .map(|inst| self.review_target(inst, directory, compatible, limits_owned.as_deref()))
+            .collect();
+        resolve_review_target(&targets, check.reviewer).map_err(|reason| refused(&reason))
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
@@ -984,17 +1110,20 @@ impl Service {
 
     pub(super) fn checked_review_targets(
         &self,
-        thread: &str,
-        instance: Option<&str>,
+        query: ReviewTargetsQuery<'_>,
         cwd: &str,
         rules: &[ProjectDelegation],
         result: &ProjectResult,
     ) -> RequestOutcome {
-        let parent = match self.review_parent(thread) {
-            Ok(parent) => parent,
-            Err(outcome) => return outcome,
+        let parent = match query.thread {
+            Some(tid) => match self.review_parent(tid) {
+                Ok(parent) => Some(parent),
+                Err(outcome) => return outcome,
+            },
+            None => None,
         };
-        let directory = match self.review_directory(Some(thread), cwd, result) {
+        let effective_cwd = parent.as_ref().map_or(cwd, |p| p.cwd.as_str());
+        let directory = match self.review_directory(query.thread, cwd, result) {
             Ok(directory) => Some(directory),
             Err(outcome)
                 if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) =>
@@ -1006,7 +1135,9 @@ impl Service {
         let limits = result
             .matches()
             .filter(|_| directory.is_some())
-            .filter(|matches| matches.len() == rules.len() && parent.cwd == cwd && self.project_delegation() == rules)
+            .filter(|matches| {
+                matches.len() == rules.len() && effective_cwd == cwd && self.project_delegation() == rules
+            })
             .map(|matches| {
                 rules
                     .iter()
@@ -1015,31 +1146,64 @@ impl Service {
                     .collect::<Vec<_>>()
             });
         self.review_targets(
-            thread,
-            instance,
-            parent,
+            &query,
+            parent.as_ref(),
+            effective_cwd,
             limits.as_deref(),
             directory.and_then(|dir| dir.folders),
         )
     }
 
+    fn parent_review_access(
+        &self,
+        thread: Option<&str>,
+        parent: Option<&ThreadMeta>,
+        parent_instance: Option<&str>,
+        parent_mode: Option<&str>,
+    ) -> Result<(bool, String), RequestOutcome> {
+        if let (Some(tid), Some(parent)) = (thread, parent) {
+            let compatible = self
+                .review_access_fits(tid, parent)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
+            return Ok((compatible, parent.mode.clone()));
+        }
+        let inst_id = parent_instance
+            .map(str::to_owned)
+            .or_else(|| self.default_instance_id());
+        let inst = inst_id.as_deref().and_then(|id| self.instance_config(id));
+        let mode = parent_mode.map_or_else(
+            || {
+                let start = self.new_thread_start();
+                if start.mode.is_some() {
+                    start.start_mode(inst).to_owned()
+                } else {
+                    self.default_mode()
+                }
+            },
+            str::to_owned,
+        );
+        let compatible = inst.is_some_and(|i| i.enabled && access_covers_review(i.kind, &mode));
+        Ok((compatible, mode))
+    }
+
     fn review_targets(
         &self,
-        thread: &str,
-        instance: Option<&str>,
-        parent: ThreadMeta,
+        query: &ReviewTargetsQuery<'_>,
+        parent: Option<&ThreadMeta>,
+        cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
         folders: Option<&[crate::project::Folder]>,
     ) -> RequestOutcome {
         let directory = CatalogDirectory {
-            cwd: Some(&parent.cwd),
+            cwd: Some(cwd),
             folders,
         };
-        let compatible = match self.review_access_fits(thread, &parent) {
-            Ok(fits) => fits,
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-        };
-        let instances = match self.instances_for_query(instance) {
+        let (compatible, mode) =
+            match self.parent_review_access(query.thread, parent, query.parent_instance, query.parent_mode) {
+                Ok(access) => access,
+                Err(outcome) => return outcome,
+            };
+        let instances = match self.instances_for_query(query.instance) {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
@@ -1048,8 +1212,8 @@ impl Service {
             .map(|inst| self.review_target(inst, directory, compatible, limits))
             .collect();
         let reply = Reply::ReviewTargets {
-            thread: thread.into(),
-            parent_mode: parent.mode,
+            thread: query.thread.unwrap_or_default().into(),
+            parent_mode: mode,
             delegation: self.delegation_settings().map(|settings| settings.when),
             required_access: REVIEW_ACCESS.id(),
             targets,

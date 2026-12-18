@@ -331,6 +331,7 @@ impl AgentState {
             AgentEvent::Recovered(ref resumed) if self.thread.as_deref() != Some(resumed.thread.as_str()) => false,
             AgentEvent::Resumed(resumed) | AgentEvent::Recovered(resumed) => {
                 self.error = None;
+                self.instances.clear_review_targets();
                 self.apply_resumed(resumed, drawer_up);
                 true
             }
@@ -418,6 +419,7 @@ impl AgentState {
                 origin,
                 images,
                 documents,
+                reviewer,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -442,6 +444,9 @@ impl AgentState {
                     if !documents.is_empty() {
                         existing.documents = documents;
                     }
+                    if reviewer.is_some() {
+                        existing.reviewer = reviewer;
+                    }
                     if from_harness {
                         existing.from_harness = true;
                         existing.state = TurnState::Working;
@@ -454,6 +459,7 @@ impl AgentState {
                         shares: Vec::new(),
                         images,
                         documents,
+                        reviewer,
                         acts: Vec::new(),
                         thoughts: Vec::new(),
                         compactions: Vec::new(),
@@ -1031,6 +1037,7 @@ impl AgentState {
                     return false;
                 }
                 self.mode = Some(mode);
+                self.instances.clear_review_targets();
                 true
             }
             AgentEvent::DefaultMode(mode) => {
@@ -1221,6 +1228,13 @@ impl AgentState {
                         changed
                     }
                 }
+            }
+            AgentEvent::ReviewTargets { thread, targets } => {
+                if thread != self.thread {
+                    return false;
+                }
+                let key = self.review_targets_key();
+                self.instances.set_review_targets(key, targets)
             }
             AgentEvent::ModelSet {
                 thread,

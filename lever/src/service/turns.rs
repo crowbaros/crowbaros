@@ -18,7 +18,7 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
-    ShareRequestState, SubagentState, TaskSummary, TurnOrigin, TurnState,
+    ShareRequestState, SubagentState, TaskSummary, TurnOrigin, TurnReviewer, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
@@ -133,6 +133,8 @@ pub(super) struct WorkingTurn {
     pub(super) user_images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
     /// Persisted user-attached documents for this turn.
     pub(super) user_documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire>,
+    /// Persisted reviewer target named on this turn by the person, if any.
+    pub(super) reviewer: Option<TurnReviewer>,
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
@@ -176,6 +178,7 @@ impl WorkingTurn {
             share_audits: Vec::new(),
             user_images: Vec::new(),
             user_documents: Vec::new(),
+            reviewer: None,
             cwd: meta.cwd,
             existing_session_id: meta.harness_session_id,
             desired_model: None,
@@ -1380,6 +1383,7 @@ impl Service {
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             }
             .into(),
         });
@@ -2369,6 +2373,7 @@ impl Service {
             share_audits,
             user_images,
             user_documents,
+            reviewer,
         ) = {
             let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
@@ -2383,6 +2388,7 @@ impl Service {
                 active.share_audits.clone(),
                 active.user_images.clone(),
                 active.user_documents.clone(),
+                active.reviewer.clone(),
             )
         };
         let mut share_audits = share_audits;
@@ -2431,9 +2437,11 @@ impl Service {
                 }
             }
         }
+        let reviewer_prompt = reviewer.as_ref().and_then(reviewer_target_prompt);
         let standalone = handoff_prompt.is_none()
             && tasks.is_none()
             && share_prompt.is_none()
+            && reviewer_prompt.is_none()
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
@@ -2444,6 +2452,9 @@ impl Service {
         }
         if let Some(tasks) = &tasks {
             context_parts.push(tasks.as_str());
+        }
+        if let Some(target) = &reviewer_prompt {
+            context_parts.push(target.as_str());
         }
         if let Some(shared) = &share_prompt {
             context_parts.push(shared.as_str());
@@ -2794,6 +2805,7 @@ impl Service {
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             }
             .into(),
         });
@@ -2907,6 +2919,24 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
         }
         .into(),
     }
+}
+
+fn reviewer_target_prompt(target: &TurnReviewer) -> Option<String> {
+    let payload = serde_json::to_string(&serde_json::json!({
+        "instance": target.instance,
+        "name": target.name,
+        "model": target.model,
+        "effort": target.effort,
+    }))
+    .ok()?;
+    let escaped = crate::format::escape_prompt_json(&payload);
+    Some(format!(
+        "<reviewer-target>\n\
+         The person named this reviewer target on this message for one read-only assignment: {escaped}\n\
+         Write the brief yourself and call `delegate` with one assignment using that exact `instance`, `model` and `effort`.\n\
+         Do not start a task group, do not treat this as extra access or skipped confirmation, and ask the person first before replacing this target.\n\
+         </reviewer-target>"
+    ))
 }
 
 #[cfg(test)]

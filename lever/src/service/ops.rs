@@ -6,7 +6,7 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::ReviewDelivery;
+use super::delegation::{ReviewDelivery, ReviewerCheck};
 use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -865,6 +865,43 @@ impl Service {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
+                if let Some(reviewer) = &queued.reviewer {
+                    let meta_cwd = self
+                        .recorded()
+                        .meta(thread_id)
+                        .ok()
+                        .flatten()
+                        .map(|m| m.cwd)
+                        .unwrap_or_default();
+                    let exact = crowbar_protocol::lever::SendReviewer::Exact {
+                        instance: reviewer.instance.clone(),
+                        model: reviewer.model.clone(),
+                        effort: reviewer.effort.clone(),
+                    };
+                    match self.resolve_send_reviewer(&ReviewerCheck {
+                        thread: Some(thread_id),
+                        cwd: &meta_cwd,
+                        parent_instance: None,
+                        parent_mode: None,
+                        reviewer: &exact,
+                        folders: None,
+                        result: None,
+                    }) {
+                        Ok(resolved) => request.resolved_reviewer = Some(resolved),
+                        Err(outcome) => {
+                            let reason = outcome
+                                .reply
+                                .as_ref()
+                                .and_then(ReplyFrame::refusal_message)
+                                .unwrap_or("The requested reviewer is no longer available.")
+                                .to_owned();
+                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                            let note = format!("Queued message dropped: {reason}");
+                            broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
+                            return;
+                        }
+                    }
+                }
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -1297,6 +1334,47 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let ClientRequest::Send {
+            reviewer: Some(_),
+            ref thread,
+            ref cwd,
+            ref draft_key,
+            ..
+        } = request
+        {
+            if client.caller != SendCaller::Person {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can name a reviewer target on a message.",
+                );
+            }
+            if let Some(key) = draft_key.as_deref() {
+                match self.recorded().draft_settled(key) {
+                    Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
+                    Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+                    Ok(false) => {}
+                }
+            }
+            let (query_cwd, needs_check) = match self.check_send_reviewer_preflight(thread.as_deref(), cwd.as_deref()) {
+                Ok(checked) => checked,
+                Err(outcome) => return outcome,
+            };
+            if self.checking_saved_catalog(&request, Some(query_cwd.as_str())) {
+                self.wait_for_saved_catalog(client, request);
+                return RequestOutcome::default();
+            }
+            if needs_check {
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::SendReviewer {
+                        client,
+                        request: Box::new(request),
+                        folders: self.review_folders(query_cwd),
+                    },
+                );
+            }
+            return self.send_or_query_inner(client, request, None, None, log);
+        }
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
                 self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
@@ -1337,7 +1415,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(DirectoryRequest::Client(request)),
+                        request: Box::new(DirectoryRequest::Client(Box::new(request))),
                         cwd,
                         reserved,
                     },
@@ -1415,8 +1493,10 @@ impl Service {
                 } else {
                     match &request {
                         DirectoryRequest::Send(request) => request.thread.as_deref(),
-                        DirectoryRequest::Client(ClientRequest::Resume { thread }) => Some(thread.as_str()),
-                        DirectoryRequest::Client(_) => None,
+                        DirectoryRequest::Client(client_req) => match client_req.as_ref() {
+                            ClientRequest::Resume { thread } => Some(thread.as_str()),
+                            _ => None,
+                        },
                     }
                 };
                 if let Some(thread) = target {
@@ -1440,7 +1520,7 @@ impl Service {
                     }
                 }
                 match request {
-                    DirectoryRequest::Client(request) => self.send_or_query(client, request, Some(&folders), log),
+                    DirectoryRequest::Client(request) => self.send_or_query(client, *request, Some(&folders), log),
                     DirectoryRequest::Send(mut request) => {
                         request.catalog_folder = Some(FolderFingerprint::checked(&folders));
                         request.retry_folders = Some(folders);
@@ -1456,11 +1536,38 @@ impl Service {
         }
     }
 
+    pub(super) fn checked_send_reviewer(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let checked_folders = match &result.destination {
+            Some(Ok(found)) => Some(found.as_slice()),
+            Some(Err(error)) => return error_outcome(error.code(), error.message()),
+            None => None,
+        };
+        self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), log)
+    }
+
     fn send_or_query(
         &mut self,
         client: SendClient,
         request: ClientRequest,
         folders: Option<&[Folder]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.send_or_query_inner(client, request, folders, None, log)
+    }
+
+    fn send_or_query_inner(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        folders: Option<&[Folder]>,
+        review_check: Option<(&ReviewFolders, &ProjectResult)>,
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
@@ -1553,7 +1660,38 @@ impl Service {
                 shares,
                 images,
                 documents,
+                reviewer,
             } => {
+                let resolved_reviewer = if let Some(ref send_reviewer) = reviewer {
+                    if client.caller != SendCaller::Person {
+                        return error_outcome(
+                            ErrorCode::Unauthorized,
+                            "Only the person can name a reviewer target on a message.",
+                        );
+                    }
+                    let effective_cwd = cwd.clone().unwrap_or_else(default_cwd);
+                    let default_inst = self.default_instance_id();
+                    let parent_instance = instance.as_deref().or(project_start.instance.as_deref());
+                    let parent_mode = mode.as_deref().or_else(|| {
+                        parent_instance
+                            .or(default_inst.as_deref())
+                            .and_then(|id| project_start.mode_for(id, default_inst.as_deref()))
+                    });
+                    match self.resolve_send_reviewer(&ReviewerCheck {
+                        thread: thread.as_deref(),
+                        cwd: &effective_cwd,
+                        parent_instance,
+                        parent_mode,
+                        reviewer: send_reviewer,
+                        folders: review_check.map(|(f, _)| f),
+                        result: review_check.map(|(_, r)| r),
+                    }) {
+                        Ok(resolved) => Some(resolved),
+                        Err(outcome) => return outcome,
+                    }
+                } else {
+                    None
+                };
                 let request = SendRequest {
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
@@ -1574,6 +1712,8 @@ impl Service {
                     shares,
                     images,
                     documents,
+                    reviewer,
+                    resolved_reviewer,
                     pre_saved_images: Vec::new(),
                     pre_saved_documents: Vec::new(),
                 };
@@ -1654,6 +1794,9 @@ impl Service {
                         Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                         Ok(_) => {}
                     }
+                }
+                if request.reviewer.is_some() || request.resolved_reviewer.is_some() {
+                    return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
@@ -2323,7 +2466,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(DirectoryRequest::Send(request.clone())),
+                        request: Box::new(DirectoryRequest::Send(Box::new(request.clone()))),
                         cwd: meta.cwd,
                         reserved,
                     },
@@ -2597,6 +2740,7 @@ impl Service {
         if busy {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
+                && request.resolved_reviewer.is_none()
                 && !self.thread_control_requested(tid, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
@@ -3124,6 +3268,10 @@ impl Service {
         let documents_json = (!files.documents.is_empty())
             .then(|| serde_json::to_string(&files.documents).ok())
             .flatten();
+        let reviewer_json = request
+            .resolved_reviewer
+            .as_ref()
+            .and_then(|reviewer| serde_json::to_string(reviewer).ok());
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
             SendOrigin::TaskResult(group) => self
@@ -3139,6 +3287,7 @@ impl Service {
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
+                    reviewer: reviewer_json.as_deref(),
                 },
                 prepared.started_at,
             ),
@@ -3642,6 +3791,7 @@ impl Service {
                 },
                 images: files.images.clone(),
                 documents: files.documents.clone(),
+                reviewer: request.resolved_reviewer.clone(),
             }
             .into(),
         };
@@ -3776,6 +3926,7 @@ impl Service {
                 share_audits: attached.audits,
                 user_images: files.images,
                 user_documents: files.documents,
+                reviewer: request.resolved_reviewer.clone(),
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 model_inherited: target.new_thread

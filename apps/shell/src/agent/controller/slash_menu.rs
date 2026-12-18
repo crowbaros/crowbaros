@@ -87,7 +87,7 @@ pub(crate) fn list_for_key(menu: &Menu, draft: &str) -> String {
     let named = match slash::typed(draft) {
         slash::Typed::Name(query) => query.to_string(),
         slash::Typed::Command { arg, .. } => arg.to_string(),
-        slash::Typed::Words => String::new(),
+        slash::Typed::Words => slash::mention(draft).map_or_else(String::new, |(_, q)| q.to_string()),
     };
     format!("{:?}|{named}|{:?}|{}", menu.kind, menu.provider, menu.items.is_empty())
 }

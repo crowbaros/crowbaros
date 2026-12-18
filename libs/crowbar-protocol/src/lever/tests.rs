@@ -143,6 +143,7 @@ fn client_request_and_reply_roundtrip() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
     };
     let encoded = serde_json::to_value(&req).unwrap();
     assert_eq!(
@@ -172,6 +173,7 @@ fn client_request_and_reply_roundtrip() {
             path: "/tmp/spec.pdf".into(),
             name: Some("spec.pdf".into()),
         }],
+        reviewer: None,
     };
     let encoded_img = serde_json::to_value(&img_req).unwrap();
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded_img).unwrap(), img_req);
@@ -1272,6 +1274,7 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             origin: Some("wait".into()),
             images: Vec::new(),
             documents: Vec::new(),
+            reviewer: None,
         })
     );
 }

@@ -161,6 +161,7 @@ fn full_turn() -> Turn {
         shares: vec![wire(share()), wire(json!({ "kind": "clipboard", "mime": "empty" }))],
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: vec![
             act("a-1", ActState::Pending),
             act("a-2", ActState::Working),
@@ -230,6 +231,7 @@ fn full_turn() -> Turn {
                 state: QueuedState::Queued,
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             },
             Queued {
                 id: "q-2".into(),
@@ -237,6 +239,7 @@ fn full_turn() -> Turn {
                 state: QueuedState::Dropped,
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             },
             Queued {
                 id: "q-3".into(),
@@ -244,6 +247,7 @@ fn full_turn() -> Turn {
                 state: QueuedState::Sent,
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             },
             Queued {
                 id: "q-4".into(),
@@ -251,6 +255,7 @@ fn full_turn() -> Turn {
                 state: QueuedState::Removed,
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             },
             Queued {
                 id: "q-5".into(),
@@ -258,6 +263,7 @@ fn full_turn() -> Turn {
                 state: QueuedState::from("held"),
                 images: Vec::new(),
                 documents: Vec::new(),
+                reviewer: None,
             },
         ],
     }
@@ -271,6 +277,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -357,6 +364,7 @@ fn full_state() -> AgentState {
                 "state": "signed-in"
             }])),
             known: true,
+            review_targets: Default::default(),
         },
         instance_offers: BTreeMap::from([("opencode".to_string(), wire(json!({ "instance": "opencode" })))]),
         model_names: BTreeMap::from([("m-1".to_string(), "Model One".to_string())]),

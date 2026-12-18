@@ -10,6 +10,7 @@ use super::harness::{
     InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewTarget, SecretValue, StatusInfo,
     TitleModel,
 };
+use super::reviewer::{SendReviewer, TurnReviewer};
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
     deserialize_double_option, deserialize_lenient_vec, is_false,
@@ -266,6 +267,8 @@ pub enum ClientRequest {
         images: Vec<SendImage>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewer: Option<SendReviewer>,
     },
     ReadAttachment {
         thread: String,
@@ -372,7 +375,14 @@ pub enum ClientRequest {
     Review(ReviewRequest),
     Research(ResearchRequest),
     ReviewTargets {
-        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
     },
@@ -938,6 +948,8 @@ pub enum Event {
             deserialize_with = "deserialize_lenient_vec"
         )]
         documents: Vec<DocumentAttachmentWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewer: Option<TurnReviewer>,
     },
     TurnShares {
         thread: String,

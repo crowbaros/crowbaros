@@ -8,8 +8,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
-    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare, ShareAudit, ThreadMoveWire,
-    ThreadSummary, WaitWire,
+    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendReviewer,
+    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnReviewer, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +168,7 @@ pub(crate) enum AgentEvent {
         origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
+        reviewer: Option<TurnReviewer>,
     },
     Attachment {
         id: String,
@@ -323,6 +324,10 @@ pub(crate) enum AgentEvent {
         instance: Option<String>,
         commands: Vec<CommandInfo>,
         known: bool,
+    },
+    ReviewTargets {
+        thread: Option<String>,
+        targets: Vec<LeverReviewTarget>,
     },
     ModelSet {
         thread: String,
@@ -508,6 +513,7 @@ pub(crate) enum AgentCommand {
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
+        reviewer: Option<SendReviewer>,
     },
     ReadAttachment {
         thread: String,
@@ -530,6 +536,12 @@ pub(crate) enum AgentCommand {
     FetchCommands {
         thread: Option<String>,
         instance: Option<String>,
+    },
+    FetchReviewTargets {
+        thread: Option<String>,
+        cwd: Option<String>,
+        parent_instance: Option<String>,
+        parent_mode: Option<String>,
     },
     Stop {
         thread: String,

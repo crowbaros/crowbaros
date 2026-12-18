@@ -98,6 +98,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: vec![Act {
             id: "a1".into(),
             kind: "command".into(),
@@ -225,6 +226,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -701,6 +703,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
+        reviewer: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),

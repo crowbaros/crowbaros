@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::ReviewCapacity;
+use super::super::delegation::{ReviewCapacity, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -42,6 +42,15 @@ pub(super) enum ReviewTool {
     Give(ReviewGroup),
     Result { page: TaskResultPage, cwd: String },
     Stop(TaskChild),
+}
+
+pub(super) enum ReviewAsk {
+    No,
+    DelegationPolicy,
+    Substitution {
+        requested: crowbar_protocol::lever::TurnReviewer,
+        proposed: String,
+    },
 }
 
 fn bad_request(message: &str) -> RequestOutcome {
@@ -228,11 +237,46 @@ impl Service {
         }
     }
 
-    pub(super) fn ask_for_review(&self, tool: &ReviewTool) -> bool {
-        matches!(tool, ReviewTool::Give(_))
-            && !self
-                .delegation_settings()
-                .is_some_and(|s| s.when == DelegationWhen::WheneverUseful)
+    pub(super) fn review_ask(&self, thread: &str, tool: &ReviewTool) -> ReviewAsk {
+        let ReviewTool::Give(request) = tool else {
+            return ReviewAsk::No;
+        };
+        match self.recorded().turn_reviewer(thread, request.turn) {
+            Ok(Some(requested)) => {
+                let exact_match = request.assignments.len() == 1
+                    && request
+                        .assignments
+                        .first()
+                        .is_some_and(|a| requested.matches_assignment(&a.instance, &a.model, &a.effort));
+                if !exact_match {
+                    let proposed = if request.assignments.len() == 1 {
+                        let a = &request.assignments[0];
+                        format!("{} · {} · {}", a.instance, a.model, a.effort)
+                    } else {
+                        format!(
+                            "{} assignments ({})",
+                            request.assignments.len(),
+                            request
+                                .assignments
+                                .iter()
+                                .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    return ReviewAsk::Substitution { requested, proposed };
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return ReviewAsk::DelegationPolicy,
+        }
+        if !self
+            .delegation_settings()
+            .is_some_and(|s| s.when == DelegationWhen::WheneverUseful)
+        {
+            return ReviewAsk::DelegationPolicy;
+        }
+        ReviewAsk::No
     }
 
     pub(super) fn run_review_tool(
@@ -245,7 +289,17 @@ impl Service {
     ) -> RequestOutcome {
         review_reply(match tool {
             ReviewTool::Targets(instance) => {
-                let outcome = self.handle_review_targets(peer, thread.to_string(), instance, Some(caller));
+                let outcome = self.handle_review_targets(
+                    peer,
+                    ReviewTargetsQuery {
+                        thread: Some(thread),
+                        cwd: None,
+                        parent_instance: None,
+                        parent_mode: None,
+                        instance: instance.as_deref(),
+                    },
+                    Some(caller),
+                );
                 return self.review_targets_reply(outcome);
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),

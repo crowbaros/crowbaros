@@ -1106,6 +1106,11 @@ impl AgentSurface {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
                 }
             }
+            ViewEffect::OpenFileReferencePicker => {
+                if let Some(window) = window {
+                    self.open_file_picker(true, window, cx);
+                }
+            }
             ViewEffect::ProjectFormOpened => {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();

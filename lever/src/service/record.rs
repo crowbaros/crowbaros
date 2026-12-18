@@ -993,6 +993,14 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn turn_reviewer(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+    ) -> Result<Option<crowbar_protocol::lever::TurnReviewer>, String> {
+        self.store.turn_reviewer(thread_id, turn_number)
+    }
+
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
         self.store.queued_folder(id)
     }

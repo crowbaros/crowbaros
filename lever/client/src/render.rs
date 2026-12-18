@@ -8,7 +8,7 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
     SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnOrigin,
-    TurnWire, canonical_mode_name, steer_offset,
+    TurnReviewer, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -543,16 +543,21 @@ pub(crate) fn show_request(
 
 /// Prints a queued message's state change to standard error.
 pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+    let target = queued
+        .reviewer
+        .as_ref()
+        .map(|reviewer| format!(" [reviewer: {}]", plain(&reviewer.label())))
+        .unwrap_or_default();
     let line = match &queued.state {
         QueuedState::Queued => format!(
-            "[waiting] {} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
+            "[waiting] {}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
             plain(&queued.text),
             plain(thread),
             plain(&queued.id)
         ),
-        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}", plain(&queued.text)),
-        QueuedState::Dropped => format!("[not sent] {}", plain(&queued.text)),
-        QueuedState::Removed => format!("[taken back] {}", plain(&queued.text)),
+        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}{target}", plain(&queued.text)),
+        QueuedState::Dropped => format!("[not sent] {}{target}", plain(&queued.text)),
+        QueuedState::Removed => format!("[taken back] {}{target}", plain(&queued.text)),
         QueuedState::Confirming
         | QueuedState::Steering
         | QueuedState::Going
@@ -561,6 +566,13 @@ pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str
     };
     answer.make_way()?;
     eprintln!("{line}");
+    Ok(())
+}
+
+/// Prints the reviewer target persisted on a turn, using the same label the drawer shows.
+pub(crate) fn show_reviewer(answer: &mut Answer, reviewer: &TurnReviewer) -> Result<()> {
+    answer.make_way()?;
+    eprintln!("[reviewer] {}", plain(&reviewer.label()));
     Ok(())
 }
 

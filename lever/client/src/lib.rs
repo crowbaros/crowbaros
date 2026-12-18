@@ -69,6 +69,7 @@ pub fn run() -> ExitCode {
             instance,
             model,
             mode,
+            reviewer,
             message,
         } => talk::once(
             &mut lever,
@@ -76,6 +77,7 @@ pub fn run() -> ExitCode {
             instance.as_deref(),
             model.as_deref(),
             mode.as_deref(),
+            reviewer.as_deref(),
             message,
         ),
         Command::SetModel {

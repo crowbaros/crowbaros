@@ -1445,6 +1445,14 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::RemoveStagedReviewer => {
+                if self.composer.remove_staged_reviewer(&self.state) {
+                    self.state.clear_error();
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::ClearAttachments => {
                 if self.composer.clear_attachments(&self.state) {
                     effects.push(AgentEffect::SyncAgentView);

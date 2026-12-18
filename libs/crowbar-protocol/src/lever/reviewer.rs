@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: MIT
+
+use super::harness::{ReviewStatus, ReviewTarget};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_REVIEWER_NAME_BYTES: usize = 256;
+
+/// Reviewer target requested by the person on a `send` message for one assignment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SendReviewer {
+    /// Exact harness instance, Model and effort selected from `review_targets`.
+    Exact {
+        instance: String,
+        model: String,
+        effort: String,
+    },
+    /// A name typed by the person, resolved by Lever against live `review_targets`.
+    Named { name: String },
+}
+
+/// Resolved reviewer target persisted with a person's message for one assignment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnReviewer {
+    pub instance: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl TurnReviewer {
+    /// Display name for the harness instance, falling back to its ID.
+    pub fn harness_label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.instance
+        } else {
+            self.name.trim()
+        }
+    }
+
+    /// Human-readable target summary shared by the drawer and terminal client.
+    pub fn label(&self) -> String {
+        format!("{} · {} · {}", self.harness_label(), self.model, self.effort)
+    }
+
+    /// Whether a `delegate` assignment targets this exact instance, Model and effort.
+    pub fn matches_assignment(&self, instance: &str, model: &str, effort: &str) -> bool {
+        self.instance == instance && self.model == model && self.effort == effort
+    }
+
+    /// Whether all required fields are non-empty and free of control characters.
+    pub fn is_valid(&self) -> bool {
+        valid_token(&self.instance)
+            && valid_token(&self.model)
+            && valid_token(&self.effort)
+            && !self.name.chars().any(char::is_control)
+    }
+}
+
+fn valid_token(value: &str) -> bool {
+    !value.is_empty()
+        && value == value.trim()
+        && value.len() <= MAX_REVIEWER_NAME_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn target_display(target: &ReviewTarget) -> &str {
+    if target.name.trim().is_empty() {
+        &target.instance
+    } else {
+        target.name.trim()
+    }
+}
+
+fn eq_ci(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut text_chars = text.char_indices();
+    let mut prefix_lower = prefix.chars().flat_map(char::to_lowercase);
+    let mut end = 0usize;
+    loop {
+        match prefix_lower.next() {
+            None => break,
+            Some(expected) => {
+                let (idx, ch) = text_chars.next()?;
+                let mut ch_lower = ch.to_lowercase();
+                if ch_lower.next() != Some(expected) {
+                    return None;
+                }
+                for extra in ch_lower {
+                    if prefix_lower.next() != Some(extra) {
+                        return None;
+                    }
+                }
+                end = idx + ch.len_utf8();
+            }
+        }
+    }
+    let rest = &text[end..];
+    let after = if let Some(after) = rest.strip_prefix(" · ") {
+        after
+    } else if let Some(after) = rest.strip_prefix('·') {
+        after
+    } else if let Some(after) = rest.strip_prefix(':') {
+        after
+    } else if let Some(after) = rest.strip_prefix('/') {
+        after
+    } else if rest.starts_with(char::is_whitespace) {
+        rest
+    } else {
+        return None;
+    };
+    let trimmed = after.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn matches_inst(target: &ReviewTarget, query: &str) -> bool {
+    eq_ci(&target.instance, query) || (!target.name.trim().is_empty() && eq_ci(target.name.trim(), query))
+}
+
+fn strip_inst_prefix<'a>(query: &'a str, target: &ReviewTarget) -> Option<&'a str> {
+    strip_prefix_ci(query, &target.instance).or_else(|| {
+        let name = target.name.trim();
+        (!name.is_empty()).then(|| strip_prefix_ci(query, name)).flatten()
+    })
+}
+
+fn format_candidates(candidates: &[TurnReviewer]) -> String {
+    let duplicate_labels = candidates
+        .iter()
+        .enumerate()
+        .any(|(i, a)| candidates[i + 1..].iter().any(|b| a.label() == b.label()));
+    let shown: Vec<String> = candidates
+        .iter()
+        .take(4)
+        .map(|c| {
+            if duplicate_labels {
+                format!("{} ({}) · {} · {}", c.harness_label(), c.instance, c.model, c.effort)
+            } else {
+                c.label()
+            }
+        })
+        .collect();
+    if candidates.len() > 4 {
+        format!("{}, and {} more", shown.join(", "), candidates.len() - 4)
+    } else {
+        shown.join(", ")
+    }
+}
+
+fn push_unique(out: &mut Vec<TurnReviewer>, candidate: TurnReviewer) {
+    if !out.contains(&candidate) {
+        out.push(candidate);
+    }
+}
+
+/// Resolves a requested reviewer target against the live `review_targets` list.
+///
+/// Refuses unknown, disabled, stale, or ambiguous targets with a specific reason.
+pub fn resolve_review_target(targets: &[ReviewTarget], request: &SendReviewer) -> Result<TurnReviewer, String> {
+    match request {
+        SendReviewer::Exact {
+            instance,
+            model,
+            effort,
+        } => {
+            if !valid_token(instance) || !valid_token(model) || !valid_token(effort) {
+                return Err("Choose an exact reviewer harness, Model and effort from review_targets.".into());
+            }
+            let Some(target) = targets.iter().find(|t| t.instance == *instance) else {
+                return Err(format!("No reviewer harness named “{instance}” is configured."));
+            };
+            if target.status != ReviewStatus::Available {
+                return Err(format!(
+                    "{} ({}) cannot review right now: {}.",
+                    target_display(target),
+                    target.instance,
+                    target.status.label()
+                ));
+            }
+            let Some(offered) = target.models.iter().find(|m| m.id == *model) else {
+                return Err(format!(
+                    "{} ({}) does not offer Model “{model}” for a review in this folder.",
+                    target_display(target),
+                    target.instance
+                ));
+            };
+            if !offered
+                .efforts
+                .as_ref()
+                .is_some_and(|levels| levels.iter().any(|level| level == effort))
+            {
+                return Err(format!(
+                    "{} ({}) does not offer effort “{effort}” for Model “{model}” in this folder.",
+                    target_display(target),
+                    target.instance
+                ));
+            }
+            Ok(TurnReviewer {
+                instance: target.instance.clone(),
+                name: target_display(target).to_string(),
+                model: offered.id.clone(),
+                effort: effort.clone(),
+            })
+        }
+        SendReviewer::Named { name } => resolve_named_target(targets, name),
+    }
+}
+
+fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<TurnReviewer, String> {
+    if raw_name.len() > MAX_REVIEWER_NAME_BYTES || raw_name.chars().any(char::is_control) {
+        return Err("Choose a reviewer from review_targets.".into());
+    }
+    let raw = raw_name.trim();
+    if raw.is_empty() {
+        return Err("Choose a reviewer from review_targets.".into());
+    }
+    if raw.starts_with("@\"") || raw.starts_with('"') {
+        return Err(
+            "That looks like a file reference, not a reviewer target. Keep file references in the message text and choose a reviewer from review_targets."
+                .into(),
+        );
+    }
+    let query = raw.strip_prefix('@').unwrap_or(raw).trim();
+    if query.is_empty() {
+        return Err("Choose a reviewer from review_targets.".into());
+    }
+
+    let available: Vec<(&ReviewTarget, &str, &str)> = targets
+        .iter()
+        .filter(|t| t.status == ReviewStatus::Available)
+        .flat_map(|t| {
+            t.models.iter().flat_map(move |m| {
+                m.efforts
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(move |e| (t, m.id.as_str(), e.as_str()))
+            })
+        })
+        .collect();
+
+    let mut exact = Vec::new();
+    for &(target, model, effort) in &available {
+        if let Some(rest) = strip_inst_prefix(query, target)
+            && let Some(effort_part) = strip_prefix_ci(rest, model)
+            && eq_ci(effort_part, effort)
+        {
+            push_unique(
+                &mut exact,
+                TurnReviewer {
+                    instance: target.instance.clone(),
+                    name: target_display(target).to_string(),
+                    model: model.to_string(),
+                    effort: effort.to_string(),
+                },
+            );
+        }
+    }
+    if exact.len() == 1 {
+        return Ok(exact.swap_remove(0));
+    }
+    if exact.len() > 1 {
+        return Err(format!(
+            "“{raw}” is ambiguous and matches multiple reviewers ({}). Name the exact harness, Model and effort.",
+            format_candidates(&exact)
+        ));
+    }
+
+    let mut partial = Vec::new();
+    for &(target, model, effort) in &available {
+        let matched = matches_inst(target, query)
+            || eq_ci(model, query)
+            || strip_inst_prefix(query, target).is_some_and(|rest| eq_ci(model, rest))
+            || strip_prefix_ci(query, model).is_some_and(|rest| eq_ci(effort, rest));
+        if matched {
+            push_unique(
+                &mut partial,
+                TurnReviewer {
+                    instance: target.instance.clone(),
+                    name: target_display(target).to_string(),
+                    model: model.to_string(),
+                    effort: effort.to_string(),
+                },
+            );
+        }
+    }
+    if partial.len() == 1 {
+        return Ok(partial.swap_remove(0));
+    }
+    if partial.len() > 1 {
+        return Err(format!(
+            "“{raw}” is ambiguous and matches multiple reviewers ({}). Name the exact harness, Model and effort.",
+            format_candidates(&partial)
+        ));
+    }
+
+    let unavailable: Vec<&ReviewTarget> = targets
+        .iter()
+        .filter(|t| t.status != ReviewStatus::Available)
+        .filter(|t| {
+            matches_inst(t, query)
+                || strip_inst_prefix(query, t).is_some()
+                || t.models
+                    .iter()
+                    .any(|m| eq_ci(&m.id, query) || strip_prefix_ci(query, &m.id).is_some())
+        })
+        .collect();
+    if unavailable.len() == 1 {
+        let target = unavailable[0];
+        return Err(format!(
+            "{} ({}) cannot review right now: {}.",
+            target_display(target),
+            target.instance,
+            target.status.label()
+        ));
+    }
+    if unavailable.len() > 1 {
+        let names: Vec<String> = unavailable
+            .iter()
+            .take(4)
+            .map(|t| format!("{} ({}): {}", target_display(t), t.instance, t.status.label()))
+            .collect();
+        return Err(format!(
+            "“{raw}” matches multiple unavailable reviewers: {}.",
+            names.join("; ")
+        ));
+    }
+
+    let inst_prefixed: Vec<(&ReviewTarget, &str)> = targets
+        .iter()
+        .filter(|t| t.status == ReviewStatus::Available)
+        .filter_map(|t| strip_inst_prefix(query, t).map(|rest| (t, rest)))
+        .collect();
+    if inst_prefixed.len() == 1 {
+        let (target, rest) = inst_prefixed[0];
+        if let Some((model, effort_rest)) = target
+            .models
+            .iter()
+            .find_map(|m| strip_prefix_ci(rest, &m.id).map(|eff| (&m.id, eff)))
+        {
+            return Err(format!(
+                "{} ({}) does not offer effort “{effort_rest}” for Model “{model}” in this folder.",
+                target_display(target),
+                target.instance
+            ));
+        }
+        return Err(format!(
+            "{} ({}) does not offer “{rest}” for a review in this folder.",
+            target_display(target),
+            target.instance
+        ));
+    }
+    if inst_prefixed.len() > 1 {
+        let names: Vec<String> = inst_prefixed
+            .iter()
+            .take(4)
+            .map(|(t, _)| format!("{} ({})", target_display(t), t.instance))
+            .collect();
+        return Err(format!(
+            "“{raw}” is ambiguous and matches multiple harnesses ({}). Name the exact harness, Model and effort.",
+            names.join(", ")
+        ));
+    }
+
+    Err(format!(
+        "No reviewer matches “{raw}” in this folder. Check the available choices with review_targets."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lever::{ClientRequest, Event, QueuedWire, ReviewModel, TurnWire};
+    use serde_json::json;
+
+    fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> ReviewTarget {
+        ReviewTarget {
+            instance: instance.into(),
+            name: name.into(),
+            status,
+            models: models
+                .iter()
+                .map(|(id, efforts)| ReviewModel {
+                    id: (*id).into(),
+                    efforts: Some(efforts.iter().map(|e| (*e).into()).collect()),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn exact_resolution_succeeds_only_for_available_listed_triples() {
+        let targets = vec![
+            target(
+                "claude-code",
+                "Claude Code",
+                ReviewStatus::Available,
+                &[("claude-opus-4-6", &["medium", "high"])],
+            ),
+            target("codex", "Codex", ReviewStatus::DelegationOff, &[("gpt-5", &["high"])]),
+        ];
+
+        let ok = resolve_review_target(
+            &targets,
+            &SendReviewer::Exact {
+                instance: "claude-code".into(),
+                model: "claude-opus-4-6".into(),
+                effort: "high".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            TurnReviewer {
+                instance: "claude-code".into(),
+                name: "Claude Code".into(),
+                model: "claude-opus-4-6".into(),
+                effort: "high".into(),
+            }
+        );
+        assert_eq!(ok.label(), "Claude Code · claude-opus-4-6 · high");
+        assert!(ok.matches_assignment("claude-code", "claude-opus-4-6", "high"));
+        assert!(!ok.matches_assignment("claude-code", "claude-opus-4-6", "medium"));
+
+        let unknown_inst = resolve_review_target(
+            &targets,
+            &SendReviewer::Exact {
+                instance: "ghost".into(),
+                model: "claude-opus-4-6".into(),
+                effort: "high".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(unknown_inst.contains("ghost"), "{unknown_inst}");
+
+        let disabled = resolve_review_target(
+            &targets,
+            &SendReviewer::Exact {
+                instance: "codex".into(),
+                model: "gpt-5".into(),
+                effort: "high".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(disabled.contains(ReviewStatus::DelegationOff.label()), "{disabled}");
+
+        let stale_model = resolve_review_target(
+            &targets,
+            &SendReviewer::Exact {
+                instance: "claude-code".into(),
+                model: "claude-sonnet-4".into(),
+                effort: "high".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(stale_model.contains("claude-sonnet-4"), "{stale_model}");
+
+        let stale_effort = resolve_review_target(
+            &targets,
+            &SendReviewer::Exact {
+                instance: "claude-code".into(),
+                model: "claude-opus-4-6".into(),
+                effort: "max".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(stale_effort.contains("max"), "{stale_effort}");
+    }
+
+    #[test]
+    fn every_unavailable_status_refuses_with_its_reason() {
+        let statuses = [
+            ReviewStatus::DelegationOff,
+            ReviewStatus::ProjectRestricted,
+            ReviewStatus::ProjectUnavailable,
+            ReviewStatus::SettingsError,
+            ReviewStatus::Off,
+            ReviewStatus::NotInstalled,
+            ReviewStatus::UnsupportedVersion,
+            ReviewStatus::Locked,
+            ReviewStatus::NotSignedIn,
+            ReviewStatus::CatalogUnknown,
+            ReviewStatus::NoModelSelection,
+            ReviewStatus::NoModels,
+            ReviewStatus::IncompatibleAccess,
+            ReviewStatus::Unverified,
+        ];
+        for status in statuses {
+            let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
+            for req in [
+                SendReviewer::Exact {
+                    instance: "rev".into(),
+                    model: "m".into(),
+                    effort: "high".into(),
+                },
+                SendReviewer::Named { name: "rev".into() },
+                SendReviewer::Named {
+                    name: "rev/m/high".into(),
+                },
+            ] {
+                let err = resolve_review_target(&targets, &req).unwrap_err();
+                assert!(err.contains(status.label()), "status {status:?} req {req:?}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn named_resolution_handles_slash_models_ambiguity_and_file_references() {
+        let targets = vec![
+            target(
+                "opencode",
+                "OpenCode",
+                ReviewStatus::Available,
+                &[("anthropic/claude-opus-4-6", &["high"])],
+            ),
+            target(
+                "claude-a",
+                "Claude Code",
+                ReviewStatus::Available,
+                &[("opus", &["medium", "high"])],
+            ),
+            target(
+                "claude-b",
+                "Claude Code",
+                ReviewStatus::Available,
+                &[("opus", &["high"])],
+            ),
+        ];
+
+        let slash_model = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: "@opencode/anthropic/claude-opus-4-6/high".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(slash_model.instance, "opencode");
+        assert_eq!(slash_model.model, "anthropic/claude-opus-4-6");
+        assert_eq!(slash_model.effort, "high");
+
+        let unique_inst = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: "opencode".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(unique_inst, slash_model);
+
+        let ambiguous_name = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: "Claude Code".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(ambiguous_name.contains("ambiguous"), "{ambiguous_name}");
+        assert!(ambiguous_name.contains("claude-a"), "{ambiguous_name}");
+        assert!(ambiguous_name.contains("claude-b"), "{ambiguous_name}");
+
+        let ambiguous_efforts = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: "claude-a/opus".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(ambiguous_efforts.contains("ambiguous"), "{ambiguous_efforts}");
+        assert!(ambiguous_efforts.contains("medium"), "{ambiguous_efforts}");
+        assert!(ambiguous_efforts.contains("high"), "{ambiguous_efforts}");
+
+        let file_ref = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: r#"@"/tmp/src/main.rs""#.into(),
+            },
+        )
+        .unwrap_err();
+        assert!(file_ref.contains("file reference"), "{file_ref}");
+
+        let unicode_no_panic = resolve_review_target(
+            &targets,
+            &SendReviewer::Named {
+                name: "İ/ß/Ö".into()
+            },
+        );
+        assert!(unicode_no_panic.is_err());
+    }
+
+    #[test]
+    fn wire_frames_roundtrip_reviewer_and_stay_backwards_compatible() {
+        let reviewer = TurnReviewer {
+            instance: "claude-code".into(),
+            name: "Claude Code".into(),
+            model: "claude-opus-4-6".into(),
+            effort: "high".into(),
+        };
+        let send: ClientRequest = serde_json::from_value(json!({
+            "op": "send",
+            "thread": "t-1",
+            "text": "Review @\"src/lib.rs\"",
+            "reviewer": {"kind": "exact", "instance": "claude-code", "model": "claude-opus-4-6", "effort": "high"}
+        }))
+        .unwrap();
+        let encoded = serde_json::to_value(&send).unwrap();
+        assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), send);
+
+        let old_targets: ClientRequest =
+            serde_json::from_value(json!({"op": "review-targets", "thread": "t-1"})).unwrap();
+        assert!(matches!(
+            old_targets,
+            ClientRequest::ReviewTargets {
+                thread: Some(ref t),
+                cwd: None,
+                ..
+            } if t == "t-1"
+        ));
+
+        let msg: Event = serde_json::from_value(json!({
+            "event": "message",
+            "thread": "t-1",
+            "turn": 1,
+            "text": "Check this",
+            "reviewer": reviewer,
+        }))
+        .unwrap();
+        let Event::Message {
+            reviewer: parsed_reviewer,
+            ..
+        } = msg
+        else {
+            panic!("expected message event");
+        };
+        assert_eq!(parsed_reviewer, Some(reviewer.clone()));
+
+        let turn: TurnWire = serde_json::from_value(json!({
+            "turn": 1,
+            "message": "Check @\"src/lib.rs\"",
+            "reviewer": reviewer,
+        }))
+        .unwrap();
+        assert_eq!(turn.reviewer, Some(reviewer.clone()));
+
+        let queued: QueuedWire = serde_json::from_value(json!({
+            "queued": "q-1",
+            "text": "Later",
+            "state": "queued",
+            "reviewer": reviewer,
+        }))
+        .unwrap();
+        assert_eq!(queued.reviewer, Some(reviewer));
+    }
+}
