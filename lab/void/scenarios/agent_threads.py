@@ -848,21 +848,18 @@ def _ask_first_and_requests(stub):
     stub_raw = s.run(f'cat {stub.tmp}/stub.jsonl')
     stub_entries = [json.loads(line) for line in stub_raw.splitlines() if line.strip()]
     tool_prompts = [e['prompt'] for e in stub_entries if e.get('has_tools') and 'please run-cmd' in e.get('prompt', '')]
-    ctx1 = turn1.get('context') or {}
     cmd_acts = [a for a in turn1.get('acts', []) if a.get('state') == 'done' and 'DRAWER_CMD_OK' in (a.get('detail') or '')]
     s.check(
-        'drawer message reaches stub Model with desktop context and no window or clipboard contents',
+        'drawer message reaches stub Model without ambient desktop context or window contents',
         bool(tool_prompts)
-        and '<desktop-context>' in tool_prompts[0]
-        and '[Desktop context' in tool_prompts[0]
-        and 'id: 0x' in tool_prompts[0]
-        and 'app_id: foot' in tool_prompts[0]
+        and '<desktop-context>' not in tool_prompts[0]
+        and '[Desktop context' not in tool_prompts[0]
+        and 'id: 0x' not in tool_prompts[0]
         and 'Virtual-1' not in tool_prompts[0]
         and not any(e.get('forbidden_found') for e in stub_entries)
         and stub.window_secret not in stub_raw
-        and stub.clipboard_secret not in stub_raw
-        and (ctx1.get('active') or {}).get('app_id') == 'foot',
-        f'prompts={len(tool_prompts)} ctx_active={ctx1.get("active")}',
+        and stub.clipboard_secret not in stub_raw,
+        f'prompts={len(tool_prompts)}',
     )
     s.check(
         'drawer shows the streamed answer and the command act output',
@@ -1316,7 +1313,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
         restored['state']['thread'] == thread_id
         and len(restored['state']['turns']) == 6
         and 'DRAWER_CMD_OK' in restored['state']['turns'][0].get('answer', '')
-        and (restored['state']['turns'][0].get('context') or {}).get('active', {}).get('app_id') == 'foot'
+        and not restored['state']['turns'][0].get('context')
         and (restored['state']['turns'][0].get('requests') or [{}])[0].get('answer') == 'once'
         and (restored['state']['turns'][1].get('requests') or [{}])[0].get('answer') == 'no'
         and restored['state'].get('mode') == 'full-access'

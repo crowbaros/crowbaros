@@ -65,13 +65,13 @@ impl From<wire::TerminalTextTaken> for ReplyFrame {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum EventFrame {
-    Event(wire::Event),
-    WaitMessage(wire::WaitMessage),
+    Event(Box<wire::Event>),
+    WaitMessage(Box<wire::WaitMessage>),
 }
 
 impl From<wire::Event> for EventFrame {
     fn from(event: wire::Event) -> Self {
-        Self::Event(event)
+        Self::Event(Box::new(event))
     }
 }
 

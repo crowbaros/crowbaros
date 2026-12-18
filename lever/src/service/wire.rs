@@ -9,9 +9,9 @@ use crate::store::{
     ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
-    self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer,
-    PendingMoveWire, QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire,
-    SubagentEventWire, SubagentMessage, SubagentWire, ThreadMoveWire, TurnWire,
+    self as wire, ActWire, CommandInfo, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer, PendingMoveWire,
+    QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
+    SubagentMessage, SubagentWire, ThreadMoveWire, TurnWire,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -509,10 +509,6 @@ pub(super) struct RecordPart {
     pub(super) more: bool,
 }
 
-fn context_from_value(value: Option<&Value>) -> Option<DesktopContext> {
-    value.and_then(|v| serde_json::from_value::<DesktopContext>(v.clone()).ok())
-}
-
 pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
     TurnWire {
         turn: t.turn,
@@ -525,7 +521,6 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         ended: t.ended,
         mode: t.mode.clone(),
         origin: t.origin.clone(),
-        context: context_from_value(t.context.as_ref()),
         shares: t.shares.clone(),
         images: t.images.clone(),
         documents: t.documents.clone(),
@@ -546,7 +541,6 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
         id: q.id.clone(),
         text: q.text.clone(),
         state: q.state.clone(),
-        context: context_from_value(q.context.as_ref()),
         images: q.images.clone(),
         documents: q.documents.clone(),
     }
@@ -567,7 +561,6 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
     SteerWire {
         text: s.text.clone(),
         at: Some(s.at),
-        context: context_from_value(s.context.as_ref()),
         shares: s.shares.clone(),
         images: s.images.clone(),
         documents: s.documents.clone(),

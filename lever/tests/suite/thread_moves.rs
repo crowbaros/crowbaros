@@ -170,7 +170,7 @@ pub(super) fn claude_instance(id: &str, name: &str, config_dir: &Path, script: &
 }
 
 #[test]
-fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_context() {
+fn move_between_two_kinds_lazy_commit_handoff_slash_deferral() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(
         &dir.0,
@@ -332,12 +332,6 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
         "slash command must defer <thread-history> handoff: {}",
         prompts_b_after_t4[0]
     );
-    assert!(
-        prompts_b_after_t4[0].contains("notes.md"),
-        "moved harness must receive a fresh desktop context baseline: {}",
-        prompts_b_after_t4[0]
-    );
-
     let (_, t5_handoff) = send_req(
         &mut surface,
         &json!({ "op": "send", "thread": tid, "text": "Summarize our plan" }),
@@ -398,7 +392,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
 }
 
 #[test]
-fn move_between_instances_sharing_continuation_key_resumes_session_and_resets_desktop_context() {
+fn move_between_instances_sharing_continuation_key_resumes_session() {
     let dir = TempDir::new();
     let shared_cfg_dir = dir.0.join("shared-opencode");
     let fulcrum = FakeFulcrum::start(
@@ -494,11 +488,6 @@ fn move_between_instances_sharing_continuation_key_resumes_session_and_resets_de
     assert!(
         !prompts_b[0].contains("<thread-history>"),
         "shared-key resume must not inject <thread-history>: {}",
-        prompts_b[0]
-    );
-    assert!(
-        prompts_b[0].contains("build-shell"),
-        "shared-key move must still reset desktop context to a fresh baseline: {}",
         prompts_b[0]
     );
 

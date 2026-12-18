@@ -564,11 +564,6 @@ impl Service {
                 let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
                     return mcp_error("Desktop context is not available right now.");
                 };
-                let can_remember =
-                    !is_subagent && (meta_session.is_some() || !self.recorded().has_working_subagent(&thread_id));
-                if can_remember && let Some(sid) = caller_session {
-                    self.desktop_context_pulled(&thread_id, sid, &snapshot);
-                }
                 RequestOutcome {
                     reply: Some(mcp_result(
                         true,

@@ -811,7 +811,7 @@ impl Service {
                 peer: None,
             },
             None => SendOrigin::Queued {
-                from_surface: queued.from_surface || queued.context.is_some(),
+                from_surface: queued.from_surface,
                 from_person: queued.from_person,
                 person_retry,
             },
@@ -3543,19 +3543,17 @@ impl Service {
         let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
         let msg_event = match origin {
-            SendOrigin::Wait(wait) => EventFrame::WaitMessage(WaitMessage {
+            SendOrigin::Wait(wait) => EventFrame::WaitMessage(Box::new(WaitMessage {
                 thread: target.thread_id.clone(),
                 turn,
                 text: request.text.clone(),
-                context: None,
                 origin: TurnOrigin::Wait,
                 wait: wait.id.clone(),
-            }),
+            })),
             _ => WireEvent::Message {
                 thread: target.thread_id.clone(),
                 turn,
                 text: request.text.clone(),
-                context: None,
                 origin: match origin {
                     SendOrigin::Review(request) => Some(request.origin()),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
@@ -3680,7 +3678,6 @@ impl Service {
                 launch,
                 turn,
                 message: request.text.clone(),
-                from_surface: origin.uses_surface(),
                 from_person: origin.is_person_message(),
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {

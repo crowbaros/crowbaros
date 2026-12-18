@@ -450,7 +450,7 @@ historical behavior evidence, not a current Fedora workflow.
   `free-models` events keep the drawer up to date. A change to another
   instance's free hosted Models leaves the active Model list in place.
   The drawer sends messages and `stop` for the thread, streams the answer,
-  each act, notes, desktop context, and stopped/failed/interrupted states,
+  each act, notes, and stopped/failed/interrupted states,
   refuses a message with an explanation when no Model is available, and
   shows when no harness is configured. For an empty Model list, the drawer
   suggests sign-in or free hosted Models only when the selected instance
@@ -1253,10 +1253,8 @@ historical behavior evidence, not a current Fedora workflow.
 - Streamed answers follow the bottom only while the person is already near it.
   Scrolled up, the thread holds its place and shows **Newest**, which goes
   back to its newest line. What an act gave shows its first lines, and all
-  of it when asked. Pushed desktop context (a Turn 1 baseline or a delta)
-  appears only on turns that carried it, tucked into the turn's work header
-  until requested; unchanged turns show no context chrome, and on-demand
-  `desktop_context` MCP calls show as readable acts in the work list. A turn
+  of it when asked. On-demand `desktop_context` MCP calls show as readable
+  acts in the work list. A turn
   with more than eight acts shows its newest six, and the earlier ones when
   asked. An act on a file keeps the file's name where its path is too long for
   the row.

@@ -365,8 +365,6 @@ pub(crate) enum TurnState {
 pub(crate) struct Turn {
     pub(crate) turn: u64,
     pub(crate) message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) context: Option<DesktopContext>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -439,8 +437,6 @@ pub(crate) struct Steer {
     /// How many bytes of the turn's answer had come when the harness took
     /// it: where in the answer it shows.
     pub(crate) at: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) context: Option<DesktopContext>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

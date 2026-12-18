@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
-    model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line,
-    wait_title, work_shown,
+    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
+    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title, work_shown,
 };
 use crate::agent;
-use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
+use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
 
 mod changes;
@@ -95,7 +94,6 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         tasks: Vec::new(),
         turn: 1,
         message: "List it".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -219,7 +217,6 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         tasks: Vec::new(),
         turn: 3,
         message: "Find the backup".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -284,44 +281,6 @@ fn what_the_person_put_between_backticks_is_code_and_the_rest_is_as_typed() {
     let two = code_spans("`a` and `b`");
     assert_eq!(two.text, "a and b");
     assert_eq!(two.spans.len(), 2);
-}
-
-#[test]
-fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
-    let mut ctx = DesktopContext {
-        workspace: 1,
-        active: None,
-        locked: false,
-        pointer_display: None,
-        windows: Vec::new(),
-        displays: Vec::new(),
-        delta: None,
-    };
-    assert_eq!(context_label(&ctx), "Desktop · no windows");
-    let window = crowbar_protocol::lever::DesktopWindow {
-        id: "0x1".into(),
-        app_id: "foot".into(),
-        title: "~".into(),
-        workspace: 1,
-        display: None,
-        mode: None,
-        rect: None,
-        attention: false,
-        minimized: false,
-        thread: None,
-    };
-    ctx.windows.push(window.clone());
-    assert_eq!(context_label(&ctx), "Desktop · 1 window");
-    ctx.windows.push(window.clone());
-    assert_eq!(context_label(&ctx), "Desktop · 2 windows");
-
-    ctx.delta = Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
-        workspace_changed: Some((1, 2)),
-        ..Default::default()
-    }));
-    assert_eq!(context_label(&ctx), "Desktop · 1 change");
-    ctx.delta.as_mut().unwrap().opened.push(window);
-    assert_eq!(context_label(&ctx), "Desktop · 2 changes");
 }
 
 #[test]
@@ -486,7 +445,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
         ..Default::default()
     };
     assert_eq!(
-        super::turn_header_context_label(&[], &[&audit]).as_deref(),
+        crate::agent::format_shares_summary(std::slice::from_ref(&audit)).as_deref(),
         Some("Shared: Clipboard")
     );
 
@@ -556,81 +515,9 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
         ..Default::default()
     };
     assert_eq!(
-        super::turn_header_context_label(&[], &[&audit, &win_audit, &disp_audit]).as_deref(),
+        crate::agent::format_shares_summary(&[audit, win_audit, disp_audit]).as_deref(),
         Some("Shared: Clipboard, Window (Editor), Display (Virtual-1)")
     );
-}
-
-#[test]
-fn turn_contexts_include_steer_deltas_in_delivery_order() {
-    let delta_ctx = DesktopContext {
-        workspace: 2,
-        active: None,
-        locked: false,
-        pointer_display: None,
-        windows: Vec::new(),
-        displays: Vec::new(),
-        delta: Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
-            workspace_changed: Some((1, 2)),
-            ..Default::default()
-        })),
-    };
-    let mut turn = crate::agent::Turn {
-        tasks: Vec::new(),
-        turn: 2,
-        message: "continue".into(),
-        context: None,
-        shares: Vec::new(),
-        images: Vec::new(),
-        documents: Vec::new(),
-        acts: Vec::new(),
-        notes: Vec::new(),
-        requests: Vec::new(),
-        share_requests: Vec::new(),
-        subagents: Vec::new(),
-        mode: Some("ask-first".into()),
-        answer: "Working.".into(),
-        state: TurnState::Done,
-        started: Some(10),
-        ended: Some(20),
-        from_harness: false,
-        from_wait: false,
-        from_task: false,
-        assignment: None,
-        changes: None,
-        cut_answer: None,
-        steered: vec![crate::agent::types::Steer {
-            text: "look at ws 2".into(),
-            at: 4,
-            context: Some(delta_ctx.clone()),
-            shares: Vec::new(),
-            images: Vec::new(),
-            documents: Vec::new(),
-        }],
-        queued: Vec::new(),
-    };
-    let steer_only = super::turn_contexts(&turn);
-    assert_eq!(steer_only.len(), 1);
-    assert_eq!(steer_only[0].0, Some(1));
-    assert_eq!(
-        super::turn_context_label(&steer_only).as_deref(),
-        Some("Desktop · 1 change")
-    );
-
-    turn.context = Some(DesktopContext {
-        workspace: 1,
-        active: None,
-        locked: false,
-        pointer_display: None,
-        windows: Vec::new(),
-        displays: Vec::new(),
-        delta: None,
-    });
-    let both = super::turn_contexts(&turn);
-    assert_eq!(both.len(), 2);
-    assert_eq!(both[0].0, None);
-    assert_eq!(both[1].0, Some(1));
-    assert_eq!(super::turn_context_label(&both).as_deref(), Some("Desktop · 2 updates"));
 }
 
 #[test]
@@ -664,7 +551,6 @@ fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
     let steer = crate::agent::types::Steer {
         text: "Also the docs".into(),
         at: 0,
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -826,7 +712,6 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         tasks: Vec::new(),
         turn: 1,
         message: "check display".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),

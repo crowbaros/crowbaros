@@ -28,7 +28,6 @@ pub(crate) struct NewSteer<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
-    pub(crate) context: Option<&'a str>,
     pub(crate) shares: Option<&'a str>,
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
@@ -47,7 +46,6 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
-    pub(crate) context: Option<&'a str>,
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
     pub(crate) requires_caller: bool,
@@ -294,6 +292,7 @@ impl Store {
         origin: Option<TurnOrigin>,
         now: i64,
     ) -> Result<u64, String> {
+        let _ = context;
         let next: i64 = self
             .conn
             .query_row(
@@ -310,7 +309,7 @@ impl Store {
                     thread_id,
                     next,
                     message,
-                    context,
+                    Option::<&str>::None,
                     now,
                     origin.as_ref().map(TurnOrigin::as_str)
                 ],
@@ -325,16 +324,6 @@ impl Store {
             .map_err(|e| format!("could not initialize thread session instance: {e}"))?;
         self.touch_thread(thread_id, now)?;
         Ok(next as u64)
-    }
-
-    pub fn set_turn_context(&self, thread_id: &str, turn_number: u64, context: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE turns SET context = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
-                params![context, thread_id, turn_number as i64],
-            )
-            .map_err(|e| format!("could not save turn context: {e}"))?;
-        Ok(())
     }
 
     pub fn set_turn_shares(&self, thread_id: &str, turn_number: u64, shares: &str) -> Result<(), String> {
@@ -679,12 +668,12 @@ impl Store {
             thread_id,
             turn_number,
             text,
-            context,
             shares,
             images,
             documents,
             now,
         } = steer;
+        let context: Option<&str> = None;
         let kept = self
             .conn
             .execute(
@@ -719,7 +708,6 @@ impl Store {
             catalog_folder,
             turn_number,
             text,
-            context,
             from_surface,
             from_person,
             requires_caller,
@@ -729,6 +717,7 @@ impl Store {
             state,
             now,
         } = queued;
+        let context: Option<&str> = None;
         let id = format!("q-{}", sys::random_hex(6));
         self.all_or_none("queue the message", || {
             self.conn

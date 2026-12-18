@@ -1412,13 +1412,6 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Writes the desktop context a turn's prompt carried.
-    pub(super) fn turn_context(&mut self, thread_id: &str, turn: u64, context: &str, log: &mut Log) {
-        if let Err(err) = self.store.set_turn_context(thread_id, turn, context) {
-            self.could_not_save(thread_id, &err, log);
-        }
-    }
-
     /// Writes what the shares a turn's prompt carried were, without what
     /// they held.
     pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
@@ -1604,7 +1597,6 @@ impl<'a> Recorder<'a> {
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.take_session_reset(thread_id);
-        self.turns.purge_desktop_context(thread_id);
         Ok(assignments
             .into_iter()
             .map(|(thread, mut task)| {

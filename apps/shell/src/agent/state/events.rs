@@ -391,7 +391,6 @@ impl AgentState {
                 thread,
                 turn,
                 text,
-                context,
                 origin,
                 images,
                 documents,
@@ -410,7 +409,6 @@ impl AgentState {
                 self.active_turn = Some(turn);
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.message = text;
-                    existing.context = context;
                     existing.from_wait = from_wait;
                     existing.from_task = from_task;
                     existing.assignment = assignment;
@@ -429,7 +427,6 @@ impl AgentState {
                     self.turns.push(Turn {
                         turn,
                         message: text,
-                        context,
                         shares: Vec::new(),
                         images,
                         documents,
@@ -457,17 +454,6 @@ impl AgentState {
                 self.error = None;
                 self.thread_mark = Mark::Working;
                 true
-            }
-            AgentEvent::TurnContext { thread, turn, context } => {
-                if self.thread.as_deref() != Some(thread.as_str()) {
-                    return false;
-                }
-                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
-                    existing.context = Some(context);
-                    true
-                } else {
-                    false
-                }
             }
             AgentEvent::TurnChanges { thread, turn, changes } => {
                 if self.thread() != Some(&thread) {

@@ -215,7 +215,7 @@ const PART_STATE: &[(&str, &str, &str)] = &[
     (
         "lever/src/service",
         "TurnTracker",
-        "active turns, subagents, waiting requests, pending steers, redactors, and desktop-context sequence floors stay in step through the turns part alone",
+        "active turns, subagents, waiting requests, pending steers, and redactors stay in step through the turns part alone",
     ),
     (
         "lever/src/service",

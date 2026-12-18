@@ -814,7 +814,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "interrupted",
                 "message",
                 "turn-changes",
-                "turn-context",
                 "models",
                 "note",
                 "prompt-suggestion",

@@ -237,46 +237,6 @@ fn idle_compaction_requires_current_usage_an_advertised_command_and_a_completed_
 }
 
 #[test]
-fn compaction_resets_the_desktop_baseline_only_on_the_matching_session() {
-    let dir = TempDir::new();
-    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
-    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
-    let first = svc.handle_request(1, false, false, &json!({"op":"send","text":"first"}), &mut log);
-    let thread = first.reply.unwrap()["thread"].as_str().unwrap().to_owned();
-    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "ask-first");
-    handle.take_calls();
-    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
-    for (session, turn) in [("other", 2), ("main", 3), ("main", 4)] {
-        handle.push_event(HarnessEvent::Compaction {
-            status: CompactionStatus::Completed,
-            id: Some("compact-1".into()),
-            session_id: session.into(),
-        });
-        svc.on_harness_readable(&mut log);
-        svc.handle_request(
-            1,
-            false,
-            false,
-            &json!({"op":"send","thread":thread,"text":"next"}),
-            &mut log,
-        );
-        let context = handle
-            .take_calls()
-            .into_iter()
-            .find_map(|call| match call {
-                RecordedCall::SendPrompt { context, .. } => Some(context),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            context.is_some_and(|text| text.contains("<desktop-context>")),
-            turn == 3
-        );
-        finish_turn(&mut svc, &handle, &mut log, &thread, turn);
-    }
-}
-
-#[test]
 fn switching_models_discards_usage_and_idle_compaction() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::Antigravity, "ready");

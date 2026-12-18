@@ -367,8 +367,8 @@ Harness instances are never passed on Lever's command line.
   - When the parent has [outstanding tasks](#moving-a-parent), a wait or
     group report cannot start the move. The person sends the next message.
   - On the next turn, Lever stops the old harness
-    slot and resets session-scoped context (desktop context baseline, capture
-    sessions, MCP tokens, thread commands) while keeping `cwd`, shares, waits,
+    slot and resets session-scoped state (capture sessions, MCP tokens, thread
+    commands) while keeping `cwd`, shares, waits,
     and the Agent's workspace intact. Instances sharing a per-adapter
     `continuation_key` resume the same session ID when possible. They get
     current assignments without repeating the thread history. Codex
@@ -536,16 +536,13 @@ the original sessions. The desktop check exercises the pinned OpenCode build,
 including earlier act output reaching the Model after each restart.
 
 Restarting the shell or Fulcrum leaves Lever and the harness running. The shell
-redraws the record on reconnect. A surface message's desktop context is the
-one Fulcrum last pushed on Lever's own connection, so Lever does not wait on
-Fulcrum to attach it, and telling Fulcrum a turn ended does not wait for its
-answer. When a harness needs a new Wayland socket, only its thread waits for
-Fulcrum to make one. Lever allows one second, including any reconnect. If
-Fulcrum refuses or the deadline passes, Lever logs the failure and starts the
-harness without `WAYLAND_DISPLAY`. An attached share still holds Lever while
-Fulcrum reads what is shared. With Fulcrum unavailable, or before it sends
-its first snapshot, a new surface message has no desktop context. Lever
-discards the previous connection's snapshot.
+redraws the record on reconnect. Desktop context is fetched only for an
+explicit `desktop_context` request, so ordinary surface messages never wait
+for or receive a Fulcrum snapshot. When a harness needs a new Wayland socket,
+only its thread waits for Fulcrum to make one. Lever allows one second,
+including any reconnect. If Fulcrum refuses or the deadline passes, Lever
+logs the failure and starts the harness without `WAYLAND_DISPLAY`. An attached
+share still holds Lever while Fulcrum reads what is shared.
 
 ### The Agent's workspace
 
@@ -663,8 +660,7 @@ ACP today:
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
   IDs and never listed as separate threads. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
-  counts and the desktop and capture baselines. The next surface turn can
-  send a fresh snapshot. Lever drops summary chunks, thoughts, plans and
+  counts and the capture baselines. Lever drops summary chunks, thoughts, plans and
   notices to keep the thread readable. Any genuinely
   unrecognized or future update is kept as JSON in the record and shown
   plainly as a `note`.
@@ -1081,10 +1077,8 @@ ACP today:
   act it lets through then fails or is cancelled: the share they gave stands,
   and the tool call returns why the act failed. An answer that reaches Lever
   after the card was withdrawn gets `no-request`, and the shell revokes the
-  share it gave Fulcrum for that answer. Main-thread `desktop_context()`
-  calls update Lever's per-session last-seen desktop context so the next turn
-  does not repeat what the harness just read; live subagent calls
-  succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
+  share it gave Fulcrum for that answer. Main-thread and live subagent `desktop_context()` calls return the requested
+  snapshot directly and do not alter later messages. In Ask first, the harness asks the person before calling
   `make_project` or `set_wait` (respecting any explicit rule for
   `crowbar_make_project` or `crowbar_set_wait` in the person's OpenCode
   rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
@@ -1192,15 +1186,7 @@ ACP today:
   `width`, `height`, `scale`, `mime`, `bytes`, `truncated`,
   `timestamp`, with `mime` naming `image/png`, `image/jpeg`, or `unchanged` and
   `bytes` recording the exact payload size) (individual harnesses may still retain their own session
-  transcripts). Ambient desktop context on messages sent from the
-  Agent's surface is tracked per active harness session `(thread_id, harness_session_id)`
-  in memory: Turn 1 (and the first turn after a session reset, project handoff,
-  harness restart, or Lever restart) sends a lean baseline (workspace, active
-  window, and open windows by workspace with IDs — omitting displays, geometry,
-  layout modes, and attention); subsequent drawer turns and steers send only a
-  compact delta and omit `<desktop-context>` (recording `NULL` in SQLite) when
-  nothing changed; queued messages compute their delta at drain time; and
-  terminal clients (`crowbar-agent`) remain pull-only by default.
+  transcripts). Desktop context is never attached to a message automatically. The explicit `desktop_context` tool returns the full enriched snapshot, and explicit shares carry only the item the person shared. Desktop context is not persisted in Lever's SQLite records.
 - **Moving a thread to a project folder.** When a thread becomes a project
   (either through `make-project` or through the `make_project` MCP tool),
   Lever keeps it as one thread in SQLite, updates its `cwd` to the project
@@ -4058,8 +4044,7 @@ with Lever's ID for the message and the turn it waits behind, and a
 ```
 
 Messages that wait go one at a time, in the order sent, each as its own
-turn, with the desktop context it was sent with, in the thread's mode, Model,
-and effort as they are when it goes. One goes when the turn before it ends
+turn, in the thread's mode, Model, and effort as they are when it goes. One goes when the turn before it ends
 `done` or `failed`, and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. Stop drops the messages waiting
@@ -4208,8 +4193,7 @@ Reply:
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
-`"error":"..."`. When a turn was sent from the drawer with desktop context from
-Fulcrum, it also carries `"context":{...}`. When a thread has a saved Model,
+`"error":"..."`. When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
 `"effort":"..."`. When a thread has run at least one turn, `"session_instance"`
 names the instance owning its current harness session; while a move to another
@@ -4623,19 +4607,8 @@ which the examples below leave out:
   {"event":"prompt-suggestion","thread":"t-01a2b3c4d5e6","turn":1,"text":"Run the tests"}
   ```
 
-- **`turn-context`** — ambient desktop context (lean baseline or delta) attached
-  at the moment a surface turn's prompt is dispatched to the harness (never
-  window contents or clipboard, and omitted when unchanged or when Fulcrum is
-  away; wrapped in a `<desktop-context>` metadata fence marked as untrusted app
-  metadata when sent to the harness):
-
-  ```json
-  {"event":"turn-context","thread":"t-01a2b3c4d5e6","turn":1,"context":{"workspace":1,"active":null,"windows":[]}}
-  ```
-
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, and carries
-  `"context"` when a desktop context baseline or delta was attached:
+  under way. It shows after what of the answer has come:
 
   ```json
   {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs"}
@@ -4645,8 +4618,7 @@ which the examples below leave out:
   `state` is `queued`, `sent` (it went as its own turn, whose `message` event
   follows), `dropped` (a Stop dropped it), `uncertain` (the harness may have
   taken it and Lever will never resend it), or `removed` (the person took it
-  back). Ambient desktop context for queued surface messages is computed
-  freshly when the message drains and dispatches (`turn-context`):
+  back). Queued messages carry no ambient desktop context:
 
   ```json
   {"event":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","text":"Then run the tests","state":"queued"}

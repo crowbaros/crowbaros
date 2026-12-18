@@ -122,11 +122,11 @@ Nothing else is installed.
    Agent may work unseen on what the person set up: a long thread, a
    schedule, or a wait on something that happens on the machine. A mark shows whenever it is working, looking, or waiting for the
    person, and that is how the person finds out.
-   It does not look at the person's windows unless the person asks. A message
-   sent from the drawer carries the desktop context: the windows' titles and
-   apps and where they are, never what they hold. The person asks the Agent
-   to look with a share, of the clipboard or a capture, for once or as an
-   allowance for one thread.
+   It does not look at the person's windows unless the person asks. The Agent
+   gets desktop context only when it explicitly asks, and receives the
+   windows' titles and apps and where they are, never what they hold. The
+   person asks the Agent to look with a share, of the clipboard or a capture,
+   for once or as an allowance for one thread.
 6. **The person stays in charge.** The Agent acts with the person's
    permissions. Each thread works in a mode of its harness's own, as the
    person set it, from one that asks before every act to full access, which

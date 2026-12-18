@@ -202,7 +202,7 @@ The small sign of what the Agent is doing, across every thread: working, using a
 _Avoid_: Notification, indicator, badge
 
 **Desktop context**:
-What the Agent is given of the desktop without a share, with a message sent from the Agent's surface and whenever it asks: the title and app ID of the window with the keyboard, every window by workspace, and the displays. Never what a window or the clipboard holds.
+What the Agent gets only when it explicitly asks: the title and app ID of the window with the keyboard, every window by workspace, and the displays. Never what a window or the clipboard holds.
 
 **Share**:
 The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, or the use of one. A share is for once, or it is an allowance.

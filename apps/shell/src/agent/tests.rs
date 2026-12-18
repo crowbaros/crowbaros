@@ -32,20 +32,21 @@ fn short_temp_dir(prefix: &str) -> PathBuf {
 }
 
 fn sample_context() -> DesktopContext {
+    let active = DesktopWindow {
+        id: "0x2".into(),
+        app_id: "foot".into(),
+        title: "work".into(),
+        workspace: 2,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
+        minimized: false,
+        thread: None,
+    };
     DesktopContext {
         workspace: 2,
-        active: Some(DesktopWindow {
-            id: "0x2".into(),
-            app_id: "foot".into(),
-            title: "work".into(),
-            workspace: 2,
-            display: None,
-            mode: None,
-            rect: None,
-            attention: false,
-            minimized: false,
-            thread: None,
-        }),
+        active: Some(active.clone()),
         locked: false,
         pointer_display: None,
         windows: vec![
@@ -61,18 +62,7 @@ fn sample_context() -> DesktopContext {
                 minimized: false,
                 thread: None,
             },
-            DesktopWindow {
-                id: "0x2".into(),
-                app_id: "foot".into(),
-                title: "work".into(),
-                workspace: 2,
-                display: None,
-                mode: None,
-                rect: None,
-                attention: false,
-                minimized: false,
-                thread: None,
-            },
+            active,
         ],
         displays: vec![DesktopDisplay {
             name: "Virtual-1".into(),
@@ -82,7 +72,6 @@ fn sample_context() -> DesktopContext {
             y: 0,
             scale: 120,
         }],
-        delta: None,
     }
 }
 
@@ -217,7 +206,6 @@ fn parses_every_lever_surface_message() {
             assert_eq!(r.turns[0].acts.len(), 1);
             assert_eq!(r.turns[0].acts[0].detail.as_deref(), Some("Cargo.toml"));
             assert_eq!(r.turns[0].notes.len(), 1);
-            assert!(r.turns[0].context.is_some());
             assert_eq!(r.turns[1].state, TurnState::Stopped);
             assert_eq!(r.turns[2].state, TurnState::Interrupted);
             assert_eq!(r.turns[3].state, TurnState::Failed("boom".into()));
@@ -252,7 +240,6 @@ fn parses_every_lever_surface_message() {
             thread: "t-1".into(),
             turn: 1,
             text: "hello".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -279,7 +266,6 @@ fn parses_every_lever_surface_message() {
             thread: "t-1".into(),
             turn: 2,
             text: "what is focused?".into(),
-            context: Some(sample_context()),
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -407,7 +393,6 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             thread: "t-abc".into(),
             turn: 1,
             text: "What is focused?".into(),
-            context: Some(sample_context()),
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -506,14 +491,6 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("crowbar"));
     assert_eq!(state.turns()[0].notes.len(), 1);
     assert_eq!(state.turns()[0].answer, "The active window is foot.");
-    assert_eq!(
-        state.turns()[0]
-            .context
-            .as_ref()
-            .and_then(|c| c.active.as_ref())
-            .map(|w| w.app_id.as_str()),
-        Some("foot")
-    );
 
     assert!(state.on_drawer_opened());
     assert_eq!(state.mark(), Mark::Idle);
@@ -605,7 +582,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -639,7 +615,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-1".into(),
             turn: 2,
             text: "wait".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -696,7 +671,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         queued: Vec::new(),
         turn: 1,
         message: "prev".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -723,7 +697,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         queued: Vec::new(),
         turn: 2,
         message: "stopped".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -749,7 +722,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-1".into(),
             turn: 3,
             text: "mid".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -812,7 +784,6 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-9".into(),
             turn: 1,
             text: "bg".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -886,7 +857,7 @@ fn draft_after_send_clears_exact_strips_typed_ahead_and_keeps_edits() {
 
 #[test]
 fn context_summary_lists_active_windows_and_displays() {
-    let lines = format_context_summary(&sample_context());
+    let lines = crate::agent::types::format_context_summary(&sample_context());
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("Workspace 2"));
     assert!(lines[0].contains("work (foot)"));
@@ -1674,7 +1645,6 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             thread: "t-bg".into(),
             turn: 1,
             text: "run".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -1720,7 +1690,6 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "run".into(),
-                    context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -1850,7 +1819,6 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             thread: "t-1".into(),
             turn: 1,
             text: "slow work".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -1914,7 +1882,6 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "slow work".into(),
-                    context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -2262,7 +2229,6 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
             thread: "t-1".into(),
             turn: 1,
             text: "run".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -2311,7 +2277,6 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
             thread: "t-1".into(),
             turn: 1,
             text: "run".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -2455,7 +2420,6 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     queued: Vec::new(),
                     turn: 1,
                     message: "run".into(),
-                    context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -2531,7 +2495,6 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
             thread: "t-1".into(),
             turn: 1,
             text: "run".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -2633,7 +2596,6 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             thread: "t-1".into(),
             turn: 1,
             text: "plan it".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -3119,7 +3081,6 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
             thread: "old-subscription".into(),
             turn: 1,
             text: "late".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -3669,7 +3630,6 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         tasks: Vec::new(),
         turn: 1,
         message: String::new(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -3848,7 +3808,6 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -3895,7 +3854,6 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -4098,7 +4056,6 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -5024,7 +4981,6 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             thread: "t-1".into(),
             turn: 1,
             text: "Check workspace".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),
@@ -5374,7 +5330,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5393,7 +5348,6 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5445,97 +5399,6 @@ fn an_effort_the_harness_gave_no_name_shows_by_its_id() {
     assert_eq!(state.effort_label(Some("acme/small"), "medium"), "Medium");
 }
 
-#[test]
-fn format_context_summary_renders_deltas_clearly() {
-    let win = DesktopWindow {
-        id: "0x3".into(),
-        app_id: "com.crowbaros.Editor".into(),
-        title: "notes.md".into(),
-        workspace: 2,
-        display: None,
-        mode: None,
-        rect: None,
-        attention: false,
-        minimized: false,
-        thread: None,
-    };
-    let ctx = DesktopContext {
-        workspace: 2,
-        active: Some(win.clone()),
-        locked: false,
-        pointer_display: None,
-        windows: Vec::new(),
-        displays: Vec::new(),
-        delta: Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
-            workspace_changed: Some((1, 2)),
-            active_changed: true,
-            opened: vec![win.clone()],
-            closed: Vec::new(),
-            moved: vec![crowbar_protocol::lever::MovedWindow {
-                from_workspace: 1,
-                window: win.clone(),
-            }],
-            retitled: vec![crowbar_protocol::lever::RetitledWindow {
-                previous_title: "draft.md".into(),
-                previous_app_id: None,
-                window: win,
-            }],
-            minimized: vec![DesktopWindow {
-                id: "0x4".into(),
-                app_id: "foot".into(),
-                title: "logs".into(),
-                workspace: 2,
-                display: None,
-                mode: None,
-                rect: None,
-                attention: false,
-                minimized: true,
-                thread: None,
-            }],
-            unminimized: Vec::new(),
-        })),
-    };
-    let lines = format_context_summary(&ctx);
-    assert_eq!(lines[0], "Workspace 1 → 2");
-    assert_eq!(lines[1], "Active: notes.md (com.crowbaros.Editor) [0x3]");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("Minimized:") && l.contains("minimized"))
-    );
-    assert_eq!(lines[2], "Opened: W2: notes.md (com.crowbaros.Editor) [0x3]");
-    assert_eq!(lines[3], "Moved: notes.md (com.crowbaros.Editor) [0x3] W1 → W2");
-    assert_eq!(
-        lines[4],
-        "Retitled: [0x3] \"draft.md\" → \"notes.md\" (com.crowbaros.Editor)"
-    );
-
-    let mut state = AgentState::new(true);
-    state.set_thread_for_test(Some("t-ctx".into()));
-    assert!(state.apply(
-        AgentEvent::Message {
-            thread: "t-ctx".into(),
-            turn: 1,
-            text: "hello".into(),
-            context: None,
-            origin: None,
-            images: Vec::new(),
-            documents: Vec::new(),
-        },
-        true,
-    ));
-    assert!(state.turns()[0].context.is_none());
-    assert!(state.apply(
-        AgentEvent::TurnContext {
-            thread: "t-ctx".into(),
-            turn: 1,
-            context: ctx.clone(),
-        },
-        true,
-    ));
-    assert_eq!(state.turns()[0].context.as_ref(), Some(&ctx));
-}
-
 fn answer_watches(peer: &mut UnixStream) {
     use serde_json::json;
     assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
@@ -5547,7 +5410,7 @@ fn answer_watches(peer: &mut UnixStream) {
     answer_waits_and_projects(peer);
 }
 
-fn answer_waits_and_projects(peer: &mut std::os::unix::net::UnixStream) {
+fn answer_waits_and_projects(peer: &mut UnixStream) {
     assert_eq!(
         read_frame(peer).unwrap(),
         serde_json::json!({"op":"waits","watch":true})
@@ -5713,7 +5576,6 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
             thread: "t-1".into(),
             turn: 2,
             text: "[A wait you set came: Every day.]".into(),
-            context: None,
             origin: Some(crowbar_protocol::lever::TurnOrigin::Wait),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5754,7 +5616,6 @@ fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
         turn.steered.push(Steer {
             text: "Check the count".into(),
             at,
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -6408,7 +6269,6 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             thread: "t-q".into(),
             turn: 1,
             text: "Choose a database".into(),
-            context: None,
             origin: None,
             images: Vec::new(),
             documents: Vec::new(),

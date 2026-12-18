@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
+use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::HarnessKind;
 use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
-    default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+    default_subagent_title, default_turn_done, deserialize_lenient_vec, is_false,
 };
 use super::starts::ProjectStart;
 use super::words::{
@@ -567,12 +567,6 @@ pub struct QueuedWire {
     pub state: QueuedState,
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_lenient_context"
-    )]
-    pub context: Option<DesktopContext>,
-    #[serde(
-        default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deserialize_lenient_vec"
     )]
@@ -591,12 +585,6 @@ pub struct SteerWire {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_lenient_context"
-    )]
-    pub context: Option<DesktopContext>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -705,12 +693,6 @@ pub struct TurnWire {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<TurnOrigin>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_lenient_context"
-    )]
-    pub context: Option<DesktopContext>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

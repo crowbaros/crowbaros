@@ -206,7 +206,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
     match message {
         EventFrame::WaitMessage(_) => true,
         EventFrame::Event(event) => matches!(
-            event,
+            event.as_ref(),
             WireEvent::Projects { .. }
                 | WireEvent::Instances(_)
                 | WireEvent::Request { .. }
@@ -228,19 +228,27 @@ fn changes_thread_list(message: &EventFrame) -> bool {
 
 fn finishes_work(message: &EventFrame) -> bool {
     match message {
-        EventFrame::Event(
-            WireEvent::Done { .. }
-            | WireEvent::Stopped { .. }
-            | WireEvent::Failed { .. }
-            | WireEvent::Interrupted { .. },
-        ) => true,
-        EventFrame::Event(WireEvent::Subagent { subagent, .. }) => {
+        EventFrame::Event(event)
+            if matches!(
+                event.as_ref(),
+                WireEvent::Done { .. }
+                    | WireEvent::Stopped { .. }
+                    | WireEvent::Failed { .. }
+                    | WireEvent::Interrupted { .. },
+            ) =>
+        {
+            true
+        }
+        EventFrame::Event(event) => {
+            let WireEvent::Subagent { subagent, .. } = event.as_ref() else {
+                return false;
+            };
             matches!(
                 subagent.state,
                 SubagentState::Done | SubagentState::Stopped | SubagentState::Failed | SubagentState::Interrupted
             )
         }
-        _ => false,
+        EventFrame::WaitMessage(_) => false,
     }
 }
 
@@ -271,8 +279,8 @@ impl ListUpdates {
         }
         Ok(Some(enriched.get_or_insert_with(|| {
             let mut copy = event.clone();
-            if let EventFrame::Event(WireEvent::Threads { threads, .. } | WireEvent::ThreadChanges { threads, .. }) =
-                &mut copy
+            if let EventFrame::Event(event) = &mut copy
+                && let WireEvent::Threads { threads, .. } | WireEvent::ThreadChanges { threads, .. } = event.as_mut()
             {
                 add_pending(threads);
             }
@@ -331,7 +339,12 @@ fn deliver_broadcasts(
         for (b, &seq) in broadcasts.iter().zip(&seqs) {
             if peer.is_subscribed(&b.thread_id) || (b.thread_id == service::THREAD_LIST_SUBSCRIPTION && watches(peer)) {
                 match &b.message {
-                    EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
+                    EventFrame::Event(event)
+                        if matches!(event.as_ref(), WireEvent::Instances(_)) && !peer.is_person() =>
+                    {
+                        let WireEvent::Instances(instances) = event.as_ref() else {
+                            unreachable!()
+                        };
                         peer.queue_event(&Service::instances_event_for_surface(instances), seq);
                     }
                     message => {
@@ -348,7 +361,9 @@ fn deliver_broadcasts(
                 service.add_pending_requests(threads);
             }) {
                 Ok(Some(event)) => {
-                    if let EventFrame::Event(WireEvent::Threads { finished: flag, .. }) = event {
+                    if let EventFrame::Event(frame) = &mut *event
+                        && let WireEvent::Threads { finished: flag, .. } = frame.as_mut()
+                    {
                         *flag = finished;
                     }
                     peer.missed_list = (!peer.queue_event(event, list_seq)).then_some(MissedList { finished });
@@ -1233,14 +1248,13 @@ mod tests {
         fn subagent(state: &str) -> EventFrame {
             event(json!({ "event": "subagent", "thread": "t-1", "turn": 1, "subagent": "s-1", "state": state }))
         }
-        let from_a_wait = EventFrame::WaitMessage(WaitMessage {
+        let from_a_wait = EventFrame::WaitMessage(Box::new(WaitMessage {
             thread: "t-1".to_string(),
             turn: 1,
             text: "hello".to_string(),
-            context: None,
             origin: TurnOrigin::Wait,
             wait: "w-1".to_string(),
-        });
+        }));
 
         for (frame, changes, finishes) in [
             (of_turn("done"), true, true),

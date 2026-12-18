@@ -74,22 +74,6 @@ where
     Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
-/// Ignores malformed `context` payloads instead of dropping the whole message.
-pub(super) fn deserialize_lenient_context<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let val = Option::<Value>::deserialize(deserializer)?;
-    Ok(val.and_then(|v| {
-        if v.is_null() {
-            None
-        } else {
-            serde_json::from_value(v).ok()
-        }
-    }))
-}
-
 /// Skips malformed array items instead of rejecting the entire payload, and
 /// treats `null` or non-array values as an empty list.
 pub(super) fn deserialize_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>

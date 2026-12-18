@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DesktopContext, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare,
-    ShareAudit, ThreadMoveWire, ThreadSummary, WaitWire,
+    CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
+    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare, ShareAudit, ThreadMoveWire,
+    ThreadSummary, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,7 +163,6 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         text: String,
-        context: Option<DesktopContext>,
         origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
@@ -174,11 +173,6 @@ pub(crate) enum AgentEvent {
         width: u32,
         height: u32,
         data_base64: String,
-    },
-    TurnContext {
-        thread: String,
-        turn: u64,
-        context: DesktopContext,
     },
     TurnChanges {
         thread: String,
@@ -593,7 +587,6 @@ impl AgentEvent {
             | Self::Steered { thread, .. }
             | Self::Queued { thread, .. }
             | Self::Message { thread, .. }
-            | Self::TurnContext { thread, .. }
             | Self::TurnShares { thread, .. }
             | Self::TurnChanges { thread, .. }
             | Self::Text { thread, .. }
