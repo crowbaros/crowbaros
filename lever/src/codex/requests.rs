@@ -130,6 +130,9 @@ impl Protocol {
 
 impl Codex {
     pub(super) fn request(&mut self, id: Value, method: &str, params: &Value) {
+        if self.protocol.discarding_fork.is_some() {
+            return;
+        }
         let p = &mut self.protocol;
         let sid = params["threadId"].as_str().unwrap_or_default();
         let child = p.children.contains_key(sid);

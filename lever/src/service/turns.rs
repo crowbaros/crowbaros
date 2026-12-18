@@ -1992,7 +1992,7 @@ impl Service {
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
-            let fork = if self.review_slot(thread_id).is_some() {
+            let mut fork = if self.review_slot(thread_id).is_some() {
                 (turn == 1 && effective_existing.is_none())
                     .then(|| self.recorded().native_side(thread_id, &slot_instance))
                     .flatten()
@@ -2004,6 +2004,9 @@ impl Service {
                     })
                     .and_then(|_| self.recorded().native_fork(thread_id, turn, &slot_instance))
             };
+            if let Some(fork) = fork.as_mut() {
+                fork.known_sessions = self.known_sessions_for_fork(&slot_instance, &fork.continuation_key);
+            }
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)

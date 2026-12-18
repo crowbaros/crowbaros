@@ -217,6 +217,16 @@ impl HarnessSlots {
             .flat_map(|s| s.harness.own_session_ids())
     }
 
+    pub(super) fn disputed_sessions_of_peers<'a>(
+        &'a self,
+        peer_instances: &'a [String],
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        self.disputed_sessions
+            .iter()
+            .filter(move |(inst, _)| peer_instances.iter().any(|p| p == inst))
+            .map(|(_, sid)| sid.as_str())
+    }
+
     /// The slot to ask for an instance's sessions: its probe, or else any
     /// harness of the instance, that is not stale, lists sessions, and has
     /// left no listing unanswered.
@@ -664,6 +674,20 @@ impl Service {
     pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
         let (peers, _) = self.continuation_peers(instance_id);
         self.harnesses.session_owned_by_other(&peers, thread_id, session_id)
+    }
+
+    pub(super) fn known_sessions_for_fork(&self, instance_id: &str, continuation_key: &str) -> Option<Vec<String>> {
+        let (peers, ck) = self.continuation_peers(instance_id);
+        let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
+        let key = if continuation_key.is_empty() {
+            ck.as_str()
+        } else {
+            continuation_key
+        };
+        let mut known = self.recorded().known_sessions_for_peers(&peer_refs, key)?;
+        known.extend(self.harnesses.own_session_ids_of_peers(&peers));
+        known.extend(self.harnesses.disputed_sessions_of_peers(&peers).map(str::to_string));
+        Some(known.into_iter().collect())
     }
 
     /// Resolves the harness instance owning `thread_id`'s session from its live

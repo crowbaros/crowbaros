@@ -361,6 +361,7 @@ pub struct NativeFork {
     pub session: String,
     pub continuation_key: String,
     pub turns: Vec<ForkTurn>,
+    pub known_sessions: Option<Vec<String>>,
 }
 
 #[derive(Debug)]

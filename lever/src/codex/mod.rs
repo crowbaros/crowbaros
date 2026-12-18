@@ -146,9 +146,18 @@ struct Protocol {
 }
 
 struct ForkDiscard {
+    request_id: u64,
     message: String,
     stop_for_access: bool,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscardEnd {
+    Done,
+    Failed,
+    TimedOut,
+    Exited,
 }
 
 #[derive(Deserialize)]
@@ -292,14 +301,47 @@ impl Protocol {
             .is_some_and(|discard| Instant::now() >= discard.deadline)
     }
 
+    fn prune_open_pending(&mut self) {
+        self.pending.retain(|_, task| {
+            !matches!(
+                task,
+                Pending::Open
+                    | Pending::ForkScope
+                    | Pending::ForkTurns
+                    | Pending::ForkGoal(_)
+                    | Pending::ReviewTools(_)
+            )
+        });
+    }
+
+    fn prune_session_pending(&mut self) {
+        self.pending.retain(|_, task| {
+            !matches!(
+                task,
+                Pending::Models
+                    | Pending::Account
+                    | Pending::Config
+                    | Pending::Requirements(_)
+                    | Pending::Scope
+                    | Pending::History
+                    | Pending::Open
+                    | Pending::ForkScope
+                    | Pending::ForkTurns
+                    | Pending::ForkGoal(_)
+                    | Pending::ReviewTools(_)
+            )
+        });
+    }
+
     fn fail(&mut self, message: &str) {
         let thread_id = self.thread.clone();
         let message = message.to_string();
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
-        self.discarding_fork = None;
-        self.forked = false;
+        if let Some(discard) = self.discarding_fork.take() {
+            self.pending.remove(&discard.request_id);
+        }
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
@@ -410,17 +452,17 @@ impl Harness for Codex {
                     }
                 }
                 Err(_) => {
-                    self.finish_fork_discard(false);
+                    self.finish_fork_discard(DiscardEnd::Exited);
                     self.push_exited();
                     break;
                 }
             }
         }
         if exit {
-            self.finish_fork_discard(false);
+            self.finish_fork_discard(DiscardEnd::Exited);
             self.push_exited();
         } else if self.protocol.discard_timed_out() {
-            self.finish_fork_discard(true);
+            self.finish_fork_discard(DiscardEnd::TimedOut);
         }
         std::mem::take(&mut self.protocol.events)
     }
@@ -433,7 +475,20 @@ impl Harness for Codex {
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
         self.process.kill_tree(keep_pids);
     }
-    fn stop(self: Box<Self>) -> Vec<Departing> {
+    fn stop(mut self: Box<Self>) -> Vec<Departing> {
+        let mut flush = self.protocol.discarding_fork.is_some()
+            || self
+                .protocol
+                .pending
+                .values()
+                .any(|task| matches!(task, Pending::DiscardFork));
+        if let Some(sid) = self.protocol.fork_candidate.take() {
+            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
+            flush = true;
+        }
+        if flush {
+            let _ = self.process.on_writable();
+        }
         self.process.stop().into_iter().collect()
     }
     fn is_initialized(&self) -> bool {
@@ -528,10 +583,15 @@ impl Harness for Codex {
         self.protocol.forked && self.protocol.session.as_deref() == Some(session)
     }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
+        if let Some(sid) = self.protocol.fork_candidate.take() {
+            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
+        }
         let p = &mut self.protocol;
+        if let Some(discard) = p.discarding_fork.take() {
+            p.pending.remove(&discard.request_id);
+        }
+        p.prune_session_pending();
         p.forked = false;
-        p.fork_candidate = None;
-        p.discarding_fork = None;
         if existing.is_some() || self.unsaved {
             p.fork = None;
         }
@@ -581,7 +641,11 @@ impl Harness for Codex {
         if let Some(sid) = self.protocol.fork_candidate.take() {
             self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
         }
-        self.protocol.discarding_fork = None;
+        if let Some(discard) = self.protocol.discarding_fork.take() {
+            self.protocol.pending.remove(&discard.request_id);
+        }
+        self.protocol.prune_session_pending();
+        self.protocol.forked = false;
         self.protocol.children.clear();
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);

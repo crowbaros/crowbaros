@@ -46,16 +46,89 @@ pub(super) fn history_query(fork: &NativeFork, cwd: &str, result: &Value) -> Opt
         })
 }
 
+fn parse_uuid_hex(raw: &str) -> Option<[u8; 32]> {
+    let s = raw.trim();
+    let body = if s
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("urn:uuid:"))
+    {
+        &s[9..]
+    } else if let Some(inner) = s.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
+        inner
+    } else {
+        s
+    };
+    let bytes = body.as_bytes();
+    let mut hex = [0u8; 32];
+    match bytes.len() {
+        32 => {
+            for (dst, &b) in hex.iter_mut().zip(bytes) {
+                if !b.is_ascii_hexdigit() {
+                    return None;
+                }
+                *dst = b.to_ascii_lowercase();
+            }
+            Some(hex)
+        }
+        36 => {
+            let mut out = 0;
+            for (idx, &b) in bytes.iter().enumerate() {
+                if matches!(idx, 8 | 13 | 18 | 23) {
+                    if b != b'-' {
+                        return None;
+                    }
+                } else {
+                    if !b.is_ascii_hexdigit() {
+                        return None;
+                    }
+                    hex[out] = b.to_ascii_lowercase();
+                    out += 1;
+                }
+            }
+            Some(hex)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn same_thread_id(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    matches!((parse_uuid_hex(a), parse_uuid_hex(b)), (Some(x), Some(y)) if x == y)
+}
+
 pub(super) fn discard_id<'a>(fork: &NativeFork, result: &'a Value) -> Option<&'a str> {
-    let thread = &result["thread"];
-    let sid = required(thread, "id").ok()?;
-    (sid != fork.session && thread["forkedFromId"] == fork.session).then_some(sid)
+    let thread = result.get("thread")?.as_object()?;
+    let sid = thread
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())?;
+    if same_thread_id(sid, &fork.session) {
+        return None;
+    }
+    let known = fork.known_sessions.as_ref()?;
+    if known.iter().any(|owned| same_thread_id(sid, owned)) {
+        return None;
+    }
+    match thread.get("forkedFromId") {
+        None | Some(Value::Null) => Some(sid),
+        Some(Value::String(origin)) if same_thread_id(origin, &fork.session) => Some(sid),
+        _ => None,
+    }
 }
 
 pub(super) fn verify<'a>(fork: &NativeFork, cwd: &str, result: &'a Value) -> Result<&'a str, String> {
     let thread = &result["thread"];
     let sid = required(thread, "id")?;
-    if sid == fork.session
+    if sid.trim().is_empty()
+        || same_thread_id(sid, &fork.session)
+        || fork
+            .known_sessions
+            .as_ref()
+            .is_some_and(|known| known.iter().any(|owned| same_thread_id(sid, owned)))
         || thread["forkedFromId"] != fork.session
         || !independent(thread, cwd)
         || !thread["turns"]

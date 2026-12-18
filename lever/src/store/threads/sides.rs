@@ -222,6 +222,7 @@ impl Store {
             session,
             continuation_key,
             turns,
+            known_sessions: None,
         }))
     }
 

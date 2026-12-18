@@ -51,6 +51,8 @@ fn native_fork_proves_the_pinned_prefix_and_resumes_without_a_second_handoff() {
         json!([{"type":"text","text":"independent"}])
     );
     assert!(!json!(forked).to_string().contains("late correction"));
+    assert!(read_lines(&dir.0, "archive-attempted").is_empty());
+    assert!(read_lines(&dir.0, "archived").is_empty());
     drop(peer);
     drop(lever);
     let lever = start(&dir.0);
@@ -90,6 +92,8 @@ fn unsupported_or_unproven_prefix_uses_a_separate_session_and_bounded_handoff() 
         assert!(context.contains("<thread-history>") && context.contains("first"));
         assert!(!context.contains("unverified"));
         assert_eq!(resume(&mut peer, &child)["fork"]["native"], false);
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{marker}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{marker}");
         std::fs::remove_file(&file).unwrap();
     }
 }
@@ -105,7 +109,10 @@ fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
     for (marker, should_archive, needs_mode_choice) in [
         ("attached", true, false),
         ("alias", false, false),
+        ("alias-upper", false, false),
         ("wrong-origin", false, false),
+        ("missing-origin", true, false),
+        ("non-object-fork", false, false),
         ("overshoot", true, false),
         ("bad-fork-turn", true, false),
         ("has-goal", true, false),
@@ -132,6 +139,7 @@ fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
             expected_archived.push(format!("native-{child}"));
         }
         assert_eq!(read_lines(&dir.0, "archived"), expected_archived, "{marker}");
+        assert_eq!(read_lines(&dir.0, "archive-attempted"), expected_archived, "{marker}");
         std::fs::remove_file(&file).unwrap();
         if should_archive {
             let reply = if needs_mode_choice {
@@ -209,6 +217,77 @@ fn failed_fork_archive_errors_exits_and_timeouts_keep_the_original_error_and_fal
             "{failure}"
         );
     }
+}
+
+#[test]
+fn an_owned_sibling_session_returned_by_thread_fork_is_rejected_and_never_archived() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, source) = setup(&dir.0);
+    let sibling = fork(&mut peer, &source, "sibling");
+    let (_, n) = send(&mut peer, Some(&sibling), "sibling turn");
+    assert_eq!(text_of(&turn_events(&mut peer, &sibling, n)), "answered");
+    let sibling_sid = format!("native-{sibling}");
+
+    for (key, returned_id) in [("exact", sibling_sid.clone()), ("upper", sibling_sid.to_uppercase())] {
+        std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        let child = fork(&mut peer, &source, key);
+        let (_, n) = send(&mut peer, Some(&child), "never sent");
+        let events = turn_events(&mut peer, &child, n);
+        assert!(text_of(&events).is_empty(), "{key} {events:?}");
+        assert_eq!(resume(&mut peer, &child)["turns"][1]["state"], "failed", "{key}");
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{key}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{key}");
+        std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+    }
+
+    let (_, n) = send(&mut peer, Some(&sibling), "still alive");
+    assert_eq!(text_of(&turn_events(&mut peer, &sibling, n)), "answered");
+}
+
+#[test]
+fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, source) = setup(&dir.0);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    std::fs::write(dir.0.join("writable"), "").unwrap();
+    std::fs::write(dir.0.join("archive-hang"), "").unwrap();
+    let child = fork(&mut peer, &source, "writable-hang");
+    let (_, n) = send(&mut peer, Some(&child), "never sent");
+    let events = turn_events(&mut peer, &child, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(read_lines(&dir.0, "archive-attempted"), vec![format!("native-{child}")]);
+    assert!(read_lines(&dir.0, "archived").is_empty());
+    std::fs::remove_file(dir.0.join("writable")).unwrap();
+    std::fs::remove_file(dir.0.join("archive-hang")).unwrap();
+    let reply = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"cwd":"/tmp","instance":"fixture","mode":"read-only","text":"fallback"}),
+    );
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let retry_turn = reply["turn"].as_u64().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, &child, retry_turn)), "answered");
+}
+
+#[test]
+fn stopping_during_fork_archive_still_delivers_the_archive_once() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, source) = setup(&dir.0);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    std::fs::write(dir.0.join("has-goal"), "").unwrap();
+    let hold = dir.0.join("hold-archive");
+    std::fs::write(&hold, "").unwrap();
+    let child = fork(&mut peer, &source, "stop-during-archive");
+    let _ = send(&mut peer, Some(&child), "never sent");
+    crate::common::wait_until("fork archive in flight", || dir.0.join("archiving").exists());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    crate::common::wait_until("stopped child turn", || {
+        resume(&mut peer, &child)["turns"][1]["state"] == "stopped"
+    });
+    crate::common::wait_until("fork archived", || {
+        read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
+    });
+    assert_eq!(read_lines(&dir.0, "archive-attempted"), vec![format!("native-{child}")]);
 }
 
 #[test]

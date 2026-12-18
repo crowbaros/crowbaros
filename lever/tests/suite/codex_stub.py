@@ -227,6 +227,9 @@ for line in sys.stdin:
             result = {}
     elif method == "mcpServerStatus/list":
         assert review and params["threadId"] == sid
+        if (home / "tools-error").exists():
+            send(id=i, error={"code": -32603, "message": "tools check failed"})
+            continue
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
         if (home / "changed-during-check").exists():
             emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
@@ -315,6 +318,10 @@ for line in sys.stdin:
         assert isinstance(target, str) and target
         with archive_attempted_file.open("a") as output:
             print(target, file=output)
+        if (home / "hold-archive").exists():
+            (home / "archiving").touch()
+            while (home / "hold-archive").exists():
+                time.sleep(.01)
         if (home / "archive-hang").exists():
             continue
         if (home / "archive-exit").exists():
@@ -379,15 +386,24 @@ for line in sys.stdin:
             turn = int(params["lastTurnId"])
             turns = saved[:turn]
             history.write_text(json.dumps(turns))
+            if (home / "non-object-fork").exists():
+                send(id=i, result="bad")
+                continue
             result["thread"].update({"turns": turns, "forkedFromId": source, "source": "appServer", "ephemeral": False})
             if (home / "unknown-origin").exists():
                 del result["thread"]["source"]
+            if (home / "missing-origin").exists():
+                del result["thread"]["forkedFromId"]
             if (home / "wrong-origin").exists():
                 result["thread"]["forkedFromId"] = "other"
             if (home / "attached").exists():
                 result["thread"]["attachedToThreadId"] = source
             if (home / "alias").exists():
                 result["thread"]["id"] = source
+            if (home / "alias-upper").exists():
+                result["thread"]["id"] = source.upper()
+            if (home / "sibling-id").exists():
+                result["thread"]["id"] = (home / "sibling-id").read_text().strip()
             if (home / "overshoot").exists():
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():

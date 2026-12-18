@@ -29,6 +29,12 @@ fn archived(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn archive_attempted(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("archive-attempted"))
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 #[test]
 fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
     let dir = TempDir::new();
@@ -53,6 +59,8 @@ fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
     let forked = history(&dir.0, &child);
     assert_eq!(forked.len(), 2);
     assert_eq!(forked[0], history(&dir.0, &parent)[0]);
+    assert!(archive_attempted(&dir.0).is_empty());
+    assert!(archived(&dir.0).is_empty());
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
     assert_eq!(
         call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -184,6 +192,8 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
                 .unwrap()
                 .ends_with("thread/start\n")
         );
+        assert!(archive_attempted(&dir.0).is_empty(), "{marker}");
+        assert!(archived(&dir.0).is_empty(), "{marker}");
     }
 }
 
@@ -192,10 +202,14 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
     for (marker, should_archive) in [
         ("attached", true),
         ("alias", false),
+        ("alias-upper", false),
         ("wrong-origin", false),
+        ("missing-origin", true),
+        ("non-object-fork", false),
         ("bad-fork-turn", true),
         ("has-goal", true),
         ("goal-error", true),
+        ("tools-error", true),
         ("unknown-origin", true),
         ("different-model", true),
         ("different-effort", true),
@@ -228,7 +242,28 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
             Vec::new()
         };
         assert_eq!(archived(&dir.0), expected, "{marker}");
+        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
     }
+}
+
+#[test]
+fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    drawer
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    std::fs::write(dir.0.join("changed-during-check"), "").unwrap();
+    std::fs::write(dir.0.join("archive-hang"), "").unwrap();
+    let child = ask(&mut drawer, &parent, 1, "Withheld question");
+    let events = turn_events(&mut drawer, &child, 1);
+    assert!(
+        matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
+        "{events:?}"
+    );
+    assert!(!dir.0.join("reviews").exists());
+    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
+    assert!(archived(&dir.0).is_empty());
 }
 
 #[test]
@@ -360,6 +395,10 @@ fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_
     assert_eq!(resume(&mut person, &parent)["turns"][0]["state"], "done");
     assert_eq!(resume(&mut person, &child)["side"]["context"], "checking");
     assert!(!dir.0.join("reviews").exists());
+    crate::common::wait_until("the stopped Side fork to archive", || {
+        archived(&dir.0) == vec![format!("native-{child}")]
+    });
+    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
 }
 
 #[test]
