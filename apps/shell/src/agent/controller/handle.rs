@@ -426,7 +426,10 @@ impl AgentController {
                 self.fetches.forget_commands();
             }
         }
-        if matches!(event, AgentEvent::Instances(_) | AgentEvent::ModeSet { .. }) {
+        if matches!(
+            event,
+            AgentEvent::Instances(_) | AgentEvent::ModeSet { .. } | AgentEvent::Resumed(_) | AgentEvent::Recovered(_)
+        ) {
             self.fetches.forget_review_targets();
         }
         if let AgentEvent::Lifecycle { thread, .. } = &event {

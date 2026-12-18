@@ -125,13 +125,21 @@ fn matches_inst(target: &ReviewTarget, query: &str) -> bool {
     eq_ci(&target.instance, query) || (!target.name.trim().is_empty() && eq_ci(target.name.trim(), query))
 }
 
-fn strip_inst_prefix<'a>(query: &'a str, target: &ReviewTarget) -> Option<&'a str> {
+fn strip_inst_prefixes<'a>(query: &'a str, target: &ReviewTarget) -> [Option<&'a str>; 2] {
     let by_id = strip_prefix_ci(query, &target.instance);
     let name = target.name.trim();
     let by_name = (!name.is_empty()).then(|| strip_prefix_ci(query, name)).flatten();
-    match (by_id, by_name) {
-        (Some(a), Some(b)) => Some(if b.len() < a.len() { b } else { a }),
-        (a, b) => a.or(b),
+    if by_name == by_id {
+        [by_id, None]
+    } else {
+        [by_name, by_id]
+    }
+}
+
+fn strip_inst_prefix<'a>(query: &'a str, target: &ReviewTarget) -> Option<&'a str> {
+    match strip_inst_prefixes(query, target) {
+        [Some(a), Some(b)] => Some(if b.len() < a.len() { b } else { a }),
+        [a, b] => a.or(b),
     }
 }
 
@@ -252,10 +260,11 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
 
     let mut exact = Vec::new();
     for &(target, model, effort) in &available {
-        if let Some(rest) = strip_inst_prefix(query, target)
-            && let Some(effort_part) = strip_prefix_ci(rest, model)
-            && eq_ci(effort_part, effort)
-        {
+        let matched = strip_inst_prefixes(query, target)
+            .into_iter()
+            .flatten()
+            .any(|rest| strip_prefix_ci(rest, model).is_some_and(|effort_part| eq_ci(effort_part, effort)));
+        if matched {
             push_unique(
                 &mut exact,
                 TurnDelegate {
@@ -281,7 +290,10 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     for &(target, model, effort) in &available {
         let matched = matches_inst(target, query)
             || eq_ci(model, query)
-            || strip_inst_prefix(query, target).is_some_and(|rest| eq_ci(model, rest))
+            || strip_inst_prefixes(query, target)
+                .into_iter()
+                .flatten()
+                .any(|rest| eq_ci(model, rest))
             || strip_prefix_ci(query, model).is_some_and(|rest| eq_ci(effort, rest));
         if matched {
             push_unique(
@@ -450,6 +462,24 @@ mod tests {
         assert_eq!(by_full_name.name, "Codex Work");
         assert_eq!(by_full_name.model, "gpt-5.4");
         assert_eq!(by_full_name.effort, "high");
+
+        let overlapping_model_name_targets = vec![target(
+            "claude",
+            "Claude Opus",
+            ReviewStatus::Available,
+            &[("opus", &["low", "high"])],
+        )];
+        for input in ["claude opus high", "claude/opus/high", "Claude Opus · opus · high"] {
+            let resolved = resolve_delegate_target(
+                &overlapping_model_name_targets,
+                &SendDelegate::Named { name: input.into() },
+            )
+            .unwrap_or_else(|e| panic!("{input} failed: {e}"));
+            assert_eq!(resolved.instance, "claude", "{input}");
+            assert_eq!(resolved.name, "Claude Opus", "{input}");
+            assert_eq!(resolved.model, "opus", "{input}");
+            assert_eq!(resolved.effort, "high", "{input}");
+        }
 
         let unknown_inst = resolve_delegate_target(
             &targets,

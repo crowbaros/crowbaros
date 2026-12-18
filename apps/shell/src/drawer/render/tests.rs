@@ -810,6 +810,15 @@ fn send_again_is_hidden_while_confirming_or_answering() {
         images: Vec::new(),
     });
     assert!(!can_offer_send_again(true, &snap));
+    snap.staged_quotes.clear();
+    assert!(can_offer_send_again(true, &snap));
+    snap.staged_delegate = Some(crowbar_protocol::lever::TurnDelegate {
+        instance: "codex".into(),
+        name: "Codex".into(),
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+    });
+    assert!(!can_offer_send_again(true, &snap));
 }
 
 #[test]
@@ -3165,6 +3174,69 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
             assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:3"));
         });
     }
+}
+
+#[gpui::test]
+fn send_again_preserves_persisted_delegate_on_failed_turn(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use crowbar_protocol::lever::TurnDelegate;
+    use gpui::px;
+    use serde_json::json;
+
+    let expected = TurnDelegate {
+        instance: "codex".into(),
+        name: "Codex".into(),
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+    };
+    let model = review_drawer(cx);
+    let surface = model.clone();
+    let (_view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "turns": [{
+                    "turn": 1,
+                    "message": "Check parser edge cases",
+                    "state": "failed",
+                    "error": "Session ended",
+                    "delegate": expected,
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, button) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again"))
+        .expect("Send again button should render on failed turn");
+    let bounds = button.bounds().expect("Send again button bounds");
+    let mid = |a: f64, b: f64| px((a.midpoint(b) / scale) as f32);
+    win.simulate_click(
+        gpui::point(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1)),
+        Default::default(),
+    );
+    win.run_until_parked();
+
+    let (sending, staged_delegate) = model.read_with(win, |m, _| {
+        let snap = m.agent.render_snapshot();
+        (snap.state.sending(), snap.staged_delegate)
+    });
+    assert!(sending, "clicking Send again must submit the retry");
+    assert_eq!(
+        staged_delegate,
+        Some(expected),
+        "Send again must preserve the failed turn's persisted delegate"
+    );
 }
 
 #[gpui::test]
