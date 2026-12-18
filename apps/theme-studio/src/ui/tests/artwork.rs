@@ -75,6 +75,70 @@ fn reviewing_a_returned_picture_precedes_keeping_and_applying_it(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn an_unaccepted_wallpaper_study_cannot_follow_kept_or_discarded_artwork(cx: &mut TestAppContext) {
+    use crate::ui::Action;
+    use crowbar_actions::appearance::preview_fixture;
+    use std::os::unix::net::UnixListener;
+
+    cx.executor().allow_parking();
+    cx.update(init);
+    for keep in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, paths, id) = trial(&dir);
+        let (studio, cx) = window(cx, store.clone(), None);
+        keys(cx, "ctrl-b home enter");
+        keys(cx, "ctrl-shift-g right");
+        let tree = assert_window_tree(cx);
+        assert!(!tree.find(Role::Button, "Add wallpaper").unwrap().disabled);
+        for command in ["Keep draft", "Discard artwork…"] {
+            assert!(tree.find(Role::Button, command).is_none());
+        }
+        keys(cx, "ctrl-s");
+        cx.update(|w, cx| studio.update(cx, |s, cx| s.execute(Action::DiscardArtwork, w, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let s = studio.read(cx);
+            assert!(s.reviewing_artwork() && s.decision.is_none());
+            assert!(s.art.preview().is_some() && s.live_edit(cx).is_none());
+        });
+        assert_eq!(drafts::open_draft(&paths, &id).unwrap().revision(), 1);
+        keys(cx, "escape");
+        if keep {
+            click(cx, "Keep draft");
+            let kept = drafts::open_draft(&paths, &id).unwrap();
+            assert!(!kept.saved().unwrap().info.artwork);
+            assert_eq!(kept.pictures().len(), 1);
+        } else {
+            click(cx, "Discard artwork…");
+            keys(cx, "tab enter");
+            assert!(drafts::open_draft(&paths, &id).is_err());
+            keys(cx, "ctrl-b home enter");
+            assert!(cx.read(|cx| studio.read(cx).design.as_ref().and_then(Draft::id) == Some("anchor")));
+        }
+        cx.read(|cx| {
+            let s = studio.read(cx);
+            assert!(!s.art.open() && s.live_edit(cx).is_none());
+        });
+        let socket = dir.path().join("launcher");
+        let listener = UnixListener::bind(&socket).unwrap();
+        cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.with_launcher_socket(socket)));
+        let peer = preview_fixture::receive(&listener);
+        keys(cx, "ctrl-l");
+        cx.condition(&studio, |s, _| s.desktop.showing()).await;
+        let shown = peer.join().unwrap();
+        if keep {
+            let (_, pixels) = crowbar_theme::wallpaper::decode(&shown.pixels).unwrap();
+            assert_eq!(pixels, [25, 146, 184, 255].repeat(32 * 18));
+        } else {
+            assert!(shown.edit.active.background.is_none() && shown.pixels.is_empty());
+        }
+        keys(cx, "ctrl-s");
+        shown.assert_released();
+        assert!(store.saved_appearance().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
 fn compare_keeps_returned_artwork_local_until_keep(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (store, paths, id) = trial(&dir);
