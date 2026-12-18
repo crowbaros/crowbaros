@@ -32,7 +32,7 @@ pub(in crate::service) enum LaunchCopyJoin {
 }
 
 pub(in crate::service) struct CancelledCopy {
-    pub(in crate::service) request: Option<LaunchThread>,
+    pub(in crate::service) launch: Option<CopyLaunch>,
     pub(in crate::service) folder: Option<String>,
 }
 
@@ -152,11 +152,14 @@ impl Service {
             if matches && job.cancel() {
                 job.peers.append(&mut job.waiters);
                 return Some(CancelledCopy {
-                    request: job
+                    launch: job
                         .launch
                         .as_ref()
-                        .filter(|launch| launch.caller.is_none())
-                        .map(|launch| launch.request.clone()),
+                        .filter(|launch| launch.request.request_id.is_some())
+                        .map(|launch| CopyLaunch {
+                            caller: launch.caller.clone(),
+                            request: launch.request.clone(),
+                        }),
                     folder: job.request.folder.clone(),
                 });
             }

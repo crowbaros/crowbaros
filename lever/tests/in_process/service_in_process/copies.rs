@@ -653,6 +653,10 @@ fn expired_copy_waiter_receives_one_timeout_and_never_relaunches() {
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].peer_id, 2);
     assert_eq!(replies[0].message["code"], "project-error");
+    assert_eq!(
+        replies[0].message["message"],
+        "The copy took more than two minutes. Try a smaller folder or exclude large files."
+    );
     let db = rusqlite::Connection::open(&path).unwrap();
     let counts: (i64, i64, i64) = db
         .query_row(

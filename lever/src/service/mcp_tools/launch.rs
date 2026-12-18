@@ -7,7 +7,6 @@ use super::super::instances::{
     CancelledCopy, LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders,
 };
 use super::super::turns::RequestTarget;
-use super::super::wire::error_reply;
 use super::caller::{STALE, Source};
 use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
@@ -239,6 +238,37 @@ impl Service {
         respond(result.unwrap_or_else(|err| err), bridge)
     }
 
+    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
+        let Some(key) = launch.args.request_id.as_deref() else {
+            return Ok(());
+        };
+        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
+        for other in self.mcp.launches.values() {
+            if other.source.as_ref().map(|s| s.thread.as_str()) != caller
+                || other.args.request_id.as_deref() != Some(key)
+            {
+                continue;
+            }
+            if other.args != launch.args
+                || other.destination.project_id() != launch.destination.project_id()
+                || other.destination.cwd != launch.destination.cwd
+            {
+                return Err(invalid(
+                    "This request ID already names a different launch. Use a new ID for new work.",
+                ));
+            }
+            if let Workspace::Create(request) = &other.workspace
+                && matches!(launch.workspace, Workspace::Root)
+            {
+                let mut fresh = (**request).clone();
+                fresh.key = format!("launch-{}", crate::sys::random_hex(12));
+                launch.workspace = Workspace::Create(Box::new(fresh));
+            }
+            return Ok(());
+        }
+        Ok(())
+    }
+
     fn check_launch(&mut self, peer: u64, mut launch: PendingLaunch) -> RequestOutcome {
         if self.mcp.launches.len() >= MAX_LAUNCHES
             || self.mcp.launches.contains_key(&peer)
@@ -256,6 +286,9 @@ impl Service {
                 return RequestOutcome::default();
             }
             Ok(false) => {}
+        }
+        if let Err(outcome) = self.sync_pending_copy(&mut launch) {
+            return outcome;
         }
         let folders = self.review_folders(launch.workspace.cwd(&launch.destination).into());
         let source = if let Some(s) = &launch.source {
@@ -335,31 +368,38 @@ impl Service {
     }
 
     pub(in super::super) fn cancel_opening_copy_launches(&mut self, project: &str, cancelled: &CancelledCopy) {
-        let Some(request) = &cancelled.request else {
+        let Some(cancelled_launch) = &cancelled.launch else {
             return;
         };
-        let matching: Vec<u64> = self
+        let Some(key) = cancelled_launch.request.request_id.as_deref() else {
+            return;
+        };
+        let affected: Vec<(u64, PendingLaunch)> = self
             .mcp
             .launches
             .extract_if(|_, launch| {
                 matches!(launch.stage, Stage::Opening)
-                    && launch.source.is_none()
-                    && launch.args == *request
-                    && launch.destination.project_id() == Some(project)
-                    && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str())
+                    && launch.source.as_ref().map(|s| s.thread.as_str()) == cancelled_launch.caller.as_deref()
+                    && launch.args.request_id.as_deref() == Some(key)
             })
-            .map(|(peer_id, _)| peer_id)
             .collect();
-        for peer_id in matching {
+        for (peer_id, launch) in affected {
             self.forget_project_check(peer_id);
-            self.reply_later(PeerReply {
-                peer_id,
-                message: error_reply(
-                    crate::project::ProjectError::Cancelled.code(),
-                    crate::project::ProjectError::Cancelled.message(),
-                ),
-                subscribe: None,
-            });
+            let matches = launch.args == cancelled_launch.request
+                && launch.destination.project_id() == Some(project)
+                && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str());
+            let outcome = if matches {
+                request::project_error(crate::project::ProjectError::Cancelled)
+            } else {
+                invalid("This request ID already names a different launch. Use a new ID for new work.")
+            };
+            if let Some(message) = respond(outcome, launch.source.is_some()).reply {
+                self.reply_later(PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: None,
+                });
+            }
         }
     }
 
@@ -394,6 +434,7 @@ impl Service {
             self.mcp.launches.insert(peer, launch);
             return Ok(RequestOutcome::default());
         }
+        self.sync_pending_copy(&mut launch)?;
         let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
         let checked = result.launch_folders().ok_or_else(|| refused(CHANGED))?;
         if launch
