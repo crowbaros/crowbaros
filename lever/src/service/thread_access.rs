@@ -37,6 +37,11 @@ pub(super) enum InstanceReadiness {
     Unavailable(RequestOutcome),
 }
 
+pub(super) enum PermissionError {
+    Unavailable,
+    Other(RequestOutcome),
+}
+
 pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
     let Some(harness) = service.thread_harness(thread) else {
         return meta.working_turn.is_none();
@@ -279,6 +284,7 @@ impl ThreadPermit {
 #[derive(Default)]
 pub(super) struct PermissionCheck {
     folders: Option<ScopeCheck>,
+    probe_gen: Option<(u64, u64)>,
     waiting_for_instances: bool,
     waited_for_instances: bool,
     allowances: Option<AllowanceCheck>,
@@ -297,8 +303,15 @@ impl PermissionCheck {
         std::mem::take(&mut self.waited_for_instances)
     }
 
+    fn probe_changed(&self, service: &Service) -> bool {
+        self.probe_gen
+            .is_some_and(|recorded| recorded != service.instance_probe_generation())
+    }
+
     pub(super) fn wait(&self, service: &Service) -> Option<Duration> {
-        if let Some(check) = &self.allowances {
+        if self.probe_changed(service) {
+            Some(Duration::ZERO)
+        } else if let Some(check) = &self.allowances {
             Some(service.thread_allowance_wait(check))
         } else if self.waiting_for_instances {
             (!service.checking_instances()).then_some(Duration::ZERO)
@@ -315,6 +328,7 @@ impl PermissionCheck {
             InstanceReadiness::Checking => {
                 self.folders = None;
                 self.allowances = None;
+                self.probe_gen = None;
                 self.waiting_for_instances = true;
                 self.waited_for_instances = true;
                 Poll::Pending
@@ -327,37 +341,53 @@ impl PermissionCheck {
         &mut self,
         service: &mut Service,
         permit: &mut ThreadPermit,
-    ) -> Poll<Result<(), RequestOutcome>> {
+    ) -> Poll<Result<(), PermissionError>> {
         if !permit.base_current(service) {
-            return Poll::Ready(Err(stale()));
+            return Poll::Ready(Err(PermissionError::Other(stale())));
+        }
+        if self.probe_changed(service) {
+            self.folders = None;
+            self.allowances = None;
+            self.probe_gen = None;
         }
         if self.wait(service) != Some(Duration::ZERO) {
             return Poll::Pending;
         }
         self.waiting_for_instances = false;
         if self.folders.is_none() {
-            self.folders = Some(service.check_scope(&permit.scope, &permit.owner, &permit.target)?);
+            let probe_gen = service.instance_probe_generation();
+            self.folders = Some(
+                service
+                    .check_scope(&permit.scope, &permit.owner, &permit.target)
+                    .map_err(PermissionError::Other)?,
+            );
+            self.probe_gen = Some(probe_gen);
             return Poll::Pending;
         }
         let Some(result) = self.folders.as_ref().and_then(|check| check.get()) else {
             return Poll::Pending;
         };
-        let verified = result.as_ref().ok_or_else(unavailable)?;
+        let verified = result.as_ref().ok_or(PermissionError::Unavailable)?;
         if permit.verified.as_ref().is_some_and(|initial| initial != verified)
             || !verified.matches(service, &permit.owner, &permit.target, &permit.scope)
             || !verified.permits(&permit.instance.id)
         {
-            return Poll::Ready(Err(unavailable()));
+            return Poll::Ready(Err(PermissionError::Unavailable));
         }
         permit.verified.get_or_insert_with(|| verified.clone());
-        if self.check_readiness(service, permit)?.is_pending() {
-            return Poll::Pending;
+        if !permit.base_current(service) {
+            return Poll::Ready(Err(PermissionError::Other(stale())));
+        }
+        match self.check_readiness(service, permit) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
         }
         let denied = || {
-            error_outcome(
+            PermissionError::Other(error_outcome(
                 ErrorCode::Refused,
                 "Fulcrum could not confirm that this thread covers the destination’s root and share allowances.",
-            )
+            ))
         };
         let Some(check) = &self.allowances else {
             self.allowances = Some(
@@ -372,7 +402,7 @@ impl PermissionCheck {
             return Poll::Ready(Err(denied()));
         }
         if !permit.base_current(service) {
-            return Poll::Ready(Err(stale()));
+            return Poll::Ready(Err(PermissionError::Other(stale())));
         }
         if permit.send
             && !permit.instance.sensitive_env.is_empty()
@@ -381,7 +411,7 @@ impl PermissionCheck {
             return Poll::Ready(Err(denied()));
         }
         if !permit.base_current(service) {
-            return Poll::Ready(Err(stale()));
+            return Poll::Ready(Err(PermissionError::Other(stale())));
         }
         Poll::Ready(Ok(()))
     }

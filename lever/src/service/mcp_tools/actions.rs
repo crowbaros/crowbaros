@@ -1,7 +1,9 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
+use super::super::instances::ScopeCheck;
 use super::super::thread_access::{
-    InstanceReadiness, PermissionCheck, ThreadPermit, checking_instances, live_mode, stale, unavailable, within,
+    InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances, live_mode, stale,
+    unavailable, within,
 };
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
@@ -108,6 +110,7 @@ impl Target {
 
 enum Stage {
     Checking(PermissionCheck),
+    ExpiringCheck(ScopeCheck, Instant),
     Catalog,
     Confirming,
     Restarting,
@@ -407,17 +410,45 @@ impl Action {
         log: &mut Log,
     ) -> Poll<Result<Option<ReplyFrame>, RequestOutcome>> {
         let thread = &self.permit.target;
-        if Instant::now() >= self.deadline {
-            return Poll::Ready(Err(
-                if self.waiting_for_instances(service)
-                    && self.permit.base_current(service)
-                    && Target::read(service, thread).as_ref() == Some(&self.target)
+        if let Stage::ExpiringCheck(check, expires) = &self.stage {
+            let Some(result) = check.get() else {
+                if !self.permit.base_current(service)
+                    || Target::read(service, thread).as_ref() != Some(&self.target)
+                    || Instant::now() >= *expires
                 {
-                    checking_instances()
-                } else {
-                    stale()
-                },
-            ));
+                    return Poll::Ready(Err(stale()));
+                }
+                return Poll::Pending;
+            };
+            let Some(verified) = result.as_ref() else {
+                return Poll::Ready(Err(unavailable()));
+            };
+            let folder = FolderFingerprint::checked(&verified.destination);
+            if self.permit.verified.as_ref().is_some_and(|initial| initial != verified)
+                || !verified.matches(service, &self.permit.owner, thread, &self.permit.scope)
+                || !verified.permits(&self.permit.instance.id)
+                || self.target.launch_folder.is_some_and(|expected| expected != folder)
+            {
+                return Poll::Ready(Err(unavailable()));
+            }
+            if !self.permit.base_current(service)
+                || Target::read(service, thread).as_ref() != Some(&self.target)
+                || !service.checking_instances()
+            {
+                return Poll::Ready(Err(stale()));
+            }
+            return Poll::Ready(Err(checking_instances()));
+        }
+        if Instant::now() >= self.deadline {
+            if self.waiting_for_instances(service)
+                && self.permit.base_current(service)
+                && Target::read(service, thread).as_ref() == Some(&self.target)
+                && let Ok(check) = service.check_scope(&self.permit.scope, &self.permit.owner, thread)
+            {
+                self.stage = Stage::ExpiringCheck(check, Instant::now() + Duration::from_secs(5));
+                return Poll::Pending;
+            }
+            return Poll::Ready(Err(stale()));
         }
         if let Stage::Starting(turn) = self.stage {
             return service.action_prompt_sent(thread, turn).map(|sent| {
@@ -458,14 +489,36 @@ impl Action {
         }
         let mut refresh_model = false;
         if let Stage::Checking(check) = &mut self.stage {
-            if check.poll(service, &mut self.permit)?.is_pending() {
-                return Poll::Pending;
+            match check.poll(service, &mut self.permit) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(())) => {
+                    let initial = std::mem::take(&mut self.initial_check);
+                    let waited = check.take_waited_for_instances();
+                    refresh_model = initial && (self.started_during_check || waited);
+                }
+                Poll::Ready(Err(PermissionError::Unavailable)) => {
+                    return Poll::Ready(Err(unavailable()));
+                }
+                Poll::Ready(Err(PermissionError::Other(err))) => {
+                    if self.permit.verified.as_ref().is_some_and(|verified| {
+                        self.target
+                            .launch_folder
+                            .is_some_and(|expected| expected != FolderFingerprint::checked(&verified.destination))
+                    }) {
+                        return Poll::Ready(Err(unavailable()));
+                    }
+                    if !self.permit.base_current(service)
+                        || Target::read(service, &self.permit.target).as_ref() != Some(&self.target)
+                    {
+                        return Poll::Ready(Err(stale()));
+                    }
+                    return Poll::Ready(Err(err));
+                }
             }
-            let initial = std::mem::take(&mut self.initial_check);
-            let waited = check.take_waited_for_instances();
-            refresh_model = initial && (self.started_during_check || waited);
         } else {
-            if !self.permit.base_current(service) {
+            if !self.permit.base_current(service)
+                || Target::read(service, &self.permit.target).as_ref() != Some(&self.target)
+            {
                 return Poll::Ready(Err(stale()));
             }
             match self.permit.instance_readiness(service) {
@@ -603,6 +656,13 @@ impl Action {
         let limit = self.deadline.saturating_duration_since(Instant::now());
         let immediate = match &self.stage {
             Stage::Checking(check) => return check.wait(service).unwrap_or(limit).min(limit),
+            Stage::ExpiringCheck(check, expires) => {
+                return if check.get().is_some() {
+                    Duration::ZERO
+                } else {
+                    expires.saturating_duration_since(Instant::now())
+                };
+            }
             Stage::Starting(turn) => service.action_prompt_sent(&self.permit.target, *turn).is_ready(),
             Stage::Restarting => {
                 service.recorded().working_turn_number(&self.permit.target) != self.target.meta.working_turn
