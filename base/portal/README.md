@@ -39,8 +39,8 @@ an unreadable private palette leaves this preference alone. A desktop trial
 does not change either key.
 
 Google Chrome follows `color-scheme` for its window and web content while it
-runs, and stays light when it cannot reach the portal. Web content does not
-see `contrast`. The [Chrome record](../../docs/development/google-chrome-appearance-2026-12-18.md)
+runs, and stays light without a session bus. Web content does not see
+`contrast`. The [Chrome record](../../docs/development/google-chrome-appearance-2026-12-18.md)
 covers Chrome's own themes and modes.
 
 The backend subscribes to the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)

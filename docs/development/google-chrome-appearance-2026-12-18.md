@@ -12,7 +12,8 @@ Chrome file and needs none.
 - **Base:** built from `main` at `2b2dd482`. Fulcrum and the launcher had been
   replaced with builds from an unmerged branch. The portal backend, the
   `crowbar` command and the recipes were the image's. Nothing in
-  `base/portal/` changed on `main` between `2b2dd482` and `54f31b4f`.
+  `base/portal/` changed on `main` between `2b2dd482` and `54f31b4f`, the
+  commit this record was written on.
 - **Google Chrome:** `159.0.8154.112`, installed with
   `crowbar vendor-apps install google-chrome` from the shipped recipe.
 - **The portal:** Void's `xdg-desktop-portal` 1.22.1 with Base's backend,
@@ -31,14 +32,16 @@ browser setting wrote only those preferences into the new profile's
 | Mode: `Light`, `Dark` | `browser.theme.color_scheme2`: 1, 2 |
 | Custom color | `browser.theme.user_color2`: `0xFF2E7D32` as a signed 32-bit integer |
 
-No setting was chosen in Chrome's settings page. The page was a local file. Its title reported the media queries
+No setting was chosen in Chrome's settings page.
+
+The test page was a local file whose title reported the media queries
 `prefers-color-scheme`, `prefers-contrast`, `forced-colors` and
-`prefers-reduced-motion`, and it updated on each change. The desktop was
-changed with `crowbar appearance set`, and the preview was made with
-`crowbar theme preview` and ended with `crowbar theme cancel`. The result was read from the window
-title in the shell's snapshot, and from pixels in Chrome's tab strip, its
-toolbar and the page in a capture taken 3 seconds after the portal reported
-the new value.
+`prefers-reduced-motion`, and updated on each change. The desktop was changed
+with `crowbar appearance set`. The preview was made with
+`crowbar theme preview` and ended with `crowbar theme cancel`. The result was
+read from the window title in the shell's snapshot, and from pixels in
+Chrome's tab strip, its toolbar and the page in a capture taken 3 seconds
+after the portal reported the new value.
 
 ## What was seen
 
@@ -69,8 +72,9 @@ restart. Web content still followed the desktop under it.
 
 Without a session bus Chrome stayed light on a dark desktop. For a dark
 desktop Base also sets GTK 3's dark preference in `settings.ini`, and Chrome
-did not take dark from it. When the portal cannot be reached, Chrome falls
-back to light. Canceling the preview left Chrome dark. The
+did not take dark from it. With no session bus, Chrome falls back to light.
+
+Canceling the preview left Chrome dark. The
 [saved revision](../../libs/crowbar-theme/README.md#saved-revisions) was the
 same before and after, so the preview saved nothing.
 
@@ -113,9 +117,10 @@ with the person's own profile.
 
 Chrome keeps its crash reports under its configuration folder,
 `~/.config/google-chrome/Crash Reports`, whatever `--user-data-dir` says.
-Each of the first cases ended by signaling the browser, and each wrote a report
-there. Those 19 reports, found by their creation times and by the throwaway
-profile each names, were deleted. The folder's 8 older reports were left as
+Each case before the theme extension cases ended by signaling the browser, and
+each wrote a report there. Those 19 reports, found by their creation times
+and by the throwaway profile each names, were deleted. The folder's 8 older
+reports were left as
 they were. The theme extension cases set `CHROME_CONFIG_HOME` to a folder
 under `/tmp`, and wrote no report into the person's home.
 
