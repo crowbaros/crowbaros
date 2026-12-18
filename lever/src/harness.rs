@@ -780,6 +780,10 @@ pub trait Harness {
     fn has_pending_events(&self) -> bool {
         false
     }
+    /// Earliest internal deadline the harness needs Lever's loop to wake for.
+    fn next_timeout(&self) -> Option<Duration> {
+        None
+    }
     /// Who is signed in on this harness session, if the harness reports it.
     fn signed_in_as(&self) -> Option<&str> {
         None

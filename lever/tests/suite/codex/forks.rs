@@ -23,6 +23,12 @@ fn history(dir: &Path, thread: &str) -> Vec<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(format!("native-{thread}.json"))).unwrap()).unwrap()
 }
 
+fn read_lines(dir: &Path, name: &str) -> Vec<String> {
+    std::fs::read_to_string(dir.join(name))
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 #[test]
 fn native_fork_proves_the_pinned_prefix_and_resumes_without_a_second_handoff() {
     let dir = TempDir::new();
@@ -92,23 +98,117 @@ fn unsupported_or_unproven_prefix_uses_a_separate_session_and_bounded_handoff() 
 fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
     let dir = TempDir::new();
     let (_lever, mut peer, source) = setup(&dir.0);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
     let (_, n) = send(&mut peer, Some(&source), "outside the boundary");
     assert_eq!(text_of(&turn_events(&mut peer, &source, n)), "answered");
-    for marker in ["attached", "alias", "overshoot", "has-goal", "unknown-origin"] {
+    let mut expected_archived = Vec::new();
+    for (marker, should_archive, needs_mode_choice) in [
+        ("attached", true, false),
+        ("alias", false, false),
+        ("wrong-origin", false, false),
+        ("overshoot", true, false),
+        ("bad-fork-turn", true, false),
+        ("has-goal", true, false),
+        ("goal-error", true, false),
+        ("unknown-origin", true, false),
+        ("different-session", true, false),
+        ("subagent-source", true, false),
+        ("other-folder", true, false),
+        ("writable", true, true),
+        ("extra-root", true, true),
+        ("other-reviewer", true, true),
+    ] {
         let file = dir.0.join(marker);
         std::fs::write(&file, "").unwrap();
         let child = fork(&mut peer, &source, marker);
         let (_, n) = send(&mut peer, Some(&child), "never sent");
         let events = turn_events(&mut peer, &child, n);
-        assert!(text_of(&events).is_empty(), "{events:?}");
+        assert!(text_of(&events).is_empty(), "{marker} {events:?}");
         let saved = resume(&mut peer, &child);
-        assert_eq!(saved["turns"][1]["state"], "failed", "{saved}");
-        assert_eq!(history(&dir.0, &child).len(), 1);
-        assert_eq!(history(&dir.0, &source).len(), 2);
+        assert_eq!(saved["turns"][1]["state"], "failed", "{marker} {saved}");
+        assert_eq!(history(&dir.0, &child).len(), 1, "{marker}");
+        assert_eq!(history(&dir.0, &source).len(), 2, "{marker}");
+        if should_archive {
+            expected_archived.push(format!("native-{child}"));
+        }
+        assert_eq!(read_lines(&dir.0, "archived"), expected_archived, "{marker}");
         std::fs::remove_file(&file).unwrap();
+        if should_archive {
+            let reply = if needs_mode_choice {
+                call(
+                    &mut peer,
+                    json!({"op":"send","thread":child,"cwd":"/tmp","instance":"fixture",
+                           "mode":"read-only","text":"fallback"}),
+                )
+            } else {
+                call(
+                    &mut peer,
+                    json!({"op":"send","thread":child,"cwd":"/tmp","instance":"fixture","text":"fallback"}),
+                )
+            };
+            assert_eq!(reply["reply"], "sent", "{marker} {reply}");
+            let retry_turn = reply["turn"].as_u64().unwrap();
+            assert_eq!(
+                text_of(&turn_events(&mut peer, &child, retry_turn)),
+                "answered",
+                "{marker}"
+            );
+            let handoff: Vec<Value> = serde_json::from_str(
+                &std::fs::read_to_string(dir.0.join(format!("native-{child}-handoff.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(handoff.len(), 1, "{marker}");
+            let context = handoff[0]["items"][0]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                context.contains("<thread-history>") && context.contains("first"),
+                "{marker}"
+            );
+            assert_eq!(resume(&mut peer, &child)["fork"]["native"], false, "{marker}");
+        }
     }
+    assert!(!read_lines(&dir.0, "archived").contains(&format!("native-{source}")));
     let (_, n) = send(&mut peer, Some(&source), "still here");
     assert_eq!(text_of(&turn_events(&mut peer, &source, n)), "answered");
+}
+
+#[test]
+fn failed_fork_archive_errors_exits_and_timeouts_keep_the_original_error_and_fall_back() {
+    for failure in ["archive-error", "archive-exit", "archive-hang"] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, source) = setup(&dir.0);
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        std::fs::write(dir.0.join("has-goal"), "").unwrap();
+        std::fs::write(dir.0.join(failure), "").unwrap();
+        let child = fork(&mut peer, &source, failure);
+        let (_, n) = send(&mut peer, Some(&child), "never sent");
+        let events = turn_events(&mut peer, &child, n);
+        let last = events.last().unwrap();
+        assert_eq!(last["event"], "failed", "{failure} {events:?}");
+        assert!(
+            last["message"].as_str().unwrap_or_default().contains("without a goal"),
+            "{failure} {last}"
+        );
+        assert_eq!(
+            read_lines(&dir.0, "archive-attempted"),
+            vec![format!("native-{child}")],
+            "{failure}"
+        );
+        std::fs::remove_file(dir.0.join("has-goal")).unwrap();
+        std::fs::remove_file(dir.0.join(failure)).unwrap();
+        let (_, retry) = send(&mut peer, Some(&child), "fallback");
+        assert_eq!(text_of(&turn_events(&mut peer, &child, retry)), "answered", "{failure}");
+        let handoff: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(dir.0.join(format!("native-{child}-handoff.json"))).unwrap())
+                .unwrap();
+        assert_eq!(handoff.len(), 1, "{failure}");
+        assert!(
+            handoff[0]["items"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("<thread-history>"),
+            "{failure}"
+        );
+    }
 }
 
 #[test]

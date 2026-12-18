@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 pub(crate) use setup::{HARNESS_SPEC, builtin_instance, plausible_account_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
+use std::time::{Duration, Instant};
+
+const FORK_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SCRUB: &[&str] = &[
     CODEX_HOME_ENV,
@@ -118,6 +121,8 @@ struct Protocol {
     session: Option<String>,
     loading: Option<String>,
     fork: Option<crate::harness::NativeFork>,
+    fork_candidate: Option<String>,
+    discarding_fork: Option<ForkDiscard>,
     forked: bool,
     model: Option<String>,
     effort: Option<EffortSelector>,
@@ -138,6 +143,12 @@ struct Protocol {
     history: SessionHistory,
     cursors: HashSet<String>,
     child_turns: HashMap<String, String>,
+}
+
+struct ForkDiscard {
+    message: String,
+    stop_for_access: bool,
+    deadline: Instant,
 }
 
 #[derive(Deserialize)]
@@ -203,6 +214,7 @@ enum Pending {
     Steer(u64, String),
     Interrupt,
     Unsubscribe,
+    DiscardFork,
 }
 
 enum Work {
@@ -268,11 +280,26 @@ impl Protocol {
         self.model = model;
     }
 
+    fn discard_timeout(&self) -> Option<Duration> {
+        self.discarding_fork
+            .as_ref()
+            .map(|discard| discard.deadline.saturating_duration_since(Instant::now()))
+    }
+
+    fn discard_timed_out(&self) -> bool {
+        self.discarding_fork
+            .as_ref()
+            .is_some_and(|discard| Instant::now() >= discard.deadline)
+    }
+
     fn fail(&mut self, message: &str) {
         let thread_id = self.thread.clone();
         let message = message.to_string();
         self.loading = None;
         self.fork = None;
+        self.fork_candidate = None;
+        self.discarding_fork = None;
+        self.forked = false;
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
@@ -383,13 +410,17 @@ impl Harness for Codex {
                     }
                 }
                 Err(_) => {
-                    self.protocol.events.push(Event::Exited);
+                    self.finish_fork_discard(false);
+                    self.push_exited();
                     break;
                 }
             }
         }
         if exit {
-            self.protocol.events.push(Event::Exited);
+            self.finish_fork_discard(false);
+            self.push_exited();
+        } else if self.protocol.discard_timed_out() {
+            self.finish_fork_discard(true);
         }
         std::mem::take(&mut self.protocol.events)
     }
@@ -409,7 +440,10 @@ impl Harness for Codex {
         self.protocol.initialized
     }
     fn has_pending_events(&self) -> bool {
-        !self.protocol.events.is_empty()
+        !self.protocol.events.is_empty() || self.protocol.discard_timed_out()
+    }
+    fn next_timeout(&self) -> Option<Duration> {
+        self.protocol.discard_timeout()
     }
     fn is_in_cgroup(&self) -> bool {
         self.in_cgroup
@@ -496,6 +530,8 @@ impl Harness for Codex {
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
         let p = &mut self.protocol;
         p.forked = false;
+        p.fork_candidate = None;
+        p.discarding_fork = None;
         if existing.is_some() || self.unsaved {
             p.fork = None;
         }
@@ -542,6 +578,10 @@ impl Harness for Codex {
         if let Some(sid) = self.protocol.session.take() {
             self.call("thread/unsubscribe", json!({"threadId":sid}), Pending::Unsubscribe);
         }
+        if let Some(sid) = self.protocol.fork_candidate.take() {
+            self.call("thread/archive", json!({"threadId":sid}), Pending::DiscardFork);
+        }
+        self.protocol.discarding_fork = None;
         self.protocol.children.clear();
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);

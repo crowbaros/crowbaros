@@ -251,3 +251,48 @@ fn codex_streams_reasoning_command_output_and_structured_compaction_without_gene
         1
     );
 }
+
+#[test]
+fn fork_discard_id_only_targets_a_distinct_thread_forked_from_the_source() {
+    let fork = crate::harness::NativeFork {
+        session: "source-1".into(),
+        continuation_key: "key".into(),
+        turns: Vec::new(),
+    };
+    assert_eq!(
+        fork::discard_id(&fork, &json!({"thread":{"id":"fork-1","forkedFromId":"source-1"}})),
+        Some("fork-1")
+    );
+    for result in [
+        json!({"thread":{"id":"source-1","forkedFromId":"source-1"}}),
+        json!({"thread":{"id":"fork-1","forkedFromId":"other"}}),
+        json!({"thread":{"id":"fork-1"}}),
+        json!({"thread":{"id":"","forkedFromId":"source-1"}}),
+        json!({"thread":{"forkedFromId":"source-1"}}),
+    ] {
+        assert_eq!(fork::discard_id(&fork, &result), None, "{result}");
+    }
+}
+
+#[test]
+fn discard_deadline_reports_pending_wait_until_expired() {
+    let mut p = Protocol::default();
+    assert!(p.discard_timeout().is_none());
+    assert!(!p.discard_timed_out());
+    p.discarding_fork = Some(ForkDiscard {
+        message: "failed".into(),
+        stop_for_access: false,
+        deadline: Instant::now() + Duration::from_secs(60),
+    });
+    assert!(p.discard_timeout().is_some_and(|wait| !wait.is_zero()));
+    assert!(!p.discard_timed_out());
+    p.discarding_fork = Some(ForkDiscard {
+        message: "failed".into(),
+        stop_for_access: false,
+        deadline: Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(Instant::now),
+    });
+    assert_eq!(p.discard_timeout(), Some(Duration::ZERO));
+    assert!(p.discard_timed_out());
+}

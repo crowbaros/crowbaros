@@ -102,6 +102,7 @@ impl Service {
             self.next_change_wait(),
             self.next_launch_check(),
             self.next_compaction_wait(),
+            self.next_harness_timeout(),
         ]
         .into_iter()
         .flatten()

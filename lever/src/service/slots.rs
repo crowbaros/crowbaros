@@ -411,6 +411,10 @@ impl HarnessSlots {
         self.slots.values().any(|s| s.harness.has_pending_events())
     }
 
+    pub(super) fn next_timeout(&self) -> Option<Duration> {
+        self.slots.values().filter_map(|s| s.harness.next_timeout()).min()
+    }
+
     /// Pollable descriptors for every running harness process.
     pub(super) fn poll_fds(&self) -> impl Iterator<Item = HarnessPollFd> + '_ {
         self.slots.iter().map(|(key, slot)| HarnessPollFd {
@@ -861,6 +865,10 @@ impl Service {
             .keys()
             .filter_map(|key| self.slot_idle_remaining(key))
             .min()
+    }
+
+    pub(super) fn next_harness_timeout(&self) -> Option<Duration> {
+        self.harnesses.next_timeout()
     }
 
     pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), String> {

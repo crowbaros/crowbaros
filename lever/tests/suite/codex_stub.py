@@ -17,6 +17,8 @@ sid = "native-cli" if cli else f"native-{owner}"
 if owner and (home / "reuse-session").exists():
     sid = (home / "reuse-session").read_text()
 forks = (home / "with-forks").exists() and owner and not cli
+archived_file = home / "archived"
+archive_attempted_file = home / "archive-attempted"
 history = home / (sid + ".json")
 turns = json.loads(history.read_text()) if forks and history.exists() else []
 turn = len(turns)
@@ -25,6 +27,12 @@ review = "agents.enabled=false" in sys.argv
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
+
+
+def read_lines(path):
+    if not path.exists():
+        return []
+    return [line for line in path.read_text().splitlines() if line]
 
 
 def send(**frame):
@@ -279,6 +287,9 @@ for line in sys.stdin:
         if forks and params["includedThreadIds"] != [sid]:
             assert params["currentAccountOnly"]
             [source] = params["includedThreadIds"]
+            if source in read_lines(archived_file) and not params.get("archived"):
+                send(id=i, result={"data": []})
+                continue
             scope = {"id": source, "source": "appServer", "cwd": "/tmp", "ephemeral": False}
             if (home / "foreign-folder").exists():
                 scope["cwd"] = "/other"
@@ -291,11 +302,37 @@ for line in sys.stdin:
         if cli:
             send(id=i, result={"data": [{"id": sid, "source": "cli"}]})
             continue
-        result = {"data": [] if (home / "missing").exists() else [{"id": sid, "source": "vscode", "originator": "crowbar_lever"}]}
+        hidden = (home / "missing").exists() or (sid in read_lines(archived_file) and not params.get("archived"))
+        result = {"data": [] if hidden else [{"id": sid, "source": "vscode", "originator": "crowbar_lever"}]}
     elif method == "thread/goal/get":
         assert forks and params["threadId"] == sid
+        if (home / "goal-error").exists():
+            send(id=i, error={"code": -32603, "message": "goal check failed"})
+            continue
         result = {"goal": {"objective": "unexpected"} if (home / "has-goal").exists() else None}
+    elif method == "thread/archive":
+        target = params["threadId"]
+        assert isinstance(target, str) and target
+        with archive_attempted_file.open("a") as output:
+            print(target, file=output)
+        if (home / "archive-hang").exists():
+            continue
+        if (home / "archive-exit").exists():
+            sys.exit()
+        if (home / "archive-error").exists():
+            send(id=i, error={"code": -32603, "message": "archive failed"})
+            continue
+        with archived_file.open("a") as output:
+            print(target, file=output)
+        send(method="thread/archived", params={"threadId": target})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
+        if method == "thread/start" and forks and (
+            sid in read_lines(archived_file) or sid in read_lines(archive_attempted_file)
+        ):
+            sid = f"native-{owner}-handoff"
+            history = home / (sid + ".json")
+            turns = []
+            turn = 0
         cwd = params["cwd"]
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
@@ -345,12 +382,16 @@ for line in sys.stdin:
             result["thread"].update({"turns": turns, "forkedFromId": source, "source": "appServer", "ephemeral": False})
             if (home / "unknown-origin").exists():
                 del result["thread"]["source"]
+            if (home / "wrong-origin").exists():
+                result["thread"]["forkedFromId"] = "other"
             if (home / "attached").exists():
                 result["thread"]["attachedToThreadId"] = source
             if (home / "alias").exists():
                 result["thread"]["id"] = source
             if (home / "overshoot").exists():
                 result["thread"]["turns"] = saved
+            if (home / "bad-fork-turn").exists():
+                result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
         if review and (home / "different-model").exists():
             result["model"] = "other"
         if review and (home / "different-effort").exists():

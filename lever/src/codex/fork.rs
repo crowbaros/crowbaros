@@ -46,6 +46,12 @@ pub(super) fn history_query(fork: &NativeFork, cwd: &str, result: &Value) -> Opt
         })
 }
 
+pub(super) fn discard_id<'a>(fork: &NativeFork, result: &'a Value) -> Option<&'a str> {
+    let thread = &result["thread"];
+    let sid = required(thread, "id").ok()?;
+    (sid != fork.session && thread["forkedFromId"] == fork.session).then_some(sid)
+}
+
 pub(super) fn verify<'a>(fork: &NativeFork, cwd: &str, result: &'a Value) -> Result<&'a str, String> {
     let thread = &result["thread"];
     let sid = required(thread, "id")?;

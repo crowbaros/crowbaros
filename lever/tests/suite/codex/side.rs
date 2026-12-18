@@ -23,6 +23,12 @@ fn history(dir: &Path, thread: &str) -> Vec<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(format!("native-{thread}.json"))).unwrap()).unwrap()
 }
 
+fn archived(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("archived"))
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 #[test]
 fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
     let dir = TempDir::new();
@@ -159,6 +165,9 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Explain");
         let events = turn_events(&mut drawer, &child, 1);
@@ -180,20 +189,30 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
 
 #[test]
 fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() {
-    for marker in [
-        "attached",
-        "alias",
-        "has-goal",
-        "unknown-origin",
-        "different-model",
-        "different-effort",
-        "extra-network",
-        "writable",
-        "active-tool",
-        "required-approval",
+    for (marker, should_archive) in [
+        ("attached", true),
+        ("alias", false),
+        ("wrong-origin", false),
+        ("bad-fork-turn", true),
+        ("has-goal", true),
+        ("goal-error", true),
+        ("unknown-origin", true),
+        ("different-model", true),
+        ("different-effort", true),
+        ("extra-network", true),
+        ("writable", true),
+        ("active-tool", true),
+        ("missing-server", true),
+        ("unknown-tools", true),
+        ("changed-during-check", true),
+        ("helper-during-check", true),
+        ("required-approval", false),
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Withheld question");
         let events = turn_events(&mut drawer, &child, 1);
@@ -203,6 +222,12 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
         );
         assert!(!dir.0.join("reviews").exists(), "{marker}");
         assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+        let expected = if should_archive {
+            vec![format!("native-{child}")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(archived(&dir.0), expected, "{marker}");
     }
 }
 
