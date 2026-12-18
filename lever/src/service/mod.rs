@@ -1124,6 +1124,11 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_thread_allowance_timeout_for_test(&mut self, timeout: Duration) {
+        self.fulcrum.set_allowance_timeout_for_test(timeout);
+    }
+
     fn check_thread_allowances(&mut self, caller: &str, target: &str) -> Option<crate::wayland::AllowanceCheck> {
         self.flush_retired_allowances();
         self.fulcrum

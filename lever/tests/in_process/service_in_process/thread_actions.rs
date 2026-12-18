@@ -2239,6 +2239,12 @@ impl Pair {
         }
     }
 
+    fn hold_allowances_across_probes(&mut self) {
+        self.service
+            .set_thread_allowance_timeout_for_test(Duration::from_secs(60));
+        self.fulcrum.state.lock().unwrap().hold_allowances = true;
+    }
+
     fn start_gated_probe(&mut self, gate: &ProbeGate, next_state: crowbar_protocol::lever::InstanceState) {
         gate.hold(next_state);
         assert!(
@@ -3265,7 +3271,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
         assert_eq!(queued["delivered"], "queued", "{queued}");
     }
 
-    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    pair.hold_allowances_across_probes();
     for target in &targets {
         pair.harness.push_events([
             HarnessEvent::TextChunk {
@@ -3314,10 +3320,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
         catalog::settle_instances(&mut pair.service, &mut pair.log);
         wait_for_held(&mut pair, targets.len() * round);
     }
-    assert!(
-        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 88,
-        "expected >64 allowance checks issued across overlapping probes"
-    );
+    assert_eq!(pair.fulcrum.state.lock().unwrap().held_allowances.len(), 88);
     assert_eq!(
         pair.db
             .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r
@@ -3410,7 +3413,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
     }
     pair.harness.take_calls();
 
-    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    pair.hold_allowances_across_probes();
     let peers: Vec<u64> = (100..116).collect();
     for (idx, (&peer, target)) in peers.iter().zip(&targets).enumerate() {
         let mut call = pair.send("queue");
@@ -3453,10 +3456,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
         catalog::settle_instances(&mut pair.service, &mut pair.log);
         wait_for_held(&mut pair, peers.len() * round);
     }
-    assert!(
-        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 80,
-        "expected >64 action allowance checks issued across overlapping probes"
-    );
+    assert_eq!(pair.fulcrum.state.lock().unwrap().held_allowances.len(), 80);
 
     pair.fulcrum.state.lock().unwrap().hold_allowances = false;
     let mut replies = HashMap::new();

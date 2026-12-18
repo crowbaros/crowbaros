@@ -13,6 +13,8 @@ use std::time::Duration;
 pub(super) struct FulcrumLink {
     manager: Option<FulcrumWaylandManager>,
     generation: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    allowance_timeout_for_test: Option<Duration>,
 }
 
 impl FulcrumLink {
@@ -24,7 +26,12 @@ impl FulcrumLink {
             generation = mgr.reconnect_generation();
             mgr
         });
-        Self { manager, generation }
+        Self {
+            manager,
+            generation,
+            #[cfg(any(test, feature = "test-support"))]
+            allowance_timeout_for_test: None,
+        }
     }
 
     pub(super) fn is_configured(&self) -> bool {
@@ -69,15 +76,21 @@ impl FulcrumLink {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_allowance_timeout_for_test(&mut self, timeout: Duration) {
+        self.allowance_timeout_for_test = Some(timeout);
+    }
+
     pub(super) fn check_allowances(
         &mut self,
         caller: &str,
         target: &str,
         alias: Option<String>,
     ) -> Option<crate::wayland::AllowanceCheck> {
-        self.manager
-            .as_mut()?
-            .check_allowances(caller, target, alias, fulcrum::SNAPSHOT_TIMEOUT)
+        let timeout = fulcrum::SNAPSHOT_TIMEOUT;
+        #[cfg(any(test, feature = "test-support"))]
+        let timeout = self.allowance_timeout_for_test.unwrap_or(timeout);
+        self.manager.as_mut()?.check_allowances(caller, target, alias, timeout)
     }
 
     pub(super) fn allowance_wait(&self, check: &crate::wayland::AllowanceCheck) -> Duration {
