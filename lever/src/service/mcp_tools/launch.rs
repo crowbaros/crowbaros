@@ -374,6 +374,16 @@ impl Service {
         respond(outcome, bridge)
     }
 
+    fn verify_checked_launch(
+        &self,
+        launch: &mut PendingLaunch,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        self.sync_pending_copy(launch)?;
+        launch.verify(self, folders, result)
+    }
+
     pub(in super::super) fn cancel_opening_copy_launches(
         &mut self,
         project: &str,
@@ -391,30 +401,14 @@ impl Service {
             .mcp
             .launches
             .extract_if(|_, launch| {
-                matches!(launch.stage, Stage::Opening | Stage::PrepareApproved)
-                    && launch.source.as_ref().map(|s| s.thread.as_str()) == cancelled_launch.caller.as_deref()
+                matches!(
+                    launch.stage,
+                    Stage::Opening | Stage::PrepareApproved | Stage::Selecting(_) | Stage::Ready | Stage::Approved
+                ) && launch.source.as_ref().map(|s| s.thread.as_str()) == cancelled_launch.caller.as_deref()
                     && launch.args.request_id.as_deref() == Some(key)
             })
             .collect();
-        for (peer_id, launch) in affected {
-            self.forget_project_check(peer_id);
-            let matches = launch.args == cancelled_launch.request
-                && launch.destination.project_id() == Some(project)
-                && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str());
-            let outcome = if matches {
-                request::project_error(crate::project::ProjectError::Cancelled)
-            } else {
-                invalid("This request ID already names a different launch. Use a new ID for new work.")
-            };
-            if let Some(message) = respond(outcome, launch.source.is_some()).reply {
-                self.reply_later(PeerReply {
-                    peer_id,
-                    message,
-                    subscribe: None,
-                });
-            }
-        }
-        let confirmed: Vec<(u64, Box<PendingLaunch>)> = self
+        let confirmed: Vec<(u64, PendingLaunch)> = self
             .mcp
             .confirmations
             .extract_if(|_, held| {
@@ -427,12 +421,11 @@ impl Service {
                 )
             })
             .filter_map(|(peer_id, held)| match held {
-                Confirmation::Launch(launch) => Some((peer_id, launch)),
+                Confirmation::Launch(launch) => Some((peer_id, *launch)),
                 _ => None,
             })
             .collect();
-        for (peer_id, launch) in confirmed {
-            broadcasts.extend(self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer_id), log));
+        let finish_cancelled = |this: &mut Self, peer_id: u64, launch: &PendingLaunch| {
             let matches = launch.args == cancelled_launch.request
                 && launch.destination.project_id() == Some(project)
                 && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str());
@@ -442,12 +435,21 @@ impl Service {
                 invalid("This request ID already names a different launch. Use a new ID for new work.")
             };
             if let Some(message) = respond(outcome, launch.source.is_some()).reply {
-                self.reply_later(PeerReply {
+                this.reply_later(PeerReply {
                     peer_id,
                     message,
                     subscribe: None,
                 });
             }
+        };
+        for (peer_id, launch) in affected {
+            self.cancel_catalog_lookup(peer_id);
+            self.forget_project_check(peer_id);
+            finish_cancelled(self, peer_id, &launch);
+        }
+        for (peer_id, launch) in confirmed {
+            broadcasts.extend(self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer_id), log));
+            finish_cancelled(self, peer_id, &launch);
         }
         broadcasts
     }
@@ -478,8 +480,7 @@ impl Service {
         log: &mut Log,
     ) -> Result<RequestOutcome, RequestOutcome> {
         let approval = launch.approval(self)?;
-        self.sync_pending_copy(&mut launch)?;
-        launch.verify(self, folders, result)?;
+        self.verify_checked_launch(&mut launch, folders, result)?;
         if launch.join_copy(self, peer)? {
             self.mcp.launches.insert(peer, launch);
             return Ok(RequestOutcome::default());
@@ -1134,6 +1135,14 @@ mod tests {
             .insert(20, Confirmation::Launch(Box::new(confirm_launch)));
 
         fx.set_default_workspace("root");
+        let root_peer = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Root,
+            Stage::Selecting(Instant::now() + Duration::from_secs(30)),
+        );
+        fx.service.mcp.launches.insert(19, root_peer);
+
         let mut arriving = fx.pending_launch(
             args.clone(),
             Some(fx.fake_source("t-caller")),
@@ -1234,7 +1243,8 @@ mod tests {
         assert!(fx.service.mcp.confirmations.is_empty());
 
         let replies = fx.drain_to_idle();
-        for peer in [20, 21, 22] {
+        assert_eq!(replies.len(), 4);
+        for peer in [19, 20, 21, 22] {
             let reply = &replies.iter().find(|r| r.peer_id == peer).unwrap().message;
             assert_eq!(reply["reply"], "mcp-result", "peer={peer}: {reply}");
             assert_eq!(reply["ok"], false, "peer={peer}: {reply}");
@@ -1289,11 +1299,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         };
 
-        assert!(fx.service.sync_pending_copy(&mut root_launch).is_ok());
-        assert!(matches!(root_launch.workspace, Workspace::Create(_)));
-        let Err(err) = root_launch.verify(&fx.service, &folders, &result) else {
+        let Err(err) = fx.service.verify_checked_launch(&mut root_launch, &folders, &result) else {
             panic!("expected copy delegation limit refusal");
         };
+        assert!(matches!(root_launch.workspace, Workspace::Create(_)));
         let val = serde_json::to_value(err.reply.unwrap()).unwrap();
         assert_eq!(val["code"], "refused");
         assert!(
