@@ -97,6 +97,7 @@ impl WriteBehindJournal {
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
+            || !self.task_endings.is_empty()
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -359,6 +360,17 @@ mod tests {
         assert_eq!(
             journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
             ["thread"]
+        );
+    }
+
+    #[test]
+    fn task_endings_keep_the_service_waking_until_the_task_is_saved() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_task_ending("thread".into(), 1, false);
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        assert_eq!(
+            journal.take_task_endings().into_iter().collect::<Vec<_>>(),
+            [("thread".into(), 1)]
         );
     }
 }

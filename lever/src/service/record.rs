@@ -1062,13 +1062,19 @@ impl<'a> Recorder<'a> {
                 return Vec::new();
             }
         };
-        for turn in &ended.turns {
-            match self.store.is_assigned_turn(thread_id, *turn) {
+        let mut task_turns = ended.turns.clone();
+        for (turn, _) in &ended.subagents {
+            if !task_turns.contains(turn) {
+                task_turns.push(*turn);
+            }
+        }
+        for turn in task_turns {
+            match self.store.is_assigned_turn(thread_id, turn) {
                 Ok(false) => {}
-                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), *turn, false),
+                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), turn, false),
                 Err(err) => {
                     store_failed(log, &err);
-                    self.journal.keep_task_ending(thread_id.to_string(), *turn, true);
+                    self.journal.keep_task_ending(thread_id.to_string(), turn, true);
                 }
             }
         }

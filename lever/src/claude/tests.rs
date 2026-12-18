@@ -120,6 +120,7 @@ fn ignores_non_agent_task_events() {
     for (task_type, task_id) in [
         ("remote_agent", "remote-task"),
         ("in_process_teammate", "teammate-task"),
+        ("teammate", "plain-teammate-task"),
     ] {
         events.clear();
         harness.handle_message(
@@ -137,6 +138,21 @@ fn ignores_non_agent_task_events() {
             "{task_type} tasks must still become subagents: {events:?}"
         );
     }
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "legacy-agent",
+            "description": "Review the legacy task"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "legacy-agent")),
+        "tasks without task_type must remain compatible: {events:?}"
+    );
 
     events.clear();
     harness.handle_message(
