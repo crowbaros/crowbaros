@@ -182,6 +182,7 @@ struct WriteLocks {
     brightness: Mutex<()>,
     wifi: Mutex<()>,
     bluetooth: Mutex<()>,
+    transfer: Mutex<()>,
 }
 
 impl WriteLocks {
@@ -419,6 +420,11 @@ fn dispatch(
         Request::SetBluetoothPower { powered } => {
             let _guard = WriteLocks::lock(&writes.bluetooth);
             quick_controls::set_bluetooth_power(person, powered, runner)
+        }
+        Request::TransferStatus {} => Ok(Reply::Accepted(quick_controls::transfer_status()).to_value()),
+        Request::SetTransferDiscoverable { discoverable } => {
+            let _guard = WriteLocks::lock(&writes.transfer);
+            quick_controls::set_transfer_discoverable(discoverable)
         }
         Request::Power { action } => quick_controls::run_power(action, runner),
     }

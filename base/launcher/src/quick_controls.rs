@@ -17,6 +17,7 @@ use crowbar_protocol::launcher::{
     AudioReply, AudioStatus, BluetoothReply, BluetoothStatus, BrightnessStatus, QuickStatus, Reply, WifiReply,
     WifiStatus,
 };
+use crowbar_protocol::transfer::{self, Reply as TransferReply, Request as TransferRequest};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -388,6 +389,30 @@ pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut
         brightness: query_brightness_in(backlight_root),
     })
     .to_value()
+}
+
+pub(super) fn transfer_status() -> crowbar_protocol::launcher::TransferStatus {
+    match transfer::exchange(&TransferRequest::Status) {
+        Ok(TransferReply::Status { status }) => crowbar_protocol::launcher::TransferStatus {
+            available: true,
+            discoverable: status.config.discoverable,
+        },
+        _ => crowbar_protocol::launcher::TransferStatus::default(),
+    }
+}
+
+pub(super) fn set_transfer_discoverable(discoverable: bool) -> Result<Value, String> {
+    let config = crowbar_actions::transfer::set(&crowbar_actions::transfer::TransferSetArgs {
+        discoverable: Some(discoverable),
+        ..Default::default()
+    })
+    .map_err(|error| error.message)?
+    .value;
+    Ok(Reply::Accepted(crowbar_protocol::launcher::TransferStatus {
+        available: true,
+        discoverable: config.discoverable,
+    })
+    .to_value())
 }
 
 /// Hands the power act to the runner, which asks the root helper and waits
