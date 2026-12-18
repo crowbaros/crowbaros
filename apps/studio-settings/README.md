@@ -73,9 +73,8 @@ keyboard focus. The check mark stays with the selected card as you Tab.
 **Customize** to bring a live preview here. Settings checks the saved
 revision, design and artwork before accepting the choice as an unsaved
 draft. **Desktop preview** means the desktop is trying the same choice.
-The switcher preview keeps its original deadline. Leaving Appearance
-ends that preview and keeps the draft. Your first edit starts a new
-desktop preview. You can also start directly in Settings.
+The switcher preview keeps its original deadline. You can also start
+directly in Settings.
 
 Try a theme, edit an accent, change the font or adjust the bar. The
 shell and participating apps show the draft as you work. Editor also
@@ -83,11 +82,13 @@ previews its own selection in **Apps**. Files for other programs stay
 untouched until Save. Studio Mode keeps the window neutral. If the
 desktop is unavailable or the preview ends, **Settings preview** means
 the draft is visible only in Settings. It stays available for editing.
-A desktop preview lasts up to two minutes from the last edit. Undo,
-closing the editor or locking the screen releases the preview. If
-another app saves a change, the new desktop stays visible until you
-make another edit. After desktop recovery, undo or reload the old
-draft before starting a new preview.
+Only one app can preview the desktop at a time. A preview lasts up to
+two minutes from the last edit. Undo, closing the editor or locking
+the screen releases it. Leaving Appearance keeps your draft in Settings
+and releases the desktop for other apps. When you return, the next edit
+starts a new preview. If another app saves a change, the new desktop
+stays visible until you make another edit. After desktop recovery, undo
+or reload the old draft before starting a new preview.
 
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
 also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)

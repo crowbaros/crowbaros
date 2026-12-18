@@ -1114,7 +1114,7 @@ pub(crate) mod tests {
                 Some(crate::pages::appearance::PreviewScope::Desktop)
             )
         };
-        for action in ["ctrl-z", "expire", "ctrl-s"] {
+        for action in ["ctrl-z", "expire", "leave", "ctrl-s"] {
             let peer = preview_fixture::receive(&listener);
             keypress(cx, "right");
             cx.condition(&view, |s, _| showing(s)).await;
@@ -1124,7 +1124,24 @@ pub(crate) mod tests {
             assert!(!shown.edit.keep_wallpaper);
             assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
             assert_eq!(store.display_appearance().unwrap(), before);
-            if action == "expire" {
+            if action == "leave" {
+                click_control(cx, Role::Tab, "Displays");
+                shown.assert_released();
+                click_control(cx, Role::Tab, "Appearance");
+                cx.read(|cx| {
+                    let page = &view.read(cx).pages.appearance;
+                    assert!(page.has_unsaved_edits());
+                    assert_eq!(page.state.compact_notice(), Some("Preview ended"));
+                });
+                let peer = preview_fixture::receive(&listener);
+                click_control(cx, Role::Switch, "Reduced motion preference");
+                cx.condition(&view, |s, _| showing(s)).await;
+                let next = peer.join().unwrap();
+                assert_ne!(next.edit.settings.reduced_motion, before.preferences().reduced_motion);
+                assert_eq!(next.edit.active.theme_id, "nullkeel-light");
+                keypress(cx, "ctrl-z");
+                next.assert_released();
+            } else if action == "expire" {
                 drop(shown);
                 cx.condition(&view, |s, _| !showing(s)).await;
                 cx.run_until_parked();
