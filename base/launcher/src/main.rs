@@ -244,13 +244,13 @@ fn dispatch(
             let _guard = WriteLocks::lock(&writes.theme);
             writes
                 .trials
-                .shell_edit(|| person_state::apply_theme(person, &id, background.as_deref()))
+                .shell_edit(person, || person_state::apply_theme(person, &id, background.as_deref()))
         }
         Request::SetBackground { id, background } => {
             let _guard = WriteLocks::lock(&writes.theme);
             writes
                 .trials
-                .shell_edit(|| person_state::set_background(person, &id, &background))
+                .shell_edit(person, || person_state::set_background(person, &id, &background))
         }
         Request::FollowThemeWallpaper {
             id,
@@ -258,13 +258,15 @@ fn dispatch(
             wallpaper_revision,
         } => {
             let _guard = WriteLocks::lock(&writes.theme);
-            writes.trials.shell_edit(|| {
+            writes.trials.shell_edit(person, || {
                 person_state::follow_theme_wallpaper(person, &id, appearance_revision, &wallpaper_revision)
             })
         }
         Request::CycleBackground {} => {
             let _guard = WriteLocks::lock(&writes.theme);
-            writes.trials.shell_edit(|| person_state::cycle_background(person))
+            writes
+                .trials
+                .shell_edit(person, || person_state::cycle_background(person))
         }
         Request::ResetAppearance {} => {
             let _guard = WriteLocks::lock(&writes.theme);

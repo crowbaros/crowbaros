@@ -14,8 +14,9 @@ wallpaper when there is no pin. Personal locks, Studio Mode and high
 contrast still apply. An app with its own palette keeps its colors.
 
 Undoing your visual edits, closing the window or saving the private
-draft releases the preview. A lock or two minutes without another edit
-also ends it. You can keep editing locally if the desktop is unavailable.
+draft releases the preview. It also ends when you lock the screen,
+another app saves the appearance or two minutes pass without an edit.
+You can keep editing locally if the desktop is unavailable.
 [Compare](#compare-drafts) has its own controls for trying a saved side.
 Artwork from the Agent stays in review until you keep it.
 

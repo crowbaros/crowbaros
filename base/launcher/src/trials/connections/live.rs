@@ -99,6 +99,28 @@ fn settings_replaces_the_live_palette_and_reuses_wallpaper_without_publishing_a_
 }
 
 #[test]
+fn a_shell_shortcut_respects_a_live_edit_only_until_the_next_save_even_before_notification() {
+    let d = Desktop::new();
+    d.shell.writes.trials.set_locked(false);
+    let (paths, server) = d.endpoint(1);
+    let (mut live, changed) = controller();
+    live.update(&paths, Some(LiveEdit::design(&Draft::blank(), None)));
+    changed();
+    assert!(live.showing());
+    assert_eq!(next(&mut d.shell(Request::CycleBackground {}))["ok"], false);
+    assert_eq!(d.snapshot()["revision"], 0);
+    appearance::apply_theme(&paths, "harbor", Some("west.png")).unwrap();
+    assert!(d.snapshot()["trial_sequence"].is_null());
+    let reply = next(&mut d.shell(Request::CycleBackground {}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["revision"], 2);
+    assert_eq!(d.snapshot()["active"]["background"], "east.png");
+    changed();
+    assert!(!live.showing());
+    server.join().unwrap();
+}
+
+#[test]
 fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_save_or_lock() {
     let d = Desktop::new();
     let mut watch = d.watch();

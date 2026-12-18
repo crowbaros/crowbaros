@@ -310,7 +310,20 @@ impl Trials {
         })
     }
 
-    pub(crate) fn shell_edit(&self, write: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    fn refresh_trials(&self, paths: &AppearancePaths) {
+        if self.with(|s, _| s.visible().is_some() || s.pending.is_some())
+            && let Ok(saved) = paths.theme_store().display_appearance()
+        {
+            self.observe_saved(&saved);
+        }
+    }
+
+    pub(crate) fn shell_edit(
+        &self,
+        person: &Account,
+        write: impl FnOnce() -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        self.refresh_trials(&person_state::appearance_paths(person));
         self.with(|s, _| {
             if s.applying
                 || s.pending.as_ref().is_some_and(|t| !t.client.unattended(t.connected()))
@@ -421,10 +434,8 @@ impl Trials {
                 | TrialCommand::PreviewEdit {}
                 | TrialCommand::PreviewDraft { .. }
                 | TrialCommand::Browse { .. }
-        ) && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
-            && let Ok(saved) = paths.theme_store().display_appearance()
-        {
-            self.observe_saved(&saved);
+        ) {
+            self.refresh_trials(paths);
         }
         let response = match command {
             TrialCommand::Preview {
