@@ -361,6 +361,7 @@ pub struct NativeFork {
     pub session: String,
     pub continuation_key: String,
     pub turns: Vec<ForkTurn>,
+    pub known_sessions: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -463,6 +464,10 @@ pub enum HarnessEvent {
         thread_id: String,
         session_id: String,
         turn: u64,
+    },
+    CheckForkDiscard {
+        thread_id: String,
+        session_id: String,
     },
     SessionDeleted {
         thread_id: String,
@@ -764,6 +769,8 @@ pub trait Harness {
     /// Ends the harness and every descendant process at once without touching
     /// PIDs in `keep_pids` (other active harnesses).
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
+    /// Flushes eligible pending writes and closes stdin ahead of [`Self::stop`].
+    fn prepare_stop(&mut self) {}
     /// Closes the harness's input and returns at once with what has yet to
     /// end, for Lever to see to its end on later wakes.
     fn stop(self: Box<Self>) -> Vec<Departing>;
@@ -779,6 +786,10 @@ pub trait Harness {
     /// without waiting on `stdout_fd()` readability.
     fn has_pending_events(&self) -> bool {
         false
+    }
+    /// Earliest internal deadline the harness needs Lever's loop to wake for.
+    fn next_timeout(&self) -> Option<Duration> {
+        None
     }
     /// Who is signed in on this harness session, if the harness reports it.
     fn signed_in_as(&self) -> Option<&str> {
@@ -851,6 +862,11 @@ pub trait Harness {
         None
     }
 
+    /// Backing store identity for this harness process, if known.
+    fn store_identity(&self) -> Option<&str> {
+        None
+    }
+
     fn review_process_cwd(&self) -> Option<PathBuf> {
         None
     }
@@ -868,6 +884,52 @@ pub trait Harness {
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
 
     fn forked_session(&self, _session: &str) -> bool {
+        false
+    }
+
+    /// Whether `a` and `b` name the same harness session ID.
+    fn same_session_id(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether a session-creating open is in flight whose session ID is not yet known.
+    fn has_unresolved_session_open(&self) -> bool {
+        false
+    }
+
+    /// Unused forked session ID waiting for Lever's approval before archival, if any.
+    fn pending_fork_discard(&self) -> Option<&str> {
+        None
+    }
+
+    /// All unarchived forked session IDs held by this harness that may still need deferred archival.
+    fn pending_fork_discards(&self) -> Vec<String> {
+        self.pending_fork_discard().into_iter().map(str::to_string).collect()
+    }
+
+    /// Unarchived forked session IDs that a graceful [`Self::stop`] will not deliver.
+    fn pending_fork_discards_on_stop(&self) -> Vec<String> {
+        self.pending_fork_discards()
+    }
+
+    /// Clears deferred or abandoned fork discard candidates after Lever parks them for another slot.
+    fn clear_deferred_fork_discards(&mut self) {}
+
+    /// Drains abandoned fork-archive session IDs collected after failed or timed-out archive attempts.
+    fn take_abandoned_fork_archives(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Approves or refuses archival of a pending unused forked session.
+    fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}
+
+    /// Queues archival of an unused orphaned session on this harness, returning whether queued.
+    fn archive_orphan_session(&mut self, _session_id: &str) -> bool {
+        false
+    }
+
+    /// Whether a background session archival request is currently in flight.
+    fn has_background_archive(&self) -> bool {
         false
     }
 

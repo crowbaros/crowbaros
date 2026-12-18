@@ -102,6 +102,8 @@ impl Service {
             self.next_change_wait(),
             self.next_launch_check(),
             self.next_compaction_wait(),
+            self.next_harness_timeout(),
+            self.next_orphan_archive_wait(),
         ]
         .into_iter()
         .flatten()
@@ -136,6 +138,9 @@ impl Service {
         self.advance_departures(log);
         effects.extend(self.release_held(log));
         effects.extend(self.apply_pending_harness_events(log));
+        self.collect_abandoned_fork_archives(log);
+        self.recheck_deferred_fork_discards();
+        effects.extend(self.release_held(log));
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
@@ -347,6 +352,8 @@ impl Service {
         for (thread_id, turn) in self.harness_turns_gone_quiet() {
             effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
         }
+        self.collect_abandoned_fork_archives(log);
+        self.drain_pending_orphan_archives();
         self.refresh_idle_timers();
         for tid in self.threads_overdue_to_stop_a_subagent() {
             effects.extend(self.kill_harness_slot(

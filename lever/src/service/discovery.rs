@@ -200,6 +200,14 @@ impl DiscoveryCoordinator {
         self.loading_history.contains_key(thread_id)
     }
 
+    pub(super) fn has_dispatched_history_load(&self, thread_id: &str) -> bool {
+        self.dispatched_history.contains(thread_id)
+    }
+
+    pub(super) fn has_undispatched_history_load(&self, thread_id: &str) -> bool {
+        self.loading_history.contains_key(thread_id) && !self.dispatched_history.contains(thread_id)
+    }
+
     pub(super) fn mark_pending_sends_stopped(&mut self, thread_id: &str) {
         for pending in &mut self.pending_sends {
             if pending.thread_id == thread_id {
@@ -1096,7 +1104,7 @@ impl Service {
             .insert(thread_id.to_string(), (session_id.to_string(), cwd.to_string()));
         if self
             .thread_harness(thread_id)
-            .is_some_and(crate::harness::Harness::is_initialized)
+            .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
         {
             if self.session_owned_or_loading_elsewhere(instance_id, thread_id, session_id)
                 || self.session_disputed(instance_id, session_id)

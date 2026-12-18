@@ -23,6 +23,22 @@ fn history(dir: &Path, thread: &str) -> Vec<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(format!("native-{thread}.json"))).unwrap()).unwrap()
 }
 
+fn archived(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("archived"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn archive_attempted(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("archive-attempted"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
     let dir = TempDir::new();
@@ -47,6 +63,8 @@ fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
     let forked = history(&dir.0, &child);
     assert_eq!(forked.len(), 2);
     assert_eq!(forked[0], history(&dir.0, &parent)[0]);
+    assert!(archive_attempted(&dir.0).is_empty());
+    assert!(archived(&dir.0).is_empty());
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
     assert_eq!(
         call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -159,6 +177,9 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Explain");
         let events = turn_events(&mut drawer, &child, 1);
@@ -175,25 +196,42 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
                 .unwrap()
                 .ends_with("thread/start\n")
         );
+        assert!(archive_attempted(&dir.0).is_empty(), "{marker}");
+        assert!(archived(&dir.0).is_empty(), "{marker}");
     }
 }
 
 #[test]
 fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() {
-    for marker in [
-        "attached",
-        "alias",
-        "has-goal",
-        "unknown-origin",
-        "different-model",
-        "different-effort",
-        "extra-network",
-        "writable",
-        "active-tool",
-        "required-approval",
+    for (marker, should_archive) in [
+        ("attached", true),
+        ("alias", false),
+        ("alias-upper", false),
+        ("wrong-origin", false),
+        ("missing-origin", false),
+        ("null-origin", false),
+        ("non-object-fork", false),
+        ("bad-fork-turn", true),
+        ("has-goal", true),
+        ("goal-error", true),
+        ("tools-error", true),
+        ("unknown-origin", true),
+        ("different-model", true),
+        ("different-effort", true),
+        ("extra-network", true),
+        ("writable", true),
+        ("active-tool", true),
+        ("missing-server", true),
+        ("unknown-tools", true),
+        ("changed-during-check", true),
+        ("helper-during-check", true),
+        ("required-approval", false),
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Withheld question");
         let events = turn_events(&mut drawer, &child, 1);
@@ -203,6 +241,66 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
         );
         assert!(!dir.0.join("reviews").exists(), "{marker}");
         assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+        let expected = if should_archive {
+            vec![format!("native-{child}")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(archived(&dir.0), expected, "{marker}");
+        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
+    }
+}
+
+#[test]
+fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    drawer
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    std::fs::write(dir.0.join("changed-during-check"), "").unwrap();
+    std::fs::write(dir.0.join("archive-hang"), "").unwrap();
+    let child = ask(&mut drawer, &parent, 1, "Withheld question");
+    let events = turn_events(&mut drawer, &child, 1);
+    assert!(
+        matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
+        "{events:?}"
+    );
+    assert!(!dir.0.join("reviews").exists());
+    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
+    assert!(archived(&dir.0).is_empty());
+}
+
+#[test]
+fn access_violation_before_fork_reply_still_archives_the_created_fork_and_preserves_the_error() {
+    for (marker, expected_message, should_archive) in [
+        ("changed-before-fork-reply", "changed settings before identifying", true),
+        ("helper-before-fork-reply", "started a helper", true),
+        ("changed-before-fork-hang", "changed settings before identifying", false),
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut drawer, parent) = setup(&dir.0);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        std::fs::write(dir.0.join(marker), "").unwrap();
+        let child = ask(&mut drawer, &parent, 1, "Withheld question");
+        let events = turn_events(&mut drawer, &child, 1);
+        let last = events.last().unwrap();
+        assert_eq!(last["event"], "failed", "{marker} {events:?}");
+        assert!(
+            last["message"].as_str().unwrap_or_default().contains(expected_message),
+            "{marker} {last}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{marker}");
+        assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+        let expected = if should_archive {
+            vec![format!("native-{child}")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(archived(&dir.0), expected, "{marker}");
+        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
     }
 }
 
@@ -335,6 +433,89 @@ fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_
     assert_eq!(resume(&mut person, &parent)["turns"][0]["state"], "done");
     assert_eq!(resume(&mut person, &child)["side"]["context"], "checking");
     assert!(!dir.0.join("reviews").exists());
+    crate::common::wait_until("the stopped Side fork to archive", || {
+        archived(&dir.0) == vec![format!("native-{child}")]
+    });
+    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
+}
+
+#[test]
+fn failed_side_fork_during_competing_thread_start_archives_after_start_resolves() {
+    for (case, marker, collide, uppercase) in [
+        ("attached-orphan", "attached", false, false),
+        ("access-orphan", "changed-during-check", false, false),
+        ("attached-collision-exact", "attached", true, false),
+        ("attached-collision-upper", "attached", true, true),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut drawer, parent) = setup(&dir.0);
+        let mut person = handshake(&lever.person);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        person
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let hold_start = dir.0.join("hold-start");
+        std::fs::write(&hold_start, "").unwrap();
+        let (fresh, fresh_turn) = send(&mut person, None, "competing fresh thread");
+        crate::common::wait_until("fresh thread held in thread/start", || {
+            dir.0.join(format!("start-held-{fresh}")).exists()
+        });
+
+        let fresh_sid = format!("native-{fresh}");
+        if collide {
+            let returned_id = if uppercase {
+                fresh_sid.to_uppercase()
+            } else {
+                fresh_sid.clone()
+            };
+            std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        }
+        std::fs::write(dir.0.join(marker), "").unwrap();
+
+        let child = ask(&mut drawer, &parent, 1, "Withheld question");
+        let events = turn_events(&mut drawer, &child, 1);
+        assert!(
+            matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
+            "{case} {events:?}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{case}");
+        assert!(archive_attempted(&dir.0).is_empty(), "{case}");
+        assert!(archived(&dir.0).is_empty(), "{case}");
+
+        if collide {
+            std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+        }
+        std::fs::remove_file(dir.0.join(marker)).unwrap();
+        std::fs::remove_file(&hold_start).unwrap();
+
+        let fresh_events = turn_events(&mut person, &fresh, fresh_turn);
+        assert_eq!(text_of(&fresh_events), "answered", "{case} {fresh_events:?}");
+
+        if collide {
+            let (_, next_fresh) = send(&mut person, Some(&fresh), "still alive");
+            assert_eq!(
+                text_of(&turn_events(&mut person, &fresh, next_fresh)),
+                "answered",
+                "{case}"
+            );
+            assert!(archive_attempted(&dir.0).is_empty(), "{case}");
+            assert!(archived(&dir.0).is_empty(), "{case}");
+        } else {
+            crate::common::wait_until("saved Side fork archived after competing start resolves", || {
+                archived(&dir.0) == vec![format!("native-{child}")]
+            });
+            assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")], "{case}");
+            let (_, next_fresh) = send(&mut person, Some(&fresh), "still alive");
+            assert_eq!(
+                text_of(&turn_events(&mut person, &fresh, next_fresh)),
+                "answered",
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]

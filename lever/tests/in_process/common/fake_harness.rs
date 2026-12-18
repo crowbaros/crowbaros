@@ -20,6 +20,10 @@ pub(crate) enum RecordedCall {
     Spawn {
         free_hosted_models: bool,
     },
+    ResolveForkDiscard {
+        session_id: String,
+        allowed: bool,
+    },
     EnsureSession {
         thread_id: String,
         turn: u64,
@@ -477,6 +481,7 @@ impl FakeHarness {
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
             | HarnessEvent::PromptAccessReady { thread_id, .. }
+            | HarnessEvent::CheckForkDiscard { thread_id, .. }
             | HarnessEvent::TurnBound { thread_id, .. }
             | HarnessEvent::SessionFailed { thread_id, .. }
             | HarnessEvent::ModelSet { thread_id, .. }
@@ -696,6 +701,14 @@ impl Harness for FakeHarness {
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
         self.session_efforts.get(session_id)
+    }
+
+    fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
+        let mut g = self.handle.inner.lock().unwrap();
+        g.calls.push(RecordedCall::ResolveForkDiscard {
+            session_id: session_id.to_string(),
+            allowed,
+        });
     }
 
     fn ensure_session(

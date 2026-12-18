@@ -346,6 +346,11 @@ impl HarnessProcess {
         }
     }
 
+    /// Closes the child's stdin pipe without stopping the process yet.
+    pub(crate) fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+
     /// Closes the harness's stdin and hands back the process to be seen to
     /// its end on Lever's later wakes, or nothing when it has already ended.
     pub(crate) fn stop(mut self) -> Option<Departing> {

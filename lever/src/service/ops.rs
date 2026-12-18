@@ -3801,7 +3801,7 @@ impl Service {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
         } else if self
             .thread_harness(&target.thread_id)
-            .is_some_and(crate::harness::Harness::is_initialized)
+            .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
         {
             broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }

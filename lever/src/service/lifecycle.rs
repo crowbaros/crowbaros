@@ -260,6 +260,7 @@ impl Service {
         self.reply_later_all(cancelled_actions);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
+        self.park_pending_fork_discard(&HarnessKey::Thread(thread.to_string()), Some(log));
         if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }
@@ -526,7 +527,7 @@ impl Service {
             let ready = self
                 .harnesses
                 .harness(&harness_key)
-                .is_some_and(crate::harness::Harness::is_initialized);
+                .is_some_and(|h| h.is_initialized() && !h.has_background_archive());
             if !ready {
                 self.turns.pending_delete_at_mut(i).remaining.push_front(target);
                 return Effects::default();
@@ -555,7 +556,7 @@ impl Service {
         let ready = self
             .harnesses
             .harness(key)
-            .is_some_and(crate::harness::Harness::is_initialized);
+            .is_some_and(|h| h.is_initialized() && !h.has_background_archive());
         if !ready {
             return Effects::default();
         }

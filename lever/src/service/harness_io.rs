@@ -91,11 +91,27 @@ impl Service {
         }
         let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {
-            let mut effects = self.on_harness_exited_for(key, log);
+            let mut effects = wire::Effects::default();
+            if self
+                .harnesses
+                .harness(key)
+                .is_some_and(crate::harness::Harness::has_pending_events)
+            {
+                effects.extend(self.drain_harness_readable_only(key, log));
+            }
+            if self.harnesses.holds(key) {
+                effects.extend(self.on_harness_exited_for(key, log));
+            }
+            self.collect_abandoned_fork_archives(log);
+            self.recheck_deferred_fork_discards();
+            effects.extend(self.release_held(log));
             effects.broadcasts.extend(self.drain_queues(&[], log));
             effects.broadcasts.extend(self.activity_changed());
             effects.replies.extend(self.drain_peer_replies());
             return effects;
+        }
+        if self.harnesses.harness(key).is_some_and(|h| !h.wants_write()) {
+            self.drain_pending_orphan_archives();
         }
         wire::Effects::default()
     }
@@ -152,6 +168,9 @@ impl Service {
         if self.harnesses.has_exited(key) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
+        self.collect_abandoned_fork_archives(log);
+        self.recheck_deferred_fork_discards();
+        effects.extend(self.release_held(log));
         // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
         effects.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();

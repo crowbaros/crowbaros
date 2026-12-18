@@ -130,6 +130,9 @@ impl Protocol {
 
 impl Codex {
     pub(super) fn request(&mut self, id: Value, method: &str, params: &Value) {
+        if self.protocol.discarding_fork.is_some() {
+            return;
+        }
         let p = &mut self.protocol;
         let sid = params["threadId"].as_str().unwrap_or_default();
         let child = p.children.contains_key(sid);
@@ -215,11 +218,14 @@ impl Codex {
                 (Kind::Elicitation, "other", "Allow this tool request?")
             }
             _ => {
-                self.process
-                    .queue_line(&json!({"id":id,"error":{"code":-32601,"message":"Unsupported client request"}}));
                 if p.turn.is_some() {
                     p.note("Codex asked for an unsupported operation. Continue in Codex.");
                 }
+                queue_non_archive(
+                    &mut self.process,
+                    p,
+                    &json!({"id":id,"error":{"code":-32601,"message":"Unsupported client request"}}),
+                );
                 return;
             }
         };
@@ -242,10 +248,10 @@ impl Codex {
             || detail.as_ref().is_some_and(|d| d.len() > 16384)
         {
             let result = req.answer(None, None);
-            self.process.queue_line(&json!({"id":req.id,"result":result}));
             if current && !p.stopping {
                 p.note("Lever declined a private or unsupported request. Finish it directly in Codex.");
             }
+            queue_non_archive(&mut self.process, p, &json!({"id":req.id,"result":result}));
             return;
         }
         let handle = p.next();

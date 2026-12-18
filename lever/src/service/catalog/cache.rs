@@ -72,6 +72,10 @@ impl CatalogState {
         self.session_folders.remove(thread);
     }
 
+    pub(in super::super) fn take_session_folder(&mut self, thread: &str) -> Option<FolderFingerprint> {
+        self.session_folders.remove(thread)
+    }
+
     pub(in super::super) fn restore(store: &Store, settings: Option<&crate::settings::LeverSettings>) -> Self {
         let mut catalog = Self::default();
         let mut removed = std::collections::HashSet::new();
@@ -302,6 +306,10 @@ impl Service {
         if let Some(slot) = self.catalog.by_instance.get_mut(instance) {
             slot.select_folder(dir, Some(folder));
         }
+    }
+
+    pub(in super::super) fn take_starting_session_folder(&mut self, thread: &str) -> Option<FolderFingerprint> {
+        self.catalog.take_session_folder(thread)
     }
 
     pub(in super::super) fn note_starting_session_folder(&mut self, thread: &str, folder: Option<FolderFingerprint>) {

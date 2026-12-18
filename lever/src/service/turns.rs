@@ -1109,6 +1109,18 @@ impl TurnTracker {
                 .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid && match_thread(&s.thread_id))
     }
 
+    pub(super) fn has_in_flight_delete_for(&self, key: &HarnessKey) -> bool {
+        self.pending_deletes
+            .iter()
+            .any(|p| p.harness_key == *key && p.in_flight.is_some())
+    }
+
+    pub(super) fn has_undispatched_delete_for(&self, key: &HarnessKey) -> bool {
+        self.pending_deletes
+            .iter()
+            .any(|p| p.harness_key == *key && p.in_flight.is_none())
+    }
+
     pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
         let has_delete = self.pending_deletes.iter().any(|p| p.harness_key == *key);
         match key {
@@ -1909,6 +1921,31 @@ impl Service {
         }
     }
 
+    pub(super) fn can_recover_background_archive_hold(&self, tid: &str) -> bool {
+        let key = HarnessKey::Thread(tid.to_string());
+        let turn_allows_recovery = self
+            .turns
+            .working_turn(tid)
+            .is_none_or(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+        let has_held_turn = self
+            .turns
+            .working_turn(tid)
+            .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+        let has_held_history = self.discovery.has_undispatched_history_load(tid);
+        let has_held_delete = self.turns.has_undispatched_delete_for(&key);
+        let no_active_work = !self.turns.has_working_subagent(tid)
+            && !self.turns.has_waiting_request(tid)
+            && !self.turns.shares().waiting_shares().any(|w| w.thread_id == tid)
+            && !self.turns.has_pending_steer(tid)
+            && !self.terminal_reads.has_work_for_thread(tid)
+            && !self.captures.has_work_for_thread(tid)
+            && !self.waits.has_work_for_thread(tid)
+            && !self.pending_actions.has_work_for_thread(tid)
+            && !self.discovery.has_dispatched_history_load(tid)
+            && !self.turns.has_in_flight_delete_for(&key);
+        turn_allows_recovery && no_active_work && (has_held_turn || has_held_history || has_held_delete)
+    }
+
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_working_subagent(thread_id)
@@ -1992,18 +2029,9 @@ impl Service {
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
-            let fork = if self.review_slot(thread_id).is_some() {
-                (turn == 1 && effective_existing.is_none())
-                    .then(|| self.recorded().native_side(thread_id, &slot_instance))
-                    .flatten()
-            } else {
-                self.turns
-                    .working_turn(thread_id)
-                    .filter(|active| {
-                        effective_existing.is_none() && active.handoff_prompt.is_some() && active.move_commit.is_none()
-                    })
-                    .and_then(|_| self.recorded().native_fork(thread_id, turn, &slot_instance))
-            };
+            let thread_key = HarnessKey::Thread(thread_id.to_string());
+            self.park_and_clear_pending_fork_discards(&thread_key);
+            let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)
@@ -2030,6 +2058,32 @@ impl Service {
             self.sync_fallback_pid(&HarnessKey::Thread(thread_id.to_string()));
             Vec::new()
         }
+    }
+
+    fn native_fork_for_turn(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        slot_instance: &str,
+        effective_existing: Option<&str>,
+    ) -> Option<crate::harness::NativeFork> {
+        let thread_key = HarnessKey::Thread(thread_id.to_string());
+        if self.review_slot(thread_id).is_some() {
+            (turn == 1 && effective_existing.is_none())
+                .then(|| self.recorded().native_side(thread_id, slot_instance))
+                .flatten()
+        } else {
+            self.turns
+                .working_turn(thread_id)
+                .filter(|active| {
+                    effective_existing.is_none() && active.handoff_prompt.is_some() && active.move_commit.is_none()
+                })
+                .and_then(|_| self.recorded().native_fork(thread_id, turn, slot_instance))
+        }
+        .and_then(|mut fork| {
+            fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
+            Some(fork)
+        })
     }
 
     /// A turn whose session has its Model: the session is set to the
@@ -2796,6 +2850,7 @@ impl Service {
     }
 
     fn detach_session_for_move(&mut self, thread_id: &str, retired_turn: Option<u64>) {
+        self.park_and_clear_pending_fork_discards(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
@@ -2851,5 +2906,83 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
             }),
         }
         .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::ProductionHarnessFactory;
+    use crate::store::Store;
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "crowbar-lever-turns-test-{}-{}",
+                std::process::id(),
+                crate::sys::random_hex(6)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn failed_ownership_lookup_skips_native_fork() {
+        let dir = TempDir::new();
+        let db_path = dir.0.join("lever.sqlite");
+        let now = unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.0.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, session_instance, harness_session_id, session_continuation_key, mode, created_at, updated_at)
+             VALUES ('source', 'Source', '/tmp', 'fixture', 'Fixture', 'fixture', 'sess-src', 'ck-1', 'ask-first', 1, 1);
+             INSERT INTO turns (thread_id, turn_number, message, answer, state, continuation_ref, created_at, ended_at)
+             VALUES ('source', 1, 'Hello', 'World', 'done', 'turn-1', 1, 2);
+             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, needs_handoff, handoff_kind, created_at, updated_at)
+             VALUES ('child', 'Child', '/tmp', 'fixture', 'Fixture', 'ask-first', 1, 'fork', 2, 2);
+             INSERT INTO turns (thread_id, turn_number, message, answer, state, created_at, ended_at)
+             VALUES ('child', 1, 'Hello', 'World', 'done', 1, 2);
+             INSERT INTO thread_forks (thread_id, request_key, source, boundary, message, latest, native)
+             VALUES ('child', 'k1', 'source', 1, 'reply', 1, 0);",
+        )
+        .unwrap();
+
+        let meta = service.store.thread_meta("child").unwrap().unwrap();
+        let mut working = WorkingTurn::harness(2, meta, TurnDispatch::WaitingForSession);
+        working.handoff_prompt = Some("<thread-history>Hello</thread-history>".into());
+        service.turns.begin_working_turn("child".into(), working);
+
+        let ok = service.native_fork_for_turn("child", 2, "fixture", None);
+        assert!(ok.is_some());
+        assert!(
+            ok.as_ref()
+                .and_then(|f| f.known_sessions.as_ref())
+                .is_some_and(|list| list.iter().any(|s| s == "sess-src"))
+        );
+
+        db.execute_batch("DROP TABLE ignored_sessions;").unwrap();
+        assert!(service.native_fork_for_turn("child", 2, "fixture", None).is_none());
     }
 }
