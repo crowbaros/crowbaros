@@ -98,7 +98,12 @@ impl LiveEdit {
         }
     }
 
-    fn prepare(self, paths: &AppearancePaths, cache: &mut Option<Cached>) -> Result<Prepared, ActionError> {
+    fn prepare(
+        self,
+        paths: &AppearancePaths,
+        cache: &mut Option<Cached>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Prepared, ActionError> {
         let mut picture = self.picture;
         let mut edit = match self.palette {
             Palette::Settings(edit) => *edit,
@@ -147,7 +152,7 @@ impl LiveEdit {
             PictureSource::Personal(photo) => Some(photo.0),
             _ => {
                 if cache.as_ref().is_none_or(|cached| !cached.matches(&picture)) {
-                    *cache = Some(Cached::load(paths, picture)?);
+                    *cache = Some(Cached::load(paths, picture, cancelled)?);
                 }
                 cache.as_ref().map(|cached| cached.pixels.clone())
             }
@@ -181,7 +186,11 @@ impl Cached {
         }
     }
 
-    fn load(paths: &AppearancePaths, mut source: PictureSource) -> Result<Self, ActionError> {
+    fn load(
+        paths: &AppearancePaths,
+        mut source: PictureSource,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, ActionError> {
         let pixels = match &mut source {
             PictureSource::Catalog(theme, name, digest) => {
                 let (pixels, actual) = themes::preview_pixels(paths, theme, name, *digest)?;
@@ -192,7 +201,7 @@ impl Cached {
                 pictures::bundled_pixels(Path::new(picture.name()), picture.verified_bytes()?)?
             }
             PictureSource::Study(recipe) => {
-                let rgba = recipe.render(1280, 720, &|| false).ok_or_else(unavailable)?;
+                let rgba = recipe.render(1280, 720, cancelled).ok_or_else(unavailable)?;
                 pictures::encode(WallpaperOrigin::Bundled, 1280, 720, &rgba)?
             }
             _ => return Err(invalid_reply()),
@@ -306,7 +315,7 @@ impl Worker {
         edit: LiveEdit,
         cache: &mut Option<Cached>,
     ) -> Result<ConnectedTrial, ActionError> {
-        let prepared = edit.prepare(paths, cache)?;
+        let prepared = edit.prepare(paths, cache, &|| self.lock().generation != generation)?;
         let socket = connect(paths)?.ok_or_else(unavailable)?;
         {
             let mut state = self.lock();
@@ -382,5 +391,26 @@ impl LivePreview {
 impl Drop for LivePreview {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_superseded_study_stops_before_filling_the_wallpaper_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+        let draft = Draft::blank();
+        let recipe = Recipe::new(Default::default(), &draft.colors());
+        let study = WallpaperStudy::render(recipe, &|| false).unwrap();
+        let edit = LiveEdit::design(&draft, Some(&study));
+        let mut preview = LivePreview::new(|| {});
+        let generation = preview.worker.lock().generation;
+        preview.cancel();
+        let mut cache = None;
+        assert!(preview.worker.send(&paths, generation, edit, &mut cache).is_err());
+        assert!(cache.is_none());
     }
 }

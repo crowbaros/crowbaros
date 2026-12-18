@@ -87,15 +87,13 @@ impl ThemeTrial {
         {
             return Err(invalid());
         }
-        if !edit.keep_wallpaper {
-            let info = pixels
-                .as_ref()
-                .map(|data| wallpaper::decode(data).map(|(info, _)| info))
-                .transpose()
-                .map_err(|_| invalid())?;
-            if info.as_ref().map(|i| &i.revision) != active.background_revision.as_ref() {
-                return Err(invalid());
-            }
+        let wallpaper = pixels
+            .as_ref()
+            .map(|data| wallpaper::decode(data).map(|(info, _)| info))
+            .transpose()
+            .map_err(|_| invalid())?;
+        if !edit.keep_wallpaper && wallpaper.as_ref().map(|i| &i.revision) != active.background_revision.as_ref() {
+            return Err(invalid());
         }
         let theme = Theme {
             schema_version: active.schema_version,
@@ -109,12 +107,15 @@ impl ThemeTrial {
             root_dir: None,
             builtin: false,
         };
-        Self::new(Source::Draft(StagedDraft {
-            choice: Preview::Edit(Box::new(edit)),
-            expected,
-            theme,
-            pixels,
-        }))
+        Ok(Self {
+            source: Source::Draft(StagedDraft {
+                choice: Preview::Edit(Box::new(edit)),
+                expected,
+                theme,
+                pixels,
+            }),
+            wallpaper,
+        })
     }
 
     /// Mutable previews carry their own resolved settings until the next saved revision.
