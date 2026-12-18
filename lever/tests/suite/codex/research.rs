@@ -855,7 +855,11 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     let request = research(&parent, "original");
     let first = call(&mut peer, request.clone());
     let child = first["child"].as_str().unwrap();
-    let original = review_ended(&mut peer, &first);
+    let mut original = review_ended(&mut peer, &first);
+    if let Some(obj) = original.as_object_mut() {
+        obj.remove("at");
+        obj.remove("order");
+    }
     turn_events(&mut peer, &parent, 2);
     let db = lever.state.join("lever.sqlite");
     lever.kill_and_wait();

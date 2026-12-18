@@ -97,7 +97,6 @@ fn has_result(task: &TaskSummary) -> bool {
     task.state == TaskState::Done && task.child.is_some()
 }
 
-/// Computes the inline summary status label for a delegated task row.
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
@@ -666,10 +665,16 @@ impl AgentSurface {
         });
         let preview = task_preview(task, child, state.connected());
         let right_text = match activity {
-            Activity::Working | Activity::Waiting | Activity::Independent => elapsed.clone(),
+            Activity::Working | Activity::Waiting | Activity::Independent => {
+                if task.ended.is_some() {
+                    "Working".into()
+                } else {
+                    elapsed.clone()
+                }
+            }
             Activity::Done => task
                 .ended
-                .and_then(agent::format_finished_time)
+                .and_then(|ended| agent::format_finished_time(ended, now))
                 .unwrap_or_else(|| "Done".into()),
             Activity::Failed if task.state == TaskState::Done => "Follow-up failed".into(),
             _ => status.to_owned(),
@@ -716,7 +721,8 @@ impl AgentSurface {
             )
             .child(
                 div()
-                    .flex_shrink(0.)
+                    .flex_shrink(1.)
+                    .min_w(px(48.))
                     .max_w(px(240.))
                     .overflow_hidden()
                     .text_ellipsis()

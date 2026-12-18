@@ -42,7 +42,7 @@ class TurnChanges(unittest.TestCase):
             return dict(draft=draft, state=dict(thread='t-1', connected=connected, turns=[turn, empty]),
                         controls=[dict(id=key, x=x, w=100) for key in ids])
 
-        summary = view('change-view', 'acts:1')
+        summary = view('change-view', 'burst:act-1', 'changes:1')
         listing = view(chapter, 'change-binary:1:1', 'changes:2')
         opened = view('change-diff:1:0', x=1200 if outside else 925)
         layout = view('change-diff:3:0', 'change-file:3:1')

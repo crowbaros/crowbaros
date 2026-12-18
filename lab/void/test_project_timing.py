@@ -149,7 +149,7 @@ class Observations(unittest.TestCase):
             if loaded and at_top:
                 controls.append({'id': 'earlier-turns' if loaded < 160 else 'newest'})
             elif loaded:
-                controls.append({'id': 'acts:160', 'y': 610})
+                controls.append({'id': 'burst:route-160-0', 'y': 610})
             return dict(draft='', controls=controls,
                         state=dict(list_view=False, thread='timing-0000' if loaded else None,
                                    turns=list(range(161 - loaded, 161))))
@@ -190,11 +190,11 @@ class Observations(unittest.TestCase):
 
     def test_the_long_thread_must_be_fully_loaded_and_scroll_up_from_the_bottom(self):
         view = dict(state=dict(list_view=False, thread='timing-0000', turns=list(range(64))),
-                    controls=[dict(id='send'), dict(id='acts:160', y=610)])
+                    controls=[dict(id='send'), dict(id='burst:route-160-0', y=610)])
         self.assertEqual(drawer.long_rows(view), {})
         view['state']['turns'] = list(range(160))
         rows = drawer.long_rows(view)
-        self.assertEqual(rows, {'acts:160': 610})
+        self.assertEqual(rows, {'burst:route-160-0': 610})
         view['controls'][1]['y'] += 46
         self.assertEqual(drawer.displacement(drawer.long_rows(view), rows), 46)
         view['state']['thread'] = 'other'

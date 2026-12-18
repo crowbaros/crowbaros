@@ -199,6 +199,9 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
         WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
+        WireReply::Text(slice) if matches!(slice.text, TurnText::Act | TurnText::SubagentAct) => {
+            Some(AgentEvent::ActSlice(slice))
+        }
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
@@ -407,7 +410,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::Act { thread, turn, act } => Some(AgentEvent::Act {
             thread,
             turn,
-            act: act_from_wire(act),
+            act: act_from_wire(act, None),
         }),
         WireEvent::Note { thread, turn, note } => Some(AgentEvent::Note {
             thread,
@@ -452,7 +455,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thread,
             turn,
             subagent,
-            act: act_from_wire(act),
+            act: act_from_wire(act, None),
         }),
         WireEvent::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
         WireEvent::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
@@ -480,12 +483,14 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thought,
             text,
             at,
+            seq,
         } => Some(AgentEvent::Thought {
             thread,
             turn,
             thought,
             text,
             at: at.and_then(|v| usize::try_from(v).ok()),
+            seq,
         }),
         WireEvent::Compaction {
             thread,
@@ -527,7 +532,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
     }
 }
 
-fn act_from_wire(a: ActWire) -> Act {
+fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
     let state = match a.state {
         WireActState::Working => ActState::Working,
         WireActState::Done => ActState::Done,
@@ -541,6 +546,8 @@ fn act_from_wire(a: ActWire) -> Act {
         state,
         detail: a.detail,
         at: a.at.and_then(|at| usize::try_from(at).ok()),
+        seq: a.seq,
+        cut_bytes,
     }
 }
 
@@ -553,6 +560,7 @@ fn thought_from_wire(t: ThoughtWire, cut_bytes: Option<u64>) -> Thought {
         id: t.id,
         text: t.text,
         at: t.at.and_then(|at| usize::try_from(at).ok()),
+        seq: t.seq,
         cut_bytes,
     }
 }
@@ -564,6 +572,7 @@ fn compaction_from_wire(c: CompactionWire) -> Compaction {
         started: c.started,
         ended: c.ended,
         at: c.at.and_then(|at| usize::try_from(at).ok()),
+        seq: c.seq,
     }
 }
 
@@ -617,16 +626,30 @@ fn subagent_state_from_wire(state: WireSubagentState, error: Option<&str>) -> Su
     }
 }
 
-fn subagent_from_wire(s: SubagentWire) -> Subagent {
+fn subagent_from_wire(
+    s: SubagentWire,
+    cut_subagent_acts: &std::collections::HashMap<(String, String), u64>,
+) -> Subagent {
     let state = subagent_state_from_wire(s.state, s.error.as_deref());
+    let sub_id = s.id;
+    let acts = s
+        .acts
+        .into_iter()
+        .map(|act| {
+            let cut = cut_subagent_acts.get(&(sub_id.clone(), act.id.clone())).copied();
+            act_from_wire(act, cut)
+        })
+        .collect();
     Subagent {
-        id: s.id,
+        id: sub_id,
         title: s.title,
         state,
         started: s.started,
         ended: s.ended,
+        at: s.at.and_then(|at| usize::try_from(at).ok()),
+        seq: s.seq,
         messages: s.messages,
-        acts: s.acts.into_iter().map(act_from_wire).collect(),
+        acts,
     }
 }
 
@@ -638,8 +661,10 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
         state,
         started: s.started,
         ended: s.ended,
+        at: s.at.and_then(|at| usize::try_from(at).ok()),
+        seq: s.seq,
         messages: s.messages,
-        acts: s.acts.into_iter().map(act_from_wire).collect(),
+        acts: s.acts.into_iter().map(|act| act_from_wire(act, None)).collect(),
     }
 }
 
@@ -650,6 +675,18 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         .iter()
         .filter(|c| c.text == TurnText::Thought)
         .filter_map(|c| c.thought.clone().map(|id| (id, c.bytes)))
+        .collect();
+    let cut_acts: std::collections::HashMap<String, u64> = t
+        .cut
+        .iter()
+        .filter(|c| c.text == TurnText::Act)
+        .filter_map(|c| c.act.clone().map(|id| (id, c.bytes)))
+        .collect();
+    let cut_subagent_acts: std::collections::HashMap<(String, String), u64> = t
+        .cut
+        .iter()
+        .filter(|c| c.text == TurnText::SubagentAct)
+        .filter_map(|c| Some(((c.subagent.clone()?, c.act.clone()?), c.bytes)))
         .collect();
     for cut in std::mem::take(&mut t.cut) {
         if let Some(text) = t.text_mut(cut.name()) {
@@ -672,7 +709,14 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         shares: t.shares,
         images: t.images,
         documents: t.documents,
-        acts: t.acts.into_iter().map(act_from_wire).collect(),
+        acts: t
+            .acts
+            .into_iter()
+            .map(|act| {
+                let cut = cut_acts.get(&act.id).copied();
+                act_from_wire(act, cut)
+            })
+            .collect(),
         thoughts: t
             .thoughts
             .into_iter()
@@ -685,7 +729,11 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         notes: t.notes.into_iter().map(note_from_wire).collect(),
         requests: t.requests.into_iter().map(request_from_wire).collect(),
         share_requests: t.share_requests.into_iter().map(share_request_from_wire).collect(),
-        subagents: t.subagents.into_iter().map(subagent_from_wire).collect(),
+        subagents: t
+            .subagents
+            .into_iter()
+            .map(|sub| subagent_from_wire(sub, &cut_subagent_acts))
+            .collect(),
         tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,

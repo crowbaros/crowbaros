@@ -243,6 +243,7 @@ mod tests {
             state,
             detail: Some(detail.into()),
             at: None,
+            seq: None,
         }
     }
 
@@ -254,6 +255,8 @@ mod tests {
             error: None,
             started: 0,
             ended: None,
+            at: None,
+            seq: None,
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: text.into(),
@@ -324,6 +327,7 @@ mod tests {
             id: "th-1".into(),
             text: long.clone(),
             at: Some(0),
+            seq: None,
         });
         let mut sub = subagent(SubagentState::Done, &long);
         sub.acts.push(act("act-2", ActState::Done, &long));

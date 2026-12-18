@@ -135,6 +135,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::WorkBurst(key) => key.clone(),
         ThreadAction::Thought(id) => format!("thought:{id}"),
         ThreadAction::ReadThought { turn, thought, .. } => format!("read-thought:{turn}:{thought}"),
+        ThreadAction::ReadAct { turn, act, .. } => format!("read-act:{turn}:{act}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),

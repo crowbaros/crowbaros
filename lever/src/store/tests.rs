@@ -3576,3 +3576,109 @@ fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omi
     assert_eq!(result.answer.as_deref(), Some("Finished finding"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-seq-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(&dir.join("lever.db"), 10).unwrap();
+    let tid = "t-timeline-seq";
+    store
+        .create_thread(
+            tid,
+            &NewThread {
+                project: None,
+                title: "Timeline order",
+                cwd: "/tmp",
+                harness_instance: Some("codex"),
+                harness_name: Some("Codex"),
+                mode: "workspace",
+            },
+            10,
+        )
+        .unwrap();
+    let turn = store.create_turn(tid, "Check it", None, None, 10).unwrap();
+
+    let (_, act1) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "c-1",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("First command"),
+                state: Some(&crowbar_protocol::lever::ActState::Done),
+                detail: None,
+                replace_detail: false,
+            },
+            11,
+        )
+        .unwrap();
+    let (_, th_at, th_seq, _) = store
+        .append_thought(tid, turn, Some("th-1"), "Reasoning after act1", 12)
+        .unwrap();
+    let (_, act2) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "c-2",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("Second command"),
+                state: Some(&crowbar_protocol::lever::ActState::Done),
+                detail: None,
+                replace_detail: false,
+            },
+            13,
+        )
+        .unwrap();
+
+    store.append_answer(tid, turn, "Midway prose.", 14).unwrap();
+    let prose_len = "Midway prose.".len() as u64;
+
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_session_id: "hs-1",
+                title: Some("Explorer"),
+                state: Some(crowbar_protocol::lever::SubagentState::Done),
+                error: None,
+            },
+            15,
+        )
+        .unwrap();
+    let (cmp, _) = store
+        .upsert_compaction(
+            tid,
+            turn,
+            Some("cmp-1"),
+            &crowbar_protocol::lever::CompactionState::Completed,
+            16,
+        )
+        .unwrap();
+
+    assert_eq!(act1.at, Some(0));
+    assert_eq!(th_at, Some(0));
+    assert_eq!(act2.at, Some(0));
+    assert_eq!(sub.at, Some(prose_len));
+    assert_eq!(cmp.at, Some(prose_len));
+    assert!(act1.seq < th_seq && th_seq < act2.seq && act2.seq < sub.seq && sub.seq < cmp.seq);
+
+    let loaded = store.get_thread(tid).unwrap().unwrap();
+    let t = &loaded.turns[0];
+    assert_eq!(t.acts[0].seq, act1.seq);
+    assert_eq!(t.thoughts[0].seq, th_seq);
+    assert_eq!(t.acts[1].seq, act2.seq);
+    assert_eq!(t.subagents[0].at, Some(prose_len));
+    assert_eq!(t.subagents[0].seq, sub.seq);
+    assert_eq!(t.compactions[0].seq, cmp.seq);
+    let _ = std::fs::remove_dir_all(&dir);
+}

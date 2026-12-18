@@ -1396,10 +1396,11 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
         timeout=30,
     )
     second_id = second['state']['thread']
-    folded = s.wait('the ended turn folds its acts',
-                    lambda: (v := s.agent_view()) and stub.control(v, 'acts:1') and v)
     act_id = second['state']['turns'][0]['acts'][0]['id']
-    stub.click_control('acts:1')
+    burst_id = f'burst:{act_id}'
+    folded = s.wait('the ended turn folds its acts',
+                    lambda: (v := s.agent_view()) and stub.control(v, burst_id) and v)
+    stub.click_control(burst_id)
     opened = s.wait('the fold opens', lambda: (v := s.agent_view()) and stub.control(v, f'act:{act_id}') and v)
     turn = second['state']['turns'][0]
     s.check(

@@ -167,6 +167,8 @@ pub(super) fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Op
         state,
         detail: detail.map(Into::into),
         at: None,
+        seq: None,
+        cut_bytes: None,
     }
 }
 
@@ -474,6 +476,8 @@ pub(super) fn trouble_thread() -> ResumedThread {
         state: SubagentState::Working,
         started: Some(unix_now() - 60),
         ended: None,
+        at: None,
+        seq: None,
         messages: vec![
             SubagentMessage {
                 role: "prompt".into(),
@@ -532,6 +536,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Working,
             started: Some(now - 113),
             ended: None,
+            at: None,
+            seq: None,
             messages: vec![
                 asked(
                     "prompt",
@@ -565,6 +571,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Done,
             started: Some(now - 113),
             ended: Some(now - 72),
+            at: None,
+            seq: None,
             messages: vec![
                 asked(
                     "prompt",
@@ -593,6 +601,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Failed("The check could not start: no display for the nested compositor.".into()),
             started: Some(now - 113),
             ended: Some(now - 96),
+            at: None,
+            seq: None,
             messages: vec![asked(
                 "prompt",
                 "Run lab/void/compositor_check.py and report what fails.",
@@ -642,6 +652,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
         started: Some(now - 420),
         ended: Some(now - 418),
         at: Some(0),
+        seq: Some(1),
     }];
     first.thoughts = vec![
         Thought {
@@ -649,12 +660,14 @@ pub(super) fn timeline_thread() -> ResumedThread {
             text: "Inspecting collaboration agents\nChecking which harnesses are configured before launching reviews."
                 .into(),
             at: Some(0),
+            seq: Some(2),
             cut_bytes: None,
         },
         Thought {
             id: "th-mid".into(),
             text: "Checking retry backoff bounds before editing worker.rs".into(),
             at: Some(t1_mid_at),
+            seq: Some(3),
             cut_bytes: None,
         },
     ];
@@ -723,6 +736,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             error: None,
             activity: None,
             excerpt: Some("Score: 9/10. Retry cap and jitter look solid.".into()),
+            at: None,
+            seq: None,
         },
         TaskSummary {
             independent: false,
@@ -746,6 +761,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             error: None,
             activity: Some("Waiting on scope clarification".into()),
             excerpt: None,
+            at: None,
+            seq: None,
         },
     ];
 
@@ -757,6 +774,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
         started: Some(now - 240),
         ended: Some(now - 238),
         at: Some(0),
+        seq: Some(1),
     }];
 
     let mut third = turn(
@@ -782,6 +800,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
         state: SubagentState::Done,
         started: Some(now - 80),
         ended: Some(now - 50),
+        at: Some(0),
+        seq: Some(2),
         messages: vec![
             asked("prompt", "Check whether interrupted retries persist attempt counts."),
             asked(

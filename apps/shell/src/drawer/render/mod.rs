@@ -233,15 +233,17 @@ impl Render for AgentSurface {
             .changes
             .as_ref()
             .filter(|v| in_thread && state.thread() == Some(&v.thread));
-        let parent = controller
-            .review_parent
-            .as_ref()
-            .filter(|_| in_thread && state.beside_parent().is_some() && viewport_width >= style::WIDE_FROM);
         let open_subagent = controller
             .open_subagent
             .as_deref()
-            .filter(|_| in_thread && changes.is_none() && parent.is_none())
+            .filter(|_| in_thread && changes.is_none())
             .and_then(|id| state.find_subagent(id));
+        let parent = controller.review_parent.as_ref().filter(|_| {
+            in_thread
+                && state.beside_parent().is_some()
+                && viewport_width >= style::WIDE_FROM
+                && open_subagent.is_none()
+        });
         let open_subagent_id = open_subagent.map(|(_, sub)| sub.id.clone());
         if self.scroll.subagent_id != open_subagent_id {
             self.scroll.subagent = ScrollHandle::new();
@@ -1448,7 +1450,11 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);
-                } else if key == "escape" && (this.scroll.change_turn.is_some() || this.scroll.subagent_id.is_some()) {
+                } else if key == "escape"
+                    && (this.scroll.change_turn.is_some()
+                        || this.scroll.subagent_id.is_some()
+                        || this.model.read(cx).agent.state().beside_parent().is_some())
+                {
                     cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1518,7 +1524,7 @@ impl Render for AgentSurface {
                 [columns.threads, columns.review]
                     .into_iter()
                     .flatten()
-                    .map(|divider| self.column_handle(divider, parent_width, state, p, cx)),
+                    .map(|divider| self.column_handle(divider, parent_width, subagent_beside, state, p, cx)),
             )
             .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))

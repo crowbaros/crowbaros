@@ -1742,6 +1742,8 @@ fn reviews(name: &str) -> Scene {
                 }
             }),
             excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),
+            at: None,
+            seq: None,
         });
         if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
             let mut work = turn(

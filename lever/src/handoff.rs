@@ -884,6 +884,7 @@ mod tests {
                 state: "done".into(),
                 detail: Some("Private payload".into()),
                 at: None,
+                seq: None,
             });
         }
         let text = format_turn(&turn, None);
@@ -901,6 +902,7 @@ mod tests {
             state: "done".into(),
             detail: Some("README.md".into()),
             at: None,
+            seq: None,
         });
         t1.steered.push(SteerRecord {
             text: "Use plain Markdown files".into(),
@@ -994,6 +996,7 @@ mod tests {
             state: "done".into(),
             detail: Some(detail),
             at: None,
+            seq: None,
         });
         let rec = sample_record(vec![t1]);
         let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES).unwrap();
@@ -1022,6 +1025,7 @@ mod tests {
                 state: "done".into(),
                 detail: Some(format!("act-{i}-start {} act-{i}-end", "x".repeat(1_900))),
                 at: None,
+                seq: None,
             });
         }
         t2.subagents.push(SubagentRecord {
@@ -1031,6 +1035,8 @@ mod tests {
             error: None,
             started: 1002,
             ended: Some(1003),
+            at: None,
+            seq: None,
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "SUBAGENT_VERDICT_MARKER".into(),
@@ -1189,6 +1195,8 @@ mod tests {
             error: None,
             started: 1001,
             ended: Some(1002),
+            at: None,
+            seq: None,
             messages: vec![
                 SubagentMessageRecord {
                     role: "prompt".into(),
@@ -1208,6 +1216,8 @@ mod tests {
             error: Some("timeout after 30s".into()),
             started: 1001,
             ended: Some(1003),
+            at: None,
+            seq: None,
             messages: Vec::new(),
             acts: Vec::new(),
         });
@@ -1228,6 +1238,8 @@ mod tests {
             error: None,
             started: 1001,
             ended: Some(1002),
+            at: None,
+            seq: None,
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "z".repeat(4096),

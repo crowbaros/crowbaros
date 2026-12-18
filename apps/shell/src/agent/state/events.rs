@@ -161,6 +161,14 @@ impl AgentState {
                         .find(|t| t.turn == part.turn)
                         .is_some_and(|turn| turn.append_thought_slice(part))
             }
+            AgentEvent::ActSlice(part) => {
+                self.thread() == Some(&part.thread)
+                    && self
+                        .turns
+                        .iter_mut()
+                        .find(|t| t.turn == part.turn)
+                        .is_some_and(|turn| turn.append_act_slice(part))
+            }
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -566,6 +574,7 @@ impl AgentState {
                     // Anchor placeless acts at the current answer offset on first sight so updates stay put.
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
                         act.at = act.at.or(existing_act.at);
+                        act.seq = act.seq.or(existing_act.seq);
                         if act.detail.is_none()
                             && matches!(
                                 act.state,
@@ -577,6 +586,7 @@ impl AgentState {
                         *existing_act = act;
                     } else {
                         act.at = act.at.or(Some(existing_turn.answer_bytes()));
+                        act.seq = act.seq.or_else(|| Some(existing_turn.next_local_seq()));
                         existing_turn.acts.push(act);
                     }
                     return true;
@@ -621,6 +631,7 @@ impl AgentState {
                 thought,
                 text,
                 at,
+                seq,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -634,12 +645,17 @@ impl AgentState {
                     } else {
                         existing.text.push_str(&text);
                     }
+                    if existing.seq.is_none() {
+                        existing.seq = seq;
+                    }
                 } else {
                     let pos = at.or_else(|| Some(existing_turn.answer_bytes()));
+                    let seq = seq.or_else(|| Some(existing_turn.next_local_seq()));
                     existing_turn.thoughts.push(Thought {
                         id: thought,
                         text,
                         at: pos,
+                        seq,
                         cut_bytes: None,
                     });
                 }
@@ -658,10 +674,12 @@ impl AgentState {
                 };
                 if let Some(existing) = existing_turn.compactions.iter_mut().find(|c| c.id == compaction.id) {
                     compaction.at = compaction.at.or(existing.at);
+                    compaction.seq = compaction.seq.or(existing.seq);
                     compaction.started = compaction.started.or(existing.started);
                     *existing = compaction;
                 } else {
                     compaction.at = compaction.at.or_else(|| Some(existing_turn.answer_bytes()));
+                    compaction.seq = compaction.seq.or_else(|| Some(existing_turn.next_local_seq()));
                     existing_turn.compactions.push(compaction);
                 }
                 true
@@ -708,35 +726,57 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::Task { thread, task } => {
+            AgentEvent::Task { thread, mut task } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                let tasks = if self.turns.first().is_some_and(|first| task.turn < first.turn) {
-                    &mut self.thread_instance.earlier_tasks
+                let is_earlier = self.turns.first().is_some_and(|first| task.turn < first.turn);
+                let (tasks, anchor) = if is_earlier {
+                    (&mut self.thread_instance.earlier_tasks, None)
                 } else if let Some(turn) = self.turns.iter_mut().find(|turn| turn.turn == task.turn) {
-                    &mut turn.tasks
+                    let has_timeline_context = turn.answer_bytes() > 0
+                        || !turn.acts.is_empty()
+                        || !turn.thoughts.is_empty()
+                        || !turn.compactions.is_empty();
+                    let anchor = has_timeline_context.then(|| (turn.answer_bytes() as u64, turn.next_local_seq()));
+                    (&mut turn.tasks, anchor)
                 } else {
                     return false;
                 };
                 if let Some(existing) = tasks.iter_mut().find(|old| old.id == task.id) {
+                    if task.at.is_none() {
+                        task.at = existing.at;
+                    }
+                    if task.seq.is_none() {
+                        task.seq = existing.seq;
+                    }
                     if !task.supersedes(existing) {
                         return false;
                     }
                     *existing = task;
-                } else if let Some(start) = tasks.iter().position(|old| old.group == task.group) {
-                    let offset = tasks[start..]
-                        .iter()
-                        .take_while(|old| old.group == task.group && old.position < task.position)
-                        .count();
-                    tasks.insert(start + offset, task);
                 } else {
-                    let after = tasks.partition_point(|old| old.turn <= task.turn);
-                    tasks.insert(after, task);
+                    if let Some((fallback_at, fallback_seq)) = anchor {
+                        task.at = task.at.or(Some(fallback_at));
+                        task.seq = task.seq.or(Some(fallback_seq));
+                    }
+                    if let Some(start) = tasks.iter().position(|old| old.group == task.group) {
+                        let offset = tasks[start..]
+                            .iter()
+                            .take_while(|old| old.group == task.group && old.position < task.position)
+                            .count();
+                        tasks.insert(start + offset, task);
+                    } else {
+                        let after = tasks.partition_point(|old| old.turn <= task.turn);
+                        tasks.insert(after, task);
+                    }
                 }
                 true
             }
-            AgentEvent::Subagent { thread, turn, subagent } => {
+            AgentEvent::Subagent {
+                thread,
+                turn,
+                mut subagent,
+            } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
@@ -758,7 +798,15 @@ impl AgentState {
                     } else if is_working {
                         existing.ended = None;
                     }
+                    if existing.at.is_none() {
+                        existing.at = subagent.at;
+                    }
+                    if existing.seq.is_none() {
+                        existing.seq = subagent.seq;
+                    }
                 } else {
+                    subagent.at = subagent.at.or_else(|| Some(existing_turn.answer_bytes()));
+                    subagent.seq = subagent.seq.or_else(|| Some(existing_turn.next_local_seq()));
                     existing_turn.subagents.push(subagent);
                 }
                 if is_working {

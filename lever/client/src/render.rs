@@ -871,6 +871,8 @@ mod tests {
             independent: false,
             activity: Some("Reading files".into()),
             excerpt: None,
+            at: None,
+            seq: None,
         };
         assert!(activity.show_task(&mut answer, &base).is_ok());
         assert_eq!(

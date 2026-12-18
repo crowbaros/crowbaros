@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 41;
+pub(super) const SCHEMA_VERSION: u32 = 42;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -245,6 +245,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  created_at INTEGER NOT NULL,\n\
                  ended_at INTEGER,\n\
                  seq INTEGER NOT NULL,\n\
+                 at INTEGER,\n\
                  UNIQUE(thread_id, harness_session_id)\n\
              );\n\
              CREATE INDEX IF NOT EXISTS subagents_by_turn ON subagents(thread_id, turn_number);\n\
@@ -328,6 +329,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "context", "TEXT")?;
     ensure_column(conn, "threads", "mode", "TEXT")?;
+    ensure_column(conn, "subagents", "at", "INTEGER")?;
     ensure_column(conn, "turns", "continuation_ref", "TEXT")?;
     ensure_column(conn, "turns", "import_pending", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "access_config", "TEXT")?;
@@ -466,6 +468,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              child_turn INTEGER,
              purpose TEXT,
              stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
+             at INTEGER,
+             seq INTEGER,
              UNIQUE(child_thread, child_turn),
              FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
              UNIQUE(group_id, position),
@@ -501,6 +505,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "turns", "review_source", "TEXT")?;
     ensure_column(&migration, "turns", "done_when", "TEXT")?;
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
+    ensure_column(&migration, "tasks", "at", "INTEGER")?;
+    ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
             .execute_batch(

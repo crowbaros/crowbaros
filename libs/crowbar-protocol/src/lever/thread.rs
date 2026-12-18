@@ -137,6 +137,12 @@ pub struct TaskSummary {
     /// Short single-line excerpt of the child's settled answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
+    /// How many bytes of the parent turn's answer had come when this task began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 pub fn task_result_heading(message: &str) -> &str {
@@ -361,6 +367,9 @@ pub struct ActWire {
     /// answered, over all its messages that are no prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 /// One note on the wire.
@@ -382,6 +391,9 @@ pub struct ThoughtWire {
     /// began: where in the turn it falls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 /// One context compaction entry on the wire (inside a turn or `compaction` event).
@@ -397,6 +409,9 @@ pub struct CompactionWire {
     /// How many bytes of the turn's answer had come when compaction began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 /// One answer choice offered by a permission request.
@@ -506,6 +521,10 @@ pub struct SubagentWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub messages: Vec<SubagentMessage>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
@@ -528,6 +547,10 @@ pub struct SubagentEventWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

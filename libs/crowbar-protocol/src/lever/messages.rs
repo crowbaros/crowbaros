@@ -980,6 +980,8 @@ pub enum Event {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<u64>,
+        #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     Compaction {
         thread: String,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
-use super::turn::{SubagentStands, selectable_failure_card};
+use super::turn::{ActRowScope, SubagentStands, selectable_failure_card};
 use super::*;
 
 pub(super) struct SubagentPane<'a> {
@@ -51,7 +51,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(agent::format_finished_time)
+                    .and_then(|ended| agent::format_finished_time(ended, now))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().to_string(),
             },
@@ -133,7 +133,19 @@ impl AgentSurface {
                         &self.code_view(cx),
                         &sel,
                     ),
-                    agent::WorkPart::Act(act) => self.act_row(controller, &sub_turn_state, act, p, &sel, cx),
+                    agent::WorkPart::Act(act) => self.act_row(
+                        controller,
+                        ActRowScope {
+                            turn: turn.turn,
+                            subagent: Some(&sub.id),
+                            turn_state: &sub_turn_state,
+                            focus_composer: !narrow,
+                        },
+                        act,
+                        p,
+                        &sel,
+                        cx,
+                    ),
                     agent::WorkPart::Steered(steer) => message_bubble(
                         &format!("sub-steer-{}-{part_ix}", sub.id),
                         steer.text.clone(),
@@ -271,6 +283,17 @@ impl AgentSurface {
             header = header.child(make_close(cx));
         }
 
+        let waiting_ask = narrow
+            .then_some(controller.pending_ask.as_ref())
+            .flatten()
+            .filter(|ask| match &ask.kind {
+                agent::PendingAskKind::Request { request, .. } => request.subagent.as_deref() == Some(sub.id.as_str()),
+                agent::PendingAskKind::Question(pq) => turn
+                    .requests
+                    .iter()
+                    .any(|r| r.id == pq.request_id && r.subagent.as_deref() == Some(sub.id.as_str())),
+                agent::PendingAskKind::Share { .. } => false,
+            });
         let fade_top = scroll.offset().y < px(-1.);
         div()
             .w(px(width))
@@ -300,5 +323,16 @@ impl AgentSurface {
                     .child(self.subagent_area_tracker())
                     .when(fade_top, |area| area.child(top_fade(p))),
             )
+            .when_some(waiting_ask, |pane, ask| {
+                pane.child(
+                    div()
+                        .flex_none()
+                        .w(px(column))
+                        .mx_auto()
+                        .px(px(style::GUTTER))
+                        .pb(px(12.))
+                        .child(self.pending_ask_panel(controller, ask, p, cx)),
+                )
+            })
     }
 }

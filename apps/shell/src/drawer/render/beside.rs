@@ -60,13 +60,6 @@ impl AgentSurface {
                 }
                 for turn in &parent.turns()[range] {
                     let mut record = div().w_full().flex().flex_col().gap(px(12.));
-                    let origin = if turn.from_harness {
-                        super::turn::harness_heading(&turn.message).map(str::to_owned)
-                    } else if turn.from_wait {
-                        Some(wait_came_line(&turn.message))
-                    } else {
-                        None
-                    };
                     if turn.from_task {
                         record = record
                             .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
@@ -83,8 +76,22 @@ impl AgentSurface {
                                 }
                                 heading
                             });
-                    } else if let Some(origin) = origin {
-                        record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
+                    } else if turn.from_harness {
+                        if let Some(heading) = super::turn::harness_heading(&turn.message) {
+                            record = record.child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(p.muted))
+                                    .child(heading),
+                            );
+                        }
+                    } else if turn.from_wait {
+                        record = record.child(
+                            div()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(wait_came_line(&turn.message)),
+                        );
                     } else if !turn.message.is_empty() {
                         record = record.child(message(turn.message.clone(), p));
                     }
@@ -102,37 +109,60 @@ impl AgentSurface {
                         }
                         agent::TurnState::Working => Some(("Working…", p.focus)),
                         agent::TurnState::Failed(_) => Some(("Failed", p.danger())),
-                        agent::TurnState::Stopped => Some(("Stopped", p.muted)),
-                        agent::TurnState::Interrupted => Some(("Interrupted", p.danger())),
-                        agent::TurnState::Done => None,
+                        agent::TurnState::Stopped if !turn.is_background_compaction() => Some(("Stopped", p.muted)),
+                        agent::TurnState::Interrupted if !turn.is_background_compaction() => {
+                            Some(("Interrupted", p.danger()))
+                        }
+                        _ => None,
                     };
                     if let Some((label, tone)) = activity {
                         record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
                     }
-                    for compaction in &turn.compactions {
-                        record = record.child(super::turn::compaction_row(&compaction.state, p));
-                    }
-                    if turn.is_background_compaction() && turn.compactions.is_empty() {
+                    let timeline = turn.timeline();
+                    if turn.is_background_compaction()
+                        && !timeline.iter().any(|item| {
+                            matches!(
+                                item,
+                                agent::TimelineItem::Compaction(_) | agent::TimelineItem::LegacyCompaction(_)
+                            )
+                        })
+                    {
                         record = record.child(super::turn::compaction_row(
                             &agent::compaction_state_for_turn(&turn.state),
                             p,
                         ));
                     }
                     let mut fence = None;
-                    for (index, part) in turn.answer_parts().into_iter().enumerate() {
-                        record = record.child(match part {
-                            agent::AnswerPart::Text(text) => markdown_view::answer_blocks(
-                                &format!("parent-md-{}-{index}", turn.turn),
-                                markdown::answer_part(text, &mut fence),
-                                p,
-                                &surface.code_view(cx),
-                                &sel,
-                            ),
-                            agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
-                        });
-                    }
-                    for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                        record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
+                    for (index, item) in timeline.into_iter().enumerate() {
+                        match item {
+                            agent::TimelineItem::Compaction(c) => {
+                                record = record.child(super::turn::compaction_row(&c.state, p));
+                            }
+                            agent::TimelineItem::LegacyCompaction(a) => {
+                                record = record.child(super::turn::compaction_row(
+                                    &agent::compaction_state_for_legacy_act(&turn.state, a),
+                                    p,
+                                ));
+                            }
+                            agent::TimelineItem::Prose(text) => {
+                                record = record.child(markdown_view::answer_blocks(
+                                    &format!("parent-md-{}-{index}", turn.turn),
+                                    markdown::answer_part(text, &mut fence),
+                                    p,
+                                    &surface.code_view(cx),
+                                    &sel,
+                                ));
+                            }
+                            agent::TimelineItem::Steer(steer) => {
+                                record = record.child(message(steer.text.clone(), p));
+                            }
+                            agent::TimelineItem::TaskGroup(group) => {
+                                record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
+                            }
+                            agent::TimelineItem::Thought(_)
+                            | agent::TimelineItem::WorkBurst { .. }
+                            | agent::TimelineItem::Subagent(_) => {}
+                        }
                     }
                     body = body.child(reading.track(turn.turn, record));
                 }

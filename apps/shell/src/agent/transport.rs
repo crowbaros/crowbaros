@@ -313,7 +313,9 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
                 AgentCommand::ReadChanges { .. } => "read-changes",
-                AgentCommand::ReadAnswer { .. } | AgentCommand::ReadThought { .. } => "read-text",
+                AgentCommand::ReadAnswer { .. } | AgentCommand::ReadThought { .. } | AgentCommand::ReadAct { .. } => {
+                    "read-text"
+                }
                 AgentCommand::Lifecycle { .. } => "lifecycle",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -385,6 +387,26 @@ pub(super) fn start_with_stream_clone(
                     act: None,
                     thought: Some(thought),
                     subagent: None,
+                    index: None,
+                },
+                AgentCommand::ReadAct {
+                    thread,
+                    turn,
+                    act,
+                    subagent,
+                    offset,
+                } => ClientRequest::ReadText {
+                    thread,
+                    turn,
+                    offset,
+                    text: if subagent.is_some() {
+                        crowbar_protocol::lever::TurnText::SubagentAct
+                    } else {
+                        crowbar_protocol::lever::TurnText::Act
+                    },
+                    act: Some(act),
+                    thought: None,
+                    subagent,
                     index: None,
                 },
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },

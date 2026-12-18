@@ -43,6 +43,10 @@ pub(crate) struct Act {
     /// act from a record kept before Lever marked it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_bytes: Option<u64>,
 }
 
 impl Act {
@@ -223,6 +227,33 @@ impl Act {
         }
         Some(raw.to_string())
     }
+
+    pub(crate) fn next_detail_offset(&self) -> Option<u64> {
+        let bytes = self.cut_bytes?;
+        let offset = self.detail.as_deref()?.strip_suffix('…')?.len() as u64;
+        (offset < bytes).then_some(offset)
+    }
+
+    pub(crate) fn append_detail_slice(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        if self.cut_bytes != Some(part.bytes)
+            || self.next_detail_offset() != Some(part.offset)
+            || part.slice.is_empty()
+            || part.slice.len() as u64 > part.bytes.saturating_sub(part.offset)
+        {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        detail.pop();
+        detail.push_str(&part.slice);
+        if detail.len() as u64 == part.bytes {
+            self.cut_bytes = None;
+        } else {
+            detail.push('…');
+        }
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -237,6 +268,8 @@ pub(crate) struct Thought {
     pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cut_bytes: Option<u64>,
 }
@@ -282,6 +315,8 @@ pub(crate) struct Compaction {
     pub(crate) ended: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
 }
 
 pub(crate) fn compaction_state_label(state: &CompactionState) -> &'static str {
@@ -357,6 +392,10 @@ pub(crate) struct Subagent {
     pub(crate) started: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ended: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
     pub(crate) messages: Vec<SubagentMessage>,
     pub(crate) acts: Vec<Act>,
 }
@@ -399,7 +438,7 @@ impl Subagent {
         }
         if !self.acts.is_empty() {
             let entries: Vec<WorkEntry<'_>> = self.acts.iter().map(WorkEntry::Act).collect();
-            return Some(format_work_burst_summary(&entries).1);
+            return Some(format_work_burst_summary(&entries, false).1);
         }
         None
     }
@@ -651,7 +690,101 @@ impl BurstCategory {
         }
     }
 
-    fn phrase(self, count: usize, multi_category: bool) -> String {
+    fn phrase(self, count: usize, multi_category: bool, running: bool, known_edit_files: bool) -> String {
+        if running {
+            return match self {
+                Self::Command => {
+                    if count == 1 {
+                        "running 1 command".into()
+                    } else {
+                        format!("running {count} commands")
+                    }
+                }
+                Self::Edit if known_edit_files => {
+                    if count == 1 {
+                        "changing 1 file".into()
+                    } else {
+                        format!("changing {count} files")
+                    }
+                }
+                Self::Edit => {
+                    if count == 1 {
+                        "making 1 edit".into()
+                    } else {
+                        format!("making {count} edits")
+                    }
+                }
+                Self::Read => {
+                    if count == 1 {
+                        "reading 1 file".into()
+                    } else {
+                        format!("reading {count} files")
+                    }
+                }
+                Self::Search => {
+                    if count == 1 {
+                        "searching".into()
+                    } else {
+                        format!("running {count} searches")
+                    }
+                }
+                Self::Fetch => {
+                    if count == 1 {
+                        "fetching 1 page".into()
+                    } else {
+                        format!("fetching {count} pages")
+                    }
+                }
+                Self::DesktopContext => {
+                    if count == 1 {
+                        "checking desktop context".into()
+                    } else {
+                        format!("checking desktop context {count} times")
+                    }
+                }
+                Self::ReadClipboard => {
+                    if count == 1 {
+                        "reading clipboard".into()
+                    } else {
+                        format!("reading clipboard {count} times")
+                    }
+                }
+                Self::ReadSelection => {
+                    if count == 1 {
+                        "reading selection".into()
+                    } else {
+                        format!("reading selection {count} times")
+                    }
+                }
+                Self::CaptureWindow => {
+                    if count == 1 {
+                        "capturing 1 window".into()
+                    } else {
+                        format!("capturing {count} windows")
+                    }
+                }
+                Self::CaptureDisplay => {
+                    if count == 1 {
+                        "capturing 1 display".into()
+                    } else {
+                        format!("capturing {count} displays")
+                    }
+                }
+                Self::Input => {
+                    if count == 1 {
+                        "performing 1 desktop action".into()
+                    } else {
+                        format!("performing {count} desktop actions")
+                    }
+                }
+                Self::Other => match (count, multi_category) {
+                    (1, true) => "performing 1 other action".into(),
+                    (n, true) => format!("performing {n} other actions"),
+                    (1, false) => "performing 1 action".into(),
+                    (n, false) => format!("performing {n} actions"),
+                },
+            };
+        }
         match self {
             Self::Command => {
                 if count == 1 {
@@ -660,11 +793,18 @@ impl BurstCategory {
                     format!("ran {count} commands")
                 }
             }
-            Self::Edit => {
+            Self::Edit if known_edit_files => {
                 if count == 1 {
                     "changed 1 file".into()
                 } else {
                     format!("changed {count} files")
+                }
+            }
+            Self::Edit => {
+                if count == 1 {
+                    "made 1 edit".into()
+                } else {
+                    format!("made {count} edits")
                 }
             }
             Self::Read => {
@@ -740,21 +880,82 @@ impl BurstCategory {
     }
 }
 
+fn edit_act_paths(act: &Act) -> Option<Vec<String>> {
+    if let Some(detail) = act.detail.as_deref()
+        && let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(detail.trim())
+    {
+        let mut paths = Vec::new();
+        for item in items {
+            if let Some(path) = item
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                paths.push(path.to_owned());
+            }
+        }
+        if !paths.is_empty() {
+            return Some(paths);
+        }
+    }
+    let title = act.title.trim();
+    for prefix in [
+        "Edit ", "Edited ", "Write ", "Wrote ", "Create ", "Created ", "Delete ", "Deleted ", "Move ", "Moved ",
+        "Patch ", "Change ",
+    ] {
+        if let Some(rest) = title.strip_prefix(prefix) {
+            let candidate = rest.trim();
+            if !candidate.is_empty()
+                && !matches!(
+                    candidate.to_ascii_lowercase().as_str(),
+                    "file" | "files" | "patch" | "code"
+                )
+                && !candidate.contains(' ')
+            {
+                return Some(vec![candidate.to_owned()]);
+            }
+        }
+    }
+    if !title.is_empty() && !title.contains(' ') && (title.contains('/') || title.contains('.')) {
+        return Some(vec![title.to_owned()]);
+    }
+    None
+}
+
 /// Formats a consecutive work burst into a representative icon and a
 /// natural-language one-line summary ordered by first appearance.
-pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>]) -> (WorkBurstIcon, String) {
+pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>], running: bool) -> (WorkBurstIcon, String) {
     let mut counts: Vec<(BurstCategory, usize)> = Vec::new();
+    let mut edit_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut edit_acts = 0usize;
+    let mut all_edits_have_paths = true;
     for entry in entries {
         let WorkEntry::Act(act) = entry else { continue };
         let category = BurstCategory::of(act);
+        if category == BurstCategory::Edit {
+            edit_acts += 1;
+            if let Some(paths) = edit_act_paths(act) {
+                edit_paths.extend(paths);
+            } else {
+                all_edits_have_paths = false;
+            }
+        }
         if let Some((_, count)) = counts.iter_mut().find(|(c, _)| *c == category) {
             *count += 1;
         } else {
             counts.push((category, 1));
         }
     }
+    let known_edit_files = edit_acts > 0 && all_edits_have_paths && !edit_paths.is_empty();
+    if known_edit_files && let Some((_, count)) = counts.iter_mut().find(|(c, _)| *c == BurstCategory::Edit) {
+        *count = edit_paths.len();
+    }
     if counts.is_empty() {
-        return (WorkBurstIcon::Wrench, "Worked".into());
+        return (
+            WorkBurstIcon::Wrench,
+            if running { "Working…" } else { "Worked" }.into(),
+        );
     }
     let icon = if counts.len() == 1 {
         counts[0].0.icon()
@@ -776,7 +977,7 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>]) -> (WorkBurst
     let multi = counts.len() > 1;
     let phrases: Vec<String> = counts
         .into_iter()
-        .map(|(cat, count)| cat.phrase(count, multi))
+        .map(|(cat, count)| cat.phrase(count, multi, running, known_edit_files))
         .collect();
     let joined = match phrases.as_slice() {
         [only] => only.clone(),
@@ -785,10 +986,13 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>]) -> (WorkBurst
         [] => "worked".into(),
     };
     let mut chars = joined.chars();
-    let summary = match chars.next() {
+    let mut summary: String = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => "Worked".into(),
     };
+    if running {
+        summary.push('…');
+    }
     (icon, summary)
 }
 
@@ -799,6 +1003,8 @@ pub(crate) enum TimelineItem<'a> {
     LegacyCompaction(&'a Act),
     Thought(&'a Thought),
     WorkBurst { key: String, entries: Vec<WorkEntry<'a>> },
+    Subagent(&'a Subagent),
+    TaskGroup(&'a [TaskSummary]),
     Prose(&'a str),
     Steer(&'a Steer),
 }
@@ -869,6 +1075,20 @@ impl Turn {
         self.from_harness && self.message.trim() == "/compact"
     }
 
+    pub(crate) fn next_local_seq(&self) -> u64 {
+        let max_act = self.acts.iter().filter_map(|a| a.seq).max().unwrap_or(0);
+        let max_thought = self.thoughts.iter().filter_map(|t| t.seq).max().unwrap_or(0);
+        let max_comp = self.compactions.iter().filter_map(|c| c.seq).max().unwrap_or(0);
+        let max_sub = self.subagents.iter().filter_map(|s| s.seq).max().unwrap_or(0);
+        let max_task = self.tasks.iter().filter_map(|t| t.seq).max().unwrap_or(0);
+        max_act
+            .max(max_thought)
+            .max(max_comp)
+            .max(max_sub)
+            .max(max_task)
+            .saturating_add(1)
+    }
+
     pub(crate) fn append_thought_slice(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
         let Some(thought_id) = part.thought.as_deref() else {
             return false;
@@ -879,33 +1099,83 @@ impl Turn {
             .is_some_and(|t| t.append_slice(part))
     }
 
+    pub(crate) fn append_act_slice(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        let Some(act_id) = part.act.as_deref() else {
+            return false;
+        };
+        if let Some(sub_id) = part.subagent.as_deref() {
+            self.subagents
+                .iter_mut()
+                .find(|s| s.id == sub_id)
+                .and_then(|s| s.acts.iter_mut().find(|a| a.id == act_id))
+                .is_some_and(|a| a.append_detail_slice(part))
+        } else {
+            self.acts
+                .iter_mut()
+                .find(|a| a.id == act_id)
+                .is_some_and(|a| a.append_detail_slice(part))
+        }
+    }
+
     /// Chronologically interleaved timeline of compactions, standalone reasoning,
-    /// grouped work bursts, assistant prose, and user steers across the turn.
+    /// grouped work bursts, inline agents, assistant prose, and user steers.
     pub(crate) fn timeline(&self) -> Vec<TimelineItem<'_>> {
         let has_structured_compaction = !self.compactions.is_empty();
+        let task_groups: Vec<&[TaskSummary]> = self.tasks.chunk_by(|a, b| a.group == b.group).collect();
 
         let placeless = self.acts.iter().all(|a| a.at.is_none())
             && self.thoughts.iter().all(|t| t.at.is_none())
-            && self.compactions.iter().all(|c| c.at.is_none());
+            && self.compactions.iter().all(|c| c.at.is_none())
+            && self.subagents.iter().all(|s| s.at.is_none())
+            && self.tasks.iter().all(|t| t.at.is_none());
 
         let mut items = Vec::new();
         let mut pending: Vec<WorkEntry<'_>> = Vec::new();
 
         if placeless {
-            for compaction in &self.compactions {
-                items.push(TimelineItem::Compaction(compaction));
+            enum PlacelessWork<'a> {
+                Compaction(&'a Compaction),
+                LegacyCompaction(&'a Act),
+                Thought(&'a Thought),
+                Act(&'a Act),
+                Subagent(&'a Subagent),
             }
-            for act in &self.acts {
-                if act.is_legacy_compaction() && !has_structured_compaction {
-                    items.push(TimelineItem::LegacyCompaction(act));
+            let mut work: Vec<(u64, u8, usize, PlacelessWork<'_>)> = Vec::new();
+            for (idx, c) in self.compactions.iter().enumerate() {
+                work.push((c.seq.unwrap_or(u64::MAX), 0, idx, PlacelessWork::Compaction(c)));
+            }
+            for (idx, t) in self.thoughts.iter().enumerate() {
+                work.push((t.seq.unwrap_or(u64::MAX), 1, idx, PlacelessWork::Thought(t)));
+            }
+            for (idx, a) in self.acts.iter().enumerate() {
+                if a.is_legacy_compaction() {
+                    if !has_structured_compaction {
+                        work.push((a.seq.unwrap_or(u64::MAX), 0, idx, PlacelessWork::LegacyCompaction(a)));
+                    }
+                } else {
+                    work.push((a.seq.unwrap_or(u64::MAX), 2, idx, PlacelessWork::Act(a)));
                 }
             }
-            for thought in &self.thoughts {
-                pending.push(WorkEntry::Thought(thought));
+            for (idx, s) in self.subagents.iter().enumerate() {
+                work.push((s.seq.unwrap_or(u64::MAX), 3, idx, PlacelessWork::Subagent(s)));
             }
-            for act in &self.acts {
-                if !act.is_legacy_compaction() {
-                    pending.push(WorkEntry::Act(act));
+            work.sort_by_key(|(seq, rank, idx, _)| (*seq, *rank, *idx));
+            for (_, _, _, entry) in work {
+                match entry {
+                    PlacelessWork::Compaction(c) => {
+                        flush_work_entries(&mut pending, &mut items);
+                        items.push(TimelineItem::Compaction(c));
+                    }
+                    PlacelessWork::LegacyCompaction(a) => {
+                        flush_work_entries(&mut pending, &mut items);
+                        items.push(TimelineItem::LegacyCompaction(a));
+                    }
+                    PlacelessWork::Thought(t) => pending.push(WorkEntry::Thought(t)),
+                    PlacelessWork::Act(a) => pending.push(WorkEntry::Act(a)),
+                    PlacelessWork::Subagent(s) => {
+                        flush_work_entries(&mut pending, &mut items);
+                        items.push(TimelineItem::Subagent(s));
+                    }
                 }
             }
             flush_work_entries(&mut pending, &mut items);
@@ -919,6 +1189,9 @@ impl Turn {
                     AnswerPart::Steered(steer) => items.push(TimelineItem::Steer(steer)),
                 }
             }
+            for group in task_groups {
+                items.push(TimelineItem::TaskGroup(group));
+            }
             return items;
         }
 
@@ -927,46 +1200,74 @@ impl Turn {
             LegacyCompaction(&'a Act),
             Thought(&'a Thought),
             Act(&'a Act),
+            Subagent(&'a Subagent),
+            TaskGroup(&'a [TaskSummary]),
             Steer(&'a Steer),
         }
 
-        let mut events: Vec<(usize, u8, usize, Positioned<'_>)> = Vec::new();
+        type EventKey = (usize, u8, u64, u8, usize);
+        let mut events: Vec<(EventKey, Positioned<'_>)> = Vec::new();
+        let mut max_work_at = 0usize;
+
         let mut prev = 0usize;
         for (idx, c) in self.compactions.iter().enumerate() {
-            let at = c.at.map_or(prev, |pos| self.display_offset(0, pos));
+            let at = c.at.unwrap_or(prev);
             prev = prev.max(at);
-            events.push((prev, 0, idx, Positioned::Compaction(c)));
+            max_work_at = max_work_at.max(prev);
+            events.push(((prev, 0, c.seq.unwrap_or(u64::MAX), 0, idx), Positioned::Compaction(c)));
         }
         prev = 0;
         for (idx, t) in self.thoughts.iter().enumerate() {
-            let at = t.at.map_or(prev, |pos| self.display_offset(0, pos));
+            let at = t.at.unwrap_or(prev);
             prev = prev.max(at);
-            events.push((prev, 1, idx, Positioned::Thought(t)));
+            max_work_at = max_work_at.max(prev);
+            events.push(((prev, 0, t.seq.unwrap_or(u64::MAX), 1, idx), Positioned::Thought(t)));
         }
         prev = 0;
         for (idx, a) in self.acts.iter().enumerate() {
-            let at = a.at.map_or(prev, |pos| self.display_offset(0, pos));
+            let at = a.at.unwrap_or(prev);
             prev = prev.max(at);
+            max_work_at = max_work_at.max(prev);
             if a.is_legacy_compaction() {
                 if !has_structured_compaction {
-                    events.push((prev, 0, idx, Positioned::LegacyCompaction(a)));
+                    events.push((
+                        (prev, 0, a.seq.unwrap_or(u64::MAX), 0, idx),
+                        Positioned::LegacyCompaction(a),
+                    ));
                 }
             } else {
-                events.push((prev, 2, idx, Positioned::Act(a)));
+                events.push(((prev, 0, a.seq.unwrap_or(u64::MAX), 2, idx), Positioned::Act(a)));
             }
+        }
+        prev = max_work_at;
+        for (idx, s) in self.subagents.iter().enumerate() {
+            let at = s.at.unwrap_or(prev);
+            prev = prev.max(at);
+            events.push(((at, 0, s.seq.unwrap_or(u64::MAX), 3, idx), Positioned::Subagent(s)));
+        }
+        let end_at = self.answer_bytes();
+        for (idx, group) in task_groups.into_iter().enumerate() {
+            let at = group
+                .iter()
+                .filter_map(|t| t.at)
+                .next()
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(end_at);
+            let seq = group.iter().filter_map(|t| t.seq).min().unwrap_or(u64::MAX);
+            events.push(((at, 0, seq, 4, idx), Positioned::TaskGroup(group)));
         }
         prev = 0;
         for (idx, s) in self.steered.iter().enumerate() {
-            let at = self.display_offset(0, s.at);
-            prev = prev.max(at);
-            events.push((prev, 3, idx, Positioned::Steer(s)));
+            let at = s.at.max(prev);
+            prev = at;
+            events.push(((at, 1, u64::MAX, 5, idx), Positioned::Steer(s)));
         }
-        events.sort_by_key(|(at, rank, idx, _)| (*at, *rank, *idx));
+        events.sort_by_key(|(key, _)| *key);
 
         let whole = self.answer.as_str();
         let mut from = 0usize;
-        for (at, _, _, event) in events {
-            let at = at.max(from).min(whole.len());
+        for ((raw_at, _, _, _, _), event) in events {
+            let at = self.display_offset(from, raw_at).max(from).min(whole.len());
             if at > from
                 && let Some(prose) = words(&whole[from..at])
             {
@@ -985,6 +1286,14 @@ impl Turn {
                 }
                 Positioned::Thought(t) => pending.push(WorkEntry::Thought(t)),
                 Positioned::Act(a) => pending.push(WorkEntry::Act(a)),
+                Positioned::Subagent(s) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Subagent(s));
+                }
+                Positioned::TaskGroup(group) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::TaskGroup(group));
+                }
                 Positioned::Steer(s) => {
                     flush_work_entries(&mut pending, &mut items);
                     items.push(TimelineItem::Steer(s));

@@ -254,13 +254,21 @@ pub(super) fn text_event(thread_id: &str, turn: u64, text: String) -> EventFrame
     .into()
 }
 
-pub(super) fn thought_event(thread_id: &str, turn: u64, thought_id: &str, text: String, at: Option<u64>) -> EventFrame {
+pub(super) fn thought_event(
+    thread_id: &str,
+    turn: u64,
+    thought_id: &str,
+    text: String,
+    at: Option<u64>,
+    seq: Option<u64>,
+) -> EventFrame {
     wire::Event::Thought {
         thread: thread_id.to_string(),
         turn,
         thought: thought_id.to_string(),
         text,
         at,
+        seq,
     }
     .into()
 }
@@ -573,6 +581,7 @@ fn thought_wire(t: &ThoughtRecord) -> ThoughtWire {
         id: t.id.clone(),
         text: t.text.clone(),
         at: t.at,
+        seq: t.seq,
     }
 }
 
@@ -583,6 +592,7 @@ fn compaction_wire(c: &CompactionRecord) -> CompactionWire {
         started: Some(c.started),
         ended: c.ended,
         at: c.at,
+        seq: c.seq,
     }
 }
 
@@ -643,6 +653,8 @@ fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
         error: s.error.clone(),
         started: Some(s.started),
         ended: s.ended,
+        at: s.at,
+        seq: s.seq,
         messages: s
             .messages
             .iter()
@@ -666,6 +678,8 @@ pub(super) fn subagent_event(thread_id: &str, turn: u64, s: &SubagentRecord) -> 
             error: s.error.clone(),
             started: Some(s.started),
             ended: s.ended,
+            at: s.at,
+            seq: s.seq,
             messages: Vec::new(),
             acts: Vec::new(),
         },
@@ -691,6 +705,7 @@ fn act_wire(a: &ActRecord) -> ActWire {
         state: a.state.clone(),
         detail: a.detail.clone(),
         at: a.at,
+        seq: a.seq,
     }
 }
 

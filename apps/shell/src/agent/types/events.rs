@@ -121,6 +121,7 @@ pub(crate) enum AgentEvent {
     },
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
     ThoughtSlice(crowbar_protocol::lever::TextSliceWire),
+    ActSlice(crowbar_protocol::lever::TextSliceWire),
     ReviewParent {
         thread: String,
         parent: Option<Box<ResumedThread>>,
@@ -214,6 +215,7 @@ pub(crate) enum AgentEvent {
         thought: String,
         text: String,
         at: Option<usize>,
+        seq: Option<u64>,
     },
     Compaction {
         thread: String,
@@ -422,6 +424,13 @@ pub(crate) enum AgentCommand {
         thread: String,
         turn: u64,
         thought: String,
+        offset: u64,
+    },
+    ReadAct {
+        thread: String,
+        turn: u64,
+        act: String,
+        subagent: Option<String>,
         offset: u64,
     },
     ReviewParent {

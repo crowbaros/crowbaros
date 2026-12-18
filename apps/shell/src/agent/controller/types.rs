@@ -278,6 +278,13 @@ pub(crate) enum ThreadAction {
         turn: u64,
         thought: String,
     },
+    /// Load the next page of a truncated act detail from Lever.
+    ReadAct {
+        thread: String,
+        turn: u64,
+        act: String,
+        subagent: Option<String>,
+    },
     Context(u64),
     ChangeView,
     Changes {

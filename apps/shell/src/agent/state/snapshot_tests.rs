@@ -41,6 +41,8 @@ fn act(id: &str, state: ActState) -> Act {
         state,
         detail: text("ls -la"),
         at: Some(7),
+        seq: None,
+        cut_bytes: None,
     }
 }
 
@@ -52,6 +54,8 @@ fn bare_act() -> Act {
         state: ActState::Pending,
         detail: None,
         at: None,
+        seq: None,
+        cut_bytes: None,
     }
 }
 
@@ -128,6 +132,8 @@ fn subagent(id: &str, state: SubagentState) -> Subagent {
         state,
         started: Some(1_700_000_010),
         ended: Some(1_700_000_020),
+        at: None,
+        seq: None,
         messages: wire(json!([{ "role": "prompt", "text": "Look." }, { "role": "assistant", "text": "Found." }])),
         acts: vec![act("a-sub", ActState::Done), bare_act()],
     }
@@ -140,6 +146,8 @@ fn bare_subagent() -> Subagent {
         state: SubagentState::Done,
         started: None,
         ended: None,
+        at: None,
+        seq: None,
         messages: Vec::new(),
         acts: Vec::new(),
     }

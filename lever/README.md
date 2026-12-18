@@ -4663,12 +4663,13 @@ which the examples below leave out:
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
   `fetch`, `mode`, `other`, `state` in `pending`, `working`, `done`, `failed`,
-  optional `detail`, and `at`: how many bytes of the turn's `answer` had come
-  when the act began, so the words before it and after it can show apart.
-  An act kept before Lever recorded its place carries no `at`):
+  optional `detail`, `at`: how many bytes of the turn's `answer` had come
+  when the act began, so the words before it and after it can show apart, and
+  optional `order`: the thread-wide chronological sequence shared across
+  timeline items. An act kept before Lever recorded its place carries no `at`):
 
   ```json
-  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19}
+  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19,"order":1}
   ```
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
@@ -4689,16 +4690,16 @@ which the examples below leave out:
   excluded from Markdown transcripts and cross-harness handoff prompts:
 
   ```json
-  {"event":"thought","thread":"t-01a2b3c4d5e6","turn":1,"thought":"th-01a2b3c4d5e6","text":"Inspecting state","at":0}
+  {"event":"thought","thread":"t-01a2b3c4d5e6","turn":1,"thought":"th-01a2b3c4d5e6","text":"Inspecting state","at":0,"order":1}
   ```
 
 - **`compaction`** — a context compaction lifecycle update on a turn (manual
   `/compact`, in-turn automatic compaction, or Lever's idle background
   compaction), with Lever's `compaction` ID, `state` in `in-progress`,
-  `completed`, `failed`, or `cancelled`, `at`, `started`, and optional `ended`:
+  `completed`, `failed`, or `cancelled`, `at`, `order`, `started`, and optional `ended`:
 
   ```json
-  {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"started":1764000001,"ended":1764000004}
+  {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"order":1,"started":1764000001,"ended":1764000004}
   ```
 
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON
@@ -4737,7 +4738,7 @@ which the examples below leave out:
   waits (`subagent-asks`, under `send`):
 
   ```json
-  {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001}
+  {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001,"at":0,"order":1}
   ```
 
 - **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
@@ -4753,7 +4754,7 @@ which the examples below leave out:
   the act began, over all its messages that are no `prompt`:
 
   ```json
-  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0}
+  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}
   ```
 
 - **`thread-updated`** — the thread's title, working directory (`cwd`), target

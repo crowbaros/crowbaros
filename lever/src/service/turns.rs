@@ -1476,6 +1476,8 @@ impl Service {
                 error: None,
                 started: sub.started,
                 ended: Some(now),
+                at: None,
+                seq: None,
                 messages: Vec::new(),
                 acts: Vec::new(),
             };

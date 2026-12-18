@@ -686,6 +686,8 @@ pub struct SubagentRecord {
     pub error: Option<String>,
     pub started: i64,
     pub ended: Option<i64>,
+    pub at: Option<u64>,
+    pub seq: Option<u64>,
     pub messages: Vec<SubagentMessageRecord>,
     pub acts: Vec<ActRecord>,
 }
@@ -778,6 +780,7 @@ pub struct ActRecord {
     /// subagent has answered, over all its messages that are no prompt. An
     /// act kept before Lever recorded its place has none.
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 /// Fields carried when creating or updating an act in Lever's record.
@@ -807,6 +810,7 @@ pub struct ThoughtRecord {
     pub id: String,
     pub text: String,
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -816,6 +820,7 @@ pub struct CompactionRecord {
     pub started: i64,
     pub ended: Option<i64>,
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

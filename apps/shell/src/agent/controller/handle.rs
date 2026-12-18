@@ -690,6 +690,14 @@ impl AgentController {
             notify_drawer = true;
         }
 
+        if self
+            .unfolded
+            .open_subagent
+            .as_deref()
+            .is_some_and(|id| self.state.find_subagent(id).is_none())
+        {
+            self.unfolded.open_subagent = None;
+        }
         if !self.state.thread_options_available() {
             self.unfolded.header_menu = false;
             self.shares.close_share_menu();
@@ -977,6 +985,8 @@ impl AgentController {
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);
+                } else if let Some(parent) = self.state.beside_parent().map(str::to_owned) {
+                    self.apply_action(ThreadAction::Open(parent), &mut effects);
                 }
             }
             AgentIntent::CancelOpenRequest => return effects,

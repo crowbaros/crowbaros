@@ -244,6 +244,13 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
         })
 }
 
+pub(super) struct ActRowScope<'a> {
+    pub(super) turn: u64,
+    pub(super) subagent: Option<&'a str>,
+    pub(super) turn_state: &'a agent::TurnState,
+    pub(super) focus_composer: bool,
+}
+
 impl AgentSurface {
     pub(super) fn has_act_outcome(&self, act: &str) -> bool {
         self.act_outcomes.contains_key(act)
@@ -252,12 +259,18 @@ impl AgentSurface {
     pub(super) fn act_row(
         &self,
         controller: &AgentRenderSnapshot,
-        turn_state: &agent::TurnState,
+        scope: ActRowScope<'_>,
         act: &agent::Act,
         p: Palette,
         sel: &SelectionRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ActRowScope {
+            turn: turn_number,
+            subagent,
+            turn_state,
+            focus_composer,
+        } = scope;
         let display = agent::act_display_status(turn_state, act);
         let state_color = match display.tone {
             agent::ActTone::Active => p.focus,
@@ -286,7 +299,9 @@ impl AgentSurface {
                         .child(tracked(&self.frame, id, true))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.action(toggle.clone(), w, cx);
-                            w.focus(&this.input.focus_handle(cx), cx);
+                            if focus_composer {
+                                w.focus(&this.input.focus_handle(cx), cx);
+                            }
                         }))
                 })
                 .child(
@@ -374,19 +389,41 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child(sel.selectable_plain(&detail_scope, detail_text, "")),
             );
-            if long {
-                row = row.child(self.toggle(
-                    if whole {
-                        "All of it".into()
-                    } else {
-                        "Show all of it".into()
-                    },
-                    whole,
-                    ThreadAction::ActWhole(act.id.clone()),
-                    p.muted,
-                    p,
-                    cx,
-                ));
+            let can_read_more = !act.is_share_read()
+                && (whole || !long)
+                && act.next_detail_offset().is_some()
+                && controller.state.thread().is_some();
+            if long || can_read_more {
+                let mut actions = div().flex().items_center().gap(px(8.));
+                if long {
+                    actions = actions.child(self.toggle(
+                        if whole {
+                            "All of it".into()
+                        } else {
+                            "Show all of it".into()
+                        },
+                        whole,
+                        ThreadAction::ActWhole(act.id.clone()),
+                        p.muted,
+                        p,
+                        cx,
+                    ));
+                }
+                if can_read_more && let Some(thread) = controller.state.thread() {
+                    actions = actions.child(self.evidence_action(
+                        ThreadAction::ReadAct {
+                            thread: thread.to_owned(),
+                            turn: turn_number,
+                            act: act.id.clone(),
+                            subagent: subagent.map(str::to_owned),
+                        },
+                        "Read more".into(),
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    ));
+                }
+                row = row.child(actions);
             }
         }
         row
@@ -415,8 +452,13 @@ impl AgentSurface {
                 .aria_expanded(open)
                 .relative()
                 .w_full()
+                .tab_index(0)
+                .px(px(4.))
                 .py(px(2.))
                 .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -434,7 +476,7 @@ impl AgentSurface {
                         .text_ellipsis()
                         .child(headline),
                 )
-                .when(open, |row| row.child(disclosure_icon(true, p.muted)))
+                .child(disclosure_icon(open, p.muted))
                 .child(tracked(&self.frame, control, true))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -498,7 +540,15 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
-        let (burst_icon, summary) = agent::format_work_burst_summary(entries);
+        let running = matches!(turn.state, agent::TurnState::Working)
+            && entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    agent::WorkEntry::Act(act)
+                        if matches!(act.state, agent::types::ActState::Pending | agent::types::ActState::Working)
+                )
+            });
+        let (burst_icon, summary) = agent::format_work_burst_summary(entries, running);
         let open = if controller.opened_turns.contains(&turn.turn) {
             !controller.collapsed_bursts.contains(key)
         } else {
@@ -515,8 +565,13 @@ impl AgentSurface {
                 .aria_expanded(open)
                 .relative()
                 .w_full()
+                .tab_index(0)
+                .px(px(4.))
                 .py(px(2.))
                 .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -534,7 +589,10 @@ impl AgentSurface {
                         .text_ellipsis()
                         .child(summary),
                 )
-                .when(open, |row| row.child(disclosure_icon(true, p.muted)))
+                .when(running, |row| {
+                    row.child(div().flex_none().child(style::state_dot(p.focus)))
+                })
+                .child(disclosure_icon(open, p.muted))
                 .child(tracked(&self.frame, control, true))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -551,7 +609,19 @@ impl AgentSurface {
             for entry in entries {
                 list = list.child(match entry {
                     agent::WorkEntry::Thought(thought) => self.thought_row(controller, turn.turn, thought, view, cx),
-                    agent::WorkEntry::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
+                    agent::WorkEntry::Act(act) => self.act_row(
+                        controller,
+                        ActRowScope {
+                            turn: turn.turn,
+                            subagent: None,
+                            turn_state: &turn.state,
+                            focus_composer: true,
+                        },
+                        act,
+                        p,
+                        sel,
+                        cx,
+                    ),
                 });
             }
             col = col.child(list);
@@ -596,7 +666,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(agent::format_finished_time)
+                    .and_then(|ended| agent::format_finished_time(ended, now))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().into(),
             },
@@ -662,7 +732,8 @@ impl AgentSurface {
             .child(div().flex_none().flex().items_center().child(harness_icon))
             .child(
                 div()
-                    .flex_shrink(0.)
+                    .flex_shrink(1.)
+                    .min_w(px(48.))
                     .max_w(px(240.))
                     .overflow_hidden()
                     .text_ellipsis()
@@ -823,21 +894,18 @@ impl AgentSurface {
                         .child(title),
                 )
                 .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""));
-            turn_col = turn_col.child(div().w_full().flex().flex_col().gap(px(4.)).child(brief).when(
-                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
-                |brief| {
-                    brief.child(
-                        div()
-                            .id(("brief-effect", turn.turn))
-                            .role(Role::Label)
-                            .aria_label(warning)
-                            .text_size(px(style::SMALL))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.muted))
-                            .child(warning),
-                    )
-                },
-            ));
+            turn_col = turn_col.child(
+                div().w_full().flex().flex_col().gap(px(4.)).child(brief).child(
+                    div()
+                        .id(("brief-effect", turn.turn))
+                        .role(Role::Label)
+                        .aria_label(warning)
+                        .text_size(px(style::SMALL))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .child(warning),
+                ),
+            );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();
@@ -1000,11 +1068,20 @@ impl AgentSurface {
                 agent::RequestView::Waiting | agent::RequestView::Sending(_)
             )
         };
-        let subagent_slot = timeline
+        let last_work_end = timeline
             .iter()
-            .rposition(|item| !matches!(item, agent::TimelineItem::Prose(_) | agent::TimelineItem::Steer(_)))
+            .rposition(|item| {
+                matches!(
+                    item,
+                    agent::TimelineItem::Compaction(_)
+                        | agent::TimelineItem::LegacyCompaction(_)
+                        | agent::TimelineItem::Thought(_)
+                        | agent::TimelineItem::WorkBurst { .. }
+                        | agent::TimelineItem::Subagent(_)
+                )
+            })
             .map_or(0, |pos| pos + 1);
-        let has_trailing_answer = timeline[subagent_slot..]
+        let has_trailing_answer = timeline[last_work_end..]
             .iter()
             .any(|item| matches!(item, agent::TimelineItem::Prose(text) if !text.trim().is_empty()));
         let completed_reply = matches!(turn.state, agent::TurnState::Done) && turn.ended.is_some();
@@ -1014,20 +1091,13 @@ impl AgentSurface {
 
         let mut fence = None;
         let mut prose_idx = 0usize;
-        let emit_subagents_and_requests = |mut col: Div, cx: &mut Context<Self>| -> Div {
+        let emit_requests_and_answer_heading = |mut col: Div| -> Div {
             if !working && subagent_working {
                 col = col.child(if self.reachable {
                     turn_status("Subagent working…".into(), p.focus, false)
                 } else {
                     turn_status("Paused".into(), p.muted, false)
                 });
-            }
-            if !turn.subagents.is_empty() {
-                let mut rows = div().w_full().flex().flex_col().gap(px(2.));
-                for sub in &turn.subagents {
-                    rows = rows.child(self.inline_subagent_row(controller, turn, sub, view, cx));
-                }
-                col = col.child(rows);
             }
             for req in turn.requests.iter().filter(|req| !is_active_req(req)) {
                 let folded = req.act.as_ref().is_some_and(|act| self.act_outcomes.contains_key(act));
@@ -1062,8 +1132,8 @@ impl AgentSurface {
         };
 
         for (item_ix, item) in timeline.iter().enumerate() {
-            if item_ix == subagent_slot {
-                turn_col = emit_subagents_and_requests(turn_col, cx);
+            if item_ix == last_work_end {
+                turn_col = emit_requests_and_answer_heading(turn_col);
             }
             turn_col = turn_col.child(match item {
                 agent::TimelineItem::Compaction(c) => compaction_row(&c.state, p),
@@ -1074,6 +1144,10 @@ impl AgentSurface {
                 agent::TimelineItem::WorkBurst { key, entries } => {
                     self.work_burst_row(controller, turn, key, entries, view, cx)
                 }
+                agent::TimelineItem::Subagent(sub) => div()
+                    .w_full()
+                    .child(self.inline_subagent_row(controller, turn, sub, view, cx)),
+                agent::TimelineItem::TaskGroup(group) => self.inline_task_group(controller, group, p, now, cx),
                 agent::TimelineItem::Prose(text) => {
                     let prefix = if prose_idx == 0 {
                         format!("md-{}", turn.turn)
@@ -1099,8 +1173,8 @@ impl AgentSurface {
                 }
             });
         }
-        if subagent_slot == timeline.len() {
-            turn_col = emit_subagents_and_requests(turn_col, cx);
+        if last_work_end == timeline.len() {
+            turn_col = emit_requests_and_answer_heading(turn_col);
         }
 
         if turn.next_answer_offset().is_some()
@@ -1154,9 +1228,6 @@ impl AgentSurface {
                 .text_size(px(style::SMALL))
                 .child(icon("chevron-right", p.muted, 13.));
             turn_col = turn_col.child(div().flex().child(self.reveal_thread_button(button, window, cx)));
-        }
-        for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-            turn_col = turn_col.child(self.inline_task_group(controller, group, p, now, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if !turn.is_background_compaction() => Some("Stopped."),

@@ -14,6 +14,7 @@ impl AgentController {
                 | ThreadAction::WorkBurst(_)
                 | ThreadAction::Thought(_)
                 | ThreadAction::ReadThought { .. }
+                | ThreadAction::ReadAct { .. }
                 | ThreadAction::Context(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
@@ -673,11 +674,9 @@ impl AgentController {
             ThreadAction::Act(id) => self.unfolded.toggle_act(id),
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
             ThreadAction::WorkBurst(key) => {
-                let turn_opened = self
-                    .state
-                    .turns()
-                    .iter()
-                    .find(|t| t.acts.iter().any(|a| format!("burst:{}", a.id) == key))
+                let target_id = key.strip_prefix("burst:");
+                let turn_opened = target_id
+                    .and_then(|id| self.state.turns().iter().find(|t| t.acts.iter().any(|a| a.id == id)))
                     .is_some_and(|t| self.unfolded.opened_turns.contains(&t.turn));
                 self.unfolded.toggle_burst(key, turn_opened);
             }
@@ -700,6 +699,39 @@ impl AgentController {
                     thread,
                     turn,
                     thought,
+                    offset,
+                }));
+            }
+            ThreadAction::ReadAct {
+                thread,
+                turn,
+                act,
+                subagent,
+            } => {
+                if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
+                    return false;
+                }
+                let target = self.state.turns().iter().find(|t| t.turn == turn).and_then(|t| {
+                    if let Some(sub_id) = subagent.as_deref() {
+                        t.subagents
+                            .iter()
+                            .find(|s| s.id == sub_id)
+                            .and_then(|s| s.acts.iter().find(|a| a.id == act))
+                    } else {
+                        t.acts.iter().find(|a| a.id == act)
+                    }
+                });
+                let Some(offset) = target
+                    .filter(|a| !a.is_share_read())
+                    .and_then(crate::agent::Act::next_detail_offset)
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadAct {
+                    thread,
+                    turn,
+                    act,
+                    subagent,
                     offset,
                 }));
             }
@@ -905,6 +937,11 @@ impl AgentController {
                     self.unfolded.expanded_context.remove(&turn);
                 } else {
                     self.unfolded.opened_turns.insert(turn);
+                    if let Some(t) = self.state.turns().iter().find(|t| t.turn == turn) {
+                        for act in &t.acts {
+                            self.unfolded.collapsed_bursts.remove(&format!("burst:{}", act.id));
+                        }
+                    }
                     self.unfolded.expanded_context.insert(turn);
                 }
                 self.read_turn(thread, turn, None, effects);
