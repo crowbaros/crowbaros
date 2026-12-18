@@ -2229,6 +2229,7 @@ impl AgentSurface {
         &self,
         edge: columns::Divider,
         parent_width: f32,
+        subagent_beside: bool,
         state: &agent::AgentState,
         p: Palette,
         cx: &mut Context<Self>,
@@ -2239,11 +2240,15 @@ impl AgentSurface {
             Column::Threads => ("resize-threads", "Thread list width", edge.width),
             Column::Review => (
                 "resize-review",
-                match state.task_parent().map(|parent| &parent.kind) {
-                    Some(TaskKind::Review) => "Parent width beside review",
-                    Some(TaskKind::Research) => "Parent width beside research",
-                    _ if state.in_side() => "Parent width beside Side",
-                    _ => "Parent width beside task",
+                if subagent_beside {
+                    "Thread width beside agent"
+                } else {
+                    match state.task_parent().map(|parent| &parent.kind) {
+                        Some(TaskKind::Review) => "Parent width beside review",
+                        Some(TaskKind::Research) => "Parent width beside research",
+                        _ if state.in_side() => "Parent width beside Side",
+                        _ => "Parent width beside task",
+                    }
                 },
                 parent_width,
             ),

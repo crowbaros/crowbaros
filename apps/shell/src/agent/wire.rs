@@ -4,16 +4,16 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActState as WireActState, ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
+    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
     RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState, ShareRequestWire,
-    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin,
-    TurnState as WireTurnState, TurnWire,
+    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, ThoughtWire, TurnOrigin,
+    TurnState as WireTurnState, TurnText, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
-    StatusInfo, Steer, Subagent, SubagentState, Turn, TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread,
+    ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -197,8 +197,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
-        WireReply::Text(slice) if slice.text == crowbar_protocol::lever::TurnText::Answer => {
-            Some(AgentEvent::AnswerSlice(slice))
+        WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
+        WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
+        WireReply::Text(slice) if matches!(slice.text, TurnText::Act | TurnText::SubagentAct) => {
+            Some(AgentEvent::ActSlice(slice))
         }
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
@@ -408,7 +410,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::Act { thread, turn, act } => Some(AgentEvent::Act {
             thread,
             turn,
-            act: act_from_wire(act),
+            act: act_from_wire(act, None),
         }),
         WireEvent::Note { thread, turn, note } => Some(AgentEvent::Note {
             thread,
@@ -453,7 +455,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thread,
             turn,
             subagent,
-            act: act_from_wire(act),
+            act: act_from_wire(act, None),
         }),
         WireEvent::Done { thread, turn } => Some(AgentEvent::Done { thread, turn }),
         WireEvent::Stopped { thread, turn } => Some(AgentEvent::Stopped { thread, turn }),
@@ -464,11 +466,42 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             wait,
         }),
         WireEvent::ThreadMoved { thread, moved } => Some(AgentEvent::ThreadMoved { thread, moved }),
-        WireEvent::ActOutput { .. }
-        | WireEvent::Thought { .. }
-        | WireEvent::Compaction { .. }
-        | WireEvent::Closed { .. }
-        | WireEvent::Unknown => None,
+        WireEvent::ActOutput {
+            thread,
+            turn,
+            act,
+            text,
+        } => Some(AgentEvent::ActOutput {
+            thread,
+            turn,
+            act,
+            text,
+        }),
+        WireEvent::Thought {
+            thread,
+            turn,
+            thought,
+            text,
+            at,
+            seq,
+        } => Some(AgentEvent::Thought {
+            thread,
+            turn,
+            thought,
+            text,
+            at: at.and_then(|v| usize::try_from(v).ok()),
+            seq,
+        }),
+        WireEvent::Compaction {
+            thread,
+            turn,
+            compaction,
+        } => Some(AgentEvent::Compaction {
+            thread,
+            turn,
+            compaction: compaction_from_wire(compaction),
+        }),
+        WireEvent::Closed { .. } | WireEvent::Unknown => None,
     }
 }
 
@@ -493,13 +526,14 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
     Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
+        seq: s.seq,
         shares: s.shares,
         images: s.images,
         documents: s.documents,
     }
 }
 
-fn act_from_wire(a: ActWire) -> Act {
+fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
     let state = match a.state {
         WireActState::Working => ActState::Working,
         WireActState::Done => ActState::Done,
@@ -513,11 +547,34 @@ fn act_from_wire(a: ActWire) -> Act {
         state,
         detail: a.detail,
         at: a.at.and_then(|at| usize::try_from(at).ok()),
+        seq: a.seq,
+        cut_bytes,
     }
 }
 
 fn note_from_wire(n: NoteWire) -> Note {
     Note { id: n.id, text: n.text }
+}
+
+fn thought_from_wire(t: ThoughtWire, cut_bytes: Option<u64>) -> Thought {
+    Thought {
+        id: t.id,
+        text: t.text,
+        at: t.at.and_then(|at| usize::try_from(at).ok()),
+        seq: t.seq,
+        cut_bytes,
+    }
+}
+
+fn compaction_from_wire(c: CompactionWire) -> Compaction {
+    Compaction {
+        id: c.id,
+        state: c.state,
+        started: c.started,
+        ended: c.ended,
+        at: c.at.and_then(|at| usize::try_from(at).ok()),
+        seq: c.seq,
+    }
 }
 
 fn request_from_wire(r: RequestWire) -> Request {
@@ -570,16 +627,30 @@ fn subagent_state_from_wire(state: WireSubagentState, error: Option<&str>) -> Su
     }
 }
 
-fn subagent_from_wire(s: SubagentWire) -> Subagent {
+fn subagent_from_wire(
+    s: SubagentWire,
+    cut_subagent_acts: &std::collections::HashMap<(String, String), u64>,
+) -> Subagent {
     let state = subagent_state_from_wire(s.state, s.error.as_deref());
+    let sub_id = s.id;
+    let acts = s
+        .acts
+        .into_iter()
+        .map(|act| {
+            let cut = cut_subagent_acts.get(&(sub_id.clone(), act.id.clone())).copied();
+            act_from_wire(act, cut)
+        })
+        .collect();
     Subagent {
-        id: s.id,
+        id: sub_id,
         title: s.title,
         state,
         started: s.started,
         ended: s.ended,
+        at: s.at.and_then(|at| usize::try_from(at).ok()),
+        seq: s.seq,
         messages: s.messages,
-        acts: s.acts.into_iter().map(act_from_wire).collect(),
+        acts,
     }
 }
 
@@ -591,17 +662,33 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
         state,
         started: s.started,
         ended: s.ended,
+        at: s.at.and_then(|at| usize::try_from(at).ok()),
+        seq: s.seq,
         messages: s.messages,
-        acts: s.acts.into_iter().map(act_from_wire).collect(),
+        acts: s.acts.into_iter().map(|act| act_from_wire(act, None)).collect(),
     }
 }
 
 fn turn_from_wire(mut t: TurnWire) -> Turn {
-    let cut_answer = t
+    let cut_answer = t.cut.iter().find(|c| c.text == TurnText::Answer).map(|c| c.bytes);
+    let cut_thoughts: std::collections::HashMap<String, u64> = t
         .cut
         .iter()
-        .find(|c| c.text == crowbar_protocol::lever::TurnText::Answer)
-        .map(|c| c.bytes);
+        .filter(|c| c.text == TurnText::Thought)
+        .filter_map(|c| c.thought.clone().map(|id| (id, c.bytes)))
+        .collect();
+    let cut_acts: std::collections::HashMap<String, u64> = t
+        .cut
+        .iter()
+        .filter(|c| c.text == TurnText::Act)
+        .filter_map(|c| c.act.clone().map(|id| (id, c.bytes)))
+        .collect();
+    let cut_subagent_acts: std::collections::HashMap<(String, String), u64> = t
+        .cut
+        .iter()
+        .filter(|c| c.text == TurnText::SubagentAct)
+        .filter_map(|c| Some(((c.subagent.clone()?, c.act.clone()?), c.bytes)))
+        .collect();
     for cut in std::mem::take(&mut t.cut) {
         if let Some(text) = t.text_mut(cut.name()) {
             text.push('…');
@@ -623,11 +710,31 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         shares: t.shares,
         images: t.images,
         documents: t.documents,
-        acts: t.acts.into_iter().map(act_from_wire).collect(),
+        acts: t
+            .acts
+            .into_iter()
+            .map(|act| {
+                let cut = cut_acts.get(&act.id).copied();
+                act_from_wire(act, cut)
+            })
+            .collect(),
+        thoughts: t
+            .thoughts
+            .into_iter()
+            .map(|thought| {
+                let cut_bytes = cut_thoughts.get(&thought.id).copied();
+                thought_from_wire(thought, cut_bytes)
+            })
+            .collect(),
+        compactions: t.compactions.into_iter().map(compaction_from_wire).collect(),
         notes: t.notes.into_iter().map(note_from_wire).collect(),
         requests: t.requests.into_iter().map(request_from_wire).collect(),
         share_requests: t.share_requests.into_iter().map(share_request_from_wire).collect(),
-        subagents: t.subagents.into_iter().map(subagent_from_wire).collect(),
+        subagents: t
+            .subagents
+            .into_iter()
+            .map(|sub| subagent_from_wire(sub, &cut_subagent_acts))
+            .collect(),
         tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,
@@ -711,6 +818,60 @@ mod tests {
                 code: ErrorCode::NoThread,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn wire_decodes_order_key_into_timeline_sequences_without_colliding_with_stream_seq() {
+        let resumed = br#"{
+            "reply": "resumed",
+            "thread": "t-1",
+            "seq": 99,
+            "turns": [{
+                "turn": 1,
+                "message": "Check",
+                "answer": "Done.",
+                "state": "done",
+                "compactions": [{"compaction": "cmp-1", "state": "completed", "at": 0, "order": 1}],
+                "acts": [{"act": "act-1", "kind": "command", "title": "ls", "state": "done", "at": 0, "order": 2}],
+                "thoughts": [{"thought": "th-1", "text": "Plan", "at": 0, "order": 3}],
+                "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "done", "at": 0, "order": 4}],
+                "tasks": [{"id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
+                "steered": [{"text": "Pivot", "at": 0, "order": 6}]
+            }]
+        }"#;
+        let Some(AgentEvent::Resumed(thread)) = decode_agent_event(resumed).unwrap() else {
+            panic!("expected resumed thread");
+        };
+        let turn = &thread.turns[0];
+        assert_eq!(turn.compactions[0].seq, Some(1));
+        assert_eq!(turn.acts[0].seq, Some(2));
+        assert_eq!(turn.thoughts[0].seq, Some(3));
+        assert_eq!(turn.subagents[0].seq, Some(4));
+        assert_eq!(turn.subagents[0].at, Some(0));
+        assert_eq!(turn.tasks[0].seq, Some(5));
+        assert_eq!(turn.tasks[0].at, Some(5));
+        assert_eq!(turn.steered[0].seq, Some(6));
+
+        let live_act = br#"{"event":"act","thread":"t-1","turn":1,"act":"act-2","kind":"read","title":"a.rs","state":"done","at":0,"order":11,"seq":200}"#;
+        assert!(matches!(
+            decode_agent_event(live_act).unwrap(),
+            Some(AgentEvent::Act { act, .. }) if act.seq == Some(11)
+        ));
+        let live_thought = br#"{"event":"thought","thread":"t-1","turn":1,"thought":"th-2","text":"Think","at":0,"order":12,"seq":201}"#;
+        assert!(matches!(
+            decode_agent_event(live_thought).unwrap(),
+            Some(AgentEvent::Thought { seq: Some(12), .. })
+        ));
+        let live_sub = br#"{"event":"subagent","thread":"t-1","turn":1,"subagent":"sub-2","title":"Sub","state":"working","at":3,"order":13,"seq":202}"#;
+        assert!(matches!(
+            decode_agent_event(live_sub).unwrap(),
+            Some(AgentEvent::Subagent { subagent, .. }) if subagent.at == Some(3) && subagent.seq == Some(13)
+        ));
+        let live_steer = br#"{"event":"steered","thread":"t-1","turn":1,"text":"Check tests","order":14,"seq":203}"#;
+        assert!(matches!(
+            decode_agent_event(live_steer).unwrap(),
+            Some(AgentEvent::Steered { steer, .. }) if steer.seq == Some(14)
         ));
     }
 }

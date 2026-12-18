@@ -392,6 +392,7 @@ pub(crate) struct SelectionFrame {
     pub(crate) segments: Vec<SegmentMeta>,
     pub(crate) parent_area: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
+    pub(crate) subagent_area: Option<Bounds<Pixels>>,
 }
 
 impl SelectionFrame {
@@ -399,11 +400,16 @@ impl SelectionFrame {
         self.segments.clear();
         self.thread_area = None;
         self.parent_area = None;
+        self.subagent_area = None;
     }
 
     pub(crate) fn area_for(&self, anchor: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
         self.parent_area
             .filter(|area| anchor.is_some_and(|rect| rect.left() < area.right()))
+            .or_else(|| {
+                self.subagent_area
+                    .filter(|area| anchor.is_some_and(|rect| rect.left() >= area.left()))
+            })
             .or(self.thread_area)
     }
 

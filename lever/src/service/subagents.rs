@@ -236,6 +236,8 @@ impl Service {
                         error: err_owned,
                         started: active.started,
                         ended: Some(now),
+                        at: None,
+                        seq: None,
                         messages: Vec::new(),
                         acts: Vec::new(),
                     };

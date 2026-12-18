@@ -143,8 +143,8 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         params![thread, source, turn, prefix],
     )?;
     conn.execute(
-        "INSERT INTO steers (thread_id,turn_number,text,at,created_at)
-         SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,created_at
+        "INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at)
+         SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,seq,created_at
          FROM steers WHERE thread_id=?2 AND turn_number<=?3
            AND (turn_number<?3 OR ?4 IS NULL OR id<=?4) ORDER BY id",
         params![thread, source, turn, steer],

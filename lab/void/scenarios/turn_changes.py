@@ -98,7 +98,8 @@ book = Path({book!r})
     def expand():
         stub.click_control('change-view', click=session.click)
         listed = visible('change-file:1:0')
-        session.check('the file list has its own view outside the conversation', not stub.control(listed, 'acts:1'))
+        session.check('the file list has its own view outside the conversation',
+                      not any(c['id'].startswith('burst:') for c in listed['controls']))
         session.check('the chapter diff stays folded and the map is marked binary',
                       not stub.control(listed, 'change-diff:1:0') and stub.control(listed, 'change-binary:1:1'))
 
@@ -108,9 +109,10 @@ book = Path({book!r})
 
     type_draft(session, DRAFT)
     summary = visible('change-view')
+    first_burst = next((c['id'] for c in summary['controls'] if c['id'].startswith('burst:')), None)
     session.check('two saved changes add no details to the conversation',
                   summary['state']['turns'][0]['changes'] == dict(files=2, incomplete=False)
-                  and stub.control(summary, 'acts:1') and not stub.control(summary, 'changes:1')
+                  and bool(first_burst) and bool(stub.control(summary, 'changes:1'))
                   and not stub.control(summary, 'changes:2') and not stub.control(summary, 'change-file:1:0'))
     folded = frame(session, 'changes-01-thread', min_canvas=0.25)
     expand()
@@ -128,7 +130,7 @@ book = Path({book!r})
     sends = sum(r['has_tools'] for r in stub.stub_requests())
 
     session.tap('esc')
-    returned = visible('acts:1')
+    returned = visible(first_burst)
     session.check('Escape returns to the thread with its draft intact',
                   returned['draft'] == DRAFT and not stub.control(returned, 'change-file:1:0'))
     frame(session, 'changes-05-returned', min_canvas=0.25)
@@ -147,7 +149,7 @@ book = Path({book!r})
                   not stub.lever_surface({'op': 'status'})['harness_started']
                   and sum(r['has_tools'] for r in stub.stub_requests()) == sends)
     stub.click_control('change-view', click=session.click)
-    session.check('closing Changes returns to the saved draft', visible('acts:1')['draft'] == DRAFT)
+    session.check('closing Changes returns to the saved draft', visible(first_burst)['draft'] == DRAFT)
     session.python(f"""
 from pathlib import Path
 book = Path({book!r})

@@ -1349,4 +1349,85 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sequenced_timeline_events_emit_distinct_order_and_stream_seq_keys() {
+        use crowbar_protocol::lever::{
+            ActState, ActWire, CompactionState, CompactionWire, Event as WireEvent, SubagentEventWire, SubagentState,
+        };
+
+        let events = [
+            WireEvent::Act {
+                thread: "t-1".into(),
+                turn: 1,
+                act: ActWire {
+                    id: "act-1".into(),
+                    kind: "command".into(),
+                    title: "cargo test".into(),
+                    state: ActState::Done,
+                    detail: None,
+                    at: Some(0),
+                    seq: Some(5),
+                },
+            },
+            WireEvent::Thought {
+                thread: "t-1".into(),
+                turn: 1,
+                thought: "th-1".into(),
+                text: "Planning".into(),
+                at: Some(0),
+                seq: Some(6),
+            },
+            WireEvent::Compaction {
+                thread: "t-1".into(),
+                turn: 1,
+                compaction: CompactionWire {
+                    id: "cmp-1".into(),
+                    state: CompactionState::Completed,
+                    started: Some(10),
+                    ended: Some(11),
+                    at: Some(0),
+                    seq: Some(7),
+                },
+            },
+            WireEvent::Subagent {
+                thread: "t-1".into(),
+                turn: 1,
+                subagent: SubagentEventWire {
+                    id: "sub-1".into(),
+                    title: "Helper".into(),
+                    state: SubagentState::Working,
+                    error: None,
+                    started: Some(10),
+                    ended: None,
+                    at: Some(0),
+                    seq: Some(8),
+                    messages: Vec::new(),
+                    acts: Vec::new(),
+                },
+            },
+            WireEvent::Steered {
+                thread: "t-1".into(),
+                turn: 1,
+                steer: crowbar_protocol::lever::SteerWire {
+                    text: "Switch approach".into(),
+                    at: None,
+                    seq: Some(9),
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                },
+            },
+        ];
+
+        for (offset, event) in events.iter().enumerate() {
+            let expected_order = 5 + offset as u64;
+            let raw = serde_json::to_string(&Sequenced { event, seq: 99 }).unwrap();
+            assert_eq!(raw.matches("\"seq\":").count(), 1, "duplicate seq in {raw}");
+            assert_eq!(raw.matches("\"order\":").count(), 1, "missing order in {raw}");
+            let value: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(value["seq"], 99);
+            assert_eq!(value["order"], expected_order);
+        }
+    }
 }

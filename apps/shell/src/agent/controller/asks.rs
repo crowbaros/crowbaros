@@ -283,6 +283,22 @@ impl Asks {
         }
     }
 
+    pub(super) fn pending_question_still_waiting(&self, state: &AgentState) -> bool {
+        let Some(pq) = self.pending_question.as_ref() else {
+            return false;
+        };
+        state.thread() == Some(pq.thread.as_str())
+            && state.turns().iter().any(|turn| {
+                turn.requests.iter().any(|r| {
+                    r.id == pq.request_id
+                        && matches!(
+                            request_view(&turn.state, r),
+                            RequestView::Waiting | RequestView::Sending(_)
+                        )
+                })
+            })
+    }
+
     pub(super) fn take_saved_progress(&mut self, thread: &str, req_id: &str) -> Option<SavedQuestionProgress> {
         self.saved_question_progress
             .remove(&(thread.to_owned(), req_id.to_owned()))

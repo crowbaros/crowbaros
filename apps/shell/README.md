@@ -39,7 +39,7 @@ Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-ma
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
-`review-unknown`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`review-unknown`, `timeline`, `timeline-expanded`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, reviews and their evidence.
@@ -760,55 +760,46 @@ historical behavior evidence, not a current Fedora workflow.
   sideways, or wraps them again. Tab to either control and press Enter
   to use it without sending a draft. A path in a sentence stays on one line
   where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
-  the right. While a turn works its acts show as lines, with how long the
-  turn has worked. What the Agent says before an act shows among the acts,
-  where it said it, smaller and in the muted colour, each piece a paragraph
-  of its own. The words coming now show below the acts as the answer does,
-  and take their place among the acts once an act follows them. When the
-  turn ends the acts fold into one line, as `Worked for 12s · 3 acts`, with
-  what was said between them, and what the Agent said after its last act
-  stays as the answer. The line opens, and an act's line opens to what it
-  gave. A turn that ended on an act keeps the last words before it as its
-  answer, a message the person sent into the turn never folds away, and a
-  thread kept before Lever marked where acts fall shows its acts, then every
-  word. A turn's subagents
-  show as one card: with more than one, a first line (`subagents:<turn>`)
-  counts them and how they stand and folds the rest away, and each is a row
-  (`subagent:<id>`) with how it stands, its acts, and how long it has taken,
-  that opens to its prompt, its
-  acts, and its messages, told apart the same way: what it said before an
-  act shows among its acts, small and muted, and what it said after its
-  last act is its answer. A subagent's request shows in the thread and is
-  answered there, and while a subagent still works after its turn ended the
-  thread stays working and Stop remains available. A message can still be
-  sent then, and the mode, Model, and effort changed, though a message waits
-  while a subagent's request does: Lever says to answer it, or stop the
-  thread, first. When the harness goes on by itself after a subagent
-  reported, its turn shows a quiet line, `The Agent went on after a subagent
-  reported`, in place of a message, and a message sent meanwhile takes that
-  turn over. An automatic `/compact` turn shows **Background compaction**.
-  Messages sent during compaction wait for the turn to finish.
-- A [research task](../../lever/README.md#research) appears on the parent
-  turn, even in a plain folder. While it runs, the heading says whether
-  the parent is working, waiting for research or waiting for you. Open
-  the child to see the brief, any selected text and the answer. Lever
-  brings the result back automatically when the parent is free.
-  If the parent reuses an idle child, each task still opens at its
-  assigned turn. Only the latest task shows the child’s current activity.
-  The brief and answer are labelled separately from personal follow-ups.
-- A group of [reviews](../../lever/README.md#tasks) appears on the turn
-  that asked. Its heading (`reviews:<group>`) names the work and shows
-  progress and elapsed time. Working groups open by default. A successful
-  group folds unless the person has opened it. A stopped group stays
-  open until the person folds it. A question, failure, interruption,
-  refusal or missing child keeps the details visible.
-  Open a row (`task:<id>`) to read the child thread. Each row shows the
-  work, status, elapsed time, harness mark, Model, effort and known access.
-  The harness tooltip names the assigned turn. A refusal or deleted
-  child has no thread to open. A partial group with a single available
-  result links straight to that review. A group with a child draft opens by
-  default. **Waiting for you** above the parent conversation opens the
-  asking child, even if the review is on an earlier page.
+  the right. Each turn renders as a permanently interleaved chronological timeline of
+  compaction rows, settled reasoning rows (`thought:<id>`), grouped one-line work bursts
+  (`burst:<first-act-id>`), inline agent rows (`subagent:<id>` and `task:<id>`), assistant
+  prose, and steered user messages. Consecutive tool calls (and any reasoning between them)
+  collapse into a single natural-language summary line ordered by first appearance (for example,
+  `Ran 1 command`, `Changed 2 files and ran 3 commands`, or `Running 1 command…` with an active
+  dot while working) that opens to its individual reasoning and act rows (`act:<id>`). Expanding
+  an act shows its detail, with **Show all of it** (`act-whole:<id>`) and **Read more**
+  (`read-act:<turn>:<id>`) when Lever cut a long non-share detail short. Standalone reasoning
+  rows show a single-line headline and expand to the full reasoning trace, with **Read more**
+  (`read-thought:<turn>:<id>`) when truncated. Context compaction renders inline as a quiet
+  one-line row (`Context compacted`, `Compacting…`, `Compaction failed`, or `Compaction
+  cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
+  A turn's `turn.changes` file link stays visible after the answer without opening a burst.
+  Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
+  mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
+  or completion time. Clicking a native subagent row opens its prompt, acts, messages, and
+  (on narrow viewports) any waiting request in a right-side pane beside the thread (or
+  full-width with **Back** below `WIDE_FROM`, closed by `subagent-close` or Escape). While a
+  subagent still works after its turn ended the thread stays working and Stop remains available.
+  A message can still be sent then, and the mode, Model, and effort changed, though a message
+  waits while a subagent's request does: Lever says to answer it, or stop the thread, first.
+  When the harness goes on by itself after a subagent reported, its turn shows a quiet line,
+  `The Agent went on after a subagent reported`, in place of a message, and a message sent
+  meanwhile takes that turn over. Automatic `/compact` turns render as an inline compaction
+  status row without a user message bubble. Messages sent during compaction wait for the turn
+  to finish.
+- A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
+  renders inline at its chronological place on the parent turn as flat one-line agent rows
+  (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
+  purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
+  optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
+  a delegated row opens the child thread in the right-side pane beside the parent (at 760 pixels
+  wide or more) or full-width on narrow screens; **Back** (`review-back`) or Escape returns to
+  the parent. A refusal or deleted child has no thread to open. A partial review group notes
+  how many results are available and links straight to a single available result. **Waiting for
+  you** above the parent conversation opens the asking child, even if the review is on an
+  earlier page. Lever brings results back automatically when the parent is free; if the parent
+  reuses an idle child, each task still opens at its assigned turn and only the latest task
+  shows live activity. The brief and answer are labelled separately from personal follow-ups.
 - The child shows the Agent’s brief, the Model, effort, folder access and
   a separate conversation. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
@@ -951,7 +942,9 @@ historical behavior evidence, not a current Fedora workflow.
   (`list`: what it is a list of, its rows in order, and the row the keys are
   on), and `controls`, the bounds of each control the drawer shows, in the
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
-  `acts:<turn>`, `act:<id>`, `subagent:<id>`, `subagents:<turn>`, `waits`, `thread-more`,
+  `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
+  `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `waits`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and

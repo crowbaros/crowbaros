@@ -408,12 +408,13 @@ fn a_fence_split_by_steering_and_an_act_stays_literal_when_work_is_shown_or_hidd
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 560., false, cx));
     win.simulate_resize(size(px(560.), px(980.)));
     win.run_until_parked();
-    for expected in [1, 2, 1] {
+    for _ in 0..3 {
         check_links(win, &["Open thread Live, Done"]);
-        assert_eq!(shown(&view, win).matches(example).count(), expected);
+        assert_eq!(shown(&view, win).matches(example).count(), 2);
         win.update(|w, cx| {
             model.update(cx, |m, _| {
-                m.agent.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::WorkBurst("burst:a".into())));
             });
             w.refresh();
         });

@@ -155,7 +155,8 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     ) END,
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
-                    END";
+                    END,
+                    t.at,t.seq";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -232,6 +233,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
         excerpt: single_line_preview(r.get(19)?),
+        at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
+        seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
     })
 }
 
@@ -2820,7 +2823,7 @@ impl Store {
         let mut act_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, kind, title, state, detail, at \
+                "SELECT turn_number, id, kind, title, state, detail, at, seq \
                  FROM acts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare acts query: {e}"))?;
@@ -2835,6 +2838,7 @@ impl Store {
                         state: ActState::from(r.get::<_, String>(4)?),
                         detail: r.get(5)?,
                         at: r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
+                        seq: r.get::<_, Option<i64>>(7)?.map(|seq| seq as u64),
                     },
                 ))
             })
@@ -2849,7 +2853,7 @@ impl Store {
         let mut thought_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, at \
+                "SELECT turn_number, id, text, at, seq \
                  FROM thoughts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare thoughts query: {e}"))?;
@@ -2861,6 +2865,7 @@ impl Store {
                         id: r.get(1)?,
                         text: r.get(2)?,
                         at: r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
+                        seq: r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
                     },
                 ))
             })
@@ -2875,7 +2880,7 @@ impl Store {
         let mut compaction_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, state, started_at, ended_at, at \
+                "SELECT turn_number, id, state, started_at, ended_at, at, seq \
                  FROM compactions WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare compactions query: {e}"))?;
@@ -2889,6 +2894,7 @@ impl Store {
                         started: r.get(3)?,
                         ended: r.get(4)?,
                         at: r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+                        seq: r.get::<_, Option<i64>>(6)?.map(|seq| seq as u64),
                     },
                 ))
             })
@@ -2934,7 +2940,7 @@ impl Store {
         let mut sub_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, title, state, error, created_at, ended_at \
+                "SELECT turn_number, id, title, state, error, created_at, ended_at, at, seq \
                  FROM subagents WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare subagents query: {e}"))?;
@@ -2949,6 +2955,8 @@ impl Store {
                         error: r.get(4)?,
                         started: r.get(5)?,
                         ended: r.get(6)?,
+                        at: r.get::<_, Option<i64>>(7)?.map(|at| at as u64),
+                        seq: r.get::<_, Option<i64>>(8)?.map(|seq| seq as u64),
                         messages: Vec::new(),
                         acts: Vec::new(),
                     },
@@ -2966,7 +2974,7 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, shares, at, images, documents FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, context, shares, at, images, documents, seq FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -2974,6 +2982,7 @@ impl Store {
                 let raw_shares: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(5)?;
                 let raw_documents: Option<String> = r.get(6)?;
+                let seq: Option<i64> = r.get(7)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SteerRecord {
@@ -2989,6 +2998,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         at: r.get::<_, i64>(4)? as u64,
+                        seq: seq.and_then(|n| u64::try_from(n).ok()),
                     },
                 ))
             })

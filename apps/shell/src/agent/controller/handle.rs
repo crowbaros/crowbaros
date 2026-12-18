@@ -486,6 +486,9 @@ impl AgentController {
                 | AgentEvent::Steered { .. }
                 | AgentEvent::Queued { .. }
                 | AgentEvent::Act { .. }
+                | AgentEvent::ActOutput { .. }
+                | AgentEvent::Thought { .. }
+                | AgentEvent::Compaction { .. }
                 | AgentEvent::Note { .. }
                 | AgentEvent::Request { .. }
                 | AgentEvent::ShareRequest { .. }
@@ -687,6 +690,49 @@ impl AgentController {
             notify_drawer = true;
         }
 
+        if let Some(pending) = self.unfolded.pending_subagent.clone() {
+            if self.state.list_view() || self.state.thread() != Some(pending.thread.as_str()) || !self.state.connected()
+            {
+                self.unfolded.pending_subagent = None;
+            } else if !self.state.loading() {
+                if self.state.find_subagent(&pending.subagent).is_some() {
+                    self.unfolded.pending_subagent = None;
+                    self.unfolded.changes = None;
+                    self.unfolded.open_subagent = Some(pending.subagent);
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                } else if let Some(before) = self.state.earlier_before() {
+                    if pending.requested_before != Some(before) {
+                        if let Some(slot) = self.unfolded.pending_subagent.as_mut() {
+                            slot.requested_before = Some(before);
+                        }
+                        let already_requested = effects.iter().any(|e| {
+                            matches!(
+                                e,
+                                AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns { thread, before: b })
+                                    if thread == &pending.thread && *b == before
+                            )
+                        });
+                        if !already_requested {
+                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
+                                thread: pending.thread,
+                                before,
+                            }));
+                        }
+                    }
+                } else {
+                    self.unfolded.pending_subagent = None;
+                }
+            }
+        }
+        if self
+            .unfolded
+            .open_subagent
+            .as_deref()
+            .is_some_and(|id| self.state.find_subagent(id).is_none())
+        {
+            self.unfolded.open_subagent = None;
+        }
+        self.sync_open_subagent_ask();
         if !self.state.thread_options_available() {
             self.unfolded.header_menu = false;
             self.shares.close_share_menu();
@@ -720,6 +766,42 @@ impl AgentController {
             && !self.in_hand.confirm_delete()
             && !self.confirm_promotion()
             && !self.fork_folders_open()
+    }
+
+    /// The native subagent ID currently open in a pane for the active thread.
+    pub(crate) fn open_subagent_showing(&self) -> Option<&str> {
+        if self.state.list_view() {
+            return None;
+        }
+        let thread = self.state.thread()?;
+        if self
+            .unfolded
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.thread == thread)
+        {
+            return None;
+        }
+        self.unfolded
+            .open_subagent
+            .as_deref()
+            .filter(|id| self.state.find_subagent(id).is_some())
+    }
+
+    /// Whether `AgentIntent::Dismiss` would navigate from a delegated child back to its parent.
+    pub(crate) fn dismiss_returns_to_parent(&self) -> bool {
+        !self.fork_folders_open()
+            && !self.unfolded.header_menu
+            && !self.shares.share_menu_open()
+            && !self.in_hand.confirm_delete()
+            && !self.confirm_promotion()
+            && !self.project_form_open()
+            && self.menu().is_none()
+            && self.unfolded.changes.is_none()
+            && self.unfolded.open_subagent.is_none()
+            && self.unfolded.pending_subagent.is_none()
+            && self.suggestion().is_none()
+            && self.state.beside_parent().is_some()
     }
 
     /// Handles an intent from the person or shell.
@@ -969,9 +1051,15 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.unfolded.changes.is_some() {
                     self.apply_action(ThreadAction::ChangeView, &mut effects);
+                } else if self.unfolded.open_subagent.is_some() {
+                    self.apply_action(ThreadAction::CloseSubagent, &mut effects);
+                } else if self.unfolded.pending_subagent.take().is_some() {
+                    effects.push(AgentEffect::NotifyDrawer);
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);
+                } else if let Some(parent) = self.state.beside_parent().map(str::to_owned) {
+                    self.apply_action(ThreadAction::Open(parent), &mut effects);
                 }
             }
             AgentIntent::CancelOpenRequest => return effects,

@@ -167,6 +167,8 @@ pub(super) fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Op
         state,
         detail: detail.map(Into::into),
         at: None,
+        seq: None,
+        cut_bytes: None,
     }
 }
 
@@ -181,6 +183,8 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -472,6 +476,8 @@ pub(super) fn trouble_thread() -> ResumedThread {
         state: SubagentState::Working,
         started: Some(unix_now() - 60),
         ended: None,
+        at: None,
+        seq: None,
         messages: vec![
             SubagentMessage {
                 role: "prompt".into(),
@@ -501,6 +507,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     second.steered = vec![Steer {
         text: "It runs from cron, not as a service.".into(),
         at: 68,
+        seq: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -530,6 +537,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Working,
             started: Some(now - 113),
             ended: None,
+            at: None,
+            seq: None,
             messages: vec![
                 asked(
                     "prompt",
@@ -563,6 +572,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Done,
             started: Some(now - 113),
             ended: Some(now - 72),
+            at: None,
+            seq: None,
             messages: vec![
                 asked(
                     "prompt",
@@ -591,6 +602,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             state: SubagentState::Failed("The check could not start: no display for the nested compositor.".into()),
             started: Some(now - 113),
             ended: Some(now - 96),
+            at: None,
+            seq: None,
             messages: vec![asked(
                 "prompt",
                 "Run lab/void/compositor_check.py and report what fails.",
@@ -605,6 +618,207 @@ pub(super) fn subagents_thread() -> ResumedThread {
         },
     ];
     resumed("t-review", "Review the lock screen change", HOME, vec![review])
+}
+
+/// A multi-turn thread exercising interleaved prose, grouped 1-line work bursts,
+/// standalone and mid-burst reasoning, inline compaction, ShareAudit formatting,
+/// and inline native subagent + delegated child rows (including Waiting for you).
+pub(super) fn timeline_thread() -> ResumedThread {
+    use crate::agent::types::{Compaction, Thought};
+    use crowbar_protocol::lever::{CompactionState, TaskChild, TaskKind, TaskState, TaskSummary};
+
+    let now = unix_now();
+    let asked = |role: &str, text: &str| SubagentMessage {
+        role: role.into(),
+        text: text.into(),
+    };
+
+    let t1_intro = "I'm checking the retry worker and collecting two reviews on the branch.";
+    let t1_mid = "Both local checks ran; updating the retry policy and re-running tests.";
+    let t1_end = "Updated the retry worker and kicked off two reviewers.";
+    let t1_answer = format!("{t1_intro}\n\n{t1_mid}\n\n{t1_end}");
+    let t1_mid_at = t1_intro.len() + 2;
+    let t1_end_at = t1_mid_at + t1_mid.len() + 2;
+
+    let mut first = turn(
+        1,
+        "Review and tighten the retry policy.",
+        &t1_answer,
+        TurnState::Done,
+        (420, 360),
+    );
+    first.compactions = vec![Compaction {
+        id: "cmp-1".into(),
+        state: CompactionState::Completed,
+        started: Some(now - 420),
+        ended: Some(now - 418),
+        at: Some(0),
+        seq: Some(1),
+    }];
+    first.thoughts = vec![
+        Thought {
+            id: "th-standalone".into(),
+            text: "Inspecting collaboration agents\nChecking which harnesses are configured before launching reviews."
+                .into(),
+            at: Some(0),
+            seq: Some(2),
+            cut_bytes: None,
+        },
+        Thought {
+            id: "th-mid".into(),
+            text: "Checking retry backoff bounds before editing worker.rs".into(),
+            at: Some(t1_mid_at),
+            seq: Some(3),
+            cut_bytes: None,
+        },
+    ];
+    first.acts = vec![
+        Act {
+            at: Some(t1_mid_at),
+            ..act(
+                "a-edit",
+                "edit",
+                "src/worker.rs",
+                ActState::Done,
+                Some("Updated retry backoff"),
+            )
+        },
+        Act {
+            at: Some(t1_mid_at),
+            ..act(
+                "a-cmd-1",
+                "command",
+                "cargo test retry",
+                ActState::Failed,
+                Some("exit status 1: retry_cap_holds failed"),
+            )
+        },
+        Act {
+            at: Some(t1_mid_at),
+            ..act(
+                "a-cmd-2",
+                "command",
+                "cargo test retry",
+                ActState::Done,
+                Some("test result: ok. 12 passed"),
+            )
+        },
+        Act {
+            at: Some(t1_end_at),
+            ..act(
+                "a-clip",
+                "other",
+                "read_clipboard",
+                ActState::Done,
+                Some(r#"{"kind":"clipboard","mime":"text/plain","bytes":42,"truncated":false,"timestamp":1}"#),
+            )
+        },
+    ];
+    first.tasks = vec![
+        TaskSummary {
+            independent: false,
+            id: "rev-done".into(),
+            kind: TaskKind::Review,
+            group: "retry-council".into(),
+            group_purpose: Some("Retry council".into()),
+            purpose: Some("Review retry backoff".into()),
+            turn: 1,
+            position: 0,
+            state: TaskState::Done,
+            instance: "claude".into(),
+            model: "claude-sonnet-5-5".into(),
+            effort: Some("high".into()),
+            child: Some(TaskChild {
+                thread: "child-done".into(),
+                turn: 1,
+            }),
+            started: now - 355,
+            ended: Some(now - 310),
+            error: None,
+            activity: None,
+            excerpt: Some("Score: 9/10. Retry cap and jitter look solid.".into()),
+            at: None,
+            seq: None,
+        },
+        TaskSummary {
+            independent: false,
+            id: "rev-wait".into(),
+            kind: TaskKind::Review,
+            group: "retry-council".into(),
+            group_purpose: Some("Retry council".into()),
+            purpose: Some("Check test coverage".into()),
+            turn: 1,
+            position: 1,
+            state: TaskState::Working,
+            instance: "codex".into(),
+            model: "gpt-5.4".into(),
+            effort: Some("high".into()),
+            child: Some(TaskChild {
+                thread: "child-wait".into(),
+                turn: 1,
+            }),
+            started: now - 350,
+            ended: None,
+            error: None,
+            activity: Some("Waiting on scope clarification".into()),
+            excerpt: None,
+            at: None,
+            seq: None,
+        },
+    ];
+
+    let mut bg_compact = turn(2, "/compact", "", TurnState::Done, (240, 238));
+    bg_compact.from_harness = true;
+    bg_compact.compactions = vec![Compaction {
+        id: "cmp-2".into(),
+        state: CompactionState::Completed,
+        started: Some(now - 240),
+        ended: Some(now - 238),
+        at: Some(0),
+        seq: Some(1),
+    }];
+
+    let mut third = turn(
+        3,
+        "Summarize the remaining test gap.",
+        "I ran the full check suite and delegated a quick audit to a native subagent.",
+        TurnState::Done,
+        (90, 45),
+    );
+    third.acts = vec![Act {
+        at: Some(0),
+        ..act(
+            "a-cmd-3",
+            "command",
+            "cargo test --workspace",
+            ActState::Done,
+            Some("ok"),
+        )
+    }];
+    third.subagents = vec![Subagent {
+        id: "sub-audit".into(),
+        title: "Audit retry edge cases".into(),
+        state: SubagentState::Done,
+        started: Some(now - 80),
+        ended: Some(now - 50),
+        at: Some(0),
+        seq: Some(2),
+        messages: vec![
+            asked("prompt", "Check whether interrupted retries persist attempt counts."),
+            asked(
+                "answer",
+                "Attempt counts are persisted before sleep and restored cleanly on restart.",
+            ),
+        ],
+        acts: vec![act("sa-1", "read", "src/worker.rs", ActState::Done, None)],
+    }];
+
+    resumed(
+        "t-timeline",
+        "Retry policy timeline",
+        HOME,
+        vec![first, bg_compact, third],
+    )
 }
 
 pub(super) const LONG_ANSWER: &str = "\

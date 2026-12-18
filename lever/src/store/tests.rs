@@ -3576,3 +3576,272 @@ fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omi
     assert_eq!(result.answer.as_deref(), Some("Finished finding"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-seq-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(&dir.join("lever.db"), 10).unwrap();
+    let tid = "t-timeline-seq";
+    store
+        .create_thread(
+            tid,
+            &NewThread {
+                project: None,
+                title: "Timeline order",
+                cwd: "/tmp",
+                harness_instance: Some("codex"),
+                harness_name: Some("Codex"),
+                mode: "workspace",
+            },
+            10,
+        )
+        .unwrap();
+    let turn = store.create_turn(tid, "Check it", None, None, 10).unwrap();
+
+    let (_, act1) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "c-1",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("First command"),
+                state: Some(&crowbar_protocol::lever::ActState::Done),
+                detail: None,
+                replace_detail: false,
+            },
+            11,
+        )
+        .unwrap();
+    let (_, th_at, th_seq, _) = store
+        .append_thought(tid, turn, Some("th-1"), "Reasoning after act1", 12)
+        .unwrap();
+    let (_, act2) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_call_id: "c-2",
+                is_new: true,
+                kind: Some("command"),
+                title: Some("Second command"),
+                state: Some(&crowbar_protocol::lever::ActState::Done),
+                detail: None,
+                replace_detail: false,
+            },
+            13,
+        )
+        .unwrap();
+
+    store.append_answer(tid, turn, "Midway prose.", 14).unwrap();
+    let prose_len = "Midway prose.".len() as u64;
+
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: tid,
+                turn_number: turn,
+                harness_session_id: "hs-1",
+                title: Some("Explorer"),
+                state: Some(crowbar_protocol::lever::SubagentState::Done),
+                error: None,
+            },
+            15,
+        )
+        .unwrap();
+    let (cmp, _) = store
+        .upsert_compaction(
+            tid,
+            turn,
+            Some("cmp-1"),
+            &crowbar_protocol::lever::CompactionState::Completed,
+            16,
+        )
+        .unwrap();
+    let steer_seq = store
+        .insert_steer(super::NewSteer {
+            thread_id: tid,
+            turn_number: turn,
+            text: "Check docs too",
+            shares: None,
+            images: None,
+            documents: None,
+            now: 17,
+        })
+        .unwrap();
+
+    assert_eq!(act1.at, Some(0));
+    assert_eq!(th_at, Some(0));
+    assert_eq!(act2.at, Some(0));
+    assert_eq!(sub.at, Some(prose_len));
+    assert_eq!(cmp.at, Some(prose_len));
+    assert!(
+        act1.seq < th_seq && th_seq < act2.seq && act2.seq < sub.seq && sub.seq < cmp.seq && cmp.seq < Some(steer_seq)
+    );
+
+    let loaded = store.get_thread(tid).unwrap().unwrap();
+    let t = &loaded.turns[0];
+    assert_eq!(t.acts[0].seq, act1.seq);
+    assert_eq!(t.thoughts[0].seq, th_seq);
+    assert_eq!(t.acts[1].seq, act2.seq);
+    assert_eq!(t.subagents[0].at, Some(prose_len));
+    assert_eq!(t.subagents[0].seq, sub.seq);
+    assert_eq!(t.compactions[0].seq, cmp.seq);
+    assert_eq!(t.steered[0].seq, Some(steer_seq));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_and_order() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-v41-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lever.db");
+    let store = Store::open(&path, 10).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+               ('parent','Parent','/tmp',1,1),
+               ('child','Child','/tmp',2,2);
+             INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
+               ('parent',1,'Ask','Waiting','done',1,2),
+               ('child',1,'Brief','Finished finding','working',20,NULL);
+             DROP TABLE subagents;
+             CREATE TABLE subagents (
+               id TEXT PRIMARY KEY,
+               thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+               turn_number INTEGER NOT NULL,
+               harness_instance TEXT,
+               harness_session_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               state TEXT NOT NULL,
+               error TEXT,
+               created_at INTEGER NOT NULL,
+               ended_at INTEGER,
+               seq INTEGER NOT NULL,
+               UNIQUE(thread_id, harness_session_id)
+             );
+             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
+               ('sub-v41','parent',1,'hs-v41','Legacy helper','done',10,1);
+             DROP TABLE tasks;
+             CREATE TABLE tasks (
+               id TEXT PRIMARY KEY NOT NULL,
+               group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+               position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
+               instance TEXT NOT NULL,
+               model TEXT NOT NULL,
+               effort TEXT,
+               cwd TEXT NOT NULL,
+               access TEXT NOT NULL,
+               state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
+               created_at INTEGER NOT NULL,
+               ended_at INTEGER,
+               error TEXT,
+               child_thread TEXT,
+               child_turn INTEGER,
+               purpose TEXT,
+               stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
+               UNIQUE(child_thread, child_turn),
+               FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
+               UNIQUE(group_id, position),
+               CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
+               CHECK (state <> 'refused' OR child_thread IS NULL),
+               CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
+             );
+             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
+               ('g-v41','parent',1,'k-v41','h-v41',20,'folder-1');
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
+               ('task-v41','g-v41',0,'codex','gpt','/tmp','read-only','working',20,'child',1);
+             DROP TABLE steers;
+             CREATE TABLE steers (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+               turn_number INTEGER NOT NULL,
+               text TEXT NOT NULL,
+               context TEXT,
+               shares TEXT,
+               images TEXT,
+               documents TEXT,
+               at INTEGER NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
+               ('parent',1,'Legacy steer',3,15);
+             UPDATE meta SET value='41' WHERE key='schema_version';
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    drop(store);
+
+    let store = Store::open(&path, 25).unwrap();
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, super::schema::SCHEMA_VERSION.to_string());
+
+    let parent = store.get_thread("parent").unwrap().unwrap();
+    assert_eq!(parent.turns[0].subagents.len(), 1);
+    assert_eq!(parent.turns[0].subagents[0].at, None);
+    assert_eq!(parent.turns[0].subagents[0].seq, Some(1));
+    assert_eq!(parent.turns[0].tasks.len(), 1);
+    assert_eq!(parent.turns[0].tasks[0].at, None);
+    assert_eq!(parent.turns[0].tasks[0].seq, None);
+    assert_eq!(parent.turns[0].steered.len(), 1);
+    assert_eq!(parent.turns[0].steered[0].text, "Legacy steer");
+    assert_eq!(parent.turns[0].steered[0].seq, None);
+
+    store
+        .conn
+        .execute_batch(
+            "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = 'child' AND turn_number = 1;
+             UPDATE tasks SET state = 'working', ended_at = NULL, at = 12, seq = 7 WHERE id = 'task-v41';",
+        )
+        .unwrap();
+    let progress = store.task_progress("parent", "/tmp").unwrap();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].result.task.at, None);
+    assert_eq!(progress[0].result.task.seq, None);
+    let raw_progress = serde_json::to_string(&progress[0]).unwrap();
+    assert!(!raw_progress.contains("\"at\":"), "{raw_progress}");
+    assert!(!raw_progress.contains("\"order\":"), "{raw_progress}");
+
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET state='done', ended_at=30 WHERE thread_id='child' AND turn_number=1",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE tasks SET state='done', ended_at=30 WHERE id='task-v41'", [])
+        .unwrap();
+    let result = store
+        .task_result(
+            "parent",
+            &TaskResultPage {
+                task: "task-v41".into(),
+                offset: 0,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.task.at, None);
+    assert_eq!(result.task.seq, None);
+    let raw_result = serde_json::to_string(&result).unwrap();
+    assert!(!raw_result.contains("\"at\":"), "{raw_result}");
+    assert!(!raw_result.contains("\"order\":"), "{raw_result}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2,7 +2,7 @@
 use super::AgentState;
 use crate::agent::types::{AgentCommand, AgentEvent, TurnState};
 use crowbar_protocol::lever::{ChangeDetail, ChangeSummary, ChangedFile};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -87,16 +87,25 @@ impl OpenChanges {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingSubagent {
+    pub(super) thread: String,
+    pub(super) subagent: String,
+    pub(super) requested_before: Option<u64>,
+}
+
 #[derive(Debug)]
 pub(super) struct Unfolded {
     pub(super) expanded_acts: HashSet<String>,
     pub(super) whole_acts: HashSet<String>,
+    pub(super) expanded_bursts: HashSet<String>,
+    pub(super) collapsed_bursts: HashSet<String>,
+    pub(super) expanded_thoughts: HashSet<String>,
     pub(super) expanded_context: HashSet<u64>,
     pub(super) opened_turns: HashSet<u64>,
     pub(super) changes: Option<OpenChanges>,
-    pub(super) expanded_subagents: HashSet<String>,
-    pub(super) folded_subagent_groups: HashSet<u64>,
-    pub(super) review_groups: HashMap<String, bool>,
+    pub(super) open_subagent: Option<String>,
+    pub(super) pending_subagent: Option<PendingSubagent>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
     /// The thread's header shows its menu of further actions.
@@ -108,12 +117,14 @@ impl Unfolded {
         Self {
             expanded_acts: HashSet::new(),
             whole_acts: HashSet::new(),
+            expanded_bursts: HashSet::new(),
+            collapsed_bursts: HashSet::new(),
+            expanded_thoughts: HashSet::new(),
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             changes: None,
-            expanded_subagents: HashSet::new(),
-            folded_subagent_groups: HashSet::new(),
-            review_groups: HashMap::new(),
+            open_subagent: None,
+            pending_subagent: None,
             side_choices: None,
             waits_folded: false,
             header_menu: false,
@@ -123,11 +134,14 @@ impl Unfolded {
     pub(super) fn fold_all(&mut self) {
         self.expanded_acts.clear();
         self.whole_acts.clear();
+        self.expanded_bursts.clear();
+        self.collapsed_bursts.clear();
+        self.expanded_thoughts.clear();
         self.expanded_context.clear();
         self.opened_turns.clear();
         self.changes = None;
-        self.expanded_subagents.clear();
-        self.folded_subagent_groups.clear();
+        self.open_subagent = None;
+        self.pending_subagent = None;
         self.side_choices = None;
         self.waits_folded = false;
         self.header_menu = false;
@@ -230,21 +244,32 @@ impl Unfolded {
         }
     }
 
-    pub(super) fn toggle_acts(&mut self, turn: u64) {
-        if !self.opened_turns.remove(&turn) {
-            self.opened_turns.insert(turn);
+    pub(super) fn toggle_burst(&mut self, key: String, turn_opened: bool) {
+        if turn_opened {
+            if !self.collapsed_bursts.remove(&key) {
+                self.collapsed_bursts.insert(key);
+            }
+        } else if !self.expanded_bursts.remove(&key) {
+            self.expanded_bursts.insert(key);
+        }
+    }
+
+    pub(super) fn toggle_thought(&mut self, id: String) {
+        if !self.expanded_thoughts.remove(&id) {
+            self.expanded_thoughts.insert(id);
         }
     }
 
     pub(super) fn toggle_subagent(&mut self, id: String) {
-        if !self.expanded_subagents.remove(&id) {
-            self.expanded_subagents.insert(id);
+        if self.open_subagent.as_deref() == Some(id.as_str()) {
+            self.open_subagent = None;
+        } else {
+            self.changes = None;
+            self.open_subagent = Some(id);
         }
     }
 
-    pub(super) fn toggle_subagent_group(&mut self, turn: u64) {
-        if !self.folded_subagent_groups.remove(&turn) {
-            self.folded_subagent_groups.insert(turn);
-        }
+    pub(super) fn close_subagent(&mut self) -> bool {
+        self.open_subagent.take().is_some()
     }
 }

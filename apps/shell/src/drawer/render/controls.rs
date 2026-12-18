@@ -132,15 +132,30 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
+        ThreadAction::WorkBurst(key) => key.clone(),
+        ThreadAction::Thought(id) => format!("thought:{id}"),
+        ThreadAction::ReadThought { turn, thought, .. } => format!("read-thought:{turn}:{thought}"),
+        ThreadAction::ReadAct {
+            turn,
+            act,
+            subagent: Some(sub),
+            ..
+        } => format!("read-act:{turn}:{sub}:{act}"),
+        ThreadAction::ReadAct {
+            turn,
+            act,
+            subagent: None,
+            ..
+        } => format!("read-act:{turn}:{act}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
-        ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
         ThreadAction::Changes {
             turn, file: Some(file), ..
         } => format!("change-file:{turn}:{file}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
-        ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
+        ThreadAction::OpenParentSubagent { subagent, .. } => format!("parent-subagent:{subagent}"),
+        ThreadAction::CloseSubagent => "subagent-close".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),
         ThreadAction::AskPromotion(_) => "ask-promotion".into(),
@@ -156,7 +171,6 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             agent::ReviewTarget::Answer => "review-answer".into(),
         },
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
-        ThreadAction::ReviewGroup { group, .. } => format!("reviews:{group}"),
         ThreadAction::Waits => "waits".into(),
         ThreadAction::HeaderMenu => "thread-more".into(),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
@@ -243,11 +257,24 @@ pub(super) struct ToggleSpec {
     pub(super) action: ThreadAction,
     pub(super) color: u32,
     pub(super) stretch: bool,
+    pub(super) focus_composer: bool,
 }
 
 impl AgentSurface {
     pub(super) fn control(&self, id: String, in_thread: bool) -> impl IntoElement {
         tracked(&self.frame, id, in_thread)
+    }
+
+    pub(super) fn subagent_area_tracker(&self) -> impl IntoElement {
+        let frame = self.frame.clone();
+        canvas(
+            move |bounds, _, _| frame.borrow_mut().subagent_area = Some(bounds),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     pub(super) fn control_anchor(&self, id: &str) -> Option<Point<Pixels>> {
@@ -509,26 +536,8 @@ impl AgentSurface {
             }))
     }
 
-    pub(super) fn toggle(
-        &self,
-        label: String,
-        open: bool,
-        action: ThreadAction,
-        color: u32,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.toggle_sized(
-            ToggleSpec {
-                label,
-                open,
-                action,
-                color,
-                stretch: true,
-            },
-            p,
-            cx,
-        )
+    pub(super) fn toggle(&self, spec: ToggleSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.toggle_sized(spec, p, cx)
     }
 
     pub(super) fn compact_toggle(
@@ -572,8 +581,11 @@ impl AgentSurface {
             action,
             color,
             stretch,
+            focus_composer,
         } = spec;
         let control = control_id(&action);
+        let key_action = action.clone();
+        let aria = label.clone();
         let text = if stretch {
             div().flex_1().min_w_0().text_ellipsis().child(label)
         } else {
@@ -581,12 +593,21 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(control.clone()))
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_expanded(open)
             .relative()
+            .tab_index(0)
             .when(!stretch, gpui::Styled::flex_none)
             .flex()
             .items_center()
             .gap(px(4.))
+            .px(px(4.))
             .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
             .text_size(px(style::SMALL))
             .text_color(rgb(color))
             .cursor_pointer()
@@ -594,9 +615,16 @@ impl AgentSurface {
             .child(disclosure_icon(open, color))
             .child(text)
             .child(self.thread_control(control))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                if focus_composer {
+                    this.focus_composer(w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(key_action.clone(), w, cx);
             }))
     }
 }

@@ -42,6 +42,58 @@ pub(crate) fn format_elapsed(seconds: i64) -> String {
     }
 }
 
+/// Formats a settled completion timestamp in local time, adding the date when
+/// it fell on a different local calendar day than `now`.
+pub(crate) fn format_finished_time(ended: i64, now: i64) -> Option<String> {
+    use chrono::{Datelike, TimeZone};
+    let at = chrono::Local.timestamp_opt(ended, 0).single()?;
+    let today = chrono::Local.timestamp_opt(now, 0).single();
+    match today {
+        Some(today) if at.date_naive() == today.date_naive() => Some(format!("Finished {}", at.format("%-I:%M %p"))),
+        Some(today) if at.year() == today.year() => Some(format!("Finished {}", at.format("%b %-d, %-I:%M %p"))),
+        _ => Some(format!("Finished {}", at.format("%b %-d, %Y, %-I:%M %p"))),
+    }
+}
+
+/// Formats a single-line preview by stripping common Markdown markers and
+/// collapsing whitespace to at most `max_chars` characters.
+pub(crate) fn single_line_excerpt(raw: &str, max_chars: usize) -> Option<String> {
+    raw.lines().find_map(|raw_line| {
+        let mut line = raw_line.trim();
+        if line.is_empty() || line.starts_with("```") {
+            return None;
+        }
+        loop {
+            let next = line.trim_start_matches(['#', '>']).trim_start();
+            let next = next
+                .strip_prefix("- ")
+                .or_else(|| next.strip_prefix("* "))
+                .or_else(|| next.strip_prefix("+ "))
+                .map_or(next, str::trim_start);
+            if next.len() == line.len() {
+                break;
+            }
+            line = next;
+        }
+        let cleaned = line.replace("**", "").replace("__", "").replace('`', "");
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty()
+            || collapsed
+                .chars()
+                .all(|c| matches!(c, '-' | '*' | '_' | '=' | '#' | '>' | '`'))
+        {
+            return None;
+        }
+        if collapsed.chars().count() <= max_chars {
+            Some(collapsed)
+        } else {
+            let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+            out.push('…');
+            Some(out)
+        }
+    })
+}
+
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

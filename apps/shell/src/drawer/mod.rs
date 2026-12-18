@@ -135,6 +135,7 @@ pub(crate) struct ControlFrame {
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
+    pub(crate) subagent_area: Option<Bounds<Pixels>>,
 }
 
 /// An empty element over its parent that records the parent's bounds under
@@ -168,6 +169,12 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
                 .parent_area
                 .as_ref()
                 .filter(|area| b.left() < area.right())
+                .or_else(|| {
+                    frame
+                        .subagent_area
+                        .as_ref()
+                        .filter(|area| b.left() >= area.left() && b.right() <= area.right() + px(1.))
+                })
                 .or(frame.thread_area.as_ref());
             !in_thread || area.is_some_and(|area| inside(b, area))
         })
@@ -616,11 +623,28 @@ impl AgentSurface {
                     }
                 }
             }
-        } else if self.model.read(cx).agent.composer_visible() {
+        } else if self.model.read(cx).agent.composer_visible() && self.composer_mounted(window, cx) {
             window.focus(&self.input.focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+
+    fn composer_mounted(&self, window: &Window, cx: &App) -> bool {
+        if f32::from(window.viewport_size().width) >= style::WIDE_FROM {
+            return true;
+        }
+        let agent = &self.model.read(cx).agent;
+        let Some(sub_id) = agent.open_subagent_showing() else {
+            return true;
+        };
+        agent.pending_ask().is_some_and(|ask| {
+            matches!(ask.kind, agent::PendingAskKind::Question(_))
+                && agent
+                    .state()
+                    .find_subagent(sub_id)
+                    .is_some_and(|(turn, _)| render::subagent_owns_ask(turn, sub_id, &ask))
+        })
     }
 
     pub(crate) fn schedule_question_auto_advance(
@@ -744,6 +768,7 @@ impl AgentSurface {
                 | ThreadAction::Fork { .. }
                 | ThreadAction::OpenOrigin { .. }
                 | ThreadAction::OpenAssignment { .. }
+                | ThreadAction::OpenParentSubagent { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,
                     ..
@@ -766,6 +791,7 @@ impl AgentSurface {
                 let agent = &self.model.read(cx).agent;
                 agent.current_draft().starts_with('/') && agent.pending_question().is_none()
             }
+            AgentIntent::Dismiss => self.model.read(cx).agent.dismiss_returns_to_parent(),
             _ => false,
         };
         if leaving {

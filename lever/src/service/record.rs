@@ -1582,7 +1582,7 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a message the harness took into a turn with that turn and removes
     /// its steering reservation in one SQLite transaction.
-    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<(), String> {
+    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<u64, String> {
         self.store.accept_queued_steer(queued_id, steer)
     }
 
@@ -1715,9 +1715,9 @@ impl<'a> Recorder<'a> {
                 .store
                 .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
             {
-                Ok((id, at, _)) => broadcasts.push(Broadcast {
+                Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: thought_event(thread_id, turn, &id, tail, at),
+                    message: thought_event(thread_id, turn, &id, tail, at, seq),
                 }),
                 Err(err) => self.could_not_save(thread_id, &err, log),
             }
@@ -1743,7 +1743,7 @@ impl<'a> Recorder<'a> {
             .store
             .append_thought(thread_id, turn, Some(&key), &safe_text, unix_now())
         {
-            Ok((id, at, is_new)) => {
+            Ok((id, at, seq, is_new)) => {
                 let notify_child = is_new
                     || safe_text.contains('\n')
                     || self
@@ -1751,7 +1751,7 @@ impl<'a> Recorder<'a> {
                         .child_thought_needs_activity_refresh(thread_id, safe_text.len());
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: thought_event(thread_id, turn, &id, safe_text, at),
+                    message: thought_event(thread_id, turn, &id, safe_text, at, seq),
                 });
                 if notify_child {
                     broadcasts.extend(self.child_task_activity(thread_id, log));
@@ -2189,9 +2189,9 @@ impl<'a> Recorder<'a> {
                     .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
                 {
                     Err(err) => store_failed(log, &err),
-                    Ok((id, at, _)) => broadcasts.push(Broadcast {
+                    Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
-                        message: thought_event(thread_id, turn, &id, tail, at),
+                        message: thought_event(thread_id, turn, &id, tail, at, seq),
                     }),
                 }
             }

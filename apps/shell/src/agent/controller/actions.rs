@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::super::types::AgentCommand;
+use crowbar_protocol::lever::RequestLink;
+
+use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
 
 impl AgentController {
@@ -11,13 +13,15 @@ impl AgentController {
             action,
             ThreadAction::Act(_)
                 | ThreadAction::ActWhole(_)
+                | ThreadAction::WorkBurst(_)
+                | ThreadAction::Thought(_)
+                | ThreadAction::ReadThought { .. }
+                | ThreadAction::ReadAct { .. }
                 | ThreadAction::Context(_)
-                | ThreadAction::Acts(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
-                | ThreadAction::Subagents(_)
-                | ThreadAction::ReviewGroup { .. }
+                | ThreadAction::CloseSubagent
                 | ThreadAction::Waits
                 | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
@@ -165,6 +169,7 @@ impl AgentController {
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
+                self.unfolded.open_subagent = None;
                 self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
@@ -670,23 +675,91 @@ impl AgentController {
             }
             ThreadAction::Act(id) => self.unfolded.toggle_act(id),
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
+            ThreadAction::WorkBurst(key) => {
+                let target_id = key.strip_prefix("burst:");
+                let turn_opened = target_id
+                    .and_then(|id| self.state.turns().iter().find(|t| t.acts.iter().any(|a| a.id == id)))
+                    .is_some_and(|t| self.unfolded.opened_turns.contains(&t.turn));
+                self.unfolded.toggle_burst(key, turn_opened);
+            }
+            ThreadAction::Thought(id) => self.unfolded.toggle_thought(id),
+            ThreadAction::ReadThought { thread, turn, thought } => {
+                if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
+                    return false;
+                }
+                let Some(offset) = self
+                    .state
+                    .turns()
+                    .iter()
+                    .find(|t| t.turn == turn)
+                    .and_then(|t| t.thoughts.iter().find(|th| th.id == thought))
+                    .and_then(crate::agent::Thought::next_offset)
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadThought {
+                    thread,
+                    turn,
+                    thought,
+                    offset,
+                }));
+            }
+            ThreadAction::ReadAct {
+                thread,
+                turn,
+                act,
+                subagent,
+            } => {
+                if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
+                    return false;
+                }
+                let target = self.state.turns().iter().find(|t| t.turn == turn).and_then(|t| {
+                    if let Some(sub_id) = subagent.as_deref() {
+                        t.subagents
+                            .iter()
+                            .find(|s| s.id == sub_id)
+                            .and_then(|s| s.acts.iter().find(|a| a.id == act))
+                    } else {
+                        t.acts.iter().find(|a| a.id == act)
+                    }
+                });
+                let Some(offset) = target
+                    .filter(|a| !a.is_share_read())
+                    .and_then(crate::agent::Act::next_detail_offset)
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadAct {
+                    thread,
+                    turn,
+                    act,
+                    subagent,
+                    offset,
+                }));
+            }
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
-            ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::ChangeView => {
                 if self.unfolded.changes.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
-                } else if let Some(thread) = self.state.thread()
-                    && let Some(turn) = self
-                        .state
-                        .change_turns()
-                        .rev()
-                        .find(|t| t.changes.is_some_and(|s| s.files > 0))
-                        .or_else(|| self.state.change_turns().next_back())
-                    && let Some(command) = self
-                        .unfolded
-                        .toggle_changes(&self.state, thread.to_owned(), turn.turn, None)
-                {
-                    effects.push(AgentEffect::SendLeverCommand(command));
+                } else {
+                    let target = self.state.thread().and_then(|thread| {
+                        self.state
+                            .change_turns()
+                            .rev()
+                            .find(|t| t.changes.is_some_and(|s| s.files > 0))
+                            .or_else(|| self.state.change_turns().next_back())
+                            .map(|turn| (thread.to_owned(), turn.turn))
+                    });
+                    if let Some((thread, turn_no)) = target
+                        && let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn_no, None)
+                    {
+                        self.unfolded.pending_subagent = None;
+                        if let Some(closed) = self.unfolded.open_subagent.take() {
+                            self.clear_closed_subagent_ask(&closed);
+                            self.sync_pending_question(effects);
+                        }
+                        effects.push(AgentEffect::SendLeverCommand(command));
+                    }
                 }
             }
             ThreadAction::Changes { thread, turn, file } => {
@@ -695,11 +768,75 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(command));
                 }
                 if opening && self.unfolded.changes.is_some() {
+                    self.unfolded.pending_subagent = None;
+                    if let Some(closed) = self.unfolded.open_subagent.take() {
+                        self.clear_closed_subagent_ask(&closed);
+                        self.sync_pending_question(effects);
+                    }
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 }
             }
-            ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
-            ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
+            ThreadAction::Subagent(id) => {
+                if self.state.find_subagent(&id).is_none() {
+                    return false;
+                }
+                self.unfolded.pending_subagent = None;
+                let previous = self.unfolded.open_subagent.clone();
+                self.unfolded.toggle_subagent(id);
+                if previous != self.unfolded.open_subagent {
+                    if let Some(closed) = previous.as_deref() {
+                        self.clear_closed_subagent_ask(closed);
+                    }
+                    self.sync_open_subagent_ask();
+                    self.sync_pending_question(effects);
+                }
+                effects.push(AgentEffect::Focus(if self.unfolded.open_subagent.is_some() {
+                    FocusTarget::Surface
+                } else {
+                    FocusTarget::Composer
+                }));
+            }
+            ThreadAction::OpenParentSubagent { parent, subagent } => {
+                if !self.state.connected() || parent.is_empty() {
+                    return false;
+                }
+                if self.state.thread() == Some(parent.as_str()) && !self.state.list_view() {
+                    if self.state.find_subagent(&subagent).is_none() {
+                        return false;
+                    }
+                    self.unfolded.pending_subagent = None;
+                    self.unfolded.changes = None;
+                    let previous = self.unfolded.open_subagent.clone();
+                    self.unfolded.open_subagent = Some(subagent);
+                    if previous != self.unfolded.open_subagent {
+                        if let Some(closed) = previous.as_deref() {
+                            self.clear_closed_subagent_ask(closed);
+                        }
+                        self.sync_open_subagent_ask();
+                        self.sync_pending_question(effects);
+                    }
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                } else {
+                    self.open_thread(parent.clone(), None, effects);
+                    self.unfolded.pending_subagent = Some(super::unfolded::PendingSubagent {
+                        thread: parent,
+                        subagent,
+                        requested_before: None,
+                    });
+                }
+            }
+            ThreadAction::CloseSubagent => {
+                self.unfolded.pending_subagent = None;
+                let previous = self.unfolded.open_subagent.clone();
+                if !self.unfolded.close_subagent() {
+                    return false;
+                }
+                if let Some(closed) = previous.as_deref() {
+                    self.clear_closed_subagent_ask(closed);
+                    self.sync_pending_question(effects);
+                }
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
             ThreadAction::AskPromotion(thread) => {
                 if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
                     return false;
@@ -856,6 +993,11 @@ impl AgentController {
                     self.unfolded.expanded_context.remove(&turn);
                 } else {
                     self.unfolded.opened_turns.insert(turn);
+                    if let Some(t) = self.state.turns().iter().find(|t| t.turn == turn) {
+                        for act in &t.acts {
+                            self.unfolded.collapsed_bursts.remove(&format!("burst:{}", act.id));
+                        }
+                    }
                     self.unfolded.expanded_context.insert(turn);
                 }
                 self.read_turn(thread, turn, None, effects);
@@ -878,9 +1020,6 @@ impl AgentController {
                     turn,
                     offset,
                 }));
-            }
-            ThreadAction::ReviewGroup { group, open } => {
-                self.unfolded.review_groups.insert(group, open);
             }
             ThreadAction::EarlierTurns => {
                 let (Some(thread), Some(before)) = (self.state.thread(), self.state.earlier_before()) else {
@@ -1111,5 +1250,69 @@ impl AgentController {
             thread,
             delete,
         }));
+    }
+
+    pub(super) fn sync_open_subagent_ask(&mut self) {
+        let Some(sub_id) = self.unfolded.open_subagent.as_deref() else {
+            return;
+        };
+        let Some(thread) = self.state.thread() else {
+            return;
+        };
+        let chosen_belongs = self.asks.chosen.as_ref().is_some_and(|key| {
+            !key.share
+                && key.thread == thread
+                && self.state.turns().iter().any(|turn| {
+                    turn.turn == key.turn
+                        && turn.requests.iter().any(|req| {
+                            req.id == key.request
+                                && req.subagent.as_deref() == Some(sub_id)
+                                && matches!(
+                                    request_view(&turn.state, req),
+                                    RequestView::Waiting | RequestView::Sending(_)
+                                )
+                        })
+                })
+        });
+        if chosen_belongs {
+            return;
+        }
+        if let Some((turn_no, req_id)) = self.state.turns().iter().find_map(|turn| {
+            turn.requests.iter().find_map(|req| {
+                (req.subagent.as_deref() == Some(sub_id)
+                    && matches!(
+                        request_view(&turn.state, req),
+                        RequestView::Waiting | RequestView::Sending(_)
+                    ))
+                .then(|| (turn.turn, req.id.clone()))
+            })
+        }) {
+            self.asks.chosen = Some(RequestLink {
+                thread: thread.to_owned(),
+                turn: turn_no,
+                request: req_id,
+                share: false,
+            });
+        }
+    }
+
+    fn clear_closed_subagent_ask(&mut self, sub_id: &str) {
+        let Some(thread) = self.state.thread() else {
+            return;
+        };
+        let belongs_to_closed = self.asks.chosen.as_ref().is_some_and(|key| {
+            !key.share
+                && key.thread == thread
+                && self.state.turns().iter().any(|turn| {
+                    turn.turn == key.turn
+                        && turn
+                            .requests
+                            .iter()
+                            .any(|req| req.id == key.request && req.subagent.as_deref() == Some(sub_id))
+                })
+        });
+        if belongs_to_closed {
+            self.asks.chosen = None;
+        }
     }
 }

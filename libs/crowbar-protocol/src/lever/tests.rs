@@ -266,6 +266,7 @@ fn client_request_and_reply_roundtrip() {
             state: "done".into(),
             detail: Some("ok".into()),
             at: Some(12),
+            seq: None,
         },
     };
     let encoded = serde_json::to_value(&event).unwrap();

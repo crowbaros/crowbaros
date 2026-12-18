@@ -1899,10 +1899,13 @@ has work in progress, `resumed` includes the whole group in `earlier_tasks`.
 Opening that page gives the same rows on their turn. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
-task ID. While active, a summary may include a bounded single-line `activity`
-preview of the child's current act or reasoning; once `done`, it may include a
-bounded single-line `excerpt` of the child's settled answer (never the brief,
-raw failure, or full transcript). Here the child has been deleted, so the link is absent.
+task ID. A summary may include `at` (how many bytes of the parent turn's answer
+had come when the task began) and `order` (the parent thread's chronological
+sequence shared across timeline items). While active, a summary may include a
+bounded single-line `activity` preview of the child's current act or reasoning;
+once `done`, it may include a bounded single-line `excerpt` of the child's
+settled answer (never the brief, raw failure, or full transcript). Here the
+child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
@@ -4228,16 +4231,19 @@ has ended, when (`"ended"`), in seconds. The reply carries the thread's
 recorded before modes), its requests (`"requests":[...]`, each as the
 [`request` event](#events) has it, without `event`, `thread`, and `turn`), and
 its subagents (`"subagents":[...]`, each with Lever's `subagent` ID, `title`,
-`state`, `started`, optional `ended` and `error`, `messages` with `role` and
-`text`, and `acts`), its reasoning traces (`"thoughts":[...]`, each with Lever's
-`thought` ID, `text`, and optional `at`, omitted when empty and cut/paged like
-answers via `read-text`), and its context compactions (`"compactions":[...]`,
-each with Lever's `compaction` ID, `state`, `started`, optional `ended`, and
-optional `at`, omitted when empty). A turn the harness took messages into while it worked
-carries them in the order it took them (`"steered":[...]`, each with its
-`text`, the `context` it carried when it had one, and `at`: how many bytes of
-the turn's `answer` had come when the harness took it, so it shows there; an
-act of the turn carries the same `at` for where it began),
+`state`, `started`, optional `ended`, `error`, `at`, and `order`, `messages`
+with `role` and `text`, and `acts`), its reasoning traces (`"thoughts":[...]`,
+each with Lever's `thought` ID, `text`, optional `at`, and optional `order`,
+omitted when empty and cut/paged like answers via `read-text`), and its context
+compactions (`"compactions":[...]`, each with Lever's `compaction` ID, `state`,
+`started`, optional `ended`, optional `at`, and optional `order`, omitted when
+empty). A turn the harness took messages into while it worked carries them in
+the order it took them (`"steered":[...]`, each with its `text`, the `context`
+it carried when it had one, `at` for how many bytes of the turn's `answer` had
+come when the harness took it, and optional `order` sharing the thread-wide
+chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
+`tasks`; an act of the turn carries the same `at` and `order` for where it
+began),
 and the messages that wait behind it, that a Stop dropped, or whose delivery
 is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
 `context` it carried when it had one, and a `state` of `queued`, `dropped`,
@@ -4635,10 +4641,11 @@ which the examples below leave out:
   ```
 
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come:
+  under way. It shows after what of the answer has come, with optional `order`
+  sharing the thread-wide timeline sequence:
 
   ```json
-  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs"}
+  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","order":2}
   ```
 
 - **`queued`** — a message that waits behind the turn, and each change to it.
@@ -4663,12 +4670,13 @@ which the examples below leave out:
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
   `fetch`, `mode`, `other`, `state` in `pending`, `working`, `done`, `failed`,
-  optional `detail`, and `at`: how many bytes of the turn's `answer` had come
-  when the act began, so the words before it and after it can show apart.
-  An act kept before Lever recorded its place carries no `at`):
+  optional `detail`, `at`: how many bytes of the turn's `answer` had come
+  when the act began, so the words before it and after it can show apart, and
+  optional `order`: the thread-wide chronological sequence shared across
+  timeline items. An act kept before Lever recorded its place carries no `at`):
 
   ```json
-  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19}
+  {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19,"order":1}
   ```
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
@@ -4689,16 +4697,16 @@ which the examples below leave out:
   excluded from Markdown transcripts and cross-harness handoff prompts:
 
   ```json
-  {"event":"thought","thread":"t-01a2b3c4d5e6","turn":1,"thought":"th-01a2b3c4d5e6","text":"Inspecting state","at":0}
+  {"event":"thought","thread":"t-01a2b3c4d5e6","turn":1,"thought":"th-01a2b3c4d5e6","text":"Inspecting state","at":0,"order":1}
   ```
 
 - **`compaction`** — a context compaction lifecycle update on a turn (manual
   `/compact`, in-turn automatic compaction, or Lever's idle background
   compaction), with Lever's `compaction` ID, `state` in `in-progress`,
-  `completed`, `failed`, or `cancelled`, `at`, `started`, and optional `ended`:
+  `completed`, `failed`, or `cancelled`, `at`, `order`, `started`, and optional `ended`:
 
   ```json
-  {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"started":1764000001,"ended":1764000004}
+  {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"order":1,"started":1764000001,"ended":1764000004}
   ```
 
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON
@@ -4737,7 +4745,7 @@ which the examples below leave out:
   waits (`subagent-asks`, under `send`):
 
   ```json
-  {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001}
+  {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001,"at":0,"order":1}
   ```
 
 - **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
@@ -4750,10 +4758,12 @@ which the examples below leave out:
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
-  the act began, over all its messages that are no `prompt`:
+  the act began, over all its messages that are no `prompt`, and its `order`
+  counts acts within that subagent only (do not compare it against the
+  thread-wide `order` values on top-level turn items):
 
   ```json
-  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0}
+  {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}
   ```
 
 - **`thread-updated`** — the thread's title, working directory (`cwd`), target

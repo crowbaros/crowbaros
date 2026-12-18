@@ -296,6 +296,8 @@ fn parses_every_lever_surface_message() {
                 state: ActState::Working,
                 detail: Some("src/main.rs".into()),
                 at: None,
+                seq: None,
+                cut_bytes: None,
             }
         })
     );
@@ -410,6 +412,8 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 state: ActState::Pending,
                 detail: None,
                 at: None,
+                seq: None,
+                cut_bytes: None,
             },
         },
         true,
@@ -425,6 +429,8 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 state: ActState::Done,
                 detail: Some("crowbar".into()),
                 at: None,
+                seq: None,
+                cut_bytes: None,
             },
         },
         true,
@@ -675,6 +681,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -701,6 +709,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -1694,6 +1704,8 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
@@ -1720,6 +1732,8 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         state: ActState::Working,
         detail: None,
         at: None,
+        seq: None,
+        cut_bytes: None,
     };
     let pending_act = Act {
         id: "a2".into(),
@@ -1728,6 +1742,8 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         state: ActState::Pending,
         detail: None,
         at: None,
+        seq: None,
+        cut_bytes: None,
     };
     let stopped_err_act = Act {
         id: "a3".into(),
@@ -1736,6 +1752,8 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         state: ActState::Failed,
         detail: Some("Command interrupted by the user.".into()),
         at: None,
+        seq: None,
+        cut_bytes: None,
     };
     assert_eq!(
         act_display_status(&TurnState::Working, &working_act),
@@ -1886,6 +1904,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
@@ -2424,6 +2444,8 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: vec![sample_request("r-1", RequestState::Waiting)],
                     share_requests: Vec::new(),
@@ -3634,6 +3656,8 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -5330,6 +5354,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
+            seq: Some(1),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5348,6 +5373,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
+            seq: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5616,6 +5642,7 @@ fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
         turn.steered.push(Steer {
             text: "Check the count".into(),
             at,
+            seq: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -7945,4 +7972,988 @@ fn a_restored_draft_skips_both_thread_fallbacks_and_only_asks_for_its_receipt() 
     });
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn work_burst_summary_orders_clauses_by_first_appearance_and_picks_representative_icons() {
+    use super::types::{Thought, WorkBurstIcon, WorkEntry, format_work_burst_summary};
+
+    let make = |id: &str, kind: &str, title: &str, state: ActState| Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: None,
+        at: Some(0),
+        seq: None,
+        cut_bytes: None,
+    };
+    let thought = Thought {
+        id: "th-1".into(),
+        text: "Checking the retry cap".into(),
+        at: Some(0),
+        seq: None,
+        cut_bytes: None,
+    };
+
+    let cmd1 = make("a1", "command", "cargo test", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&cmd1)], false),
+        (WorkBurstIcon::Terminal, "Ran 1 command".into())
+    );
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&cmd1)], true),
+        (WorkBurstIcon::Terminal, "Running 1 command…".into())
+    );
+
+    let edit1 = make("a2", "edit", "src/worker.rs", ActState::Done);
+    let cmd_fail = make("a3", "command", "cargo test", ActState::Failed);
+    let cmd2 = make("a4", "command", "cargo test", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(
+            &[
+                WorkEntry::Thought(&thought),
+                WorkEntry::Act(&edit1),
+                WorkEntry::Act(&cmd1),
+                WorkEntry::Act(&cmd_fail),
+                WorkEntry::Act(&cmd2),
+            ],
+            false,
+        ),
+        (WorkBurstIcon::Wrench, "Changed 1 file and ran 3 commands".into())
+    );
+
+    let edit2 = make("a5", "edit", "src/lib.rs", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(
+            &[
+                WorkEntry::Act(&cmd1),
+                WorkEntry::Act(&cmd2),
+                WorkEntry::Act(&edit1),
+                WorkEntry::Act(&edit2),
+            ],
+            false,
+        ),
+        (WorkBurstIcon::Wrench, "Ran 2 commands and changed 2 files".into())
+    );
+
+    let mut multi_edit = make("a6", "edit", "Change files", ActState::Done);
+    multi_edit.detail = Some(r#"[{"path":"a.rs"},{"path":"b.rs"},{"path":"a.rs"},{"path":"c.rs"}]"#.into());
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&multi_edit)], false),
+        (WorkBurstIcon::Pencil, "Changed 3 files".into())
+    );
+    let unknown_edit = make("a7", "edit", "Change files", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&unknown_edit)], false),
+        (WorkBurstIcon::Pencil, "Made 1 edit".into())
+    );
+
+    let read1 = make("r1", "read", "a.rs", ActState::Done);
+    let read2 = make("r2", "read", "b.rs", ActState::Done);
+    let search1 = make("s1", "search", "retry", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(
+            &[
+                WorkEntry::Act(&read1),
+                WorkEntry::Act(&read2),
+                WorkEntry::Act(&search1),
+                WorkEntry::Act(&cmd1),
+            ],
+            false,
+        ),
+        (
+            WorkBurstIcon::Wrench,
+            "Read 2 files, searched 1 time, and ran 1 command".into()
+        )
+    );
+
+    let clip = make("c1", "other", "read_clipboard", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&clip)], false),
+        (WorkBurstIcon::Clipboard, "Read clipboard".into())
+    );
+
+    let win = make("w1", "other", "capture_window", ActState::Done);
+    let ctx = make("d1", "other", "desktop_context", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&win), WorkEntry::Act(&ctx)], false),
+        (
+            WorkBurstIcon::Display,
+            "Captured 1 window and checked desktop context".into()
+        )
+    );
+}
+
+#[test]
+fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
+    use super::types::{Compaction, Steer, Thought, TimelineItem, WorkEntry};
+    use crowbar_protocol::lever::CompactionState;
+
+    let p1 = "First note.";
+    let p2 = "Second note.";
+    let p3 = "Final answer.";
+    let answer = format!("{p1}\n\n{p2}\n\n{p3}");
+    let at_p2 = p1.len() + 2;
+    let at_p3 = at_p2 + p2.len() + 2;
+
+    let act = |id: &str, kind: &str, title: &str, at: Option<usize>| Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state: ActState::Done,
+        detail: None,
+        at,
+        seq: None,
+        cut_bytes: None,
+    };
+
+    let mut turn = Turn {
+        tasks: Vec::new(),
+        turn: 1,
+        message: "Do the work".into(),
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        acts: vec![
+            act("a1", "edit", "a.rs", Some(at_p2)),
+            act("a2", "command", "cargo test", Some(at_p2)),
+            act("legacy-cmp", "other", "Compact context", Some(at_p2)),
+            act("a3", "read", "b.rs", Some(at_p3)),
+        ],
+        thoughts: vec![
+            Thought {
+                id: "t-standalone".into(),
+                text: "**Inspecting collaboration agents**\nDetails".into(),
+                at: Some(0),
+                seq: None,
+                cut_bytes: None,
+            },
+            Thought {
+                id: "t-mid".into(),
+                text: "Running tests after edit".into(),
+                at: Some(at_p2),
+                seq: None,
+                cut_bytes: None,
+            },
+        ],
+        compactions: vec![Compaction {
+            id: "c1".into(),
+            state: CompactionState::Completed,
+            started: Some(10),
+            ended: Some(11),
+            at: Some(0),
+            seq: None,
+        }],
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: None,
+        answer,
+        changes: None,
+        cut_answer: None,
+        state: TurnState::Done,
+        started: Some(10),
+        ended: Some(20),
+        from_harness: false,
+        from_wait: false,
+        from_task: false,
+        assignment: None,
+        steered: vec![Steer {
+            text: "Also check b.rs".into(),
+            at: at_p2,
+            seq: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        }],
+        queued: Vec::new(),
+    };
+
+    let timeline = turn.timeline();
+    assert_eq!(timeline.len(), 8);
+    assert!(matches!(timeline[0], TimelineItem::Compaction(c) if c.id == "c1"));
+    assert_eq!(timeline[1], TimelineItem::Thought(&turn.thoughts[0]));
+    assert_eq!(turn.thoughts[0].headline(), "Inspecting collaboration agents");
+    assert_eq!(timeline[2], TimelineItem::Prose("First note."));
+    match &timeline[3] {
+        TimelineItem::WorkBurst { key, entries } => {
+            assert_eq!(key, "burst:a1");
+            assert_eq!(
+                entries,
+                &vec![
+                    WorkEntry::Thought(&turn.thoughts[1]),
+                    WorkEntry::Act(&turn.acts[0]),
+                    WorkEntry::Act(&turn.acts[1]),
+                ]
+            );
+        }
+        other => panic!("expected work burst, got {other:?}"),
+    }
+    assert!(matches!(timeline[4], TimelineItem::Steer(s) if s.text == "Also check b.rs"));
+    assert_eq!(timeline[5], TimelineItem::Prose("Second note."));
+    assert!(matches!(
+        &timeline[6],
+        TimelineItem::WorkBurst { key, entries } if key == "burst:a3" && entries.len() == 1
+    ));
+    assert_eq!(timeline[7], TimelineItem::Prose("Final answer."));
+
+    turn.compactions.clear();
+    let with_legacy = turn.timeline();
+    assert!(
+        with_legacy
+            .iter()
+            .any(|item| matches!(item, TimelineItem::LegacyCompaction(a) if a.id == "legacy-cmp"))
+    );
+}
+
+#[test]
+fn wire_and_state_apply_thoughts_act_output_compactions_and_thought_paging() {
+    use super::wire::parse_agent_event;
+    use crowbar_protocol::lever::CompactionState;
+    use serde_json::json;
+
+    let mut state = connected_state(true);
+    state.apply(
+        parse_agent_event(&json!({
+            "reply": "resumed",
+            "thread": "t-1",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Check it",
+                "state": "working",
+                "acts": [{"act": "a-live", "kind": "command", "title": "tail -f log", "state": "working"}],
+                "thoughts": [{"thought": "th-cut", "text": "Part one", "at": 0}],
+                "compactions": [{"compaction": "c-1", "state": "in-progress", "started": 10, "at": 0}],
+                "cut": [{"text": "thought", "thought": "th-cut", "bytes": 16}]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+
+    let turn = &state.turns()[0];
+    assert_eq!(turn.thoughts[0].text, "Part one…");
+    assert_eq!(turn.thoughts[0].next_offset(), Some(8));
+    assert_eq!(turn.compactions[0].state, CompactionState::InProgress);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "reply": "text",
+                "thread": "t-1",
+                "turn": 1,
+                "text": "thought",
+                "thought": "th-cut",
+                "offset": 8,
+                "bytes": 16,
+                "slice": "Part two"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].thoughts[0].text, "Part onePart two");
+    assert_eq!(state.turns()[0].thoughts[0].next_offset(), None);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "text": "line 1\n"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("line 1\n"));
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "compaction",
+                "thread": "t-1",
+                "turn": 1,
+                "compaction": "c-1",
+                "state": "completed",
+                "ended": 12
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].compactions[0].state, CompactionState::Completed);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "act",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "kind": "command",
+                "title": "tail -f log",
+                "state": "done",
+                "detail": "final"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert!(
+        !state.apply(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "text": "late"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("final"));
+}
+
+#[test]
+fn share_audit_acts_inside_work_bursts_never_leak_raw_clipboard_or_selection_text() {
+    let make = |id: &str, title: &str, detail: &str| Act {
+        id: id.into(),
+        kind: "other".into(),
+        title: title.into(),
+        state: ActState::Done,
+        detail: Some(detail.into()),
+        at: Some(0),
+        seq: None,
+        cut_bytes: None,
+    };
+
+    let clip_audit = make(
+        "clip-1",
+        "read_clipboard",
+        r#"{"kind":"clipboard","mime":"text/plain","bytes":18,"truncated":false,"timestamp":1}"#,
+    );
+    assert_eq!(clip_audit.display_title(), "Read clipboard");
+    assert_eq!(
+        clip_audit.formatted_detail().as_deref(),
+        Some("Clipboard · text/plain · 18 B")
+    );
+    assert_eq!(
+        make("clip-2", "read_clipboard", "TOP_SECRET_PASSWORD_12345").formatted_detail(),
+        None
+    );
+
+    let sel_audit = make(
+        "sel-1",
+        "read_selection",
+        r#"{"kind":"selection","mime":"text/plain","bytes":24,"truncated":false,"timestamp":1}"#,
+    );
+    assert_eq!(sel_audit.display_title(), "Read primary selection");
+    assert_eq!(
+        sel_audit.formatted_detail().as_deref(),
+        Some("Primary selection · text/plain · 24 B")
+    );
+    assert_eq!(
+        make("sel-2", "read_selection", "PRIVATE_SELECTION_TOKEN").formatted_detail(),
+        None
+    );
+
+    let win_audit = make(
+        "win-1",
+        "capture_window",
+        r#"{"kind":"window","target":"0x2","title":"notes.md","app_id":"com.crowbaros.Editor","width":1280,"height":800,"scale":120,"mime":"image/png","bytes":8192,"truncated":false,"timestamp":1}"#,
+    );
+    assert_eq!(win_audit.display_title(), "Captured Editor");
+    assert!(win_audit.formatted_detail().unwrap().contains("Window · Editor"));
+    assert_eq!(
+        make("win-2", "capture_window", "MALFORMED_IMAGE_PAYLOAD").formatted_detail(),
+        None
+    );
+
+    let disp_audit = make(
+        "disp-1",
+        "capture_display",
+        r#"{"kind":"display","target":"DP-1","title":"DP-1","width":1920,"height":1080,"scale":100,"mime":"image/png","bytes":16384,"truncated":false,"timestamp":1}"#,
+    );
+    assert_eq!(disp_audit.display_title(), "Captured DP-1");
+    assert!(disp_audit.formatted_detail().unwrap().contains("Display · DP-1"));
+    assert_eq!(make("disp-2", "capture_display", "{bad json").formatted_detail(), None);
+
+    let ctx_audit = make(
+        "ctx-1",
+        "desktop_context",
+        r#"{"workspace":1,"focused_output":"DP-1","windows":[],"displays":[{"name":"DP-1","width":1920,"height":1080,"x":0,"y":0,"scale":100}]}"#,
+    );
+    assert_eq!(ctx_audit.display_title(), "Checked desktop context");
+    assert!(ctx_audit.formatted_detail().unwrap().contains("Workspace 1"));
+}
+
+#[test]
+fn single_line_excerpt_skips_markdown_rules_and_preserves_leading_signs() {
+    use super::types::single_line_excerpt;
+
+    assert_eq!(
+        single_line_excerpt("---\n***\n```\n> \nActual headline", 80).as_deref(),
+        Some("Actual headline")
+    );
+    assert_eq!(
+        single_line_excerpt("-5 ms latency", 80).as_deref(),
+        Some("-5 ms latency")
+    );
+    assert_eq!(single_line_excerpt("+12% faster", 80).as_deref(), Some("+12% faster"));
+    assert_eq!(single_line_excerpt("- bullet item", 80).as_deref(), Some("bullet item"));
+    assert_eq!(single_line_excerpt("```\ncode\n```", 80).as_deref(), Some("code"));
+}
+
+#[test]
+fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() {
+    use super::types::{Subagent, SubagentState, Thought, TimelineItem, WorkEntry};
+    use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary};
+
+    let p1 = "Opening note.";
+    let p2 = "Midway note.";
+    let p3 = "Closing note.";
+    let answer = format!("{p1}\n\n{p2}\n\n{p3}");
+    let at_p2 = p1.len() + 2;
+    let at_p3 = at_p2 + p2.len() + 2;
+
+    let mut turn = Turn {
+        turn: 1,
+        message: "Run checks".into(),
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        acts: vec![
+            Act {
+                id: "a1".into(),
+                kind: "command".into(),
+                title: "first".into(),
+                state: ActState::Done,
+                detail: None,
+                at: Some(0),
+                seq: Some(1),
+                cut_bytes: None,
+            },
+            Act {
+                id: "a2".into(),
+                kind: "command".into(),
+                title: "second".into(),
+                state: ActState::Done,
+                detail: None,
+                at: Some(0),
+                seq: Some(3),
+                cut_bytes: None,
+            },
+            Act {
+                id: "a3".into(),
+                kind: "command".into(),
+                title: "after-sub".into(),
+                state: ActState::Done,
+                detail: None,
+                at: Some(at_p2),
+                seq: Some(5),
+                cut_bytes: None,
+            },
+        ],
+        thoughts: vec![Thought {
+            id: "th-between".into(),
+            text: "Thinking between commands".into(),
+            at: Some(0),
+            seq: Some(2),
+            cut_bytes: None,
+        }],
+        compactions: Vec::new(),
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: vec![Subagent {
+            id: "sub-mid".into(),
+            title: "Midway subagent".into(),
+            state: SubagentState::Done,
+            started: Some(10),
+            ended: Some(15),
+            at: Some(at_p2),
+            seq: Some(4),
+            messages: Vec::new(),
+            acts: Vec::new(),
+        }],
+        tasks: vec![TaskSummary {
+            independent: false,
+            kind: TaskKind::Review,
+            id: "task-mid".into(),
+            group: "g-1".into(),
+            group_purpose: None,
+            purpose: Some("Review".into()),
+            turn: 1,
+            position: 0,
+            state: TaskState::Done,
+            instance: "codex".into(),
+            model: "gpt".into(),
+            effort: None,
+            child: None,
+            started: 10,
+            ended: Some(20),
+            error: None,
+            activity: None,
+            excerpt: Some("Looks good.".into()),
+            at: Some(at_p3 as u64),
+            seq: Some(6),
+        }],
+        mode: None,
+        answer,
+        changes: None,
+        cut_answer: None,
+        state: TurnState::Done,
+        started: Some(10),
+        ended: Some(25),
+        from_harness: false,
+        from_wait: false,
+        from_task: false,
+        assignment: None,
+        steered: Vec::new(),
+        queued: Vec::new(),
+    };
+
+    let items = turn.timeline();
+    assert_eq!(items.len(), 7, "timeline: {items:?}");
+    match &items[0] {
+        TimelineItem::WorkBurst { entries, .. } => {
+            assert_eq!(entries.len(), 3);
+            assert!(matches!(entries[0], WorkEntry::Act(a) if a.id == "a1"));
+            assert!(matches!(entries[1], WorkEntry::Thought(t) if t.id == "th-between"));
+            assert!(matches!(entries[2], WorkEntry::Act(a) if a.id == "a2"));
+        }
+        other => panic!("expected equal-offset work burst first, got {other:?}"),
+    }
+    assert!(matches!(items[1], TimelineItem::Prose(p) if p == p1));
+    assert!(matches!(items[2], TimelineItem::Subagent(s) if s.id == "sub-mid"));
+    assert!(matches!(&items[3], TimelineItem::WorkBurst { key, .. } if key == "burst:a3"));
+    assert!(matches!(items[4], TimelineItem::Prose(p) if p == p2));
+    assert!(matches!(items[5], TimelineItem::TaskGroup(g) if g.len() == 1 && g[0].id == "task-mid"));
+    assert!(matches!(items[6], TimelineItem::Prose(p) if p == p3));
+
+    turn.answer = "Short cut…".into();
+    turn.cut_answer = Some(1000);
+    turn.acts = vec![Act {
+        id: "a-late".into(),
+        kind: "command".into(),
+        title: "late".into(),
+        state: ActState::Done,
+        detail: None,
+        at: Some(700),
+        seq: Some(2),
+        cut_bytes: None,
+    }];
+    turn.thoughts.clear();
+    turn.subagents.clear();
+    turn.tasks.clear();
+    turn.steered = vec![super::types::Steer {
+        text: "Steer at 600".into(),
+        at: 600,
+        seq: None,
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+    }];
+    let cut_items = turn.timeline();
+    let steer_pos = cut_items
+        .iter()
+        .position(|i| matches!(i, TimelineItem::Steer(s) if s.text == "Steer at 600"))
+        .unwrap();
+    let burst_pos = cut_items
+        .iter()
+        .position(|i| matches!(i, TimelineItem::WorkBurst { key, .. } if key == "burst:a-late"))
+        .unwrap();
+    assert!(
+        steer_pos < burst_pos,
+        "events beyond cut_answer must keep raw offset order: {cut_items:?}"
+    );
+
+    let mut state = AgentState::new(true);
+    state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-live",
+            "turns": [{
+                "turn": 1,
+                "message": "Go",
+                "answer": "",
+                "state": "working",
+                "started": 1
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    state.apply(
+        AgentEvent::Text {
+            thread: "t-live".into(),
+            turn: 1,
+            text: "First paragraph.\n\n".into(),
+        },
+        true,
+    );
+    state.apply(
+        AgentEvent::Subagent {
+            thread: "t-live".into(),
+            turn: 1,
+            subagent: Subagent {
+                id: "sub-live".into(),
+                title: "Live sub".into(),
+                state: SubagentState::Working,
+                started: Some(2),
+                ended: None,
+                at: None,
+                seq: None,
+                messages: Vec::new(),
+                acts: Vec::new(),
+            },
+        },
+        true,
+    );
+    state.apply(
+        AgentEvent::Text {
+            thread: "t-live".into(),
+            turn: 1,
+            text: "Second paragraph.".into(),
+        },
+        true,
+    );
+    let live_items = state.turns()[0].timeline();
+    assert!(matches!(live_items[0], TimelineItem::Prose("First paragraph.")));
+    assert!(matches!(live_items[1], TimelineItem::Subagent(s) if s.id == "sub-live"));
+    assert!(matches!(live_items[2], TimelineItem::Prose("Second paragraph.")));
+}
+
+#[test]
+fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
+    use super::types::{Compaction, Steer, Subagent, SubagentState, Thought, TimelineItem, WorkEntry};
+    use crowbar_protocol::lever::{CompactionState, TaskKind, TaskState, TaskSummary};
+
+    let answer = "Alpha.\n\nBeta.\n\nGamma.".to_string();
+    let offsets = [None, Some(0usize), Some(8), Some(15)];
+
+    for has_compaction in [false, true] {
+        for &act_at in &offsets {
+            for &thought_at in &offsets {
+                for &sub_at in &offsets {
+                    for &task_at in &offsets {
+                        let turn = Turn {
+                            turn: 1,
+                            message: "Prop".into(),
+                            shares: Vec::new(),
+                            images: Vec::new(),
+                            documents: Vec::new(),
+                            acts: vec![
+                                Act {
+                                    id: "a1".into(),
+                                    kind: "command".into(),
+                                    title: "cmd1".into(),
+                                    state: ActState::Done,
+                                    detail: None,
+                                    at: act_at,
+                                    seq: Some(2),
+                                    cut_bytes: None,
+                                },
+                                Act {
+                                    id: "legacy".into(),
+                                    kind: "other".into(),
+                                    title: "Compact context".into(),
+                                    state: ActState::Done,
+                                    detail: None,
+                                    at: act_at,
+                                    seq: Some(3),
+                                    cut_bytes: None,
+                                },
+                                Act {
+                                    id: "a2".into(),
+                                    kind: "read".into(),
+                                    title: "f.rs".into(),
+                                    state: ActState::Done,
+                                    detail: None,
+                                    at: act_at.map(|v| v.max(8)),
+                                    seq: Some(5),
+                                    cut_bytes: None,
+                                },
+                            ],
+                            thoughts: vec![Thought {
+                                id: "th1".into(),
+                                text: "Reasoning".into(),
+                                at: thought_at,
+                                seq: Some(4),
+                                cut_bytes: None,
+                            }],
+                            compactions: if has_compaction {
+                                vec![Compaction {
+                                    id: "c1".into(),
+                                    state: CompactionState::Completed,
+                                    started: Some(1),
+                                    ended: Some(2),
+                                    at: Some(0),
+                                    seq: Some(1),
+                                }]
+                            } else {
+                                Vec::new()
+                            },
+                            notes: Vec::new(),
+                            requests: Vec::new(),
+                            share_requests: Vec::new(),
+                            subagents: vec![Subagent {
+                                id: "s1".into(),
+                                title: "Sub".into(),
+                                state: SubagentState::Done,
+                                started: Some(1),
+                                ended: Some(2),
+                                at: sub_at,
+                                seq: Some(6),
+                                messages: Vec::new(),
+                                acts: Vec::new(),
+                            }],
+                            tasks: vec![TaskSummary {
+                                independent: false,
+                                kind: TaskKind::Review,
+                                id: "tk1".into(),
+                                group: "g1".into(),
+                                group_purpose: None,
+                                purpose: None,
+                                turn: 1,
+                                position: 0,
+                                state: TaskState::Done,
+                                instance: "codex".into(),
+                                model: "gpt".into(),
+                                effort: None,
+                                child: None,
+                                started: 1,
+                                ended: Some(2),
+                                error: None,
+                                activity: None,
+                                excerpt: None,
+                                at: task_at.map(|v| v as u64),
+                                seq: Some(7),
+                            }],
+                            mode: None,
+                            answer: answer.clone(),
+                            changes: None,
+                            cut_answer: None,
+                            state: TurnState::Done,
+                            started: Some(1),
+                            ended: Some(5),
+                            from_harness: false,
+                            from_wait: false,
+                            from_task: false,
+                            assignment: None,
+                            steered: vec![Steer {
+                                text: "Nudge".into(),
+                                at: 8,
+                                seq: None,
+                                shares: Vec::new(),
+                                images: Vec::new(),
+                                documents: Vec::new(),
+                            }],
+                            queued: Vec::new(),
+                        };
+
+                        let items = turn.timeline();
+                        let mut seen_acts = Vec::new();
+                        let mut seen_thoughts = 0usize;
+                        let mut seen_compactions = 0usize;
+                        let mut seen_legacy = 0usize;
+                        let mut seen_subs = 0usize;
+                        let mut seen_tasks = 0usize;
+                        let mut seen_steers = 0usize;
+                        let mut burst_keys = std::collections::HashSet::new();
+                        let mut prose_words = String::new();
+
+                        for item in &items {
+                            match item {
+                                TimelineItem::Compaction(_) => seen_compactions += 1,
+                                TimelineItem::LegacyCompaction(_) => seen_legacy += 1,
+                                TimelineItem::Thought(_) => seen_thoughts += 1,
+                                TimelineItem::WorkBurst { key, entries } => {
+                                    assert!(burst_keys.insert(key.clone()), "duplicate burst key {key}");
+                                    for entry in entries {
+                                        match entry {
+                                            WorkEntry::Act(a) => seen_acts.push(a.id.as_str()),
+                                            WorkEntry::Thought(_) => seen_thoughts += 1,
+                                        }
+                                    }
+                                }
+                                TimelineItem::Subagent(_) => seen_subs += 1,
+                                TimelineItem::TaskGroup(g) => seen_tasks += g.len(),
+                                TimelineItem::Prose(p) => {
+                                    if !prose_words.is_empty() {
+                                        prose_words.push(' ');
+                                    }
+                                    prose_words.push_str(p);
+                                }
+                                TimelineItem::Steer(_) => seen_steers += 1,
+                            }
+                        }
+
+                        assert_eq!(seen_acts, vec!["a1", "a2"]);
+                        assert_eq!(seen_thoughts, 1);
+                        assert_eq!(seen_compactions, usize::from(has_compaction));
+                        assert_eq!(seen_legacy, usize::from(!has_compaction));
+                        assert_eq!(seen_subs, 1);
+                        assert_eq!(seen_tasks, 1);
+                        assert_eq!(seen_steers, 1);
+                        let got: Vec<&str> = prose_words.split_whitespace().collect();
+                        let expected: Vec<&str> = answer.split_whitespace().collect();
+                        assert_eq!(got, expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn truncated_act_detail_pages_through_read_act_while_share_reads_never_page() {
+    let resumed = parse_agent_event(&serde_json::json!({
+        "reply": "resumed",
+        "thread": "t-1",
+        "turns": [{
+            "turn": 1,
+            "message": "Run",
+            "answer": "Done.",
+            "state": "done",
+            "acts": [
+                {"act": "a-1", "kind": "command", "title": "cargo test", "state": "done", "detail": "first slice"},
+                {"act": "a-clip", "kind": "other", "title": "read_clipboard", "state": "done", "detail": "secret"}
+            ],
+            "subagents": [{
+                "subagent": "sub-1",
+                "title": "Helper",
+                "state": "done",
+                "acts": [
+                    {"act": "sa-1", "kind": "command", "title": "ls", "state": "done", "detail": "sub slice"}
+                ]
+            }],
+            "cut": [
+                {"text": "act", "act": "a-1", "bytes": 22},
+                {"text": "act", "act": "a-clip", "bytes": 20},
+                {"text": "subagent-act", "subagent": "sub-1", "act": "sa-1", "bytes": 18}
+            ]
+        }]
+    }))
+    .unwrap();
+
+    let mut state = AgentState::new(true);
+    state.apply(resumed, true);
+    assert_eq!(state.turns()[0].acts[0].next_detail_offset(), Some(11));
+    assert_eq!(state.turns()[0].subagents[0].acts[0].next_detail_offset(), Some(9));
+
+    let slice = parse_agent_event(&serde_json::json!({
+        "reply": "text",
+        "thread": "t-1",
+        "turn": 1,
+        "text": "act",
+        "act": "a-1",
+        "offset": 11,
+        "slice": " rest slice",
+        "bytes": 22
+    }))
+    .unwrap();
+    assert!(state.apply(slice, true));
+    assert_eq!(
+        state.turns()[0].acts[0].detail.as_deref(),
+        Some("first slice rest slice")
+    );
+    assert_eq!(state.turns()[0].acts[0].next_detail_offset(), None);
+
+    let sub_slice = parse_agent_event(&serde_json::json!({
+        "reply": "text",
+        "thread": "t-1",
+        "turn": 1,
+        "text": "subagent-act",
+        "subagent": "sub-1",
+        "act": "sa-1",
+        "offset": 9,
+        "slice": " sub rest",
+        "bytes": 18
+    }))
+    .unwrap();
+    assert!(state.apply(sub_slice, true));
+    assert_eq!(
+        state.turns()[0].subagents[0].acts[0].detail.as_deref(),
+        Some("sub slice sub rest")
+    );
+    assert_eq!(state.turns()[0].subagents[0].acts[0].next_detail_offset(), None);
+}
+
+#[test]
+fn equal_offset_steer_splits_acts_in_chronological_order() {
+    use super::types::TimelineItem;
+
+    let mut state = AgentState::new(true);
+    let resumed = parse_agent_event(&serde_json::json!({
+        "reply": "resumed",
+        "thread": "t-1",
+        "title": "Steer ordering",
+        "working": true,
+        "turns": [{
+            "turn": 1,
+            "message": "Investigate",
+            "answer": "",
+            "state": "working"
+        }]
+    }))
+    .unwrap();
+    assert!(state.apply(resumed, true));
+
+    let act_a = parse_agent_event(&serde_json::json!({
+        "event": "act",
+        "thread": "t-1",
+        "turn": 1,
+        "act": "a-1",
+        "kind": "command",
+        "title": "cargo check",
+        "state": "done",
+        "at": 0,
+        "order": 1
+    }))
+    .unwrap();
+    let steer = parse_agent_event(&serde_json::json!({
+        "event": "steered",
+        "thread": "t-1",
+        "turn": 1,
+        "text": "Run clippy instead",
+        "order": 2
+    }))
+    .unwrap();
+    let act_b = parse_agent_event(&serde_json::json!({
+        "event": "act",
+        "thread": "t-1",
+        "turn": 1,
+        "act": "a-2",
+        "kind": "command",
+        "title": "cargo clippy",
+        "state": "done",
+        "at": 0,
+        "order": 3
+    }))
+    .unwrap();
+    assert!(state.apply(act_a, true));
+    assert!(state.apply(steer, true));
+    assert!(state.apply(act_b, true));
+
+    let items = state.turns()[0].timeline();
+    assert_eq!(items.len(), 3, "steer must split equal-offset acts into two bursts");
+    assert!(matches!(items[0], TimelineItem::WorkBurst { ref key, .. } if key == "burst:a-1"));
+    assert!(matches!(items[1], TimelineItem::Steer(s) if s.text == "Run clippy instead"));
+    assert!(matches!(items[2], TimelineItem::WorkBurst { ref key, .. } if key == "burst:a-2"));
+
+    let mut legacy = state.turns()[0].clone();
+    legacy.steered[0].seq = None;
+    let legacy_items = legacy.timeline();
+    assert!(matches!(
+        legacy_items.last(),
+        Some(TimelineItem::Steer(s)) if s.text == "Run clippy instead"
+    ));
 }

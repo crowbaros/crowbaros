@@ -1202,6 +1202,7 @@ mod tests {
             images: Vec::new(),
             documents: Vec::new(),
             at: "Starting on them.".len() as u64,
+            seq: None,
         }];
         assert_eq!(
             thread_markdown(&record("Notes", vec![steered])),

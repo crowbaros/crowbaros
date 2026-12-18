@@ -13,7 +13,15 @@ pub(super) const LAST_MESSAGE: &str =
 
 /// A subagent's act as the record has it: its ID, its kind, title, state,
 /// and detail, and where in what the subagent answered it falls.
-type ExistingSubagentAct = (String, String, String, ActState, Option<String>, Option<u64>);
+type ExistingSubagentAct = (
+    String,
+    String,
+    String,
+    ActState,
+    Option<String>,
+    Option<u64>,
+    Option<u64>,
+);
 
 impl Store {
     pub(super) fn subagent_messages(&self, subagent_id: &str) -> Result<Vec<SubagentMessageRecord>, String> {
@@ -37,7 +45,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, kind, title, state, detail, at FROM subagent_acts WHERE subagent_id = ?1 ORDER BY seq ASC",
+                "SELECT id, kind, title, state, detail, at, seq FROM subagent_acts WHERE subagent_id = ?1 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare subagent acts query: {e}"))?;
         let rows = stmt
@@ -49,6 +57,7 @@ impl Store {
                     state: ActState::from(r.get::<_, String>(3)?),
                     detail: r.get(4)?,
                     at: r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+                    seq: r.get::<_, Option<i64>>(6)?.map(|seq| seq as u64),
                 })
             })
             .map_err(|e| format!("could not query subagent acts: {e}"))?;
@@ -92,11 +101,21 @@ impl Store {
     }
 
     fn upsert_subagent_unguarded(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
-        type Row = (String, u64, String, SubagentState, Option<String>, i64, Option<i64>);
+        type Row = (
+            String,
+            u64,
+            String,
+            SubagentState,
+            Option<String>,
+            i64,
+            Option<i64>,
+            Option<u64>,
+            Option<u64>,
+        );
         let existing: Option<Row> = self
             .conn
             .query_row(
-                "SELECT id, turn_number, title, state, error, created_at, ended_at \
+                "SELECT id, turn_number, title, state, error, created_at, ended_at, at, seq \
                  FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2",
                 params![patch.thread_id, patch.harness_session_id],
                 |r| {
@@ -108,6 +127,8 @@ impl Store {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get::<_, Option<i64>>(7)?.map(|at| at as u64),
+                        r.get::<_, Option<i64>>(8)?.map(|seq| seq as u64),
                     ))
                 },
             )
@@ -122,6 +143,8 @@ impl Store {
             cur_error,
             created_at,
             cur_ended,
+            at,
+            seq,
         )) = existing
         {
             let new_title = patch
@@ -160,19 +183,15 @@ impl Store {
                     error: new_error,
                     started: created_at,
                     ended: new_ended,
+                    at,
+                    seq,
                     messages: Vec::new(),
                     acts: Vec::new(),
                 },
             )
         } else {
-            let seq: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM subagents WHERE thread_id = ?1",
-                    params![patch.thread_id],
-                    |r| r.get(0),
-                )
-                .map_err(|e| format!("could not compute subagent sequence: {e}"))?;
+            let seq = self.next_activity_seq(patch.thread_id)?;
+            let at = self.turn_answer_bytes(patch.thread_id, patch.turn_number)?;
             let id = format!("sub-{}", sys::random_hex(6));
             let title = patch.title.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
                 || "Subagent".to_string(),
@@ -184,8 +203,8 @@ impl Store {
             let harness_instance = self.thread_instance_scope(patch.thread_id)?;
             self.conn
                 .execute(
-                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         id,
                         patch.thread_id,
@@ -197,7 +216,8 @@ impl Store {
                         error,
                         now,
                         ended,
-                        seq
+                        seq,
+                        at.map(|at| at as i64)
                     ],
                 )
                 .map_err(|e| format!("could not insert subagent: {e}"))?;
@@ -210,6 +230,8 @@ impl Store {
                     error,
                     started: now,
                     ended,
+                    at,
+                    seq: Some(seq as u64),
                     messages: Vec::new(),
                     acts: Vec::new(),
                 },
@@ -365,7 +387,7 @@ impl Store {
         let existing: Option<ExistingSubagentAct> = self
             .conn
             .query_row(
-                "SELECT id, kind, title, state, detail, at FROM subagent_acts \
+                "SELECT id, kind, title, state, detail, at, seq FROM subagent_acts \
                  WHERE subagent_id = ?1 AND harness_call_id = ?2",
                 params![patch.subagent_id, patch.harness_call_id],
                 |r| {
@@ -376,6 +398,7 @@ impl Store {
                         ActState::from(r.get::<_, String>(3)?),
                         r.get(4)?,
                         r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+                        r.get::<_, Option<i64>>(6)?.map(|seq| seq as u64),
                     ))
                 },
             )
@@ -391,7 +414,7 @@ impl Store {
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
-        let record = if let Some((id, cur_kind, mut new_title, cur_state, cur_detail, at)) = existing {
+        let record = if let Some((id, cur_kind, mut new_title, cur_state, cur_detail, at, seq)) = existing {
             let new_kind = patch.kind.map_or(cur_kind, str::to_string);
             crate::mcp::update_act_title(&mut new_title, safe_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
@@ -413,6 +436,7 @@ impl Store {
                 state: new_state,
                 detail: new_detail,
                 at,
+                seq,
             }
         } else {
             let seq: i64 = self
@@ -454,6 +478,7 @@ impl Store {
                 state: new_state,
                 detail: new_detail,
                 at: Some(at as u64),
+                seq: Some(seq as u64),
             }
         };
 

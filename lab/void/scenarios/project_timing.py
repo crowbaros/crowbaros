@@ -158,7 +158,7 @@ def long_rows(view):
     if (state['list_view'] or state['thread'] != 'timing-0000' or len(state['turns']) != LONG_TURNS
             or not StubModelSession.control(view, 'send')):
         return {}
-    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith('acts:')}
+    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith('burst:')}
 
 
 def open_long_thread(stub, project):
@@ -189,7 +189,7 @@ def open_long_thread(stub, project):
     if stub.control(session.agent_view(), 'newest'):
         stub.click_control('newest', click=session.click)
     session.wait('the newest completed turn is in view',
-                 lambda: f'acts:{LONG_TURNS}' in long_rows(session.agent_view()))
+                 lambda: f'burst:route-{LONG_TURNS}-0' in long_rows(session.agent_view()))
 
 
 def exercise(session, read, runs, scroll=True, long=False):

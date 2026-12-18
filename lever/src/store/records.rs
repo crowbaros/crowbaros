@@ -666,6 +666,8 @@ pub struct SteerRecord {
     /// How much of the turn's answer, in bytes, had come when the harness
     /// took it: where in the answer it was taken.
     pub at: u64,
+    /// Thread-wide chronological sequence shared with acts, thoughts, compactions, and agents.
+    pub seq: Option<u64>,
 }
 
 /// One message in a subagent's record: either the `prompt` given to it or
@@ -686,6 +688,10 @@ pub struct SubagentRecord {
     pub error: Option<String>,
     pub started: i64,
     pub ended: Option<i64>,
+    /// How many bytes of the turn's answer had come when this subagent began.
+    pub at: Option<u64>,
+    /// Thread-wide chronological sequence shared with acts, thoughts, compactions, tasks, and steers.
+    pub seq: Option<u64>,
     pub messages: Vec<SubagentMessageRecord>,
     pub acts: Vec<ActRecord>,
 }
@@ -778,6 +784,7 @@ pub struct ActRecord {
     /// subagent has answered, over all its messages that are no prompt. An
     /// act kept before Lever recorded its place has none.
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 /// Fields carried when creating or updating an act in Lever's record.
@@ -807,6 +814,7 @@ pub struct ThoughtRecord {
     pub id: String,
     pub text: String,
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -816,6 +824,7 @@ pub struct CompactionRecord {
     pub started: i64,
     pub ended: Option<i64>,
     pub at: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

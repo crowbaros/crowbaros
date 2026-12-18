@@ -108,6 +108,8 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     }
     task.activity = None;
     task.excerpt = None;
+    task.at = None;
+    task.seq = None;
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
     Ok(ReviewResult {
@@ -469,11 +471,13 @@ impl Store {
                         )
                         .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
                 }
+                let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
+                let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                         params![
                             id,
                             group,
@@ -489,7 +493,9 @@ impl Store {
                             turn,
                             ended,
                             error,
-                            choice.purpose
+                            choice.purpose,
+                            task_at.map(|at| at as i64),
+                            task_seq
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;

@@ -24,6 +24,8 @@ pub(super) use crate::{
     ui::{Next, Previous, SendMessage, icon},
 };
 
+pub(crate) use subagent_pane::subagent_owns_ask;
+
 /// The most rows of a list shown at once. A longer list moves with the keys.
 pub(super) const LIST_ROWS: usize = 10;
 
@@ -50,6 +52,7 @@ mod quotes;
 mod reviews;
 mod shares;
 mod side;
+mod subagent_pane;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -82,7 +85,7 @@ use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use std::rc::Rc;
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
-use turn::{acts_folded, can_offer_send_again, offers_send_again, settled_status, work_shown};
+use turn::{can_offer_send_again, offers_send_again};
 
 fn top_fade(p: Palette) -> Div {
     div()
@@ -228,19 +231,41 @@ impl Render for AgentSurface {
 
         // Compute pixel column width explicitly because GPUI percentage widths do not respect max_w alone.
         let viewport_width: f32 = window.viewport_size().width.into();
-        let parent = controller
-            .review_parent
+        let changes = controller
+            .changes
             .as_ref()
-            .filter(|_| in_thread && state.beside_parent().is_some() && viewport_width >= style::WIDE_FROM);
+            .filter(|v| in_thread && state.thread() == Some(&v.thread));
+        let open_subagent = controller
+            .open_subagent
+            .as_deref()
+            .filter(|_| in_thread && changes.is_none())
+            .and_then(|id| state.find_subagent(id));
+        let parent = controller.review_parent.as_ref().filter(|_| {
+            in_thread
+                && state.beside_parent().is_some()
+                && viewport_width >= style::WIDE_FROM
+                && open_subagent.is_none()
+        });
+        let open_subagent_id = open_subagent.map(|(_, sub)| sub.id.clone());
+        if self.scroll.subagent_id != open_subagent_id {
+            self.scroll.subagent = ScrollHandle::new();
+            self.scroll.subagent_id = open_subagent_id;
+        }
+        let subagent_beside = open_subagent.is_some() && viewport_width >= style::WIDE_FROM;
+        let subagent_narrow = open_subagent.is_some() && viewport_width < style::WIDE_FROM;
+        if subagent_narrow && !self.composer_mounted(window, cx) && self.input.focus_handle(cx).is_focused(window) {
+            cx.defer_in(window, |this, w, cx| w.focus(&this.focus, cx));
+        }
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
         }
-        let columns = columns::Columns::fit(viewport_width, parent.is_some(), widths);
+        let columns = columns::Columns::fit(viewport_width, parent.is_some() || subagent_beside, widths);
         let split = columns.threads.is_some();
         self.navigation_mut().list_shown = split || view == View::List;
         let parent_width = columns.parent_width;
         let main_width = columns.main_width;
-        let layout = if parent.is_some() {
+        let thread_width = if subagent_beside { parent_width } else { main_width };
+        let layout = if parent.is_some() || subagent_beside {
             Layout::Single
         } else {
             style::layout_for(viewport_width)
@@ -248,18 +273,14 @@ impl Render for AgentSurface {
         let header_layout = if split { Layout::Split } else { layout };
         let inline_actions = chrome::header_shows_actions(
             header_layout,
-            view == View::Thread && state.beside_parent().is_some(),
-            main_width,
+            view == View::Thread && (state.beside_parent().is_some() || subagent_beside),
+            thread_width,
         );
         if inline_actions && (controller.header_menu || header_keys.holds_keyboard(window)) {
             let keys = header_keys.clone();
             cx.defer_in(window, move |this, w, cx| this.fold_header_menu(&keys, w, cx));
         }
-        let column = main_width.min(style::COLUMN_MAX);
-        let changes = controller
-            .changes
-            .as_ref()
-            .filter(|v| in_thread && state.thread() == Some(&v.thread));
+        let column = thread_width.min(style::COLUMN_MAX);
         let selected = changes.map(|v| v.turn);
         if self.scroll.change_turn != selected {
             self.scroll.changes = ScrollHandle::new();
@@ -541,7 +562,7 @@ impl Render for AgentSurface {
                             body = body.children(surface.earlier_review_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                            body = body.child(surface.review_group(&controller, group, p, now, cx));
+                            body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
                         }
                     }
                     let mut fork_note = surface.fork_history_note(&controller, p, cx);
@@ -778,7 +799,7 @@ impl Render for AgentSurface {
                 &controller,
                 HeaderContext {
                     beside: parent.is_some(),
-                    width: main_width,
+                    width: thread_width,
                     layout: header_layout,
                     view,
                     mark: mark(),
@@ -822,7 +843,7 @@ impl Render for AgentSurface {
                 main.children(self.side_details(&controller, parent.is_some(), p, cx))
             })
             .when(in_thread, |main| {
-                main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
+                main.children(self.waiting_reviews(state, state.thread(), thread_width, p, cx))
             })
             .when_some(changes, |main, view| {
                 main.child(self.change_heading(state, view, column, p, window, cx))
@@ -1040,7 +1061,7 @@ impl Render for AgentSurface {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
                 if this.model.read(cx).agent.fork_folders_open() {
@@ -1309,6 +1330,19 @@ impl Render for AgentSurface {
                     cx.notify();
                     return;
                 }
+                if this.scroll.subagent_id.is_some()
+                    && !this.picker_open
+                    && !this.model.read(cx).agent.share_menu_open()
+                    && this.renaming.is_none()
+                    && !modifiers.modified()
+                    && !this.input.focus_handle(cx).is_focused(w)
+                    && super::reading::scroll_by_key(&this.scroll.subagent, key, px(20.))
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let composer_mounted = this.composer_mounted(w, cx);
                 if key == "enter"
                     && event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.control
@@ -1319,6 +1353,7 @@ impl Render for AgentSurface {
                 {
                     cx.stop_propagation();
                 } else if key == "enter"
+                    && composer_mounted
                     && should_take_composer_enter(
                         false,
                         &event.keystroke.modifiers,
@@ -1376,6 +1411,15 @@ impl Render for AgentSurface {
                         (agent.share_menu_open(), agent.pending_ask())
                     }
                     && docked_ask_visible(this.picker_open, share_open)
+                    && (f32::from(w.viewport_size().width) >= style::WIDE_FROM
+                        || this.model.read(cx).agent.open_subagent_showing().is_none_or(|sub_id| {
+                            this.model
+                                .read(cx)
+                                .agent
+                                .state()
+                                .find_subagent(sub_id)
+                                .is_some_and(|(t, _)| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
+                        }))
                 {
                     let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
                     let bare_unfocused_digit = !modifiers.alt
@@ -1434,7 +1478,11 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);
-                } else if key == "escape" && this.scroll.change_turn.is_some() {
+                } else if key == "escape"
+                    && (this.scroll.change_turn.is_some()
+                        || this.scroll.subagent_id.is_some()
+                        || this.model.read(cx).agent.state().beside_parent().is_some())
+                {
                     cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1460,12 +1508,55 @@ impl Render for AgentSurface {
                 };
                 root.child(self.beside(&controller, pane, p, now, window, cx))
             })
-            .child(main)
+            .child(if subagent_narrow {
+                if let Some((turn, subagent)) = open_subagent {
+                    self.subagent_pane(
+                        &controller,
+                        subagent_pane::SubagentPane {
+                            turn,
+                            subagent,
+                            scroll: &self.scroll.subagent,
+                            width: main_width,
+                            narrow: true,
+                            composer_focused,
+                        },
+                        p,
+                        now,
+                        window,
+                        cx,
+                    )
+                } else {
+                    main
+                }
+            } else {
+                main
+            })
+            .when(subagent_beside, |root| {
+                if let Some((turn, subagent)) = open_subagent {
+                    root.child(self.subagent_pane(
+                        &controller,
+                        subagent_pane::SubagentPane {
+                            turn,
+                            subagent,
+                            scroll: &self.scroll.subagent,
+                            width: main_width,
+                            narrow: false,
+                            composer_focused,
+                        },
+                        p,
+                        now,
+                        window,
+                        cx,
+                    ))
+                } else {
+                    root
+                }
+            })
             .children(
                 [columns.threads, columns.review]
                     .into_iter()
                     .flatten()
-                    .map(|divider| self.column_handle(divider, parent_width, state, p, cx)),
+                    .map(|divider| self.column_handle(divider, parent_width, subagent_beside, state, p, cx)),
             )
             .children(self.selection_pill(state, p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
@@ -1567,16 +1658,17 @@ impl Render for AgentSurface {
             let list = controller.list_snapshot.clone();
             canvas(
                 move |_, _, cx| {
-                    let (thread_area, parent_area) = {
+                    let (thread_area, parent_area, subagent_area) = {
                         let mut f = frame.borrow_mut();
                         f.parent_area = parent_scroll.as_ref().map(super::reading::Reading::bounds);
-                        (f.thread_area, f.parent_area)
+                        (f.thread_area, f.parent_area, f.subagent_area)
                     };
                     let (valid, anchor_changed) = {
                         let mut next = next_sel.borrow_mut();
                         let mut last = last_sel.borrow_mut();
                         next.thread_area = thread_area;
                         next.parent_area = parent_area;
+                        next.subagent_area = subagent_area;
                         let prev_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())

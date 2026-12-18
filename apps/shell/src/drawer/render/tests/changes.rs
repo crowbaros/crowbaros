@@ -381,13 +381,7 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
     };
     assert!(!heading(win, "1 file changed"));
     view.read_with(win, |v, _| {
-        assert!(
-            !v.frame
-                .borrow()
-                .controls
-                .iter()
-                .any(|(id, _, _)| id.starts_with("changes:"))
-        );
+        assert!(v.frame.borrow().controls.iter().any(|(id, _, _)| id == "changes:2"));
     });
     click_drawer_control(&view, win, "change-view");
     assert!(heading(win, "1 file changed"));
@@ -406,7 +400,6 @@ fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx:
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     check_button(win, "Changes", false);
-    click_drawer_control(&view, win, "acts:2");
     click_drawer_control(&view, win, "changes:2");
     assert!(heading(win, "1 file changed"));
     win.simulate_keystrokes("escape");
