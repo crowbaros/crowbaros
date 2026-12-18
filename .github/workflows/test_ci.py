@@ -23,6 +23,7 @@ import check_python
 import check_shell
 import classify
 from desktop_key import desktop_key
+import verify
 
 # Isolate git from host/system config so tests match CI runner defaults.
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
@@ -33,6 +34,7 @@ WORKFLOW_DIR = Path(__file__).resolve().parent
 WORKFLOW = WORKFLOW_DIR / 'ci.yml'
 COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
+VERIFY = WORKFLOW_DIR / 'verify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
 
 
@@ -73,6 +75,7 @@ class Changes(unittest.TestCase):
             shutil.copy2(REPO_ROOT / member / 'Cargo.toml', dst)
         (self.repo / '.github/workflows').mkdir(parents=True, exist_ok=True)
         shutil.copy2(CLASSIFY, self.repo / '.github/workflows/classify.py')
+        shutil.copy2(VERIFY, self.repo / '.github/workflows/verify.py')
 
         self.first = self.commit({
             'README.md': 'CrowbarOS\n',
@@ -133,7 +136,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(cli=True, base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false',
+            'spelling_desktop': 'false', 'verify_packages': '',
         })
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
@@ -191,7 +194,7 @@ class Changes(unittest.TestCase):
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
             'rust_packages': ' '.join(sorted(affected - gpui)),
             'interface_packages': ' '.join(sorted(affected & gpui)), 'saved_appearance': 'true',
-            'spelling_desktop': 'true',
+            'spelling_desktop': 'true', 'verify_packages': '',
         })
 
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
@@ -201,7 +204,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false',
+            'spelling_desktop': 'false', 'verify_packages': '',
         })
 
     def test_a_lab_script_runs_lab_scripts_alone(self):
@@ -209,7 +212,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false',
+            'spelling_desktop': 'false', 'verify_packages': '',
         })
 
     def test_a_python_fixture_in_a_crate_runs_its_suite_and_the_python_checks(self):
@@ -221,7 +224,8 @@ class Changes(unittest.TestCase):
 
         self.commit({'docs/evidence/record.py': 'historical record\n'})
         self.assertEqual(set(check_python.sources(self.repo)), {
-            '.github/workflows/classify.py', 'base/void_base.py', 'lab/void/guest.py', path,
+            '.github/workflows/classify.py', '.github/workflows/verify.py',
+            'base/void_base.py', 'lab/void/guest.py', path,
         })
 
     def test_compositor_core_skips_unrelated_rust_and_interface_jobs(self):
@@ -229,7 +233,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false',
+            'spelling_desktop': 'false', 'verify_packages': '',
         })
 
     def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
@@ -730,7 +734,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs, {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false',
+            'spelling_desktop': 'false', 'verify_packages': '',
         })
 
     def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
@@ -815,7 +819,7 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
-        self.assertIn('needs: [changes, check, guardrails, rust, shell, compositor, boot]', text)
+        self.assertIn('needs: [changes, check, guardrails, rust, shell, compositor, verify, boot]', text)
         self.assertIn('key: base-build-${{ steps.name.outputs.desktop }}\n          restore-keys: base-build-\n', text)
 
     def test_a_pull_request_never_boots(self):
@@ -1596,6 +1600,136 @@ class CachedBuildTimes(unittest.TestCase):
                 self.assertEqual(self.output.read_text(), '')
                 self.assertIn('builds from the start', out)
                 self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
+
+
+class FormalVerification(unittest.TestCase):
+    def test_discovery_finds_verified_crates_and_ignores_comments(self):
+        self.assertEqual(verify.discover_verified_packages(REPO_ROOT), {'crowbar-protocol': 'Cargo.toml'})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a", "b"]\n')
+            for name, src in (
+                ('a', '// #[kani::proof]\npub fn plain() {}\n'),
+                ('b', '#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    fn p() {}\n}\n'),
+            ):
+                (root / name / 'src').mkdir(parents=True)
+                (root / name / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n')
+                (root / name / 'src/lib.rs').write_text(src)
+            self.assertEqual(verify.discover_verified_packages(root), {'b': 'Cargo.toml'})
+
+    def test_classifier_scopes_verification_to_affected_verified_crates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            env = {'PATH': os.environ['PATH'], 'HOME': tmp, 'LC_ALL': 'C.UTF-8', **GIT_ENV}
+
+            def git(*args):
+                return subprocess.run(
+                    ['git', *args], cwd=repo, env=env, check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            def commit(files):
+                for path, text in files.items():
+                    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / path).write_text(text)
+                git('add', '-A')
+                git('commit', '-q', '-m', 'change')
+                return git('rev-parse', 'HEAD')
+
+            def run_classify(**event):
+                outputs, _ = classify.classify(repo, {
+                    'EVENT': event.get('event', 'pull_request'),
+                    'PR_BASE': event.get('base', ''),
+                    'PR_HEAD': event.get('head', ''),
+                    'BEFORE': event.get('before', ''),
+                    'AFTER': event.get('after', ''),
+                })
+                return outputs
+
+            git('init', '-q', '-b', 'main')
+            base = commit({
+                'Cargo.toml': '[workspace]\nmembers = ["ipc", "proto", "other"]\n',
+                'ipc/Cargo.toml': '[package]\nname = "ipc"\n',
+                'ipc/src/lib.rs': 'pub fn id() {}\n',
+                'proto/Cargo.toml': '[package]\nname = "proto"\n[dependencies]\nipc = { path = "../ipc" }\n',
+                'proto/src/lib.rs': '#[cfg(kani)]\nmod proofs { #[kani::proof] fn ok() {} }\n',
+                'other/Cargo.toml': '[package]\nname = "other"\n',
+                'other/src/lib.rs': 'pub fn other() {}\n',
+                '.github/workflows/verify.py': '# runner\n',
+            })
+
+            unrelated = commit({'other/src/lib.rs': 'pub fn other() { let _ = 1; }\n'})
+            self.assertEqual(run_classify(base=base, head=unrelated)['verify_packages'], '')
+
+            direct = commit({'proto/src/lib.rs': '#[cfg(kani)]\nmod proofs { #[kani::proof] fn ok() { assert!(true); } }\n'})
+            self.assertEqual(run_classify(base=unrelated, head=direct)['verify_packages'], 'proto')
+
+            dep = commit({'ipc/src/lib.rs': 'pub fn id() -> u8 { 1 }\n'})
+            self.assertEqual(run_classify(base=direct, head=dep)['verify_packages'], 'proto')
+
+            runner = commit({'.github/workflows/verify.py': '# updated runner\n'})
+            runner_needs = run_classify(base=dep, head=runner)
+            self.assertEqual(runner_needs['verify_packages'], 'proto')
+            self.assertEqual(runner_needs['lab_scripts'], 'true')
+            self.assertEqual(runner_needs['rust_packages'], '')
+
+            docs = commit({'README.md': 'docs only\n'})
+            self.assertEqual(run_classify(base=runner, head=docs)['verify_packages'], '')
+            self.assertEqual(run_classify(event='schedule', after=docs)['verify_packages'], 'proto')
+
+    def test_verify_runner_fails_closed_on_failure_empty_incomplete_or_timeout(self):
+        def fake_run(returncode, stdout, stderr=''):
+            return subprocess.CompletedProcess(['cargo', 'kani'], returncode, stdout=stdout, stderr=stderr)
+
+        with redirect_stdout(io.StringIO()), patch('verify.subprocess.run', return_value=fake_run(
+            0, 'Complete - 8 successfully verified harnesses, 0 failures, 8 total.\n',
+        )):
+            ok, row, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml')
+            self.assertTrue(ok)
+            self.assertIsNone(err)
+            self.assertEqual((row['passed'], row['failed'], row['total']), (8, 0, 8))
+
+        for label, result in [
+            ('nonzero exit', fake_run(1, 'Complete - 8 successfully verified harnesses, 0 failures, 8 total.\n')),
+            ('no harnesses', fake_run(0, 'No proof harnesses (functions with #[kani::proof]) were found to verify.\n')),
+            ('zero total', fake_run(0, 'Complete - 0 successfully verified harnesses, 0 failures, 0 total.\n')),
+            ('failed harness', fake_run(0, 'Complete - 7 successfully verified harnesses, 1 failures, 8 total.\n')),
+            ('incomplete', fake_run(0, 'Complete - 7 successfully verified harnesses, 0 failures, 8 total.\n')),
+            ('truncated', fake_run(0, 'Checking harness foo...\n')),
+        ]:
+            with self.subTest(case=label), redirect_stdout(io.StringIO()), patch('verify.subprocess.run', return_value=result):
+                ok, _, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml')
+                self.assertFalse(ok)
+                self.assertIsNotNone(err)
+
+        with redirect_stdout(io.StringIO()), patch(
+            'verify.subprocess.run', side_effect=subprocess.TimeoutExpired(['cargo', 'kani'], 5),
+        ):
+            ok, _, err = verify.verify_package(REPO_ROOT, 'crowbar-protocol', 'Cargo.toml', package_timeout=5)
+            self.assertFalse(ok)
+            self.assertIn('timed out', err)
+
+        with patch('verify.shutil.which', return_value=None):
+            self.assertIn(verify.KANI_VERSION, verify.check_kani_available())
+
+        with patch('verify.shutil.which', return_value='/usr/bin/cargo-kani'), patch(
+            'verify.subprocess.run', return_value=fake_run(0, 'Kani Rust Verifier 0.0.1 (cargo plugin)\n'),
+        ):
+            self.assertIn(verify.KANI_VERSION, verify.check_kani_available())
+            self.assertIsNone(verify.check_kani_available(allow_version_mismatch=True))
+
+    def test_ci_verify_job_pins_kani_release_and_blocks_gate(self):
+        text = WORKFLOW.read_text()
+        self.assertIn('verify_packages: ${{ steps.classify.outputs.verify_packages }}', text)
+        job = text.split('  verify:\n', 1)[1].split('  # Boot checks', 1)[0]
+        self.assertIn("if: needs.changes.outputs.verify_packages != ''", job)
+        self.assertIn(f'kani-verifier --version {verify.KANI_VERSION}', job)
+        self.assertIn(verify.KANI_TOOLCHAIN, job)
+        self.assertIn(verify.KANI_LINUX_X86_64_URL, job)
+        self.assertIn(verify.KANI_LINUX_X86_64_SHA256, job)
+        self.assertIn('python3 .github/workflows/verify.py "${args[@]}"', job)
+        gate = text.split('  gate:\n', 1)[1]
+        self.assertIn('verify', gate)
 
 
 if __name__ == '__main__':

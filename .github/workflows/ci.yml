@@ -45,6 +45,7 @@ jobs:
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
       spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
+      verify_packages: ${{ steps.classify.outputs.verify_packages }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
       - name: Checkout
@@ -498,6 +499,65 @@ jobs:
     if: needs.changes.outputs.compositor == 'true'
     uses: ./.github/workflows/compositor.yml
 
+  verify:
+    name: Verify
+    needs: changes
+    if: needs.changes.outputs.verify_packages != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
+
+      - name: Restore Kani installation
+        id: kani_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.kani/kani-0.68.0
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+          key: ci-kani-0.68.0-x86_64-linux
+
+      - name: Install Kani
+        if: steps.kani_cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install --locked kani-verifier --version 0.68.0
+          bundle="$RUNNER_TEMP/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz" -o "$bundle"
+          echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $bundle" | sha256sum -c -
+          cargo kani setup --use-local-bundle "$bundle"
+
+      - name: Save Kani installation
+        if: github.event_name != 'pull_request' && steps.kani_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.kani/kani-0.68.0
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+          key: ${{ steps.kani_cache.outputs.cache-primary-key }}
+
+      - name: Prepare GPUI
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
+
+      - name: Verify formal proofs
+        env:
+          AFFECTED: ${{ needs.changes.outputs.verify_packages }}
+        run: |
+          read -ra packages <<< "$AFFECTED"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          python3 .github/workflows/verify.py "${args[@]}"
+
   # Boot checks run only on main/weekly schedules because GitHub runners disallow nested VMs on PRs.
   boot:
     name: Base boots
@@ -729,7 +789,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, guardrails, rust, shell, compositor, boot]
+    needs: [changes, check, guardrails, rust, shell, compositor, verify, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

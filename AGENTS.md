@@ -128,6 +128,16 @@ details out of public evidence. Use `--no-build` only to try driver edits.
   GitHub does not support a VM inside its runners: then show the check's
   `.lab/base/boot-<time>.log` and open an issue.
 - A bug fix comes with a test that fails without the fix.
+- Formal verification uses [Kani](docs/development/formal-verification.md) under
+  `#[cfg(kani)]` for pure deterministic logic (bounds, state transitions,
+  protocol validation, geometry, and authorization invariants) where verifying
+  the full or explicitly bounded domain pays off. Use property-based tests when
+  symbolic execution is too slow or unsupported, and conventional tests for
+  readable examples, regressions, wire/fixture compatibility, external systems,
+  UI, and timing. Never call sampled testing a proof. Run
+  `python3 .github/workflows/verify.py -p <package>` when changing a crate with
+  `#[kani::proof]` harnesses or its dependencies; CI's `Verify` job enforces it
+  on affected crates under `CI passed`.
 - While you iterate, run the quickest thing that can fail: the component's
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
