@@ -339,7 +339,9 @@ mod tests {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES ('sub','thread',1,'session','Helper','working',?1,1)",
+            "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
+                ('sub','thread',1,'session','Helper','working',?1,1),
+                ('stale','thread',1,'stale-session','Stale helper','working',?1,2)",
             [now],
         )
         .unwrap();
@@ -361,6 +363,27 @@ mod tests {
                 .unwrap(),
             "working"
         );
+        db.execute_batch("DROP TRIGGER deny_subagent_end").unwrap();
+        drop(db);
+        let effects = service.wake(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| matches!(
+            broadcast.message,
+            crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Subagent { .. })
+        )));
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='sub'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "done"
+        );
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='stale'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(service.journal.retry_wait(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1071,7 +1071,7 @@ impl<'a> Recorder<'a> {
         for turn in task_turns {
             match self.store.is_assigned_turn(thread_id, turn) {
                 Ok(false) => {}
-                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), turn, false),
+                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), turn, true),
                 Err(err) => {
                     store_failed(log, &err);
                     self.journal.keep_task_ending(thread_id.to_string(), turn, true);
