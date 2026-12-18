@@ -130,14 +130,14 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     let (summary, description, mutates, input_schema, output_schema) = match action {
         Action::Status => (
             "Show transfer settings and activity.",
-            "Read settings, trusted devices, active transfers, pending requests, recent receipts and completed, failed or cancelled sends.",
+            "Read settings, trusted devices, active transfers, pending requests, recent receipts, send outcomes and Browser Drop activity.",
             false,
             empty_input_schema(),
             bounded(status()),
         ),
         Action::Set => (
             "Change transfer settings.",
-            "Change discoverability, device name or download folder, or revoke trust by certificate fingerprint. Turning discovery off also stops active transfers.",
+            "Change discoverability, device name or download folder, or revoke trust by certificate fingerprint. Turning discovery off stops LocalSend transfers. Browser Drop runs independently.",
             true,
             json!({
                 "type":"object", "minProperties":1, "additionalProperties":false,
@@ -193,6 +193,8 @@ mod tests {
             assert!(desc.output_schema["properties"][key].is_object());
         }
         let set = descriptor_for(ActionId::TransferSet);
+        assert!(set.description.contains("LocalSend"));
+        assert!(set.description.contains("Browser Drop"));
         let status_action = descriptor_for(ActionId::TransferStatus);
         let pending = &status_action.output_schema["properties"]["pending"]["items"];
         assert_eq!(pending["properties"]["text"]["type"], "null");

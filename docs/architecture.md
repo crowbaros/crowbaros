@@ -314,16 +314,22 @@ that takes no other program's word for who is asking.
   ([`identity.rs`](../compositor/src/identity.rs)).
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
-- **A nearby device proves its key.** Transfer listens for LocalSend only
+- **A trusted LocalSend device proves its key.** Transfer listens for LocalSend only
   when the person turns on discovery. It starts off. An announcement
   supplies a name and address for discovery. An outgoing transfer checks
   the selected fingerprint against the server's TLS certificate. A name
   saved with a trusted fingerprint cannot silently select a different
   certificate. An incoming sender needs the person's approval for that
   request unless it proves possession of a trusted certificate's key.
-  A sender without that proof cannot gain lasting trust. A nearby device
+  A sender without that proof cannot gain lasting trust. A LocalSend device
   can offer items for the configured folder or send text for review.
   It cannot choose a local destination, read files or start a send.
+- **A Browser Drop link grants access for one session.** The person starts
+  this listener separately on a trusted network. Anyone who can read the
+  link, including someone who can see the HTTP traffic, can submit files
+  and text and download the files the person stages. A browser never
+  becomes a trusted LocalSend device. Ending the session revokes the link
+  and discards the list of downloads.
 - **The shell is apart from the person.** It cannot read or write the
   person's home. The launcher service runs as the person. It reads and
   saves settings for the shell, opens files in their default app, clones
