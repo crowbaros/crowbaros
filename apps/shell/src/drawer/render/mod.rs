@@ -256,14 +256,7 @@ impl Render for AgentSurface {
         let narrow_subagent = subagent_narrow
             .then(|| open_subagent.map(|(turn, sub)| (turn.turn, sub.id.clone())))
             .flatten();
-        let narrow_subagent_has_composer = open_subagent.is_some_and(|(turn, sub)| {
-            subagent_narrow
-                && controller.pending_ask.as_ref().is_some_and(|ask| {
-                    matches!(ask.kind, agent::PendingAskKind::Question(_))
-                        && subagent_pane::subagent_owns_ask(turn, &sub.id, ask)
-                })
-        });
-        if subagent_narrow && !narrow_subagent_has_composer && self.input.focus_handle(cx).is_focused(window) {
+        if subagent_narrow && !self.composer_mounted(window, cx) && self.input.focus_handle(cx).is_focused(window) {
             cx.defer_in(window, |this, w, cx| w.focus(&this.focus, cx));
         }
         if let Some(grab) = self.resize_grab {
@@ -1340,7 +1333,7 @@ impl Render for AgentSurface {
                     cx.notify();
                     return;
                 }
-                if narrow_subagent.is_some()
+                if this.scroll.subagent_id.is_some()
                     && !this.picker_open
                     && !this.model.read(cx).agent.share_menu_open()
                     && this.renaming.is_none()
@@ -1352,18 +1345,7 @@ impl Render for AgentSurface {
                     cx.notify();
                     return;
                 }
-                let composer_mounted = narrow_subagent.as_ref().is_none_or(|(turn_no, sub_id)| {
-                    let agent = &this.model.read(cx).agent;
-                    agent.pending_ask().is_some_and(|ask| {
-                        matches!(ask.kind, agent::PendingAskKind::Question(_))
-                            && agent
-                                .state()
-                                .turns()
-                                .iter()
-                                .find(|t| t.turn == *turn_no)
-                                .is_some_and(|t| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
-                    })
-                });
+                let composer_mounted = this.composer_mounted(w, cx);
                 if key == "enter"
                     && event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.control

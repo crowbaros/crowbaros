@@ -699,7 +699,10 @@ impl AgentSurface {
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
-        let _ = write!(label, " · {right_text} · {} · {model}", mark.name);
+        if !(activity == Activity::Waiting && right_text == "Working") {
+            let _ = write!(label, " · {right_text}");
+        }
+        let _ = write!(label, " · {} · {model}", mark.name);
         if has_draft {
             label.push_str(" · Draft");
         }

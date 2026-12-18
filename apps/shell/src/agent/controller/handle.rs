@@ -734,6 +734,41 @@ impl AgentController {
             && !self.fork_folders_open()
     }
 
+    /// The native subagent ID currently open in a pane for the active thread.
+    pub(crate) fn open_subagent_showing(&self) -> Option<&str> {
+        if self.state.list_view() {
+            return None;
+        }
+        let thread = self.state.thread()?;
+        if self
+            .unfolded
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.thread == thread)
+        {
+            return None;
+        }
+        self.unfolded
+            .open_subagent
+            .as_deref()
+            .filter(|id| self.state.find_subagent(id).is_some())
+    }
+
+    /// Whether `AgentIntent::Dismiss` would navigate from a delegated child back to its parent.
+    pub(crate) fn dismiss_returns_to_parent(&self) -> bool {
+        !self.fork_folders_open()
+            && !self.unfolded.header_menu
+            && !self.shares.share_menu_open()
+            && !self.in_hand.confirm_delete()
+            && !self.confirm_promotion()
+            && !self.project_form_open()
+            && self.menu().is_none()
+            && self.unfolded.changes.is_none()
+            && self.unfolded.open_subagent.is_none()
+            && self.suggestion().is_none()
+            && self.state.beside_parent().is_some()
+    }
+
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         let mut effects = self.update_intent(intent);

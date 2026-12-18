@@ -357,7 +357,7 @@ impl AgentSurface {
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.action(toggle.clone(), w, cx);
                             if focus_composer {
-                                w.focus(&this.input.focus_handle(cx), cx);
+                                this.focus_composer(w, cx);
                             }
                         }))
                         .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
@@ -544,7 +544,7 @@ impl AgentSurface {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(click.clone(), w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 }))
                 .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                     cx.stop_propagation();
@@ -660,7 +660,7 @@ impl AgentSurface {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(click.clone(), w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 }))
                 .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                     cx.stop_propagation();

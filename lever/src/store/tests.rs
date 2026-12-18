@@ -3763,6 +3763,21 @@ fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_an
                ('g-v41','parent',1,'k-v41','h-v41',20,'folder-1');
              INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
                ('task-v41','g-v41',0,'codex','gpt','/tmp','read-only','working',20,'child',1);
+             DROP TABLE steers;
+             CREATE TABLE steers (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+               turn_number INTEGER NOT NULL,
+               text TEXT NOT NULL,
+               context TEXT,
+               shares TEXT,
+               images TEXT,
+               documents TEXT,
+               at INTEGER NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
+               ('parent',1,'Legacy steer',3,15);
              UPDATE meta SET value='41' WHERE key='schema_version';
              PRAGMA foreign_keys = ON;",
         )
@@ -3783,6 +3798,9 @@ fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_an
     assert_eq!(parent.turns[0].tasks.len(), 1);
     assert_eq!(parent.turns[0].tasks[0].at, None);
     assert_eq!(parent.turns[0].tasks[0].seq, None);
+    assert_eq!(parent.turns[0].steered.len(), 1);
+    assert_eq!(parent.turns[0].steered[0].text, "Legacy steer");
+    assert_eq!(parent.turns[0].steered[0].seq, None);
 
     store
         .conn

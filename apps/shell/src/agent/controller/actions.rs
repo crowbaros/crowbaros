@@ -741,19 +741,24 @@ impl AgentController {
             ThreadAction::ChangeView => {
                 if self.unfolded.changes.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
-                } else if let Some(thread) = self.state.thread()
-                    && let Some(turn) = self
-                        .state
-                        .change_turns()
-                        .rev()
-                        .find(|t| t.changes.is_some_and(|s| s.files > 0))
-                        .or_else(|| self.state.change_turns().next_back())
-                    && let Some(command) = self
-                        .unfolded
-                        .toggle_changes(&self.state, thread.to_owned(), turn.turn, None)
-                {
-                    self.unfolded.open_subagent = None;
-                    effects.push(AgentEffect::SendLeverCommand(command));
+                } else {
+                    let target = self.state.thread().and_then(|thread| {
+                        self.state
+                            .change_turns()
+                            .rev()
+                            .find(|t| t.changes.is_some_and(|s| s.files > 0))
+                            .or_else(|| self.state.change_turns().next_back())
+                            .map(|turn| (thread.to_owned(), turn.turn))
+                    });
+                    if let Some((thread, turn_no)) = target
+                        && let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn_no, None)
+                    {
+                        if let Some(closed) = self.unfolded.open_subagent.take() {
+                            self.clear_closed_subagent_ask(&closed);
+                            self.sync_pending_question(effects);
+                        }
+                        effects.push(AgentEffect::SendLeverCommand(command));
+                    }
                 }
             }
             ThreadAction::Changes { thread, turn, file } => {
@@ -762,7 +767,10 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(command));
                 }
                 if opening && self.unfolded.changes.is_some() {
-                    self.unfolded.open_subagent = None;
+                    if let Some(closed) = self.unfolded.open_subagent.take() {
+                        self.clear_closed_subagent_ask(&closed);
+                        self.sync_pending_question(effects);
+                    }
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 }
             }
@@ -772,11 +780,11 @@ impl AgentController {
                 }
                 let previous = self.unfolded.open_subagent.clone();
                 self.unfolded.toggle_subagent(id);
-                if self.unfolded.open_subagent.is_some() {
+                if previous != self.unfolded.open_subagent {
+                    if let Some(closed) = previous.as_deref() {
+                        self.clear_closed_subagent_ask(closed);
+                    }
                     self.sync_open_subagent_ask();
-                    self.sync_pending_question(effects);
-                } else if let Some(closed) = previous.as_deref() {
-                    self.clear_closed_subagent_ask(closed);
                     self.sync_pending_question(effects);
                 }
                 effects.push(AgentEffect::Focus(if self.unfolded.open_subagent.is_some() {

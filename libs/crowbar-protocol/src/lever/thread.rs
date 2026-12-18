@@ -367,7 +367,8 @@ pub struct ActWire {
     /// answered, over all its messages that are no prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
-    /// Thread-wide chronological sequence number across timeline items.
+    /// Thread-wide chronological sequence number across top-level timeline items,
+    /// or per-subagent sequence number on a subagent's own acts.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
 }

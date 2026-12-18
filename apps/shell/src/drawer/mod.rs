@@ -630,14 +630,14 @@ impl AgentSurface {
         }
     }
 
-    fn composer_mounted(&self, window: &Window, cx: &Context<Self>) -> bool {
-        let Some(sub_id) = self.scroll.subagent_id.as_deref() else {
-            return true;
-        };
+    fn composer_mounted(&self, window: &Window, cx: &App) -> bool {
         if f32::from(window.viewport_size().width) >= style::WIDE_FROM {
             return true;
         }
         let agent = &self.model.read(cx).agent;
+        let Some(sub_id) = agent.open_subagent_showing() else {
+            return true;
+        };
         agent.pending_ask().is_some_and(|ask| {
             matches!(ask.kind, agent::PendingAskKind::Question(_))
                 && agent
@@ -790,6 +790,7 @@ impl AgentSurface {
                 let agent = &self.model.read(cx).agent;
                 agent.current_draft().starts_with('/') && agent.pending_question().is_none()
             }
+            AgentIntent::Dismiss => self.model.read(cx).agent.dismiss_returns_to_parent(),
             _ => false,
         };
         if leaving {

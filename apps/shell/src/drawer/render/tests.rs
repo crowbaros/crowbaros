@@ -5653,7 +5653,8 @@ fn narrow_subagent_pane_blocks_shortcuts_for_hidden_requests_and_completes_own_q
                     "answer": "Running helpers.",
                     "subagents": [
                         {"subagent": "sub-a", "title": "Agent A", "state": "working", "started": 100},
-                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100}
+                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100},
+                        {"subagent": "sub-c", "title": "Agent C", "state": "working", "started": 100}
                     ],
                     "requests": [{
                         "request": "req-b",
@@ -5853,7 +5854,8 @@ fn narrow_subagent_pane_selects_opened_subagents_waiting_ask_and_preserves_quest
                     "answer": "Running two agents.",
                     "subagents": [
                         {"subagent": "sub-a", "title": "Agent A", "state": "working", "started": 100},
-                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100}
+                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100},
+                        {"subagent": "sub-c", "title": "Agent C", "state": "working", "started": 100}
                     ],
                     "requests": [
                         {
@@ -5915,6 +5917,22 @@ fn narrow_subagent_pane_selects_opened_subagents_waiting_ask_and_preserves_quest
         "opening waiting Agent B must show Agent B's permission request even when Agent A is ahead in the queue"
     );
 
+    model.update(win, |m, _| {
+        m.agent
+            .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Subagent(
+                "sub-c".into(),
+            )));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            frame.subagent_area.is_some() && !frame.controls.iter().any(|(id, _, _)| id.starts_with("answer:"))
+        }),
+        "switching directly to non-waiting Agent C must not keep Agent B's ask pinned"
+    );
+
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     assert_eq!(
@@ -5923,7 +5941,7 @@ fn narrow_subagent_pane_selects_opened_subagents_waiting_ask_and_preserves_quest
             .pending_question()
             .map(|pq| (pq.request_id, pq.selected_options))),
         Some(("req-a".into(), vec!["Unit".into()])),
-        "closing Agent B must restore Agent A's question with its draft preserved"
+        "closing Agent C after switching from Agent B must restore Agent A's question with its draft preserved"
     );
 }
 
@@ -6001,6 +6019,10 @@ fn narrow_subagent_show_all_toggle_keeps_escape_working_and_blocks_hidden_enter(
         view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()),
         "Escape must still close narrow subagent pane after toggling Show all of it"
     );
+    assert!(
+        win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)),
+        "closing narrow subagent pane with Escape must restore focus to the main composer"
+    );
 }
 
 #[gpui::test]
@@ -6068,10 +6090,139 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         .find(|l| l.starts_with("Check the tests"))
         .expect("delegated task button label present");
     assert!(
-        row_label.contains("Waiting for you") && !row_label.contains("· Done ·"),
-        "waiting delegated follow-up must announce Waiting for you, got: {row_label}"
+        row_label.contains("Waiting for you") && !row_label.contains("· Done ·") && !row_label.contains("· Working"),
+        "waiting delegated follow-up must announce Waiting for you without Done or Working, got: {row_label}"
     );
     let _ = view;
+}
+
+#[gpui::test]
+fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_reading_position(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let long_answer = (0..120)
+        .map(|i| format!("Paragraph {i}: detailed verification notes for keyboard scrolling."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Wide keyboard scroll",
+                "working": false,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit",
+                    "answer": "Opened subagent.",
+                    "state": "done",
+                    "subagents": [{
+                        "subagent": "sub-wide",
+                        "title": "Long response helper",
+                        "state": "done",
+                        "started": 100,
+                        "ended": 120,
+                        "messages": [{"role": "answer", "text": long_answer}]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 948., false, cx));
+    win.simulate_resize(size(px(948.), px(640.)));
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "subagent:sub-wide");
+    let before = view.read_with(win, |v, _| v.scroll.subagent.offset().y);
+    win.simulate_keystrokes("pagedown");
+    win.run_until_parked();
+    let after = view.read_with(win, |v, _| v.scroll.subagent.offset().y);
+    assert!(
+        after < before,
+        "PageDown in wide native subagent pane must scroll the pane (before={before:?}, after={after:?})"
+    );
+
+    let child_turns: Vec<_> = (1..=12)
+        .map(|turn| {
+            json!({
+                "turn": turn,
+                "message": format!("Question {turn}"),
+                "state": "done",
+                "answer": "A paragraph of text that wraps across several lines. ".repeat(6)
+            })
+        })
+        .collect();
+    let child_resumed = json!({
+        "reply": "resumed",
+        "thread": "child",
+        "title": "Check the tests",
+        "parent": {"thread": "parent", "turn": 1, "group": "check", "task": "test", "kind": "review"},
+        "turns": child_turns
+    });
+    let parent_resumed = json!({
+        "reply": "resumed",
+        "thread": "parent",
+        "title": "Wide keyboard scroll",
+        "turns": [{
+            "turn": 1,
+            "message": "Audit",
+            "answer": "Opened subagent.",
+            "state": "done"
+        }]
+    });
+    let open_child = |win: &mut gpui::VisualTestContext| {
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.action(crate::agent::ThreadAction::Open("child".into()), w, cx);
+            });
+        });
+        win.run_until_parked();
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&child_resumed).unwrap());
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    open_child(win);
+
+    view.read_with(win, |v, _| {
+        assert!(v.scroll.active.handle.max_offset().y > px(520.));
+        v.scroll.active.handle.set_offset(gpui::point(px(0.), px(-420.)));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let saved_y = view.read_with(win, |v, _| v.scroll.active.handle.offset().y);
+    assert!((saved_y + px(420.)).abs() <= px(1.), "got {saved_y:?}");
+
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        m.agent.handle_event(parse_agent_event(&parent_resumed).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    open_child(win);
+    let restored_y = view.read_with(win, |v, _| v.scroll.active.handle.offset().y);
+    assert!(
+        (restored_y - saved_y).abs() <= px(1.),
+        "Escape from delegated child must preserve reading position on reopen (saved={saved_y:?}, restored={restored_y:?})"
+    );
 }
 
 mod projects;

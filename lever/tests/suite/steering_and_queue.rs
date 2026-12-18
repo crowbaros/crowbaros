@@ -54,7 +54,7 @@ fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() 
         .expect("a steered event");
     assert_eq!(
         events[at],
-        json!({ "event": "steered", "thread": thread, "turn": turn, "text": "Also check the docs" })
+        json!({ "event": "steered", "thread": thread, "turn": turn, "text": "Also check the docs", "order": 1 })
     );
     assert_eq!(text_of(&events[at..]), "Took: Also check the docs");
     assert_eq!(events.last().unwrap()["event"], "done");
@@ -65,7 +65,7 @@ fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() 
     assert_eq!(kept["answer"], "Looking. Took: Also check the docs");
     assert_eq!(
         kept["steered"],
-        json!([{ "text": "Also check the docs", "at": 9 }]),
+        json!([{ "text": "Also check the docs", "at": 9, "order": 1 }]),
         "{kept}"
     );
 

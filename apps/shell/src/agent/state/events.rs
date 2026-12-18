@@ -855,6 +855,7 @@ impl AgentState {
                 // Anchor placeless subagent acts at the current answered offset so updates stay put.
                 if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
                     act.at = act.at.or(existing_act.at);
+                    act.seq = act.seq.or(existing_act.seq);
                     *existing_act = act;
                 } else {
                     act.at = act.at.or(Some(existing_sub.answered_len()));
