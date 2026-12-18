@@ -91,6 +91,33 @@ details out of public evidence. Use `--no-build` only to try driver edits.
   work: the person whose merge came last opens a pull request with the fix and
   a test.
 
+## Establishing correctness
+
+Before writing tests for deterministic logic, identify the properties
+that must hold across its input domain.
+
+Choose the strongest practical way to establish them:
+
+1. Formal verification for well-defined invariants that can be
+   mechanically proven at reasonable cost.
+2. Property-based testing for large input spaces where formal
+   verification is impractical.
+3. Example-based tests for specific behavior, regressions and
+   readable specifications.
+4. Integration and end-to-end tests for behavior that depends on
+   other components or external systems.
+
+When several example-based tests differ only in their inputs, ask
+whether a single property expresses the behavior they share.
+
+Verify the production implementation. State assumptions explicitly.
+Never weaken a property to satisfy the verifier.
+
+Every bug fix must include a check that fails without the fix.
+
+A proof establishes only the property it states. Review the
+specification as carefully as the implementation.
+
 ## Checks
 
 - CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It runs on every
@@ -127,17 +154,10 @@ details out of public evidence. Use `--no-build` only to try driver edits.
   without being asked when the `Base boots` job itself stops working, since
   GitHub does not support a VM inside its runners: then show the check's
   `.lab/base/boot-<time>.log` and open an issue.
-- A bug fix comes with a test that fails without the fix.
-- Formal verification uses [Kani](docs/development/formal-verification.md) under
-  `#[cfg(kani)]` for pure deterministic logic (bounds, state transitions,
-  protocol validation, geometry, and authorization invariants) where verifying
-  the full or explicitly bounded domain pays off. Use property-based tests when
-  symbolic execution is too slow or unsupported, and conventional tests for
-  readable examples, regressions, wire/fixture compatibility, external systems,
-  UI, and timing. Never call sampled testing a proof. Run
-  `python3 .github/workflows/verify.py -p <package>` when changing a crate with
-  `#[kani::proof]` harnesses or its dependencies; CI's `Verify` job enforces it
-  on affected crates under `CI passed`.
+- Run `python3 .github/workflows/verify.py -p <package>` when changing a crate
+  with `#[kani::proof]` harnesses or its dependencies; CI's `Verify` job
+  enforces it on affected crates under `CI passed`
+  ([formal verification guide](docs/development/formal-verification.md)).
 - While you iterate, run the quickest thing that can fail: the component's
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
@@ -164,7 +184,7 @@ details out of public evidence. Use `--no-build` only to try driver edits.
 - Never leak our conversation, prompt, or iteration history into code comments or PR descriptions ("added this", "changed from", "previously", "as requested", "now uses X instead of Y"). Write for readers who have not seen our conversation.
 - Do not add comments that restate the code, explain a change, or justify a decision. If the reasoning matters, put it in the pull request, which becomes the commit message.
 - If code needs a comment to be understood, rewrite the code instead.
-- Allowed: doc comments on public API, license headers, and tool directives with a short reason or issue link.
+- Allowed: doc comments on public API, contract doc comments on `#[kani::proof]` harnesses, license headers, and tool directives with a short reason or issue link.
 - If lint fails on comments, fix the code. If you can't, stop and ask.
 
 ## The repository is public
@@ -191,8 +211,8 @@ secrets read from the environment at run time.
 
 ### Bug fixes
 
-A fix with no test lets the bug come back unseen. Flag a fix to code that adds
-no test which fails without it. A fix to docs alone needs no test.
+A fix with no check lets the bug come back unseen. Flag a fix to code that adds
+no check which fails without it. A fix to docs alone needs none.
 
 ### Decisions
 

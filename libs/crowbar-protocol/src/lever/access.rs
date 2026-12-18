@@ -177,21 +177,120 @@ pub fn mode_description(id: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
+    fn all_representable_modes() -> Vec<AccessMode> {
+        let mut modes = Vec::with_capacity(144);
+        for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
+            for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
+                for automatic in [false, true] {
+                    for network in [false, true] {
+                        for exclude_tmp in [false, true] {
+                            for exclude_tmpdir in [false, true] {
+                                modes.push(AccessMode {
+                                    writes,
+                                    review,
+                                    automatic,
+                                    network,
+                                    exclude_tmp,
+                                    exclude_tmpdir,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        modes
+    }
+
+    fn is_canonical(mode: AccessMode) -> bool {
+        match mode.writes {
+            WriteScope::ReadOnly => !mode.network && !mode.exclude_tmp && !mode.exclude_tmpdir,
+            WriteScope::Workspace => true,
+            WriteScope::Unrestricted => mode.network && !mode.exclude_tmp && !mode.exclude_tmpdir,
+        }
+    }
+
+    pub(in super::super) fn canonical_modes() -> Vec<(AccessMode, String)> {
+        all_representable_modes()
+            .into_iter()
+            .filter(|mode| is_canonical(*mode))
+            .map(|mode| (mode, mode.id()))
+            .collect()
+    }
+
     #[test]
-    fn effective_access_roundtrips_without_ambiguous_or_inapplicable_flags() {
-        for id in [
-            "unrestricted",
-            "read-only",
-            "workspace-write+untrusted+network+no-tmp",
-            "workspace-write+never+no-tmpdir",
-            "unrestricted+on-request+automatic",
+    fn every_canonical_mode_roundtrips_uniquely_and_malformed_ids_are_rejected() {
+        let mut canonical = Vec::new();
+        let mut normalized_unrestricted = 0;
+        for mode in all_representable_modes() {
+            let id = mode.id();
+            if is_canonical(mode) {
+                assert_eq!(AccessMode::parse(&id), Some(mode), "{id}");
+                assert_eq!(access_label(&id), Some(mode.label()), "{id}");
+                assert!(mode.description().contains("run commands"), "{id}");
+                canonical.push((mode, id));
+            } else if mode.writes == WriteScope::Unrestricted
+                && !mode.network
+                && !mode.exclude_tmp
+                && !mode.exclude_tmpdir
+            {
+                assert_eq!(
+                    AccessMode::parse(&id),
+                    Some(AccessMode { network: true, ..mode }),
+                    "{id}"
+                );
+                normalized_unrestricted += 1;
+            } else {
+                assert_eq!(AccessMode::parse(&id), None, "{id}");
+            }
+        }
+        assert_eq!(canonical.len(), 60);
+        assert_eq!(normalized_unrestricted, 6);
+        for (i, (a, id_a)) in canonical.iter().enumerate() {
+            for (b, id_b) in &canonical[i + 1..] {
+                assert_ne!(id_a, id_b, "{a:?} and {b:?} collided on {id_a}");
+            }
+        }
+        for (id, expected) in [
+            (
+                "workspace-write+untrusted+automatic+network+no-tmp+no-tmpdir",
+                AccessMode {
+                    writes: WriteScope::Workspace,
+                    review: Review::Untrusted,
+                    automatic: true,
+                    network: true,
+                    exclude_tmp: true,
+                    exclude_tmpdir: true,
+                },
+            ),
+            (
+                "workspace-write+never+no-tmpdir",
+                AccessMode {
+                    writes: WriteScope::Workspace,
+                    review: Review::Never,
+                    automatic: false,
+                    network: false,
+                    exclude_tmp: false,
+                    exclude_tmpdir: true,
+                },
+            ),
+            (
+                "unrestricted+on-request+automatic",
+                AccessMode {
+                    writes: WriteScope::Unrestricted,
+                    review: Review::OnRequest,
+                    automatic: true,
+                    network: true,
+                    exclude_tmp: false,
+                    exclude_tmpdir: false,
+                },
+            ),
         ] {
-            let policy = AccessMode::parse(id).unwrap();
-            assert_eq!(policy.id(), id);
-            assert!(policy.description().contains("run commands"));
+            assert_eq!(AccessMode::parse(id), Some(expected), "{id}");
+            assert_eq!(expected.id(), id);
         }
         for id in [
             "read-only+network",
@@ -199,8 +298,10 @@ mod tests {
             "unrestricted+never",
             "workspace-write+automatic+automatic",
             "workspace-write+extra",
+            "workspace-write+no-tmpdir+no-tmp",
+            "workspace-write+network+untrusted",
         ] {
-            assert_eq!(AccessMode::parse(id), None);
+            assert_eq!(AccessMode::parse(id), None, "{id}");
         }
     }
 
@@ -213,16 +314,334 @@ mod tests {
     }
 
     #[test]
-    fn a_ceiling_includes_network_temporary_folders_and_request_review() {
+    fn ceiling_examples_show_tightening_and_refused_escalation() {
         let policy = |id: &str| AccessMode::parse(id).unwrap();
         let workspace = policy("workspace-write");
         assert!(policy("read-only").within(workspace));
         assert!(workspace.within(policy("unrestricted")));
+        assert!(policy("workspace-write+untrusted").within(workspace));
         assert!(!workspace.within(policy("workspace-write+no-tmp")));
-        assert!(!workspace.within(policy("workspace-write+no-tmpdir")));
         assert!(!policy("workspace-write+network").within(workspace));
         assert!(!policy("read-only+automatic").within(workspace));
         assert!(!policy("read-only+never").within(workspace));
-        assert!(policy("workspace-write+untrusted").within(workspace));
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    impl kani::Arbitrary for WriteScope {
+        fn any() -> Self {
+            let value = match kani::any::<u8>() {
+                0 => Self::ReadOnly,
+                1 => Self::Workspace,
+                _ => Self::Unrestricted,
+            };
+            match value {
+                Self::ReadOnly | Self::Workspace | Self::Unrestricted => value,
+            }
+        }
+    }
+
+    impl kani::Arbitrary for Review {
+        fn any() -> Self {
+            let value = match kani::any::<u8>() {
+                0 => Self::Untrusted,
+                1 => Self::OnRequest,
+                _ => Self::Never,
+            };
+            match value {
+                Self::Untrusted | Self::OnRequest | Self::Never => value,
+            }
+        }
+    }
+
+    impl kani::Arbitrary for AccessMode {
+        fn any() -> Self {
+            Self {
+                writes: kani::any(),
+                review: kani::any(),
+                automatic: kani::any(),
+                network: kani::any(),
+                exclude_tmp: kani::any(),
+                exclude_tmpdir: kani::any(),
+            }
+        }
+    }
+
+    fn any_canonical_mode() -> AccessMode {
+        let writes: WriteScope = kani::any();
+        let review: Review = kani::any();
+        let automatic: bool = kani::any();
+        match writes {
+            WriteScope::ReadOnly => AccessMode {
+                writes,
+                review,
+                automatic,
+                network: false,
+                exclude_tmp: false,
+                exclude_tmpdir: false,
+            },
+            WriteScope::Workspace => AccessMode {
+                writes,
+                review,
+                automatic,
+                network: kani::any(),
+                exclude_tmp: kani::any(),
+                exclude_tmpdir: kani::any(),
+            },
+            WriteScope::Unrestricted => AccessMode {
+                writes,
+                review,
+                automatic,
+                network: true,
+                exclude_tmp: false,
+                exclude_tmpdir: false,
+            },
+        }
+    }
+
+    /// Contract: `AccessMode::within` is a partial order (reflexive, antisymmetric,
+    /// and transitive) over all canonical `AccessMode` values, and reflexive over
+    /// all representable `AccessMode` structs.
+    /// Domain: All 60 canonical modes (60^3 triples) and all 144 raw structs.
+    /// Assumptions / bounds: None; full domain constructed directly.
+    #[kani::proof]
+    fn within_is_a_partial_order_on_canonical_modes() {
+        let a = any_canonical_mode();
+        let b = any_canonical_mode();
+        let c = any_canonical_mode();
+
+        assert!(a.within(a));
+        if a.within(b) && b.within(a) {
+            assert_eq!(a, b);
+        }
+        if a.within(b) && b.within(c) {
+            assert!(a.within(c));
+        }
+
+        let raw: AccessMode = kani::any();
+        assert!(raw.within(raw));
+    }
+
+    /// Contract: Whenever `next.within(prior)` holds, `next` never escalates write
+    /// scope, network access, automatic review, or workspace temp-folder access
+    /// beyond `prior`.
+    /// Domain: All 144^2 = 20,736 representable `AccessMode` pairs.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn within_forbids_write_network_temp_and_automatic_escalation() {
+        let next: AccessMode = kani::any();
+        let prior: AccessMode = kani::any();
+
+        if next.within(prior) {
+            match prior.writes {
+                WriteScope::ReadOnly => assert_eq!(next.writes, WriteScope::ReadOnly),
+                WriteScope::Workspace => assert_ne!(next.writes, WriteScope::Unrestricted),
+                WriteScope::Unrestricted => {}
+            }
+            if !prior.network {
+                assert!(!next.network);
+            }
+            if !prior.automatic {
+                assert!(!next.automatic);
+            }
+            if next.writes == WriteScope::Workspace && prior.writes == WriteScope::Workspace {
+                if prior.exclude_tmp {
+                    assert!(next.exclude_tmp);
+                }
+                if prior.exclude_tmpdir {
+                    assert!(next.exclude_tmpdir);
+                }
+            }
+        }
+    }
+
+    /// Contract: Whenever `next.within(prior)` holds, `Never` never fits `OnRequest`
+    /// or `Untrusted`, `OnRequest` never fits `Untrusted`, and `Never` is
+    /// incomparable with `OnRequest`/`Untrusted` unless `prior` has `Unrestricted`
+    /// writes.
+    /// Domain: All 144^2 representable `AccessMode` pairs.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn within_forbids_review_policy_escalation() {
+        let next: AccessMode = kani::any();
+        let prior: AccessMode = kani::any();
+
+        if next.within(prior) {
+            match (next.review, prior.review) {
+                (Review::Never, Review::OnRequest | Review::Untrusted) => {
+                    panic!("Never review must not fit within OnRequest or Untrusted");
+                }
+                (Review::OnRequest, Review::Untrusted) => {
+                    panic!("OnRequest review must not fit within Untrusted");
+                }
+                (Review::OnRequest | Review::Untrusted, Review::Never) => {
+                    assert_eq!(prior.writes, WriteScope::Unrestricted);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Contract: Every single-step canonical tightening strictly fits within `prior`
+    /// (`tighter.within(prior)` and `!prior.within(tighter)`): disabling `automatic`,
+    /// disabling `network` on `Workspace`, stepping `Unrestricted` down to
+    /// `Workspace`, stepping `Workspace` down to `ReadOnly`, tightening `OnRequest`
+    /// to `Untrusted`, and adding `/tmp` or `$TMPDIR` exclusions on `Workspace`.
+    /// Together with reflexivity, transitivity, and the top-ceiling proof, this
+    /// characterizes the allow direction over all 60^2 canonical pairs.
+    /// Domain: All 60 canonical `AccessMode` values.
+    /// Assumptions / bounds: None; full canonical domain.
+    #[kani::proof]
+    fn within_permits_every_single_step_canonical_tightening() {
+        let prior = any_canonical_mode();
+
+        if prior.automatic {
+            let tighter = AccessMode {
+                automatic: false,
+                ..prior
+            };
+            assert!(tighter.within(prior));
+            assert!(!prior.within(tighter));
+        }
+
+        if prior.review == Review::OnRequest {
+            let tighter = AccessMode {
+                review: Review::Untrusted,
+                ..prior
+            };
+            assert!(tighter.within(prior));
+            assert!(!prior.within(tighter));
+        }
+
+        match prior.writes {
+            WriteScope::Unrestricted => {
+                let tighter = AccessMode {
+                    writes: WriteScope::Workspace,
+                    network: true,
+                    exclude_tmp: false,
+                    exclude_tmpdir: false,
+                    ..prior
+                };
+                assert!(tighter.within(prior));
+                assert!(!prior.within(tighter));
+            }
+            WriteScope::Workspace => {
+                let read_only = AccessMode {
+                    writes: WriteScope::ReadOnly,
+                    network: false,
+                    exclude_tmp: false,
+                    exclude_tmpdir: false,
+                    ..prior
+                };
+                assert!(read_only.within(prior));
+                assert!(!prior.within(read_only));
+
+                if prior.network {
+                    let no_net = AccessMode {
+                        network: false,
+                        ..prior
+                    };
+                    assert!(no_net.within(prior));
+                    assert!(!prior.within(no_net));
+                }
+                if !prior.exclude_tmp {
+                    let no_tmp = AccessMode {
+                        exclude_tmp: true,
+                        ..prior
+                    };
+                    assert!(no_tmp.within(prior));
+                    assert!(!prior.within(no_tmp));
+                }
+                if !prior.exclude_tmpdir {
+                    let no_tmpdir = AccessMode {
+                        exclude_tmpdir: true,
+                        ..prior
+                    };
+                    assert!(no_tmpdir.within(prior));
+                    assert!(!prior.within(no_tmpdir));
+                }
+            }
+            WriteScope::ReadOnly => {}
+        }
+    }
+
+    /// Contract: `unrestricted+automatic` is the unique top ceiling over all
+    /// canonical modes, and plain `unrestricted` (`automatic == false`) admits
+    /// every canonical non-automatic mode and no automatic mode.
+    /// Domain: All 60 canonical `AccessMode` values.
+    /// Assumptions / bounds: None; full canonical domain.
+    #[kani::proof]
+    fn within_top_ceilings_admit_matching_canonical_modes() {
+        let top = AccessMode {
+            writes: WriteScope::Unrestricted,
+            review: Review::Never,
+            automatic: true,
+            network: true,
+            exclude_tmp: false,
+            exclude_tmpdir: false,
+        };
+        let manual_top = AccessMode {
+            automatic: false,
+            ..top
+        };
+
+        let mode = any_canonical_mode();
+        assert!(mode.within(top));
+        if top.within(mode) {
+            assert_eq!(mode, top);
+        }
+        assert_eq!(mode.within(manual_top), !mode.automatic);
+    }
+
+    /// Contract: Read-only non-automatic `Never` review access fits within a
+    /// canonical mode if and only if that mode also uses `Review::Never`.
+    /// Domain: All 60 canonical `AccessMode` values.
+    /// Assumptions / bounds: None; full canonical domain.
+    #[kani::proof]
+    fn read_only_no_request_review_access_fits_iff_prior_has_never_review() {
+        let review_access = AccessMode {
+            writes: WriteScope::ReadOnly,
+            review: Review::Never,
+            automatic: false,
+            network: false,
+            exclude_tmp: false,
+            exclude_tmpdir: false,
+        };
+        let prior = any_canonical_mode();
+        assert_eq!(review_access.within(prior), prior.review == Review::Never);
+    }
+
+    /// Contract: For any two workspace modes that agree on `review`, `automatic`,
+    /// and `network`, `next.within(prior)` holds if and only if `next` preserves
+    /// every temp-directory exclusion set on `prior`.
+    /// Domain: All workspace `AccessMode` pairs sharing `(review, automatic, network)`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn workspace_temp_exclusions_only_tighten() {
+        let review: Review = kani::any();
+        let automatic: bool = kani::any();
+        let network: bool = kani::any();
+        let next = AccessMode {
+            writes: WriteScope::Workspace,
+            review,
+            automatic,
+            network,
+            exclude_tmp: kani::any(),
+            exclude_tmpdir: kani::any(),
+        };
+        let prior = AccessMode {
+            writes: WriteScope::Workspace,
+            review,
+            automatic,
+            network,
+            exclude_tmp: kani::any(),
+            exclude_tmpdir: kani::any(),
+        };
+
+        let expected = (!prior.exclude_tmp || next.exclude_tmp) && (!prior.exclude_tmpdir || next.exclude_tmpdir);
+        assert_eq!(next.within(prior), expected);
     }
 }
