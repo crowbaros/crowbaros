@@ -106,6 +106,35 @@ fn ignores_non_agent_task_events() {
         json!({
             "type": "system",
             "subtype": "task_started",
+            "task_type": "local_workflow",
+            "task_id": "workflow-task",
+            "description": "Review the workflow"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "workflow-task")),
+        "agent workflows must still become subagents: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "mcp_task",
+            "task_id": "mcp-task",
+            "description": "Run an MCP task"
+        }),
+        &mut events,
+    );
+    assert!(events.is_empty(), "MCP tasks must not become subagents: {events:?}");
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
             "task_type": "local_agent",
             "task_id": "fallback-task",
             "description": "cd /tmp",

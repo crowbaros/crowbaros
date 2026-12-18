@@ -1015,7 +1015,7 @@ impl ClaudeHarness {
                 if value
                     .get("task_type")
                     .and_then(Value::as_str)
-                    .is_some_and(|task_type| task_type != "local_agent")
+                    .is_some_and(|task_type| matches!(task_type, "local_bash" | "mcp_task" | "monitor_mcp"))
                 {
                     return;
                 }
