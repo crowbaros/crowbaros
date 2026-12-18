@@ -31,7 +31,7 @@ impl Saved {
         let revision = saved.map(SavedAppearance::revision);
         if let (Some(saved), Some(app)) = (saved, app)
             && *saved.personalization().app(app) != AppChoice::FollowDesktop
-            && let Some(active) = saved.app_theme(app, &store.list_themes())
+            && let Some(active) = saved.app_theme(app)
         {
             return Self {
                 active,

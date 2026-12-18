@@ -243,22 +243,12 @@ pub struct ThemeSubscription {
 impl ThemeSubscription {
     /// Subscribe before taking the initial snapshot.
     pub fn new(store: ThemeStore) -> io::Result<Self> {
-        let watcher = ThemeWatcher::new(&store)?;
-        Ok(Self::from_watcher(store, watcher))
-    }
-
-    /// Include catalog changes when an app may use a different design from the desktop.
-    pub fn with_catalog(store: ThemeStore) -> io::Result<Self> {
-        let watcher = ThemeWatcher::with_catalog(store.clone())?;
-        Ok(Self::from_watcher(store, watcher))
-    }
-
-    fn from_watcher(store: ThemeStore, mut watcher: ThemeWatcher) -> Self {
+        let mut watcher = ThemeWatcher::new(&store)?;
         let saved = store.display_appearance().ok();
         if let Some(saved) = &saved {
             watcher.observe(saved);
         }
-        Self { store, watcher, saved }
+        Ok(Self { store, watcher, saved })
     }
 
     /// Subscribe to the person's saved appearance.
@@ -319,9 +309,7 @@ impl ThemeSubscription {
 
     fn refresh(&mut self) -> bool {
         let next = self.store.display_appearance().ok();
-        if (!self.watcher.catalog && self.saved == next)
-            || next.as_ref().is_some_and(|saved| !self.watcher.observe(saved))
-        {
+        if self.saved == next || next.as_ref().is_some_and(|saved| !self.watcher.observe(saved)) {
             return false;
         }
         self.saved = next;

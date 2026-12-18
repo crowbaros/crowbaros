@@ -11,7 +11,7 @@ use super::{MAX_JSON_BYTES, ThemeStore};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
     accessibility::DisplayColors,
-    applications::{AppDesign, Application},
+    applications::Application,
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     style::StyleField,
@@ -857,22 +857,7 @@ impl AppearanceLock {
             source,
             ChangeSource::Appearance | ChangeSource::Theme | ChangeSource::Wallpaper
         ) {
-            let catalog = std::cell::LazyCell::new(|| self.store.list_themes());
-            for (app, choice) in next.personalization.app_edits_from(&self.current.personalization) {
-                if !matches!(
-                    choice,
-                    crate::applications::AppChoice::FollowDesktop | crate::applications::AppChoice::LeaveUnchanged
-                ) && next.app_design(&choice, None, &*catalog) == AppDesign::Unavailable
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "{} · {choice} is unavailable for this theme. Choose another appearance.",
-                            app.label()
-                        ),
-                    ));
-                }
-            }
+            next.resolve_apps(&self.current, &self.store)?;
         }
         let previous = self.verify_choice(load)?;
         if source != ChangeSource::Reset {

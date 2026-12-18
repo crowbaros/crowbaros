@@ -226,12 +226,7 @@ fn commit_preferences(
     let sync_apps = selected
         || changes.studio.is_some()
         || changes.high_contrast.is_some()
-        || edits.is_some_and(|draft| {
-            draft.edits_accents()
-                || draft
-                    .edited_apps()
-                    .any(|app| draft.values.app(app) != lock.current().personalization().app(app))
-        })
+        || edits.is_some_and(PersonalizationDraft::edits_accents)
         || (lock.current().revision() == 0 && edits.is_none_or(|draft| draft.edited_apps().next().is_none()));
     with_motion(motion, draft.skip_transitions(), || {
         if selected {
@@ -240,5 +235,6 @@ fn commit_preferences(
             lock.commit(&draft, None, picture)
         }
     })?;
+    let sync_apps = sync_apps || lock.current().changed_app_choices();
     Ok(saved(paths, lock, sync_apps.then_some(false)))
 }

@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: MIT
 
-use super::SavedAppearance;
+use super::{Design, DesignKey, SavedAppearance};
+use crate::ThemeStore;
 use crate::{
     ActiveTheme, Theme,
     applications::{AppChoice, AppDesign, Application},
 };
+use std::io;
+
+impl From<&Theme> for Design {
+    fn from(theme: &Theme) -> Self {
+        Self {
+            theme_id: theme.id.clone(),
+            personal_theme: !theme.builtin,
+            theme_name: theme.name.clone(),
+            appearance: theme.appearance,
+            colors: theme.colors.clone(),
+        }
+    }
+}
 
 impl SavedAppearance {
     pub fn app_design<'a>(
@@ -54,28 +68,95 @@ impl SavedAppearance {
         companion.map_or(AppDesign::Unavailable, AppDesign::Selected)
     }
 
-    /// Resolve a program's colors without changing the desktop's other settings or loading artwork.
-    pub fn app_theme(&self, app: Application, catalog: &[Theme]) -> Option<ActiveTheme> {
-        match self.app_design(self.personalization().app(app), None, catalog) {
-            AppDesign::Desktop | AppDesign::Unavailable => Some(self.active_without_path()),
-            AppDesign::Unchanged => None,
-            AppDesign::Selected(theme) => {
-                let display = self.preferences().display_colors(
-                    theme.appearance,
-                    &theme.colors,
-                    self.personalization().accents(theme).into(),
-                );
-                Some(ActiveTheme {
-                    theme_id: theme.id.clone(),
-                    theme_name: theme.name.clone(),
-                    appearance: theme.appearance,
-                    colors: display.colors,
-                    contrast: display.contrast,
-                    background: None,
-                    background_revision: None,
-                    ..self.active_without_path()
-                })
+    pub(in crate::store::revisions) fn resolve_apps(&mut self, previous: &Self, store: &ThemeStore) -> io::Result<()> {
+        let catalog = std::cell::LazyCell::new(|| store.list_themes());
+        for app in Application::ALL {
+            let Some(selection) = self.personalization.apps.get(&app) else {
+                continue;
+            };
+            let choice = &selection.choice;
+            let requested = previous.personalization.apps.get(&app) != Some(selection);
+            let follows_tone = matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight);
+            if !requested && (!follows_tone || self.same_design(previous)) {
+                continue;
+            }
+            let palette = match choice {
+                AppChoice::FollowDesktop | AppChoice::LeaveUnchanged => None,
+                _ => match self.app_design(choice, None, &*catalog) {
+                    AppDesign::Selected(theme) => {
+                        if requested
+                            && !follows_tone
+                            && selection.palette.as_ref().is_some_and(|p| !p.matches_theme(theme))
+                        {
+                            return Err(io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "The app theme changed. Refresh and review its colors.",
+                            ));
+                        }
+                        Some(Design::from(theme))
+                    }
+                    AppDesign::Unavailable if requested => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "{} · {choice} is unavailable for this theme. Choose another appearance.",
+                                app.label()
+                            ),
+                        ));
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(value) = self.personalization.apps.get_mut(&app) {
+                value.palette = palette;
             }
         }
+        Ok(())
+    }
+
+    /// Whether the catalog still offers the edition this program uses.
+    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
+        let palette = self
+            .personalization
+            .apps
+            .get(&app)
+            .and_then(|value| value.palette.as_ref());
+        match design {
+            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
+            AppDesign::Unavailable => false,
+            _ => palette.is_none(),
+        }
+    }
+
+    /// Resolve the committed colors without reopening catalog files or loading artwork.
+    pub fn app_theme(&self, app: Application) -> Option<ActiveTheme> {
+        if self.personalization().app(app) == &AppChoice::LeaveUnchanged {
+            return None;
+        }
+        let Some(design) = self
+            .personalization
+            .apps
+            .get(&app)
+            .and_then(|value| value.palette.as_ref())
+        else {
+            return Some(self.active_without_path());
+        };
+        let display = self.preferences().display_colors(
+            design.appearance,
+            &design.colors,
+            self.personalization()
+                .accents(DesignKey::new(&design.theme_id, design.personal_theme))
+                .into(),
+        );
+        Some(ActiveTheme {
+            theme_id: design.theme_id.clone(),
+            theme_name: design.theme_name.clone(),
+            appearance: design.appearance,
+            colors: display.colors,
+            contrast: display.contrast,
+            background: None,
+            background_revision: None,
+            ..self.active_without_path()
+        })
     }
 }

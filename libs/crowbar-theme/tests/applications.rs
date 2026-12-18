@@ -19,7 +19,6 @@ fn each_app_keeps_desktop_locks_and_accessibility_for_every_preset_and_color_mod
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     let mut writer = store.lock_appearance().unwrap();
-    let catalog = store.list_themes();
     let font = Font {
         family: Monospace::SpaceMono,
         ..Default::default()
@@ -63,7 +62,7 @@ fn each_app_keeps_desktop_locks_and_accessibility_for_every_preset_and_color_mod
                     ),
                     (Application::Ghostty, builtin::nord()),
                 ] {
-                    let active = saved.app_theme(app, &catalog).unwrap();
+                    let active = saved.app_theme(app).unwrap();
                     assert_eq!(active.theme_id, design.id);
                     assert_eq!(active.appearance, design.appearance);
                     assert_eq!(active.typography.locked.monospace, Some(font));

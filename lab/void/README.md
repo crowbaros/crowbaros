@@ -145,8 +145,8 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
 | Right, then Ctrl+Z | 04 → 05 | Warm Paper stays local. Undo restores Light and clears the draft without moving focus out of Settings. |
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
-| Ctrl+Shift+A, Enter, Down, Enter | 07 | Editor previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
-| Ctrl+S | 08 | Editor keeps focus and the dark palette. The draft actions disappear. |
+| Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
+| Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant

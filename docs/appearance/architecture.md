@@ -161,8 +161,11 @@ the current palette. A tone preference keeps a matching desktop design
 or selects a variant of the same installed family. The six Nullkeel
 choices pair with Nullkeel Dark and Light. Standalone personal designs
 have no inferred siblings. A specific theme keeps its catalog ID and
-origin. A missing variant falls back to the desktop without discarding
-the preference. Resolve the selected palette with its accent adjustment,
+origin. The appearance revision keeps each selected palette through
+catalog updates, rollback or removal. Selecting the theme again takes
+its current edition. A desktop switch resolves tone preferences again.
+A missing variant falls back to the desktop without discarding the
+preference. Resolve the selected palette with its accent adjustment,
 the global lock, Studio Mode and accessibility. Keep the desktop's fonts
 and other settings. Editor follows desktop trials only in Follow desktop.
 A terminal opt-out survives recovery and prevents writes and reloads.

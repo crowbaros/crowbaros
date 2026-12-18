@@ -4,7 +4,7 @@ use super::{AppearanceState, Theme, Wallpaper};
 use crowbar_actions::appearance;
 use crowbar_theme::{
     Theme as Design,
-    applications::{AppChoice, AppDesign},
+    applications::{AppChoice, AppDesign, Application},
 };
 
 #[derive(Clone)]
@@ -57,6 +57,23 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    pub(super) fn retained_palette(&self, app: Application) -> Option<crowbar_theme::Theme> {
+        let saved = self.latest_revision()?.choice();
+        let prefs = self.personalization()?;
+        let choice = prefs.app(app);
+        if (self.targets_theme() && !matches!(choice, AppChoice::Specific { .. }))
+            || self
+                .selection
+                .personalization
+                .as_ref()
+                .is_some_and(|draft| draft.edited_apps().any(|id| id == app))
+            || saved.app_matches(app, self.app_design(choice))
+        {
+            return None;
+        }
+        prefs.app_palette(app)
+    }
+
     pub(super) fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
         self.catalog.iter().enumerate().filter_map(|(index, entry)| {
             let extra_preset =

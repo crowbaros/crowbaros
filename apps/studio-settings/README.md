@@ -356,8 +356,8 @@ after **Save changes**. **Undo** discards the draft.
 - **Always dark** and **Always light** use a matching variant of the
   desktop theme. If a variant is missing, Settings explains why.
 - **Specific theme** opens a second list. Pick a built-in, installed
-  or personal design. If the design or a preferred variant later goes
-  missing, the app uses desktop colors until it returns.
+  or personal design. An update or removal leaves the saved colors
+  in place. Choose the theme again to use an updated edition.
 - **Leave unchanged** stops CrowbarOS from writing a terminal's palette
   or requesting a reload. It keeps the files as they are. Editor has
   no separate color settings.

@@ -285,3 +285,54 @@ fn undo_and_restore_treat_each_app_as_a_separate_choice() {
     assert_eq!(restored.appearance.apps, original.apps);
     assert_eq!(get(&fx.paths).unwrap(), restored.appearance);
 }
+
+#[test]
+fn removing_a_specific_theme_keeps_the_committed_palette_until_a_new_choice() {
+    let fx = Fixture::new("app-removal");
+    let design = save_custom_theme(
+        &fx.paths,
+        "Ink",
+        builtin::nord().colors,
+        crowbar_theme::Appearance::Dark,
+        &[],
+        false,
+    )
+    .unwrap();
+    let mut args = edit([(Foot, AppChoice::specific(&design))]);
+    args.theme = Some(Theme::Light);
+    let original = set(&fx.paths, &args).unwrap();
+    let palette = fx.paths.xdg_config_dir().join("foot/theme.ini");
+    let before = fs::read(&palette).unwrap();
+    delete_custom_theme(&fx.paths, &design.id).unwrap();
+    let missing = get(&fx.paths).unwrap();
+    assert!(!missing.apps[&Foot].available);
+    assert_eq!(missing.apps[&Foot].theme_id, original.apps[&Foot].theme_id);
+    assert_eq!(missing.revision, original.revision);
+    sync_apps(&fx.paths).unwrap();
+    assert_eq!(fs::read(&palette).unwrap(), before);
+    save_custom_theme(&fx.paths, "Ink", design.colors.clone(), design.appearance, &[], false).unwrap();
+    assert_eq!(get(&fx.paths).unwrap(), original);
+    set(&fx.paths, &edit([(Foot, AppChoice::LeaveUnchanged)])).unwrap();
+    delete_custom_theme(&fx.paths, &design.id).unwrap();
+    assert_eq!(sync_apps(&fx.paths).unwrap().foot, AppStatus::OptedOut);
+    assert_eq!(fs::read(&palette).unwrap(), before);
+}
+
+#[test]
+fn a_resolved_app_conflict_no_longer_keeps_an_unchanged_draft_open() {
+    let fx = Fixture::new("app-revert");
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let original = base.choice().personalization();
+    for app in Application::ALL {
+        let mut draft = original.draft();
+        draft.values.set_app(app, AppChoice::AlwaysLight);
+        let mut other = original.clone();
+        other.set_app(app, AppChoice::AlwaysDark);
+        draft.follow(&other);
+        draft.values.set_app(app, AppChoice::FollowDesktop);
+        draft.follow(&other);
+        assert!(draft.changed());
+        draft.follow(original);
+        assert!(!draft.changed());
+    }
+}

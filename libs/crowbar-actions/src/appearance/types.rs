@@ -189,17 +189,13 @@ impl AppAppearance {
             .map(|app| {
                 let choice = saved.personalization().app(app).clone();
                 let design = resolve(&choice);
-                let theme_id = match design {
-                    AppDesign::Desktop | AppDesign::Unavailable => Some(saved.theme_id().to_owned()),
-                    AppDesign::Selected(theme) => Some(theme.id.clone()),
-                    AppDesign::Unchanged => None,
-                };
+                let theme_id = saved.app_theme(app).map(|active| active.theme_id);
                 (
                     app,
                     Self {
                         choice,
                         theme_id,
-                        available: design != AppDesign::Unavailable,
+                        available: saved.app_matches(app, design),
                         dark_available,
                         light_available,
                         support: AppSupport::inspect(store, saved, app),

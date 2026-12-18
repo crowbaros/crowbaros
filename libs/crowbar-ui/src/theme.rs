@@ -298,11 +298,7 @@ fn start_with_theme(
     app: Option<Application>,
     start: impl FnOnce(&mut gpui::App) + 'static,
 ) -> impl FnOnce(&mut gpui::App) {
-    let watcher = if app.is_some() {
-        ThemeStore::for_user().and_then(|store| ThemeWatcher::with_catalog(store).map_err(|error| error.to_string()))
-    } else {
-        ThemeWatcher::for_user()
-    };
+    let watcher = ThemeWatcher::for_user();
     let (theme, changes) = UserTheme::prepare(watcher, app);
     move |cx| {
         theme.install(changes, cx);

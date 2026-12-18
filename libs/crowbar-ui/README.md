@@ -118,10 +118,9 @@ frame. Every view uses the same subscription through `watch_user_theme`,
 starts from the current snapshot.
 
 [Editor](../../apps/editor/README.md) uses `with_app_theme` with
-`Application::Editor`. It watches the catalog as well as the saved
-appearance. Follow desktop joins live desktop trials. An explicit
-palette stays in place through a trial. A missing design falls back
-to the saved desktop and can return without another save.
+`Application::Editor`. It watches the committed appearance.
+Follow desktop joins live desktop trials. An explicit palette stays
+in place through a trial, a catalog update or a theme removal.
 
 `watch_user_wallpaper` uses the same store subscription. It reports the
 saved revision and picture origin independently of palette changes,

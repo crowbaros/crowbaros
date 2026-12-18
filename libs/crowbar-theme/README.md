@@ -478,7 +478,10 @@ interrupted saves, writer races, missing and damaged files and retention.
 [App choices](src/applications.rs) live in the same private revision
 as the desktop. An absent choice means Follow desktop. Each program
 has its own history field. A specific choice includes the catalog ID
-and the installed or personal origin. Older records need no conversion.
+and the installed or personal origin. The revision retains the selected
+palette so changing catalog files cannot change app colors. A desktop
+switch resolves dark and light variants for the new design.
+Older records need no conversion.
 Upgrade readers together because older readers can reject app fields.
 
 After publication, `AppearanceLock::project_app_files` verifies the current

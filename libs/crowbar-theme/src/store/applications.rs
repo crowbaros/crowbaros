@@ -3,7 +3,7 @@
 mod terminal;
 
 use super::{AppearanceLock, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
-use crate::applications::{AppChoice, Application};
+use crate::applications::Application;
 use crate::generators::{render_gtk_css, render_gtk_settings};
 use crowbar_fs::{ReadError, WriteOptions};
 use serde::{Deserialize, Serialize};
@@ -106,10 +106,10 @@ impl AppearanceLock {
 
     /// Limit an app-only save to the programs the person edited.
     pub fn project_app_changes(&self) -> AppFiles {
-        self.project(self.current().changed_apps_only())
+        self.project(self.current().changed_apps_only().as_deref())
     }
 
-    fn project(&self, apps: Option<&crate::applications::AppChoices>) -> AppFiles {
+    fn project(&self, apps: Option<&[Application]>) -> AppFiles {
         let revision = self.current().revision();
         if !self.is_committed() {
             let status = if revision == 0 {
@@ -126,20 +126,12 @@ impl AppearanceLock {
             };
         }
         let saved = self.current();
-        let catalog = std::cell::LazyCell::new(|| self.store.list_themes());
         let terminal = |app, target: Terminal<'_>| {
-            if apps.is_some_and(|edits| !edits.contains_key(&app)) {
+            if apps.is_some_and(|edits| !edits.contains(&app)) {
                 return FileStatus::Unchanged;
             }
-            let active = match saved.personalization().app(app) {
-                AppChoice::FollowDesktop => saved.active_without_path(),
-                AppChoice::LeaveUnchanged => return FileStatus::OptedOut,
-                _ => {
-                    let Some(active) = saved.app_theme(app, &catalog) else {
-                        return FileStatus::OptedOut;
-                    };
-                    active
-                }
+            let Some(active) = saved.app_theme(app) else {
+                return FileStatus::OptedOut;
             };
             target.project(saved, &active).unwrap_or(FileStatus::Failed)
         };

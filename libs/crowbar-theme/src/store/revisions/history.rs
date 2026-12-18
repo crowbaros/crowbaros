@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::personalization::{
-    AccentChange, AccentChanges, CursorChange, CursorChanges, FontChange, FontChanges, IconChange, IconChanges,
+    AccentChange, AccentChanges, AppSelections, CursorChange, CursorChanges, FontChange, FontChanges, IconChange,
+    IconChanges,
 };
 use super::{
     AppearanceField, AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper,
@@ -65,7 +66,12 @@ impl HistoryValues {
 impl From<&SavedAppearance> for HistoryValues {
     fn from(saved: &SavedAppearance) -> Self {
         Self {
-            apps: saved.personalization.apps.clone(),
+            apps: saved
+                .personalization
+                .apps
+                .iter()
+                .map(|(&app, value)| (app, value.choice.clone()))
+                .collect(),
             visuals: saved.personalization.visuals,
             typography: saved.typography(),
             icons: saved.icons(),
@@ -255,8 +261,8 @@ fn stale() -> io::Error {
 #[serde(deny_unknown_fields)]
 pub(super) struct Before {
     design: Option<Design>,
-    #[serde(default, skip_serializing_if = "AppChoices::is_empty")]
-    apps: AppChoices,
+    #[serde(default, skip_serializing_if = "AppSelections::is_empty")]
+    apps: AppSelections,
     #[serde(default, skip_serializing_if = "StyleEdits::is_empty")]
     visuals: StyleEdits,
     #[serde(default, skip_serializing_if = "FontChanges::is_empty")]
@@ -335,7 +341,7 @@ impl Before {
 
     fn apply(&self, choice: &mut SavedAppearance) {
         for (&app, value) in &self.apps {
-            choice.personalization.set_app(app, value.clone());
+            choice.personalization.set_selection(app, value.clone());
         }
         self.accents.apply(&mut choice.personalization);
         self.fonts.apply(&mut choice.personalization);
@@ -435,14 +441,18 @@ impl SavedAppearance {
         prior.active_without_path()
     }
 
-    pub(in crate::store) fn changed_apps_only(&self) -> Option<&AppChoices> {
+    pub fn changed_app_choices(&self) -> bool {
+        !self.before.apps.is_empty()
+    }
+
+    pub(in crate::store) fn changed_apps_only(&self) -> Option<Vec<crate::applications::Application>> {
         let edits = &self.before;
         (!edits.apps.is_empty()
             && edits.design.is_none()
             && edits.studio.is_none()
             && edits.high_contrast.is_none()
             && edits.accents.is_empty())
-        .then_some(&edits.apps)
+        .then(|| edits.apps.keys().copied().collect())
     }
 
     fn font_changes_from(&self, prior: &Self) -> Vec<FontChange> {

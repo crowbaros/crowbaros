@@ -450,7 +450,7 @@ fn editor_switches_between_its_palette_and_the_desktop_during_a_trial() {
     };
     change(AppChoice::AlwaysDark);
     let (theme, rx) = UserTheme::prepare_with_socket(
-        Ok(ThemeWatcher::with_catalog(fx.store.clone()).unwrap()),
+        Ok(ThemeWatcher::new(fx.store.clone()).unwrap()),
         Some(socket),
         Some(Application::Editor),
     );
@@ -468,7 +468,7 @@ fn editor_switches_between_its_palette_and_the_desktop_during_a_trial() {
 }
 
 #[test]
-fn removing_and_reinstating_an_editor_theme_refreshes_it_without_a_desktop_save() {
+fn editing_removing_and_restoring_an_editor_theme_keeps_its_committed_palette() {
     use crowbar_theme::{
         applications::{AppChoice, Application},
         store::WallpaperEdit,
@@ -486,7 +486,7 @@ fn removing_and_reinstating_an_editor_theme_refreshes_it_without_a_desktop_save(
     lock.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
     drop(lock);
     let (theme, rx) = UserTheme::prepare_with_socket(
-        Ok(ThemeWatcher::with_catalog(fx.store.clone()).unwrap()),
+        Ok(ThemeWatcher::new(fx.store.clone()).unwrap()),
         None,
         Some(Application::Editor),
     );
@@ -494,8 +494,19 @@ fn removing_and_reinstating_an_editor_theme_refreshes_it_without_a_desktop_save(
     let manifest = fx.store.user_themes_dir().join(&design.id).join("theme.json");
     let hidden = fx.root.join("outside.json");
     fs::rename(&manifest, &hidden).unwrap();
-    assert_eq!(next(&rx).theme_id, "nullkeel-dark");
+    let check = || {
+        let saved = fx.store.display_appearance().unwrap();
+        let resolved = Saved::resolve(&fx.store, Some(&saved), Some(Application::Editor));
+        assert_eq!(resolved.active, theme.active);
+        assert!(rx.try_recv().is_err());
+    };
+    check();
+    let mut changed = design.clone();
+    changed.colors = builtin::nullkeel_light().colors;
+    fs::write(&manifest, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert_ne!(fx.store.get_theme(&design.id).unwrap().colors, design.colors);
+    check();
     fs::rename(&hidden, &manifest).unwrap();
-    assert_eq!(next(&rx).theme_id, design.id);
+    check();
     assert_eq!(fx.store.display_appearance().unwrap().revision(), 1);
 }

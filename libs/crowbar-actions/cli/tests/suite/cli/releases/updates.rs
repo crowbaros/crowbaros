@@ -113,6 +113,56 @@ fn review_and_rollback_keep_customizations_and_do_not_apply_a_release() {
 }
 
 #[test]
+fn an_app_keeps_the_reviewed_palette_through_release_updates_and_rollback() {
+    let home = TempHome::new("app-edition");
+    let store = home.appearance_paths().theme_store();
+    let original = release(&home, "1.0.0", "#8edced", &[]);
+    let proposal = release(&home, "2.0.0", "#ffb454", &[]);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let choose = || {
+        success(
+            &home,
+            &[
+                "appearance",
+                "set",
+                "--app",
+                "editor=installed:harbor",
+                "--app",
+                "foot=installed:harbor",
+                "--json",
+            ],
+        )
+    };
+    let colors = || {
+        let saved = store.display_appearance().unwrap();
+        let editor = saved
+            .app_theme(serde_json::from_value(json!("editor")).unwrap())
+            .unwrap();
+        let foot = saved.app_theme(serde_json::from_value(json!("foot")).unwrap()).unwrap();
+        assert_eq!(editor.colors, foot.colors);
+        let palette = fs::read_to_string(store.xdg_config_dir().join("foot/theme.ini")).unwrap();
+        assert!(palette.contains(&format!(" {:06x}", foot.colors.accent)));
+        editor.colors
+    };
+    choose();
+    let before = colors();
+    let path = proposal.to_str().unwrap();
+    accept(&home, path, &review(&home, path));
+    assert_eq!(colors(), before);
+    let untouched = success(&home, &["appearance", "set", "--reduced-motion", "false", "--json"]);
+    assert_eq!(untouched["apps"]["editor"]["available"], false);
+    assert_eq!(colors(), before);
+    let after = choose();
+    assert_eq!(after["apps"]["editor"]["available"], true);
+    let updated = colors();
+    assert_ne!(updated, before);
+    accept(&home, "--rollback", &review(&home, "--rollback"));
+    assert_eq!(colors(), updated);
+    choose();
+    assert_eq!(colors(), before);
+}
+
+#[test]
 fn pins_and_concurrent_edits_invalidate_review_codes_even_after_unpinning() {
     let home = TempHome::new("pin-update");
     let original = release(&home, "1.0.0", "#8edced", &[]);

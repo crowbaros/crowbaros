@@ -141,7 +141,12 @@ impl Program {
             .collect::<Vec<_>>();
         rows.row(field, value, labels, move |this, index, cx| {
             editor::edit(this, cx, |state| {
-                state.change_personalization(|prefs| prefs.set_app(app, options[index].1.clone()));
+                let choice = options[index].1.clone();
+                let selected = match state.app_design(&choice) {
+                    AppDesign::Selected(theme) => Some(theme.clone()),
+                    _ => None,
+                };
+                state.change_personalization(|prefs| prefs.select_app(app, choice, selected.as_ref()));
             });
         })
     }
@@ -194,12 +199,15 @@ impl Program {
                 p.muted,
             ));
         }
-        let theme = match design {
+        let retained = state.retained_palette(self.app);
+        let theme = retained.as_ref().or_else(|| match design {
             AppDesign::Selected(theme) => Some(theme),
             _ => state.chosen_design(),
-        };
-        let name = theme.map_or_else(|| state.saved_name(), |theme| state.design_name(theme));
-        let message = if design == AppDesign::Unavailable {
+        });
+        let name = theme.map_or_else(|| state.saved_name(), |theme| theme.name.clone());
+        let message = if retained.is_some() {
+            format!("Using saved {name} colors. That edition is unavailable.")
+        } else if design == AppDesign::Unavailable {
             format!("{current} is unavailable. Using the desktop ({name}).")
         } else {
             format!("Palette · {name}.")
