@@ -292,7 +292,7 @@ fn cut_items_stay_identifiable_when_selection_moves_in_each_view(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn create_theme_is_in_the_menu_for_a_single_picture(cx: &mut gpui::TestAppContext) {
+fn the_menu_offers_send_for_every_selection_and_create_theme_for_one_picture(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     for name in ["A.png", "B.tiff", "C.txt"] {
         fs::write(dir.path().join(name), []).unwrap();
@@ -316,6 +316,7 @@ fn create_theme_is_in_the_menu_for_a_single_picture(cx: &mut gpui::TestAppContex
         cx.run_until_parked();
         let tree = crowbar_ui::assert_window_tree(cx);
         assert_eq!(tree.find(Role::Button, "Create theme…").is_some(), expected, "{keys}");
+        assert!(tree.find(Role::Button, "Send to device…").is_some(), "{keys}");
         cx.simulate_keystrokes("escape");
     }
 }

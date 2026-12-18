@@ -351,6 +351,15 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                         })),
                 )
             })
+            .when(ctrl.transfer_paths(app.picker.is_some()).is_ok(), |menu| {
+                menu.child(
+                    row("ctx-send-device", "Send to device…", "Ctrl+Shift+S")
+                        .role(gpui::Role::Button)
+                        .aria_label("Send to device…")
+                        .aria_keyshortcuts("Control+Shift+S")
+                        .on_click(cx.listener(|this, _, _, cx| this.send_to_device(cx))),
+                )
+            })
             .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
             .child(
                 row("ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
@@ -758,6 +767,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
         ("Alt+Enter", "Context menu"),
+        ("Ctrl+Shift+S", "Send selection to a device"),
         ("Ctrl+Shift+A", "Ask Agent about selected paths"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),
     ];
