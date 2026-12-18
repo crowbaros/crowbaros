@@ -518,3 +518,93 @@ fn editing_removing_and_restoring_an_editor_theme_keeps_its_committed_palette() 
     check();
     assert_eq!(fx.store.display_appearance().unwrap().revision(), 1);
 }
+
+#[test]
+fn settings_edits_override_editor_colors_and_fonts_only_on_the_reviewed_revision() {
+    use crowbar_protocol::launcher::EditSettings;
+    use crowbar_theme::{
+        applications::{AppChoice, Application},
+        store::WallpaperEdit,
+        typography::{FontEdits, Pairing},
+    };
+    let fx = TempStore::new("editing-settings");
+    fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
+    {
+        let mut lock = fx.store.lock_appearance().unwrap();
+        let saved = lock.current().clone();
+        let mut draft = saved.personalization().draft();
+        draft.values.set_app(Application::Editor, AppChoice::AlwaysDark);
+        lock.stage_personalization(&saved, &draft).unwrap();
+        lock.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
+    }
+    let original = fx.store.display_appearance().unwrap();
+    let path = fx.root.join("launcher");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (editor, rx) = UserTheme::prepare_with_socket(
+        Ok(ThemeWatcher::new(fx.store.clone()).unwrap()),
+        Some(path),
+        Some(Application::Editor),
+    );
+    assert_eq!(editor.active.theme_id, "nullkeel-dark");
+    let mut socket = connect(&listener);
+    let mut active = make_active(builtin::warm_paper(), false);
+    FontEdits {
+        pairing: Some(Pairing::Industrial),
+        ..Default::default()
+    }
+    .apply(&mut active.typography);
+    let edit = |socket: &mut UnixStream, sequence, chosen| {
+        write_json_line(
+            socket,
+            &Reply::Accepted(TrialPalette {
+                active: Some(active.clone()),
+                sequence,
+                edit: Some(EditSettings {
+                    base_revision: original.revision(),
+                    editor: chosen,
+                    reduced_motion: true,
+                }),
+            }),
+        )
+        .unwrap();
+    };
+    let mut selected = make_active(builtin::nord(), false);
+    selected.typography = active.typography;
+    assert!(selected.valid_preview());
+    assert!(active.valid_preview());
+    edit(&mut socket, 1, Some(selected.clone()));
+    assert_eq!(next(&rx), selected);
+    edit(&mut socket, 2, None);
+    assert_eq!(next(&rx), editor.active);
+    edit(&mut socket, 3, Some(active.clone()));
+    assert_eq!(next(&rx), active);
+    assert_eq!(fx.store.display_appearance().unwrap(), original);
+    fx.store.apply_theme("nord", None, Some(false)).unwrap();
+    let saved = fx
+        .store
+        .display_appearance()
+        .unwrap()
+        .app_theme(Application::Editor)
+        .unwrap();
+    assert_eq!(next(&rx), saved);
+    edit(&mut socket, 4, Some(active.clone()));
+    let mut updated = make_active(builtin::nullkeel_light(), false);
+    updated.typography = active.typography;
+    assert!(updated.valid_preview());
+    write_json_line(
+        &mut socket,
+        &Reply::Accepted(TrialPalette {
+            active: Some(active.clone()),
+            sequence: 5,
+            edit: Some(EditSettings {
+                base_revision: original.revision() + 1,
+                editor: Some(updated.clone()),
+                reduced_motion: true,
+            }),
+        }),
+    )
+    .unwrap();
+    assert_eq!(next(&rx), updated);
+    drop(socket);
+    assert_eq!(next(&rx), saved);
+}
