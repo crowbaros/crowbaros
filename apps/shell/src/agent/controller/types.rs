@@ -294,6 +294,11 @@ pub(crate) enum ThreadAction {
     },
     /// Open or close a native subagent in the right-side pane.
     Subagent(String),
+    /// Return from a delegated child to its parent thread and open a native subagent there.
+    OpenParentSubagent {
+        parent: String,
+        subagent: String,
+    },
     /// Close the right-side native subagent pane.
     CloseSubagent,
     EarlierTurns,

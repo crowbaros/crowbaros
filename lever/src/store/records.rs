@@ -688,7 +688,9 @@ pub struct SubagentRecord {
     pub error: Option<String>,
     pub started: i64,
     pub ended: Option<i64>,
+    /// How many bytes of the turn's answer had come when this subagent began.
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence shared with acts, thoughts, compactions, tasks, and steers.
     pub seq: Option<u64>,
     pub messages: Vec<SubagentMessageRecord>,
     pub acts: Vec<ActRecord>,

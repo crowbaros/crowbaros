@@ -943,7 +943,7 @@ historical behavior evidence, not a current Fedora workflow.
   on), and `controls`, the bounds of each control the drawer shows, in the
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
-  `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`, `subagent-close`,
+  `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`, `parent-subagent:<id>`, `subagent-close`,
   `task:<id>`, `waits`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and

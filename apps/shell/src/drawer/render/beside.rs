@@ -159,9 +159,236 @@ impl AgentSurface {
                             agent::TimelineItem::TaskGroup(group) => {
                                 record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
                             }
-                            agent::TimelineItem::Thought(_)
-                            | agent::TimelineItem::WorkBurst { .. }
-                            | agent::TimelineItem::Subagent(_) => {}
+                            agent::TimelineItem::Thought(thought) => {
+                                let headline = thought.headline();
+                                record = record.child(
+                                    div()
+                                        .w_full()
+                                        .px(px(4.))
+                                        .py(px(2.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_size(px(style::SMALL))
+                                        .line_height(px(18.))
+                                        .text_color(rgb(p.muted))
+                                        .child(div().flex_none().child(icon("brain", p.muted, 14.)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(headline),
+                                        ),
+                                );
+                            }
+                            agent::TimelineItem::WorkBurst { entries, .. } => {
+                                let running = matches!(turn.state, agent::TurnState::Working)
+                                    && entries.iter().any(|entry| {
+                                        matches!(
+                                            entry,
+                                            agent::WorkEntry::Act(act)
+                                                if matches!(
+                                                    act.state,
+                                                    agent::types::ActState::Pending | agent::types::ActState::Working
+                                                )
+                                        )
+                                    });
+                                let (burst_icon, summary) = agent::format_work_burst_summary(&entries, running);
+                                record = record.child(
+                                    div()
+                                        .w_full()
+                                        .px(px(4.))
+                                        .py(px(2.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_size(px(style::SMALL))
+                                        .line_height(px(18.))
+                                        .text_color(rgb(p.muted))
+                                        .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(summary),
+                                        )
+                                        .when(running, |row| {
+                                            row.child(div().flex_none().child(style::state_dot(p.focus)))
+                                        }),
+                                );
+                            }
+                            agent::TimelineItem::Subagent(sub) => {
+                                let waits_on_person = turn.requests.iter().any(|r| {
+                                    r.subagent.as_deref() == Some(sub.id.as_str())
+                                        && matches!(
+                                            agent::request_view(&turn.state, r),
+                                            agent::RequestView::Waiting | agent::RequestView::Sending(_)
+                                        )
+                                });
+                                let stands = match &sub.state {
+                                    _ if waits_on_person => super::turn::SubagentStands::Waiting,
+                                    agent::SubagentState::Working => super::turn::SubagentStands::Working,
+                                    agent::SubagentState::Failed(_) => super::turn::SubagentStands::Failed,
+                                    _ => super::turn::SubagentStands::Ended,
+                                };
+                                let preview = sub.preview();
+                                let is_active = matches!(
+                                    stands,
+                                    super::turn::SubagentStands::Working | super::turn::SubagentStands::Waiting
+                                );
+                                let right_text = match stands {
+                                    super::turn::SubagentStands::Working | super::turn::SubagentStands::Waiting => {
+                                        sub.started.map_or_else(
+                                            || "Working".into(),
+                                            |began| agent::format_elapsed(now.saturating_sub(began)),
+                                        )
+                                    }
+                                    super::turn::SubagentStands::Failed => "Failed".into(),
+                                    super::turn::SubagentStands::Ended => match &sub.state {
+                                        agent::SubagentState::Done => sub
+                                            .ended
+                                            .and_then(|ended| agent::format_finished_time(ended, now))
+                                            .unwrap_or_else(|| "Done".into()),
+                                        other => other.label().into(),
+                                    },
+                                };
+                                let right_color = match stands {
+                                    super::turn::SubagentStands::Failed => p.danger(),
+                                    _ => p.muted,
+                                };
+                                let harness_mark = super::turn::turn_harness_mark(&parent, turn.turn);
+                                let harness_icon = harness_mark.as_ref().map_or_else(
+                                    || icon("robot", p.muted, 14.).into_any_element(),
+                                    |mark| thread_list::harness_icon(mark, 14., p.canvas, p).into_any_element(),
+                                );
+                                let status_word = match stands {
+                                    super::turn::SubagentStands::Waiting => "Waiting for you",
+                                    super::turn::SubagentStands::Working => "Working",
+                                    _ => sub.state.label(),
+                                };
+                                let mut aria = match &preview {
+                                    Some(text) => format!("{} · {status_word} · {text} · {right_text}", sub.title),
+                                    None => format!("{} · {status_word} · {right_text}", sub.title),
+                                };
+                                if let Some(mark) = harness_mark.as_ref() {
+                                    aria.push_str(" · ");
+                                    aria.push_str(&mark.name);
+                                }
+                                let parent_thread = parent.thread().unwrap_or_default().to_owned();
+                                let action = ThreadAction::OpenParentSubagent {
+                                    parent: parent_thread,
+                                    subagent: sub.id.clone(),
+                                };
+                                let control = format!("parent-subagent:{}", sub.id);
+                                let click = action.clone();
+                                record = record.child(
+                                    div()
+                                        .id(SharedString::from(control.clone()))
+                                        .role(Role::Button)
+                                        .aria_label(aria)
+                                        .relative()
+                                        .w_full()
+                                        .tab_index(0)
+                                        .pl(px(4.))
+                                        .pr(px(6.))
+                                        .py(px(4.))
+                                        .rounded(px(style::RADIUS_S))
+                                        .border_1()
+                                        .border_color(transparent_black())
+                                        .focus(move |s| s.border_color(rgb(p.focus)))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_size(px(style::SMALL))
+                                        .line_height(px(18.))
+                                        .child(div().flex_none().flex().items_center().child(harness_icon))
+                                        .child(
+                                            div()
+                                                .flex_shrink(1.)
+                                                .min_w(px(48.))
+                                                .max_w(px(240.))
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_size(px(style::UI))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.text))
+                                                .child(sub.title.clone()),
+                                        )
+                                        .when(stands == super::turn::SubagentStands::Waiting, |row| {
+                                            row.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "parent-subagent-waiting:{}",
+                                                        sub.id
+                                                    )))
+                                                    .role(Role::Label)
+                                                    .aria_label("Waiting for you")
+                                                    .flex_none()
+                                                    .px(px(6.))
+                                                    .py(px(1.))
+                                                    .rounded(px(style::RADIUS_S))
+                                                    .bg(rgb(style::mix(
+                                                        p.canvas,
+                                                        p.warning(),
+                                                        if p.is_dark() { 0.18 } else { 0.12 },
+                                                    )))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .text_size(px(style::META))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(p.warning()))
+                                                    .child(icon("clock", p.warning(), 11.))
+                                                    .child("Waiting for you"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_color(rgb(p.muted))
+                                                .children(preview),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("parent-subagent-status:{}", sub.id)))
+                                                .role(Role::Label)
+                                                .aria_label(right_text.clone())
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .text_size(px(style::SMALL))
+                                                .text_color(rgb(right_color))
+                                                .child(right_text)
+                                                .when(is_active, |right| {
+                                                    let dot = if stands == super::turn::SubagentStands::Waiting {
+                                                        p.warning()
+                                                    } else {
+                                                        p.focus
+                                                    };
+                                                    right.child(style::state_dot(dot))
+                                                }),
+                                        )
+                                        .child(tracked(&surface.frame, control, true))
+                                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.action(click.clone(), w, cx);
+                                        }))
+                                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                            cx.stop_propagation();
+                                            this.action(action.clone(), w, cx);
+                                        })),
+                                );
+                            }
                         }
                     }
                     body = body.child(reading.track(turn.turn, record));

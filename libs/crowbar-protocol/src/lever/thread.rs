@@ -522,8 +522,10 @@ pub struct SubagentWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
+    /// How many bytes of the turn's answer had come when this subagent began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
@@ -548,8 +550,10 @@ pub struct SubagentEventWire {
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,
+    /// How many bytes of the turn's answer had come when this subagent began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// Thread-wide chronological sequence number across timeline items.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     #[serde(

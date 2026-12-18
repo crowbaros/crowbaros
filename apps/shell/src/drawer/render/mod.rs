@@ -253,9 +253,6 @@ impl Render for AgentSurface {
         }
         let subagent_beside = open_subagent.is_some() && viewport_width >= style::WIDE_FROM;
         let subagent_narrow = open_subagent.is_some() && viewport_width < style::WIDE_FROM;
-        let narrow_subagent = subagent_narrow
-            .then(|| open_subagent.map(|(turn, sub)| (turn.turn, sub.id.clone())))
-            .flatten();
         if subagent_narrow && !self.composer_mounted(window, cx) && self.input.focus_handle(cx).is_focused(window) {
             cx.defer_in(window, |this, w, cx| w.focus(&this.focus, cx));
         }
@@ -1414,16 +1411,15 @@ impl Render for AgentSurface {
                         (agent.share_menu_open(), agent.pending_ask())
                     }
                     && docked_ask_visible(this.picker_open, share_open)
-                    && narrow_subagent.as_ref().is_none_or(|(turn_no, sub_id)| {
-                        this.model
-                            .read(cx)
-                            .agent
-                            .state()
-                            .turns()
-                            .iter()
-                            .find(|t| t.turn == *turn_no)
-                            .is_some_and(|t| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
-                    })
+                    && (f32::from(w.viewport_size().width) >= style::WIDE_FROM
+                        || this.model.read(cx).agent.open_subagent_showing().is_none_or(|sub_id| {
+                            this.model
+                                .read(cx)
+                                .agent
+                                .state()
+                                .find_subagent(sub_id)
+                                .is_some_and(|(t, _)| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
+                        }))
                 {
                     let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
                     let bare_unfocused_digit = !modifiers.alt

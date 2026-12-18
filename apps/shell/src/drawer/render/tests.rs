@@ -3068,7 +3068,7 @@ fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
+fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     let model = review_drawer(cx);
     let surface_model = model.clone();
@@ -6223,6 +6223,175 @@ fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_readin
         (restored_y - saved_y).abs() <= px(1.),
         "Escape from delegated child must preserve reading position on reopen (saved={saved_y:?}, restored={restored_y:?})"
     );
+}
+
+#[gpui::test]
+fn turn_with_zero_file_changes_omits_inline_changes_link(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Changes links",
+                "working": false,
+                "turns": [
+                    {
+                        "turn": 1,
+                        "message": "Edit files",
+                        "answer": "Updated two files.",
+                        "state": "done",
+                        "acts": [{"act": "act-1", "kind": "edit", "title": "a.rs", "state": "done", "at": 0}],
+                        "changes": {"files": 2, "incomplete": false}
+                    },
+                    {
+                        "turn": 2,
+                        "message": "Inspect only",
+                        "answer": "No files changed.",
+                        "state": "done",
+                        "changes": {"files": 0, "incomplete": false}
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(
+            ids.iter().any(|id| id == "burst:act-1"),
+            "expected burst:act-1 in {ids:?}"
+        );
+        assert!(ids.iter().any(|id| id == "changes:1"), "expected changes:1 in {ids:?}");
+        assert!(
+            !ids.iter().any(|id| id == "changes:2"),
+            "zero-file turn must not emit inline changes:2 link: {ids:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let parent_record = json!({
+        "thread": "parent",
+        "title": "Mixed agents",
+        "turns": [{
+            "turn": 1,
+            "message": "Audit everything",
+            "answer": "Running helpers.",
+            "state": "working",
+            "thoughts": [{"thought": "th-1", "text": "Checking architecture", "at": 0, "order": 1}],
+            "acts": [{"act": "act-1", "kind": "command", "title": "cargo test", "state": "done", "at": 0, "order": 2}],
+            "subagents": [{
+                "subagent": "sub-native",
+                "title": "Native sibling",
+                "state": "working",
+                "started": 100,
+                "at": 0,
+                "order": 3
+            }],
+            "requests": [{
+                "request": "req-native",
+                "subagent": "sub-native",
+                "kind": "permission",
+                "title": "Run sibling tool",
+                "state": "waiting",
+                "answers": [{"answer": "once", "name": "Allow once"}]
+            }],
+            "tasks": [{
+                "id": "test",
+                "group": "check",
+                "purpose": "Check the tests",
+                "turn": 1,
+                "position": 0,
+                "state": "done",
+                "instance": "work",
+                "model": "example",
+                "started": 1,
+                "ended": 5,
+                "child": {"thread": "child", "turn": 1},
+                "at": 0,
+                "order": 4
+            }]
+        }]
+    });
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
+                "child".into(),
+            )));
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "child",
+                "title": "Check the tests",
+                "parent": {"thread": "parent", "turn": 1, "group": "check", "task": "test", "kind": "review"},
+                "turns": [{"turn": 1, "message": "Check the tests", "answer": "All good.", "state": "done"}]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "review-parent",
+                "thread": "child",
+                "parent": parent_record
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1100., false, cx));
+    win.simulate_resize(size(px(1100.), px(800.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("Native sibling") && l.contains("Waiting for you")),
+        "parent column beside delegated child must keep native sibling with waiting badge: {labels:?}"
+    );
+    assert!(
+        view.read_with(win, |v, _| v
+            .frame
+            .borrow()
+            .controls
+            .iter()
+            .any(|(id, _, _)| id == "parent-subagent:sub-native")),
+        "parent column must expose clickable parent-subagent control"
+    );
+
+    click_drawer_control(&view, win, "parent-subagent:sub-native");
+    let mut parent_resumed = parent_record.clone();
+    parent_resumed["reply"] = json!("resumed");
+    model.update(win, |m, _| {
+        m.agent.handle_event(parse_agent_event(&parent_resumed).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+        assert_eq!(v.model.read(cx).agent.open_subagent_showing(), Some("sub-native"));
+        assert!(v.frame.borrow().subagent_area.is_some());
+    });
 }
 
 mod projects;

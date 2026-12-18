@@ -98,6 +98,7 @@ pub(super) struct Unfolded {
     pub(super) opened_turns: HashSet<u64>,
     pub(super) changes: Option<OpenChanges>,
     pub(super) open_subagent: Option<String>,
+    pub(super) pending_subagent: Option<(String, String)>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
     /// The thread's header shows its menu of further actions.
@@ -116,6 +117,7 @@ impl Unfolded {
             opened_turns: HashSet::new(),
             changes: None,
             open_subagent: None,
+            pending_subagent: None,
             side_choices: None,
             waits_folded: false,
             header_menu: false,
@@ -132,6 +134,7 @@ impl Unfolded {
         self.opened_turns.clear();
         self.changes = None;
         self.open_subagent = None;
+        self.pending_subagent = None;
         self.side_choices = None;
         self.waits_folded = false;
         self.header_menu = false;

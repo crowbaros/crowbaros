@@ -690,6 +690,17 @@ impl AgentController {
             notify_drawer = true;
         }
 
+        if let Some((ref target_thread, ref sub_id)) = self.unfolded.pending_subagent
+            && self.state.thread() == Some(target_thread.as_str())
+            && !self.state.list_view()
+        {
+            let sub_id = sub_id.clone();
+            self.unfolded.pending_subagent = None;
+            if self.state.find_subagent(&sub_id).is_some() {
+                self.unfolded.open_subagent = Some(sub_id);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+        }
         if self
             .unfolded
             .open_subagent

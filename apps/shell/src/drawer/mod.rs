@@ -768,6 +768,7 @@ impl AgentSurface {
                 | ThreadAction::Fork { .. }
                 | ThreadAction::OpenOrigin { .. }
                 | ThreadAction::OpenAssignment { .. }
+                | ThreadAction::OpenParentSubagent { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,
                     ..

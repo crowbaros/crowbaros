@@ -665,6 +665,7 @@ impl AgentSurface {
         });
         let preview = task_preview(task, child, state.connected());
         let right_text = match activity {
+            Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Working | Activity::Waiting | Activity::Independent => {
                 if task.ended.is_some() {
                     "Working".into()
@@ -699,7 +700,7 @@ impl AgentSurface {
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
-        if !(activity == Activity::Waiting && right_text == "Working") {
+        if !right_text.is_empty() {
             let _ = write!(label, " · {right_text}");
         }
         let _ = write!(label, " · {} · {model}", mark.name);

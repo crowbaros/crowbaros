@@ -1275,6 +1275,7 @@ impl AgentSurface {
         }
         if !working
             && let Some(summary) = turn.changes
+            && summary.files > 0
             && let Some(thread) = controller.state.thread()
         {
             let action = ThreadAction::Changes {

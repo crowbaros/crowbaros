@@ -154,6 +154,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             turn, file: Some(file), ..
         } => format!("change-file:{turn}:{file}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
+        ThreadAction::OpenParentSubagent { subagent, .. } => format!("parent-subagent:{subagent}"),
         ThreadAction::CloseSubagent => "subagent-close".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),

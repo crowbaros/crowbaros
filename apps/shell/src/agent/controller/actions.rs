@@ -793,6 +793,26 @@ impl AgentController {
                     FocusTarget::Composer
                 }));
             }
+            ThreadAction::OpenParentSubagent { parent, subagent } => {
+                if self.state.thread() == Some(parent.as_str()) && !self.state.list_view() {
+                    if self.state.find_subagent(&subagent).is_none() {
+                        return false;
+                    }
+                    let previous = self.unfolded.open_subagent.clone();
+                    self.unfolded.open_subagent = Some(subagent);
+                    if previous != self.unfolded.open_subagent {
+                        if let Some(closed) = previous.as_deref() {
+                            self.clear_closed_subagent_ask(closed);
+                        }
+                        self.sync_open_subagent_ask();
+                        self.sync_pending_question(effects);
+                    }
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                } else {
+                    self.open_thread(parent.clone(), None, effects);
+                    self.unfolded.pending_subagent = Some((parent, subagent));
+                }
+            }
             ThreadAction::CloseSubagent => {
                 let previous = self.unfolded.open_subagent.clone();
                 if !self.unfolded.close_subagent() {
