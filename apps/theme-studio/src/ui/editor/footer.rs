@@ -227,7 +227,7 @@ impl Studio {
             } else if suggestion {
                 "Temporary suggestion".into()
             } else if self.desktop.showing() {
-                "Desktop preview · Apply to keep these changes.".into()
+                "Desktop preview · Save the draft, then Apply to keep it.".into()
             } else if clean {
                 "Saved draft".into()
             } else if self.draft.is_dirty() {

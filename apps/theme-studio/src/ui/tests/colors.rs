@@ -750,6 +750,12 @@ async fn a_valid_color_previews_before_enter_and_undo_or_saving_a_draft_releases
     cx.simulate_input("cdef");
     cx.condition(&studio, |s, _| s.desktop.showing()).await;
     let shown = first.join().unwrap();
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Desktop preview · Colors")
+            .is_some()
+    );
     assert_eq!(shown.edit.active.theme_id, "draft-preview");
     assert_eq!(shown.edit.active.colors.accent, 0xabcdef);
     assert!(shown.edit.settings.editor.is_none());

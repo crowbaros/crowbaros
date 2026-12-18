@@ -1019,8 +1019,18 @@ impl Render for Studio {
             None
         };
         let mut workspace_panel = None;
+        let live_panel = self.desktop.showing() && (editing_colors || generating);
         if let Some((title, (bar, panel))) = page {
             toolbar = bar;
+            let title = if live_panel {
+                if generating {
+                    "Desktop preview · Wallpaper"
+                } else {
+                    "Desktop preview · Colors"
+                }
+            } else {
+                title
+            };
             workspace_panel = Some((title, panel));
         } else if !back && !workspace {
             toolbar = toolbar.child(
@@ -1248,6 +1258,15 @@ impl Render for Studio {
                     }
                 })
                 .focus(&self.window_controls_focus);
+                let preview_title = || {
+                    div()
+                        .id("live-panel-status")
+                        .role(Role::Status)
+                        .aria_label(title.clone())
+                        .min_w_0()
+                        .truncate()
+                        .child(if width < px(500.) { "Live".into() } else { title.clone() })
+                };
                 if short || width < px(330.) {
                     root.child(
                         div()
@@ -1258,12 +1277,21 @@ impl Render for Studio {
                             .px_1()
                             .bg(rgb(p.surface))
                             .when(width >= px(300.), |d| {
-                                d.child(div().flex_1().min_w_0().truncate().child(title))
+                                if live_panel {
+                                    d.child(preview_title())
+                                } else {
+                                    d.child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                                }
                             })
                             .child(toolbar),
                     )
                 } else {
-                    root.child(crowbar_ui::titlebar(title, controls, p).trailing(toolbar))
+                    let bar = crowbar_ui::titlebar(title.clone(), controls, p).trailing(toolbar);
+                    root.child(if live_panel {
+                        bar.title_content(preview_title())
+                    } else {
+                        bar
+                    })
                 }
             })
             .child(content)
