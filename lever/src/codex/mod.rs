@@ -126,6 +126,7 @@ struct Protocol {
     discarding_fork: Option<ForkDiscard>,
     deferred_archive: Option<String>,
     background_archives: HashMap<u64, BackgroundArchive>,
+    unflushed_fork_archives: Vec<String>,
     abandoned_fork_archives: Vec<String>,
     fork_archive_unflushed: bool,
     non_archive_unflushed: bool,
@@ -364,6 +365,16 @@ impl Protocol {
         );
     }
 
+    fn push_unflushed_fork_archive(&mut self, session_id: String) {
+        if !self
+            .unflushed_fork_archives
+            .iter()
+            .any(|existing| fork::same_thread_id(existing, &session_id))
+        {
+            self.unflushed_fork_archives.push(session_id);
+        }
+    }
+
     fn push_abandoned_fork_archive(&mut self, session_id: String) {
         if !self
             .abandoned_fork_archives
@@ -531,6 +542,7 @@ impl Harness for Codex {
         if !self.process.wants_write() {
             self.protocol.fork_archive_unflushed = false;
             self.protocol.non_archive_unflushed = false;
+            self.protocol.unflushed_fork_archives.clear();
         }
         true
     }
@@ -582,13 +594,21 @@ impl Harness for Codex {
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
         self.process.kill_tree(keep_pids);
     }
-    fn stop(mut self: Box<Self>) -> Vec<Departing> {
+    fn prepare_stop(&mut self) {
+        if self.process.stdin_fd().is_none() {
+            return;
+        }
         if self.protocol.fork_archive_unflushed && !self.protocol.non_archive_unflushed {
-            let _ = self.process.on_writable();
-            if !self.process.wants_write() {
+            let ok = self.process.on_writable();
+            if ok && !self.process.wants_write() {
                 self.protocol.fork_archive_unflushed = false;
+                self.protocol.unflushed_fork_archives.clear();
             }
         }
+        self.process.close_stdin();
+    }
+    fn stop(mut self: Box<Self>) -> Vec<Departing> {
+        self.prepare_stop();
         self.process.stop().into_iter().collect()
     }
     fn is_initialized(&self) -> bool {
@@ -647,6 +667,7 @@ impl Harness for Codex {
                     .values()
                     .map(|archive| archive.session_id.as_str()),
             )
+            .chain(self.protocol.unflushed_fork_archives.iter().map(String::as_str))
             .chain(self.protocol.abandoned_fork_archives.iter().map(String::as_str))
             .chain(self.protocol.children.keys().map(String::as_str))
             .map(str::to_string)
@@ -755,13 +776,15 @@ impl Harness for Codex {
         for (_, sid) in background {
             push(sid);
         }
+        for sid in &self.protocol.unflushed_fork_archives {
+            push(sid);
+        }
         for sid in &self.protocol.abandoned_fork_archives {
             push(sid);
         }
         ids
     }
     fn pending_fork_discards_on_stop(&self) -> Vec<String> {
-        let stop_skips_flush = self.protocol.fork_archive_unflushed && self.protocol.non_archive_unflushed;
         let mut ids = Vec::new();
         let mut push = |sid: &str| {
             if !ids.iter().any(|existing: &String| fork::same_thread_id(existing, sid)) {
@@ -774,14 +797,14 @@ impl Harness for Codex {
         if let Some(discard) = self.protocol.discarding_fork.as_ref() {
             match &discard.phase {
                 DiscardPhase::AwaitingApproval { session_id } => push(session_id),
-                DiscardPhase::Archiving { session_id, .. } if stop_skips_flush => push(session_id),
+                DiscardPhase::Archiving { session_id, .. } if self.protocol.fork_archive_unflushed => push(session_id),
                 DiscardPhase::AwaitingForkReply { .. } | DiscardPhase::Archiving { .. } => {}
             }
         }
         if let Some(sid) = self.protocol.deferred_archive.as_deref() {
             push(sid);
         }
-        if stop_skips_flush {
+        if self.protocol.fork_archive_unflushed {
             let mut background: Vec<(u64, &str)> = self
                 .protocol
                 .background_archives
@@ -790,6 +813,9 @@ impl Harness for Codex {
                 .collect();
             background.sort_by_key(|(id, _)| *id);
             for (_, sid) in background {
+                push(sid);
+            }
+            for sid in &self.protocol.unflushed_fork_archives {
                 push(sid);
             }
         }
@@ -801,7 +827,11 @@ impl Harness for Codex {
     fn clear_deferred_fork_discards(&mut self) {
         self.protocol.fork_candidate = None;
         self.protocol.deferred_archive = None;
+        self.protocol.unflushed_fork_archives.clear();
         self.protocol.abandoned_fork_archives.clear();
+    }
+    fn take_abandoned_fork_archives(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.protocol.abandoned_fork_archives)
     }
     fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
         if let Some(ForkDiscard {
@@ -846,7 +876,15 @@ impl Harness for Codex {
         if self.protocol.fork_candidate.as_deref() == Some(session_id) {
             self.protocol.fork_candidate = None;
             if allowed {
-                let _ = self.queue_fork_archive(session_id, None);
+                if !self.protocol.non_archive_unflushed
+                    && !self.protocol.exited
+                    && self.process.stdin_fd().is_some()
+                    && !self.process.wants_write()
+                {
+                    let _ = self.queue_fork_archive(session_id, None);
+                } else {
+                    self.protocol.push_abandoned_fork_archive(session_id.to_string());
+                }
             }
             return;
         }
@@ -872,9 +910,13 @@ impl Harness for Codex {
             self.protocol.pending.remove(&request_id);
             self.protocol.background_archives.remove(&request_id);
             self.protocol.fork_archive_unflushed = false;
+            self.protocol.unflushed_fork_archives.clear();
             return false;
         }
         self.protocol.fork_archive_unflushed = self.process.wants_write();
+        if !self.protocol.fork_archive_unflushed {
+            self.protocol.unflushed_fork_archives.clear();
+        }
         true
     }
     fn has_background_archive(&self) -> bool {
@@ -884,7 +926,6 @@ impl Harness for Codex {
         let p = &mut self.protocol;
         p.fork_candidate = None;
         p.deferred_archive = None;
-        p.abandoned_fork_archives.clear();
         p.clear_discard();
         p.prune_session_pending();
         p.forked = false;
@@ -936,10 +977,6 @@ impl Harness for Codex {
         }
         self.protocol.fork_candidate = None;
         self.protocol.deferred_archive = None;
-        self.protocol.abandoned_fork_archives.clear();
-        for (id, _) in self.protocol.background_archives.drain() {
-            self.protocol.pending.remove(&id);
-        }
         self.protocol.clear_discard();
         self.protocol.prune_session_pending();
         self.protocol.forked = false;

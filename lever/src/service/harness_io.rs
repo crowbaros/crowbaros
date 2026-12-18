@@ -102,6 +102,7 @@ impl Service {
             if self.harnesses.holds(key) {
                 effects.extend(self.on_harness_exited_for(key, log));
             }
+            self.collect_abandoned_fork_archives(log);
             self.recheck_deferred_fork_discards();
             effects.extend(self.release_held(log));
             effects.broadcasts.extend(self.drain_queues(&[], log));
@@ -167,6 +168,7 @@ impl Service {
         if self.harnesses.has_exited(key) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
+        self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));
         // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.

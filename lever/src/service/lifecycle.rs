@@ -260,7 +260,7 @@ impl Service {
         self.reply_later_all(cancelled_actions);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
-        self.park_pending_fork_discard(&HarnessKey::Thread(thread.to_string()));
+        self.park_pending_fork_discard(&HarnessKey::Thread(thread.to_string()), Some(log));
         if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }

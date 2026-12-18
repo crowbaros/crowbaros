@@ -70,7 +70,11 @@ impl Codex {
 
     fn reply(&mut self, id: u64, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
         if matches!(task, Pending::BackgroundDiscard) {
-            self.protocol.background_archives.remove(&id);
+            if let Some(archive) = self.protocol.background_archives.remove(&id)
+                && (error.is_some() || !result.is_object())
+            {
+                self.protocol.push_abandoned_fork_archive(archive.session_id);
+            }
             return Ok(());
         }
         if let Some(discard) = self.protocol.discarding_fork.as_ref() {
@@ -807,6 +811,7 @@ impl Codex {
         self.process
             .queue_line(&json!({"id":id,"method":"thread/archive","params":{"threadId":sid}}));
         self.protocol.fork_archive_unflushed = true;
+        self.protocol.push_unflushed_fork_archive(sid.to_string());
         id
     }
 
@@ -1072,11 +1077,6 @@ impl Codex {
             return;
         };
         self.protocol.fork = None;
-        if end == DiscardEnd::Exited
-            && let Some(session_id) = discard.session_id()
-        {
-            self.protocol.push_abandoned_fork_archive(session_id.to_string());
-        }
         if end == DiscardEnd::TimedOut {
             match discard.phase {
                 DiscardPhase::AwaitingApproval { session_id } => {
@@ -1099,8 +1099,15 @@ impl Codex {
                     }
                     return;
                 }
-                DiscardPhase::AwaitingForkReply { .. } | DiscardPhase::Archiving { .. } => {}
+                DiscardPhase::Archiving { session_id, .. } => {
+                    self.protocol.push_abandoned_fork_archive(session_id);
+                }
+                DiscardPhase::AwaitingForkReply { .. } => {}
             }
+        } else if matches!(end, DiscardEnd::Exited | DiscardEnd::Failed)
+            && let Some(session_id) = discard.session_id()
+        {
+            self.protocol.push_abandoned_fork_archive(session_id.to_string());
         }
         if !self.unsaved && !self.protocol.thread.is_empty() {
             let note = match end {

@@ -769,6 +769,8 @@ pub trait Harness {
     /// Ends the harness and every descendant process at once without touching
     /// PIDs in `keep_pids` (other active harnesses).
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
+    /// Flushes eligible pending writes and closes stdin ahead of [`Self::stop`].
+    fn prepare_stop(&mut self) {}
     /// Closes the harness's input and returns at once with what has yet to
     /// end, for Lever to see to its end on later wakes.
     fn stop(self: Box<Self>) -> Vec<Departing>;
@@ -912,6 +914,11 @@ pub trait Harness {
 
     /// Clears deferred or abandoned fork discard candidates after Lever parks them for another slot.
     fn clear_deferred_fork_discards(&mut self) {}
+
+    /// Drains abandoned fork-archive session IDs collected after failed or timed-out archive attempts.
+    fn take_abandoned_fork_archives(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Approves or refuses archival of a pending unused forked session.
     fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}

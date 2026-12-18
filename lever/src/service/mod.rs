@@ -982,7 +982,11 @@ impl Service {
     /// each that something does.
     fn refresh_idle_timers(&mut self) {
         for key in self.harnesses.keys() {
-            let active = self.slot_has_active_work(&key);
+            let active = self.slot_has_active_work(&key)
+                || self
+                    .harnesses
+                    .harness(&key)
+                    .is_some_and(crate::harness::Harness::has_background_archive);
             self.harnesses.note_active(&key, active);
         }
     }

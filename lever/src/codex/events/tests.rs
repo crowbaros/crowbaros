@@ -1153,6 +1153,8 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     assert!(codex.pending_fork_discard().is_none());
     assert!(codex.own_session_ids().contains(&"fork-deferred".to_string()));
     assert!(codex.protocol.fork_archive_unflushed);
+    flush_writes(&mut codex);
+    assert!(!codex.protocol.fork_archive_unflushed);
     let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
 
     codex.protocol.turn = Some(2);
@@ -1171,6 +1173,8 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     assert!(codex.protocol.events.is_empty());
     assert_eq!(codex.protocol.turn, Some(2));
     assert!(codex.protocol.work.is_some());
+    assert!(codex.own_session_ids().contains(&"fork-deferred".to_string()));
+    assert_eq!(codex.take_abandoned_fork_archives(), vec!["fork-deferred".to_string()]);
     assert!(!codex.own_session_ids().contains(&"fork-deferred".to_string()));
 
     finish_departing(Box::new(codex).stop());
@@ -1434,8 +1438,10 @@ fn stop_never_flushes_unrelated_turn_start_when_mixed_with_orphan_archive() {
     codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
     codex.protocol.fork_candidate = Some("fork-cand".into());
     codex.resolve_fork_discard("fork-cand", true);
-    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(!codex.protocol.fork_archive_unflushed);
     assert!(codex.protocol.non_archive_unflushed);
+    codex.prepare_stop();
+    assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-cand".to_string()]);
     finish_departing(Box::new(codex).stop());
     assert!(std::fs::read_to_string(&out_candidate).unwrap().is_empty());
 
@@ -1695,5 +1701,221 @@ fn resolve_fork_discard_refuses_background_archive_while_busy() {
     assert!(codex.has_background_archive());
     assert!(codex.pending_fork_discard().is_none());
     assert_eq!(codex.pending_fork_discards(), vec!["fork-deferred-busy".to_string()]);
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
+    let dir = TempDir::new("stop-preserve");
+
+    let out_cand = dir.join("cand.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out_cand));
+    codex.call(
+        "thread/goal/get",
+        json!({"threadId": "fork-cand"}),
+        Pending::ForkGoal(Box::new(json!({}))),
+    );
+    codex.protocol.fork_candidate = Some("fork-cand".into());
+    codex.resolve_fork_discard("fork-cand", true);
+    codex.prepare_stop();
+    assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-cand".to_string()]);
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&out_cand).unwrap().is_empty());
+
+    let out_await = dir.join("await.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out_await));
+    codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
+    codex.request_fork_discard("fork-await".into(), "failed".into(), false);
+    codex.resolve_fork_discard("fork-await", true);
+    codex.prepare_stop();
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-await".to_string()]);
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&out_await).unwrap().is_empty());
+
+    let out_ok = dir.join("ok.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out_ok));
+    codex.request_fork_discard("fork-flushed".into(), "failed".into(), false);
+    codex.resolve_fork_discard("fork-flushed", true);
+    codex.prepare_stop();
+    assert!(!codex.protocol.fork_archive_unflushed);
+    assert!(codex.pending_fork_discards_on_stop().is_empty());
+    finish_departing(Box::new(codex).stop());
+    let lines: Vec<Value> = std::fs::read_to_string(&out_ok)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["params"]["threadId"], "fork-flushed");
+
+    let closed_ready = dir.join("closed-ready");
+    let closed_release = dir.join("closed-release");
+    let child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"exec <&-; touch "$1"; while [ ! -f "$2" ]; do sleep 0.01; done"#,
+            "_",
+        ])
+        .arg(&closed_ready)
+        .arg(&closed_release)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !closed_ready.exists() {
+        assert!(Instant::now() < deadline, "child never closed stdin");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut codex = Codex {
+        process: HarnessProcess::from_child("test", child).ok().unwrap(),
+        in_cgroup: false,
+        unsaved: false,
+        protocol: Protocol {
+            initialized: true,
+            thread: "t-1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    };
+    codex.protocol.fork_candidate = Some("fork-epipe".into());
+    codex.resolve_fork_discard("fork-epipe", true);
+    assert!(codex.protocol.fork_archive_unflushed);
+    codex.prepare_stop();
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-epipe".to_string()]);
+    std::fs::write(&closed_release, "").unwrap();
+    finish_departing(Box::new(codex).stop());
+
+    let wb_release = dir.join("wb-release");
+    let wb_out = dir.join("wb.jsonl");
+    let (mut codex, _) = backpressured_codex(
+        r#"while [ ! -f "$1" ]; do sleep 0.01; done; cat > "$2""#,
+        &[&wb_release, &wb_out],
+    );
+    codex.request_fork_discard("fork-wouldblock".into(), "failed".into(), false);
+    codex.resolve_fork_discard("fork-wouldblock", true);
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(!codex.protocol.non_archive_unflushed);
+    codex.prepare_stop();
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert_eq!(
+        codex.pending_fork_discards_on_stop(),
+        vec!["fork-wouldblock".to_string()]
+    );
+    std::fs::write(&wb_release, "").unwrap();
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn flushed_timeout_discard_failed_and_background_error_preserve_orphan_ids() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-flushed-timeout".into(), "original".into(), false);
+    codex.resolve_fork_discard("fork-flushed-timeout", true);
+    flush_writes(&mut codex);
+    assert!(!codex.protocol.fork_archive_unflushed);
+    codex.protocol.events.clear();
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert_eq!(codex.pending_fork_discards(), vec!["fork-flushed-timeout".to_string()]);
+    assert_eq!(
+        codex.take_abandoned_fork_archives(),
+        vec!["fork-flushed-timeout".to_string()]
+    );
+    assert!(codex.pending_fork_discards().is_empty());
+    Box::new(codex).kill_tree(&[]);
+
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-rpc-failed".into(), "original".into(), false);
+    codex.resolve_fork_discard("fork-rpc-failed", true);
+    flush_writes(&mut codex);
+    let DiscardPhase::Archiving { request_id, .. } = codex.protocol.discarding_fork.as_ref().unwrap().phase else {
+        panic!("expected Archiving phase");
+    };
+    codex.protocol.events.clear();
+    codex.receive(Frame {
+        id: Some(json!(request_id)),
+        method: None,
+        params: Value::Null,
+        result: Value::Null,
+        error: Some(json!({"code": -32603, "message": "archive failed"})),
+    });
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(!codex.protocol.exited);
+    assert_eq!(
+        codex.take_abandoned_fork_archives(),
+        vec!["fork-rpc-failed".to_string()]
+    );
+    Box::new(codex).kill_tree(&[]);
+
+    let mut codex = test_codex("cat >/dev/null", None);
+    assert!(codex.archive_orphan_session("orphan-bg-err"));
+    let err_id = *codex.protocol.background_archives.keys().next().unwrap();
+    codex.receive(Frame {
+        id: Some(json!(err_id)),
+        method: None,
+        params: Value::Null,
+        result: Value::Null,
+        error: Some(json!({"code": -32603, "message": "transient"})),
+    });
+    assert!(!codex.has_background_archive());
+    assert!(codex.protocol.events.is_empty());
+    assert_eq!(codex.take_abandoned_fork_archives(), vec!["orphan-bg-err".to_string()]);
+
+    assert!(codex.archive_orphan_session("orphan-bg-ok"));
+    let ok_id = *codex.protocol.background_archives.keys().next().unwrap();
+    codex.receive(Frame {
+        id: Some(json!(ok_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({}),
+        error: None,
+    });
+    assert!(!codex.has_background_archive());
+    assert!(codex.take_abandoned_fork_archives().is_empty());
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn forget_session_preserves_background_and_abandoned_fork_archives() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.session = Some("main-session".into());
+    assert!(codex.archive_orphan_session("orphan-bg-keep"));
+    let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
+    codex
+        .protocol
+        .push_abandoned_fork_archive("orphan-abandoned-keep".into());
+
+    codex.forget_session("t-1");
+    assert!(codex.protocol.session.is_none());
+    assert!(codex.has_background_archive());
+    assert!(codex.protocol.pending.contains_key(&bg_id));
+    assert!(codex.own_session_ids().contains(&"orphan-bg-keep".to_string()));
+    assert!(codex.own_session_ids().contains(&"orphan-abandoned-keep".to_string()));
+
+    codex.receive(Frame {
+        id: Some(json!(bg_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({}),
+        error: None,
+    });
+    assert!(!codex.has_background_archive());
+    assert_eq!(
+        codex.take_abandoned_fork_archives(),
+        vec!["orphan-abandoned-keep".to_string()]
+    );
     Box::new(codex).kill_tree(&[]);
 }

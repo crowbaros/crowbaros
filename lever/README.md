@@ -1941,7 +1941,9 @@ A failed check leaves a record of the attempt and withholds the prompt.
   messages and answers. Every turn ID and both texts must match. The
   returned session must have a distinct ID, the right source and exact
   history, no attachment and no goal. It must also pass the restricted
-  session checks. An unexpected fork result ends the attempt.
+  session checks. An unexpected fork result ends the attempt. When a
+  native Codex fork fails verification, Lever archives the unused Codex
+  thread.
 - **Recent text** (`handoff`). For a live turn, unavailable native history
   or an unsupported fork operation, Lever starts a separate restricted
   session. It quotes up to the latest 32 turns, including text already
@@ -3528,7 +3530,8 @@ the current working folder and conversation in a handoff of up to
 64 KiB, with omissions marked. Longer history remains available through
 the thread reading tools. Attachments,
 desktop context, tool activity and task details stay behind. If a
-returned session fails verification, Lever withholds the message.
+returned session fails verification, Lever withholds the message and
+archives the unused Codex thread.
 
 Before the first send, choose a verified [project copy](#create-project-copy-project-copies-cancel-project-copy).
 Creating a copy is a separate action.

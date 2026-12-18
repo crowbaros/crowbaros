@@ -213,23 +213,17 @@ fn failed_fork_archive_errors_exits_and_timeouts_keep_the_original_error_and_fal
             "{failure} {last}"
         );
         let attempted = read_lines(&dir.0, "archive-attempted");
-        if failure == "archive-exit" {
-            assert!(
-                !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{child}")),
-                "{failure} {attempted:?}"
-            );
-        } else {
-            assert_eq!(attempted, vec![format!("native-{child}")], "{failure}");
-        }
+        assert!(
+            !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{child}")),
+            "{failure} {attempted:?}"
+        );
         std::fs::remove_file(dir.0.join("has-goal")).unwrap();
         std::fs::remove_file(dir.0.join(failure)).unwrap();
         let (_, retry) = send(&mut peer, Some(&child), "fallback");
         assert_eq!(text_of(&turn_events(&mut peer, &child, retry)), "answered", "{failure}");
-        if failure == "archive-exit" {
-            crate::common::wait_until("exited fork orphan archived after recovery", || {
-                read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
-            });
-        }
+        crate::common::wait_until("failed fork orphan archived after recovery", || {
+            read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
+        });
         let handoff: Vec<Value> =
             serde_json::from_str(&std::fs::read_to_string(dir.0.join(format!("native-{child}-handoff.json"))).unwrap())
                 .unwrap();
@@ -737,9 +731,10 @@ fn delayed_approval_and_hanging_archive_share_one_discard_deadline() {
         elapsed < std::time::Duration::from_millis(3500),
         "discard deadline reset across approval and archiving: elapsed={elapsed:?}"
     );
-    assert_eq!(
-        read_lines(&dir.0, "archive-attempted"),
-        vec![format!("native-{fork_a}")]
+    let attempted = read_lines(&dir.0, "archive-attempted");
+    assert!(
+        !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{fork_a}")),
+        "{attempted:?}"
     );
     assert!(read_lines(&dir.0, "archived").is_empty());
 
@@ -887,7 +882,11 @@ fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
     let (_, n) = send(&mut peer, Some(&child), "never sent");
     let events = turn_events(&mut peer, &child, n);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-    assert_eq!(read_lines(&dir.0, "archive-attempted"), vec![format!("native-{child}")]);
+    let attempted = read_lines(&dir.0, "archive-attempted");
+    assert!(
+        !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{child}")),
+        "{attempted:?}"
+    );
     assert!(read_lines(&dir.0, "archived").is_empty());
     std::fs::remove_file(dir.0.join("writable")).unwrap();
     std::fs::remove_file(dir.0.join("archive-hang")).unwrap();
@@ -898,6 +897,9 @@ fn stop_for_access_with_archive_hang_still_fails_and_falls_back() {
     assert_eq!(reply["reply"], "sent", "{reply}");
     let retry_turn = reply["turn"].as_u64().unwrap();
     assert_eq!(text_of(&turn_events(&mut peer, &child, retry_turn)), "answered");
+    crate::common::wait_until("timed-out stop_for_access orphan archived after recovery", || {
+        read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
+    });
 }
 
 #[test]
@@ -1188,4 +1190,69 @@ fn stalled_background_archive_does_not_block_fallback_retry() {
     crate::common::wait_until("stalled background orphan archived after hold-archive released", || {
         read_lines(&dir.0, "archived") == vec![format!("native-{fork_a}")]
     });
+}
+
+#[test]
+fn background_archive_rpc_errors_retry_on_recovery_and_stop_after_attempt_limit() {
+    for persistent in [false, true] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
+        let (lever, mut peer_a, source) = setup(&dir.0);
+        let mut peer_b = handshake(&lever.person);
+        peer_a
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        peer_b
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let fork_a = fork(&mut peer_a, &source, "bg-rpc-error");
+
+        let hold_start = dir.0.join("hold-start");
+        std::fs::write(&hold_start, "").unwrap();
+        let (other, other_turn) = send(&mut peer_b, None, "competing");
+        crate::common::wait_until("competing start held", || {
+            dir.0.join(format!("start-held-{other}")).exists()
+        });
+
+        std::fs::write(dir.0.join("writable"), "").unwrap();
+        let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+        crate::common::wait_until("fork A replied while competing start active", || {
+            dir.0.join(format!("fork-replied-{fork_a}")).exists()
+        });
+        let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+        assert_eq!(events_a.last().unwrap()["event"], "failed", "{events_a:?}");
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty());
+
+        std::fs::remove_file(dir.0.join("writable")).unwrap();
+        let archive_error = dir.0.join("archive-error");
+        std::fs::write(&archive_error, "").unwrap();
+        std::fs::remove_file(&hold_start).unwrap();
+        assert_eq!(text_of(&turn_events(&mut peer_b, &other, other_turn)), "answered");
+
+        crate::common::wait_until("background archive attempted and failed with RPC error", || {
+            !read_lines(&dir.0, "archive-attempted").is_empty()
+        });
+        assert!(read_lines(&dir.0, "archived").is_empty());
+
+        if persistent {
+            crate::common::wait_until("background archive retries reach attempt cap", || {
+                read_lines(&dir.0, "archive-attempted").len() == 4
+            });
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            assert_eq!(
+                read_lines(&dir.0, "archive-attempted"),
+                vec![format!("native-{fork_a}"); 4]
+            );
+            assert!(read_lines(&dir.0, "archived").is_empty());
+        } else {
+            std::fs::remove_file(&archive_error).unwrap();
+            crate::common::wait_until("background archive succeeds on retry after error clears", || {
+                read_lines(&dir.0, "archived") == vec![format!("native-{fork_a}")]
+            });
+        }
+
+        let (_, next_source) = send(&mut peer_a, Some(&source), "still alive");
+        assert_eq!(text_of(&turn_events(&mut peer_a, &source, next_source)), "answered");
+    }
 }
