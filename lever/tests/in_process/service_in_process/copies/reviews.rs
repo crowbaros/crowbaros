@@ -681,7 +681,9 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
     let (mut svc, handle, mut log) = restart_service(&state);
     let idle = svc.wait_poll_fds().len();
     svc.on_wake(&mut log);
-    wait_for_workers(&svc, idle, svc.wait_poll_fds().len() - idle);
+    let started = svc.wait_poll_fds().len() - idle;
+    assert!(started >= 1);
+    wait_for_workers(&svc, idle, started);
     {
         let db = rusqlite::Connection::open(&db_path).unwrap();
         assert_eq!(
@@ -1196,7 +1198,21 @@ fn review_targets_checks_copy_when_no_project_folders_remain() {
     let mut env = CopyReviewEnv::new();
     {
         let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        assert_eq!(
+            db.execute("UPDATE threads SET copy_id = NULL WHERE id = ?1", [&env.parent])
+                .unwrap(),
+            1
+        );
         db.execute("DELETE FROM project_folders", []).unwrap();
+        let remaining_folders: i64 = db
+            .query_row("SELECT COUNT(*) FROM project_folders", [], |r| r.get(0))
+            .unwrap();
+        let owned_copies: i64 = db
+            .query_row("SELECT COUNT(*) FROM threads WHERE copy_id IS NOT NULL", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!((remaining_folders, owned_copies), (0, 0));
     }
     let reply = reply_for(
         &mut env.svc,
