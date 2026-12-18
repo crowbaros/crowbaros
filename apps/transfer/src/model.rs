@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
+
+use crowbar_actions::transfer::{TransferSendArgs, item_from_path};
 use crowbar_protocol::{quote, transfer};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Page {
+    #[default]
     Send,
     Recent,
     Settings,
@@ -26,33 +29,43 @@ pub(crate) struct TransferModel {
     pub(crate) selected_peer: Option<String>,
     pub(crate) selected_paths: Vec<PathBuf>,
     pub(crate) snippet: String,
-    pub(crate) page: Option<Page>,
+    pub(crate) page: Page,
+    pub(crate) outgoing: Vec<transfer::SendRecord>,
     pub(crate) error: Option<String>,
     pub(crate) notice: Option<String>,
 }
 
 impl TransferModel {
-    pub(crate) fn from_status(status: transfer::TransferStatus) -> Self {
-        Self {
-            config: status.config,
-            active: status.active,
-            pending: status.pending,
-            recent: status.recent,
-            page: Some(Page::Send),
-            ..Self::default()
+    pub(crate) fn update_config(&mut self, config: transfer::TransferConfig) {
+        self.config = config;
+        if self.config.discoverable {
+            for peer in &mut self.peers {
+                peer.trusted = self.config.trusts(&peer.fingerprint);
+            }
+        } else {
+            self.peers.clear();
+            self.selected_peer = None;
         }
+    }
+
+    pub(crate) fn disconnect(&mut self) {
+        self.pending.clear();
+        self.active.clear();
+        self.peers.clear();
+        self.selected_peer = None;
+        self.notice = None;
     }
 
     pub(crate) fn apply_event(&mut self, event: transfer::Event) {
         match event {
-            transfer::Event::ConfigChanged { config } => self.config = config,
+            transfer::Event::ConfigChanged { config } => self.update_config(config),
             transfer::Event::Discovered { peer } => {
-                if peer.expires_at != 0 && peer.expires_at <= unix_now() {
+                if !self.config.discoverable || (peer.expires_at != 0 && peer.expires_at <= unix_now()) {
                     return;
                 }
                 if let Some(existing) = self.peers.iter_mut().find(|item| item.fingerprint == peer.fingerprint) {
                     *existing = peer;
-                } else {
+                } else if self.peers.len() < transfer::MAX_ITEMS {
                     self.peers.push(peer);
                 }
             }
@@ -62,6 +75,7 @@ impl TransferModel {
                 }
             }
             transfer::Event::TransferStarted { id } => {
+                self.pending.retain(|item| item.id != id);
                 if !self.active.iter().any(|item| item.id == id) {
                     self.active.push(transfer::Progress {
                         id,
@@ -87,19 +101,39 @@ impl TransferModel {
                 self.pending.retain(|item| item.id != transfer.id);
                 if !transfer.paths.is_empty() || transfer.text.is_some() {
                     self.recent.retain(|item| item.id != transfer.id);
+                    self.notice = Some(format!("Received from {}", transfer.sender));
                     self.recent.insert(0, transfer);
+                    self.recent.truncate(64);
+                } else {
+                    self.notice = Some("Transfer sent".into());
                 }
             }
             transfer::Event::TransferFailed { id, message } => {
                 self.active.retain(|item| item.id != id);
+                self.pending.retain(|item| item.id != id);
+                self.notice = None;
                 self.error = Some(message);
             }
-            transfer::Event::TransferCancelled { id } => self.active.retain(|item| item.id != id),
+            transfer::Event::TransferCancelled { id } => {
+                self.active.retain(|item| item.id != id);
+                self.pending.retain(|item| item.id != id);
+                self.notice = Some("Transfer cancelled".into());
+            }
         }
     }
 
-    pub(crate) fn expire_peers(&mut self, now: u64) {
-        self.peers.retain(|peer| peer.expires_at == 0 || peer.expires_at > now);
+    pub(crate) fn expire_peers(&mut self, now: u64) -> bool {
+        let before = self.peers.len();
+        self.peers
+            .retain(|peer| self.config.discoverable && (peer.expires_at == 0 || peer.expires_at > now));
+        if self
+            .selected_peer
+            .as_ref()
+            .is_some_and(|id| !self.peers.iter().any(|peer| &peer.fingerprint == id))
+        {
+            self.selected_peer = None;
+        }
+        before != self.peers.len()
     }
 
     pub(crate) fn incoming_request(&self, id: &str, decision: IncomingDecision) -> Result<transfer::Request, String> {
@@ -131,7 +165,7 @@ impl TransferModel {
     }
 
     pub(crate) fn select_peer(&mut self, fingerprint: &str) -> bool {
-        if self.peers.iter().any(|peer| peer.fingerprint == fingerprint) {
+        if self.config.discoverable && self.peers.iter().any(|peer| peer.fingerprint == fingerprint) {
             self.selected_peer = Some(fingerprint.to_owned());
             true
         } else {
@@ -139,21 +173,34 @@ impl TransferModel {
         }
     }
 
-    pub(crate) fn send_request(&self) -> Result<transfer::Request, String> {
-        let peer = self.selected_peer.as_deref().ok_or("Choose a device first.")?;
-        let mut items = Vec::with_capacity(self.selected_paths.len() + usize::from(!self.snippet.trim().is_empty()));
-        for path in &self.selected_paths {
-            items.push(item_for_path(path)?);
+    pub(crate) fn send_target(&self) -> Result<&str, &'static str> {
+        let fingerprint = self.selected_peer.as_deref().ok_or("Choose a device first.")?;
+        if !self.config.discoverable
+            || !self
+                .peers
+                .iter()
+                .any(|peer| peer.fingerprint == fingerprint && (peer.expires_at == 0 || peer.expires_at > unix_now()))
+        {
+            return Err("That device is no longer nearby.");
         }
-        if !self.snippet.trim().is_empty() {
-            items.push(text_item(&self.snippet));
+        let count = self.selected_paths.len() + usize::from(!self.snippet.trim().is_empty());
+        if count == 0 {
+            return Err("Choose files, folders, or text to send.");
         }
-        if items.is_empty() {
-            return Err("Choose files, folders, or text to send.".into());
+        if count > transfer::MAX_ITEMS {
+            return Err("Select at most 256 items.");
         }
-        Ok(transfer::Request::Send {
-            peer: peer.to_owned(),
-            items,
+        if self.snippet.len() > transfer::MAX_TEXT {
+            return Err("Text must be at most 32 KiB.");
+        }
+        Ok(fingerprint)
+    }
+
+    pub(crate) fn send_draft(&self) -> Result<SendDraft, &'static str> {
+        Ok(SendDraft {
+            peer: self.send_target()?.to_owned(),
+            paths: self.selected_paths.clone(),
+            snippet: self.snippet.clone(),
         })
     }
 
@@ -165,7 +212,7 @@ impl TransferModel {
 
     pub(crate) fn agent_quote(record: &transfer::TransferRecord) -> Result<quote::QuoteRequest, String> {
         if !record.paths.is_empty() {
-            return crowbar_ui::quote::paths("com.crowbaros.Transfer", record.paths.iter().map(Path::new));
+            return crowbar_ui::quote::paths(crate::activation::APP_ID, record.paths.iter().map(Path::new));
         }
         let text = record
             .text
@@ -176,31 +223,42 @@ impl TransferModel {
             text: Some(text.to_owned()),
             images: Vec::new(),
             metadata: quote::QuoteMetadata {
-                app: Some("com.crowbaros.Transfer".into()),
+                app: Some(crate::activation::APP_ID.into()),
                 ..Default::default()
             },
         };
-        quote::validate_request(&request).map_err(|error| error.to_string())?;
+        quote::validate_request(&request)?;
         Ok(request)
     }
 }
 
-pub(crate) fn item_for_path(path: &Path) -> Result<transfer::TransferItem, String> {
-    if !path.is_absolute() {
-        return Err("Transfer paths must be absolute.".into());
-    }
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| format!("Cannot inspect path: {error}"))?;
-    if metadata.is_dir() {
-        Ok(transfer::TransferItem::Folder {
-            path: path.to_string_lossy().into_owned(),
+#[derive(Clone, Debug)]
+pub(crate) struct SendDraft {
+    pub(crate) peer: String,
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) snippet: String,
+}
+
+impl SendDraft {
+    pub(crate) fn args(&self) -> Result<TransferSendArgs, String> {
+        let mut items = self
+            .paths
+            .iter()
+            .map(|path| item_for_path(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !self.snippet.trim().is_empty() {
+            items.push(text_item(&self.snippet));
+        }
+        Ok(TransferSendArgs {
+            peer: self.peer.clone(),
+            items,
         })
-    } else if metadata.is_file() {
-        Ok(transfer::TransferItem::File {
-            path: path.to_string_lossy().into_owned(),
-        })
-    } else {
-        Err("Choose a regular file or folder.".into())
     }
+}
+
+fn item_for_path(path: &Path) -> Result<transfer::TransferItem, String> {
+    let path = path.to_str().ok_or("Choose a file or folder with a UTF-8 name.")?;
+    item_from_path(path).map_err(|error| error.message)
 }
 
 pub(crate) fn text_item(text: &str) -> transfer::TransferItem {
@@ -219,8 +277,8 @@ pub(crate) fn is_http_url(value: &str) -> bool {
         return false;
     };
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !host.is_empty()
-        && !host.starts_with(['/', '?', '#'])
+        && url::Url::parse(value).is_ok_and(|url| url.has_host())
+        && !host.starts_with(['/', '?', '#', '\\'])
         && !value
             .chars()
             .any(|character| character.is_whitespace() || character.is_control())
@@ -298,7 +356,8 @@ mod tests {
         let file = dir.path().join("note.txt");
         fs::write(&file, "hello").unwrap();
         let mut model = TransferModel::default();
-        assert!(model.send_request().is_err());
+        model.config.discoverable = true;
+        assert!(model.send_draft().is_err());
         model.peers.push(transfer::Peer {
             fingerprint: "a".repeat(64),
             alias: "Desk".into(),
@@ -312,17 +371,47 @@ mod tests {
         });
         assert!(model.select_peer(&"a".repeat(64)));
         assert!(!model.select_peer("missing"));
-        assert!(model.send_request().is_err());
+        assert!(model.send_draft().is_err());
         model.selected_paths.push(file.clone());
         assert_eq!(
-            model.send_request().unwrap(),
-            transfer::Request::Send {
+            model.send_draft().unwrap().args().unwrap(),
+            TransferSendArgs {
                 peer: "a".repeat(64),
                 items: vec![transfer::TransferItem::File {
                     path: file.to_string_lossy().into_owned()
                 }],
             }
         );
+        model.peers[0].expires_at = 1;
+        model.expire_peers(1);
+        assert_eq!(model.selected_peer, None);
+        assert!(model.send_draft().is_err());
+    }
+
+    #[test]
+    fn expired_and_cancelled_reviews_leave_the_approval_queue() {
+        let mut model = TransferModel {
+            pending: vec![record("one", true), record("two", false)],
+            ..TransferModel::default()
+        };
+        model.apply_event(transfer::Event::TransferCancelled { id: "one".into() });
+        assert!(model.accept_request("one", true).is_err());
+        assert!(model.accept_request("two", false).is_ok());
+        model.apply_event(transfer::Event::TransferFailed {
+            id: "two".into(),
+            message: "Expired".into(),
+        });
+        assert!(model.pending.is_empty());
+    }
+
+    #[test]
+    fn invalid_utf8_cannot_be_replaced_with_another_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempdir().unwrap();
+        let path = root.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        fs::write(&path, b"selected").unwrap();
+        fs::write(path.to_string_lossy().as_ref(), b"different").unwrap();
+        assert!(item_for_path(&path).is_err());
     }
 
     #[test]
@@ -347,6 +436,9 @@ mod tests {
         );
         assert!(!is_http_url("file:///tmp/a"));
         assert!(!is_http_url("https://"));
+        assert!(!is_http_url("https://@"));
+        assert!(!is_http_url("https://["));
+        assert!(!is_http_url("http://example.org:invalid/"));
     }
 
     #[test]
@@ -359,7 +451,10 @@ mod tests {
         assert!(TransferModel::agent_quote(&text).is_ok());
         let mut files = record("files", true);
         files.paths = vec!["/tmp/a".into()];
-        assert!(TransferModel::agent_quote(&files).is_ok());
+        let quote::QuoteRequest::Submit { text, metadata, .. } = TransferModel::agent_quote(&files).unwrap();
+        assert_eq!(metadata.app.as_deref(), Some(crate::activation::APP_ID));
+        assert_eq!(metadata.file_path.as_deref(), Some("/tmp/a"));
+        assert_eq!(text.as_deref(), Some("/tmp/a"));
     }
 
     #[test]

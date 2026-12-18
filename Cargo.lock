@@ -1932,6 +1932,7 @@ name = "crowbaros-transfer"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "chrono",
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-protocol",
@@ -1940,9 +1941,8 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "log",
- "serde",
- "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]
