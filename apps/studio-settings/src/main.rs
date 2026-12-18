@@ -99,7 +99,7 @@ impl Settings {
                 .then(|| {
                     let catalog_paths = open_paths.clone();
                     AppearanceWatcher::spawn_with_catalog(open_paths.clone(), move |snapshot| {
-                        let themes = catalog_paths.theme_store().themes_with_overrides();
+                        let themes = appearance::theme_catalog(&catalog_paths);
                         tx.force_send((snapshot, themes)).is_ok()
                     })
                 })

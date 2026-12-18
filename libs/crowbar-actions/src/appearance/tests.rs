@@ -1139,6 +1139,7 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     save_own_themes(&fx);
     let base = revision(&fx);
     let theme = theme_catalog(&fx.paths)
+        .themes
         .into_iter()
         .find(|t| t.id == "fixture")
         .unwrap();

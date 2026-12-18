@@ -512,7 +512,7 @@ pub(crate) mod tests {
                 settings
                     .pages
                     .appearance
-                    .observe(snapshot, paths.theme_store().themes_with_overrides(), cx);
+                    .observe(snapshot, crowbar_actions::appearance::theme_catalog(paths), cx);
                 cx.notify();
             });
         });

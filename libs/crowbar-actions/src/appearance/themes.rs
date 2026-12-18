@@ -6,7 +6,9 @@ mod trial;
 
 pub use trial::ThemeTrial;
 
-pub use editor::{CatalogEdit, preview_background, preview_wallpaper, save_catalog_checked, theme_catalog};
+pub use editor::{
+    CatalogEdit, ThemeCatalog, preview_background, preview_wallpaper, save_catalog_checked, theme_catalog,
+};
 
 pub(super) use catalog::PersonalDesign;
 pub use catalog::{ThemeRemoval, delete_custom_theme, delete_reviewed_theme, review_theme_removal, save_custom_theme};
@@ -30,7 +32,7 @@ pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<Them
     let mut themes = Vec::new();
     let mut bytes = 0;
     let mut next_offset = None;
-    let catalog = theme_catalog(paths);
+    let catalog = theme_catalog(paths).themes;
     let hints = super::ThemeHints::read(paths);
     for (index, theme) in catalog.into_iter().enumerate().skip(args.offset) {
         let entry = ThemeEntry {

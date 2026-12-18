@@ -306,7 +306,7 @@ impl AppearanceState {
         };
         let live_theme = theme::LiveTheme::from_active(active);
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
-        let (themes, shadowed) = state.paths.theme_store().themes_with_overrides();
+        let appearance::ThemeCatalog { themes, shadowed } = appearance::theme_catalog(&state.paths);
         state.catalog = catalog::ordered(themes);
         state.shadowed = shadowed;
         match revision {
@@ -1181,7 +1181,7 @@ impl AppearancePage {
     pub(crate) fn observe(
         &mut self,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
-        (themes, shadowed): (Vec<Design>, Vec<Design>),
+        appearance::ThemeCatalog { themes, shadowed }: appearance::ThemeCatalog,
         cx: &mut Context<Settings>,
     ) {
         let previous = self.revision_number();

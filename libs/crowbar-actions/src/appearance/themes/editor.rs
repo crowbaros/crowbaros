@@ -10,9 +10,15 @@ use crate::{
 };
 use crowbar_theme::preferences::Theme as Preset;
 
-/// All designs available to a local editor, including personal overrides.
-pub fn theme_catalog(paths: &AppearancePaths) -> Vec<Theme> {
-    paths.theme_store().list_themes()
+/// Catalog entries for the desktop and installed designs still selectable by origin for individual apps.
+pub struct ThemeCatalog {
+    pub themes: Vec<Theme>,
+    pub shadowed: Vec<Theme>,
+}
+
+pub fn theme_catalog(paths: &AppearancePaths) -> ThemeCatalog {
+    let (themes, shadowed) = paths.theme_store().themes_with_overrides();
+    ThemeCatalog { themes, shadowed }
 }
 
 fn explicit_preset(theme: &Theme) -> bool {
