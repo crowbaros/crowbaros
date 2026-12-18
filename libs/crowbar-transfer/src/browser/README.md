@@ -9,18 +9,15 @@ status reports and saved settings.
 ## Session ownership
 
 Pass the selected interface address to
-`BrowserDropConfig::new(SocketAddr::new(ip, 0), ip, destination)`.
-The listener binds only that address, on an ephemeral port. For a
-local-only session use `BrowserDropConfig::loopback(destination)`.
+`BrowserDropConfig::new(ip, destination)`. The listener binds only
+that address, on an ephemeral port.
 
 Start a [`BrowserDropServer`] with the config and [`BrowserDropCallbacks`].
 Give `url()` only to the owner of the local connection. Each start generates
 a new 256-bit token. Keep the server with that connection and drop it
-on disconnect. If a different component holds the server, give the owner
-a `client_lease()` and keep it alive for the connection's lifetime.
-Dropping any lease closes the listener, forgets the staged files and
-interrupts connected guests. Calling `stop()` or dropping the server
-also joins the workers.
+on disconnect. Calling `stop()` or dropping the server closes the
+listener, forgets the staged files, interrupts connected guests and
+joins the workers.
 
 The session expires after five idle minutes by default, configurable
 up to 30 minutes. Opening the page, refreshing its list, sharing or

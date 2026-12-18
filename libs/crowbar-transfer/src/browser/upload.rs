@@ -12,12 +12,10 @@ pub struct TransferProgress {
     pub name: String,
     pub received: u64,
     pub total: u64,
-    pub text: bool,
 }
 
 pub struct TransferCompletion {
     pub id: String,
-    pub name: String,
     pub path: Option<PathBuf>,
     pub bytes: u64,
     pub text: Option<String>,
@@ -25,7 +23,6 @@ pub struct TransferCompletion {
 
 pub struct TransferFailure {
     pub id: String,
-    pub name: String,
     pub message: String,
 }
 
@@ -70,7 +67,6 @@ impl<R: Read> Upload<'_, R> {
     fn receive(&mut self, file: Option<&str>) -> io::Result<TransferCompletion> {
         let mut item = TransferCompletion {
             id: self.progress.id.clone(),
-            name: self.progress.name.clone(),
             path: None,
             text: None,
             bytes: self.progress.total,
@@ -119,7 +115,6 @@ pub(super) fn receive(session: &Session, file: Option<&str>, length: u64, input:
             name: file.unwrap_or("Text").to_owned(),
             received: 0,
             total: length,
-            text: file.is_none(),
         },
     };
     session.touch()?;
@@ -135,8 +130,7 @@ pub(super) fn receive(session: &Session, file: Option<&str>, length: u64, input:
             if let Some(failed) = &session.callbacks.failed {
                 failed(TransferFailure {
                     id: upload.progress.id,
-                    name: upload.progress.name,
-                    message: "Browser Drop could not receive this item.".into(),
+                    message: format!("Browser Drop could not receive “{}”.", upload.progress.name),
                 });
             }
             Err(error)

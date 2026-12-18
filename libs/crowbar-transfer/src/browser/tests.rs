@@ -102,6 +102,10 @@ impl Endpoint {
     }
 }
 
+fn loopback(destination: impl Into<PathBuf>) -> BrowserDropConfig {
+    BrowserDropConfig::new(std::net::Ipv4Addr::LOCALHOST.into(), destination)
+}
+
 fn start(config: BrowserDropConfig, callbacks: BrowserDropCallbacks) -> (BrowserDropServer, Endpoint) {
     let server = BrowserDropServer::start(config, callbacks).unwrap();
     let endpoint = Endpoint::new(&server);
@@ -110,7 +114,7 @@ fn start(config: BrowserDropConfig, callbacks: BrowserDropCallbacks) -> (Browser
 
 fn fixture() -> (BrowserDropServer, Endpoint, TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let (server, endpoint) = start(BrowserDropConfig::loopback(dir.path()), BrowserDropCallbacks::default());
+    let (server, endpoint) = start(loopback(dir.path()), BrowserDropCallbacks::default());
     (server, endpoint, dir)
 }
 
@@ -291,7 +295,7 @@ fn staging_pins_the_file_and_each_download_starts_at_offset_zero() {
 #[test]
 fn only_explicit_regular_files_within_the_stage_limit_are_shared() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = BrowserDropConfig::loopback(dir.path());
+    let mut config = loopback(dir.path());
     config.max_staged_files = 1;
     let (server, endpoint) = start(config, BrowserDropCallbacks::default());
     let folder = dir.path().join("folder");
@@ -304,8 +308,12 @@ fn only_explicit_regular_files_within_the_stage_limit_are_shared() {
     symlink(&folder, &parent).unwrap();
     let socket = dir.path().join("socket");
     let _listener = UnixListener::bind(&socket).unwrap();
-    for path in [folder, link, parent.join("file"), socket, PathBuf::from("relative")] {
+    for path in [folder, socket, PathBuf::from("relative")] {
         assert!(server.stage_file(path).is_err());
+    }
+    for path in [link, parent.join("file")] {
+        let error = server.stage_file(path).err().unwrap();
+        assert!(error.to_string().contains("symbolic link"));
     }
     let first = server.stage_file(&file).unwrap();
     assert!(server.stage_file(&file).is_err());
@@ -320,7 +328,7 @@ fn only_explicit_regular_files_within_the_stage_limit_are_shared() {
 fn files_are_streamed_and_text_is_returned_in_memory_with_matching_progress_ids() {
     let dir = tempfile::tempdir().unwrap();
     let (callbacks, reader) = events();
-    let (_server, endpoint) = start(BrowserDropConfig::loopback(dir.path()), callbacks);
+    let (_server, endpoint) = start(loopback(dir.path()), callbacks);
     let data = vec![0xf1; 200_000];
     let text = "Hi, 雪.\nhttps://example.org";
     let name = "A + 100% 雪.txt";
@@ -348,10 +356,11 @@ fn files_are_streamed_and_text_is_returned_in_memory_with_matching_progress_ids(
         assert!(ids.insert(complete.id.clone()));
         assert!(complete.id != endpoint.token);
         assert_eq!(complete.bytes, input.len() as u64);
+        let label = if saved.is_some() { name } else { "Text" };
         assert!(
             progress
                 .iter()
-                .all(|p| p.id == complete.id && p.total == complete.bytes && p.text == saved.is_none())
+                .all(|p| p.id == complete.id && p.total == complete.bytes && p.name == label)
         );
         assert_eq!(progress.first().unwrap().received, 0);
         assert_eq!(progress.last().unwrap().received, complete.bytes);
@@ -378,7 +387,7 @@ fn exactly_the_declared_bytes_are_delivered_including_at_the_utf8_text_limit() {
     let dir = tempfile::tempdir().unwrap();
     let (finished, results) = mpsc::channel();
     let callbacks = BrowserDropCallbacks::new(|_| {}, move |item| finished.send(item).unwrap());
-    let (server, endpoint) = start(BrowserDropConfig::loopback(dir.path()), callbacks);
+    let (server, endpoint) = start(loopback(dir.path()), callbacks);
     let text = "🦀".repeat(MAX_TEXT / 4);
     assert_eq!(text.len(), MAX_TEXT);
     assert_eq!(endpoint.text(text.as_bytes()).status, 201);
@@ -403,7 +412,7 @@ fn exactly_the_declared_bytes_are_delivered_including_at_the_utf8_text_limit() {
 fn invalid_names_and_ambiguous_or_oversized_bodies_never_enter_the_inbox() {
     let dir = tempfile::tempdir().unwrap();
     let (callbacks, reader) = events();
-    let mut config = BrowserDropConfig::loopback(dir.path().join("downloads"));
+    let mut config = loopback(dir.path().join("downloads"));
     config.max_upload_bytes = MAX_TEXT as u64 + 20;
     let (_server, endpoint) = start(config, callbacks);
     for name in [
@@ -457,7 +466,7 @@ fn invalid_names_and_ambiguous_or_oversized_bodies_never_enter_the_inbox() {
 fn truncated_files_and_text_and_invalid_utf8_report_failure_with_the_original_id() {
     let dir = tempfile::tempdir().unwrap();
     let (callbacks, reader) = events();
-    let (_server, endpoint) = start(BrowserDropConfig::loopback(dir.path()), callbacks);
+    let (_server, endpoint) = start(loopback(dir.path()), callbacks);
     for (route, data) in [("/upload", b"cut".as_slice()), ("/text", b"cut"), ("/text", b"bad\xff")] {
         assert_eq!(
             endpoint
@@ -473,7 +482,8 @@ fn truncated_files_and_text_and_invalid_utf8_report_failure_with_the_original_id
                 Event::Progress(item) => assert!(item.id == started.id),
                 Event::Completed(_) => panic!("Incomplete item was delivered"),
                 Event::Failed(failure) => {
-                    assert!(failure.id == started.id && failure.name == started.name);
+                    assert_eq!(failure.id, started.id);
+                    assert!(failure.message.contains(&started.name));
                     assert!(!failure.message.contains(&endpoint.token));
                     break;
                 }
@@ -496,7 +506,7 @@ fn an_idle_preconnection_does_not_block_another_upload_or_download() {
 #[test]
 fn the_connection_limit_refuses_excess_guests_then_reclaims_the_slot() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = BrowserDropConfig::loopback(dir.path());
+    let mut config = loopback(dir.path());
     config.max_connections = 1;
     let (_server, endpoint) = start(config, BrowserDropCallbacks::default());
     let held = endpoint.connect();
@@ -535,7 +545,7 @@ fn preconnections_and_refused_requests_leave_the_session_clock_untouched() {
 #[test]
 fn idle_expiry_closes_a_stalled_connection_and_releases_the_listener_without_a_status_query() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = BrowserDropConfig::loopback(dir.path());
+    let mut config = loopback(dir.path());
     config.idle_timeout = Duration::from_millis(250);
     let (server, endpoint) = start(config, BrowserDropCallbacks::default());
     let mut held = endpoint.connect();
@@ -546,13 +556,12 @@ fn idle_expiry_closes_a_stalled_connection_and_releases_the_listener_without_a_s
 }
 
 #[test]
-fn dropping_the_owner_or_server_closes_the_port_and_forgets_every_file() {
-    let (server, endpoint, dir) = fixture();
+fn stopping_or_dropping_the_server_closes_the_port_and_forgets_every_file() {
+    let (mut server, endpoint, dir) = fixture();
     let source = dir.path().join("file");
     fs::write(&source, b"ready").unwrap();
     server.stage_file(&source).unwrap();
-    let lease = server.client_lease();
-    drop(lease);
+    server.stop();
     assert!(TcpStream::connect(endpoint.address).is_err());
     assert!(server.staged_files().is_empty());
     assert!(server.stage_file(source).is_err());
@@ -566,7 +575,7 @@ fn dropping_the_owner_or_server_closes_the_port_and_forgets_every_file() {
 fn stop_interrupts_an_upload_before_publication_and_delivers_one_failure() {
     let dir = tempfile::tempdir().unwrap();
     let (callbacks, reader) = events();
-    let (mut server, endpoint) = start(BrowserDropConfig::loopback(dir.path()), callbacks);
+    let (mut server, endpoint) = start(loopback(dir.path()), callbacks);
     let mut held = endpoint.connect();
     write!(
         held,
@@ -604,7 +613,7 @@ fn stop_interrupts_an_upload_before_publication_and_delivers_one_failure() {
 #[test]
 fn unstage_interrupts_a_blocked_write_without_waiting_for_the_guest_to_read() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = BrowserDropConfig::loopback(dir.path());
+    let mut config = loopback(dir.path());
     config.max_connections = 1;
     let (server, endpoint) = start(config, BrowserDropCallbacks::default());
     let large = dir.path().join("large");
@@ -634,13 +643,10 @@ fn unstage_interrupts_a_blocked_write_without_waiting_for_the_guest_to_read() {
 #[test]
 fn ipv6_urls_use_socket_address_brackets_and_wildcard_listeners_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = BrowserDropConfig::loopback(dir.path());
-    config.bind_addr.set_ip(IpAddr::from([0; 4]));
+    let mut config = loopback(dir.path());
+    config.address = IpAddr::from([0; 4]);
     assert!(config.validate().is_err());
-    config.public_host = config.bind_addr.ip();
-    assert!(config.validate().is_err());
-    let address = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
-    let config = BrowserDropConfig::new(address, address.ip(), dir.path());
+    let config = BrowserDropConfig::new(std::net::Ipv6Addr::LOCALHOST.into(), dir.path());
     let server = match BrowserDropServer::start(config, BrowserDropCallbacks::default()) {
         Ok(server) => server,
         Err(error)

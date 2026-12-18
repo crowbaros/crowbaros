@@ -12,7 +12,7 @@ use nix::net::if_::InterfaceFlags;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::io::{self, BufReader};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
@@ -181,11 +181,7 @@ pub(super) fn serve(shared: &Arc<Shared>, reader: BufReader<&UnixStream>, addres
             return Err(io::Error::other("Choose a connected network interface."));
         }
         let destination = shared.lock().config.download_dir.clone();
-        Ok(BrowserDropConfig::new(
-            SocketAddr::new(address, 0),
-            address,
-            destination,
-        ))
+        Ok(BrowserDropConfig::new(address, destination))
     };
     serve_config(shared, reader, select())
 }

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 
 fn start(fixture: &Fixture, idle: Duration) -> (UnixStream, JoinHandle<()>, Reply) {
     let shared = Arc::clone(&fixture.service.shared);
-    let mut config = BrowserDropConfig::loopback(fixture.dir.path().join("received"));
+    let mut config = BrowserDropConfig::new(Ipv4Addr::LOCALHOST.into(), fixture.dir.path().join("received"));
     config.idle_timeout = idle;
     let (client, server) = UnixStream::pair().unwrap();
     client.set_read_timeout(Some(WAIT)).unwrap();

@@ -52,10 +52,17 @@ The compositor, the shell, and the apps running on Base: what the person sees an
 _Avoid_: Alpha desktop, session
 
 **Transfer**:
-Sending or receiving files, folders, text or links between nearby devices
-using LocalSend. The person reviews each incoming transfer unless they have
-trusted the sending device and it proves its identity.
+The app for sending and receiving files, folders, text and links between
+nearby devices. The person reviews each incoming LocalSend request unless
+the sending device is trusted and proves its identity. A device with a
+web browser can use Browser Drop.
 
+**Browser Drop** lets the person share a temporary link or QR code
+from Transfer on a trusted network.
+Anyone with the link can send files and text without a separate review
+and download the files the person shares. The connection uses unencrypted
+HTTP. Sharing ends when the person stops it, closes the window or leaves
+the session idle for five minutes.
 **The person's account**:
 The one account on the machine that belongs to the person. It has their home, its password unlocks the desktop, and apps run as it.
 _Avoid_: `crowbar-person`, app user

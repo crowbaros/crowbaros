@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io;
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -27,9 +27,8 @@ const MAX_IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone)]
 pub struct BrowserDropConfig {
-    pub bind_addr: SocketAddr,
-    pub public_host: IpAddr,
-    pub destination: PathBuf,
+    address: IpAddr,
+    destination: PathBuf,
     pub idle_timeout: Duration,
     pub max_upload_bytes: u64,
     pub max_staged_files: usize,
@@ -37,10 +36,9 @@ pub struct BrowserDropConfig {
 }
 
 impl BrowserDropConfig {
-    pub fn new(bind_addr: SocketAddr, public_host: IpAddr, destination: impl Into<PathBuf>) -> Self {
+    pub fn new(address: IpAddr, destination: impl Into<PathBuf>) -> Self {
         Self {
-            bind_addr,
-            public_host,
+            address,
             destination: destination.into(),
             idle_timeout: Duration::from_secs(5 * 60),
             max_upload_bytes: 4 * 1024 * 1024 * 1024,
@@ -49,18 +47,11 @@ impl BrowserDropConfig {
         }
     }
 
-    pub fn loopback(destination: impl Into<PathBuf>) -> Self {
-        let address = SocketAddr::from(([127, 0, 0, 1], 0));
-        Self::new(address, address.ip(), destination)
-    }
-
     fn validate(&self) -> io::Result<()> {
-        if self.bind_addr.port() != 0
-            || self.bind_addr.ip() != self.public_host
-            || self.public_host.is_unspecified()
-            || self.public_host.is_multicast()
-            || matches!(self.public_host, IpAddr::V4(ip) if ip.is_broadcast())
-            || matches!(self.public_host, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some() || ip.is_unicast_link_local())
+        if self.address.is_unspecified()
+            || self.address.is_multicast()
+            || matches!(self.address, IpAddr::V4(ip) if ip.is_broadcast())
+            || matches!(self.address, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some() || ip.is_unicast_link_local())
         {
             return Err(invalid("Choose a single local address and an ephemeral port."));
         }
@@ -91,7 +82,15 @@ struct StagedFile {
 
 impl StagedFile {
     fn open(path: &Path) -> io::Result<Self> {
-        if !path.is_absolute() || !path.symlink_metadata()?.is_file() {
+        let link = || invalid("Choose a file and folders without symbolic links.");
+        if !path.is_absolute() {
+            return Err(invalid("Choose a regular file to share."));
+        }
+        let kind = path.symlink_metadata()?.file_type();
+        if kind.is_symlink() {
+            return Err(link());
+        }
+        if !kind.is_file() {
             return Err(invalid("Choose a regular file to share."));
         }
         let name = path
@@ -99,13 +98,19 @@ impl StagedFile {
             .and_then(|part| part.to_str())
             .ok_or_else(|| invalid("Invalid file name."))?;
         sanitize_relative_path(Path::new(name)).map_err(io::Error::other)?;
-        let file = File::from(openat2(
-            CWD,
-            path,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS,
-        )?);
+        let file = File::from(
+            openat2(
+                CWD,
+                path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+                Mode::empty(),
+                ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|error| match error {
+                rustix::io::Errno::LOOP => link(),
+                other => other.into(),
+            })?,
+        );
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(invalid("Choose a regular file to share."));
@@ -191,16 +196,6 @@ pub struct BrowserDropServer {
     worker: Option<JoinHandle<()>>,
 }
 
-pub struct BrowserDropLease(Weak<Session>);
-
-impl Drop for BrowserDropLease {
-    fn drop(&mut self) {
-        if let Some(session) = self.0.upgrade() {
-            session.stop();
-        }
-    }
-}
-
 impl BrowserDropServer {
     pub fn start(config: BrowserDropConfig, callbacks: BrowserDropCallbacks) -> io::Result<Self> {
         config.validate()?;
@@ -208,7 +203,7 @@ impl BrowserDropServer {
         getrandom::fill(&mut bytes).map_err(|_| io::Error::other("Could not create a Browser Drop link."))?;
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let writer = SafeWriter::new(&config.destination).map_err(io::Error::other)?;
-        let listener = TcpListener::bind(config.bind_addr)?;
+        let listener = TcpListener::bind(SocketAddr::new(config.address, 0))?;
         listener.set_nonblocking(true)?;
         let url = format!("http://{}/{token}", listener.local_addr()?);
         let session = Arc::new(Session {
@@ -240,10 +235,6 @@ impl BrowserDropServer {
 
     pub fn is_active(&self) -> bool {
         self.session.live().is_some()
-    }
-
-    pub fn client_lease(&self) -> BrowserDropLease {
-        BrowserDropLease(Arc::downgrade(&self.session))
     }
 
     pub fn stage_file(&self, path: impl AsRef<Path>) -> io::Result<StagedFileInfo> {
