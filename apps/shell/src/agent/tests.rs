@@ -8957,3 +8957,288 @@ fn equal_offset_steer_splits_acts_in_chronological_order() {
         Some(TimelineItem::Steer(s)) if s.text == "Run clippy instead"
     ));
 }
+
+#[test]
+fn live_reasoning_headline_tracks_latest_streaming_heading_and_falls_back_cleanly() {
+    let mut thought = Thought {
+        id: "th-1".into(),
+        text: "**Inspecting collaboration agents**\nChecking harness status.\n\n**Formatting multiline code**\nWrapping array literals."
+            .into(),
+        at: Some(0),
+        seq: Some(1),
+        cut_bytes: None,
+    };
+    assert_eq!(thought.live_headline(), "Formatting multiline code");
+
+    thought.text.push_str("\n\n## Verifying formatting\nRunning cargo fmt.");
+    assert_eq!(thought.live_headline(), "Verifying formatting");
+
+    let unclosed = Thought {
+        id: "th-2".into(),
+        text: "**First step**\nWorking...\n**Unfinished heading".into(),
+        at: Some(0),
+        seq: Some(2),
+        cut_bytes: None,
+    };
+    assert_eq!(unclosed.live_headline(), "First step");
+
+    let plain = Thought {
+        id: "th-3".into(),
+        text: "Comparing the two branches before editing.".into(),
+        at: Some(0),
+        seq: Some(3),
+        cut_bytes: None,
+    };
+    assert_eq!(plain.live_headline(), "Comparing the two branches before editing.");
+}
+
+#[test]
+fn waiting_command_classification_distinguishes_waiting_commands_from_normal_runs() {
+    for cmd in [
+        "sleep 30",
+        "tail -f /var/log/build.log",
+        "tail -F app.log",
+        "tail --follow app.log",
+        "watch -n 2 df -h",
+        "monitor --interval 5",
+        "wait 1234",
+        "journalctl -u lever -f",
+        "kubectl logs -f pod/api",
+        "kubectl get pods -w",
+        "kubectl rollout status deploy/web --watch",
+        "docker logs --follow web",
+        "gh run watch 9991",
+        "gh pr checks --watch",
+        "npm run build &",
+        "cd /work/project && sleep 5",
+        "FOO=1 tail -f output.log",
+        "bash -lc 'tail -n 20 app.log; sleep 5'",
+        "bash -c 'journalctl -u lever -f'",
+    ] {
+        assert!(waiting_command_matches(cmd), "expected waiting command: {cmd}");
+    }
+    for cmd in [
+        "cargo test --workspace",
+        "tail -n 20 build.log",
+        "echo a && echo b",
+        "git status",
+        "rg watch apps/shell/src",
+        "docker run -w /src image make",
+        "podman run -w /work image cargo test",
+        "echo \"✅ done\"",
+        "ls 日本",
+        "mv ä b",
+    ] {
+        assert!(!waiting_command_matches(cmd), "expected non-waiting command: {cmd}");
+    }
+
+    for glyph in ["ä", "日", "✅"] {
+        for pad in 0..=10 {
+            let prefix_pad = "a".repeat(pad);
+            let non_waiting = format!("{prefix_pad}{glyph} echo ok");
+            let waiting = format!("{prefix_pad}{glyph}=1 sleep 5");
+            for sample in [non_waiting, waiting] {
+                let expected = waiting_command_matches(&sample);
+                for lead in ["run ", "Run ", "running ", "Running "] {
+                    let prefixed = format!("{lead}{sample}");
+                    assert_eq!(
+                        waiting_command_matches(&prefixed),
+                        expected,
+                        "prefix invariance failed for {prefixed:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    let make_act = |kind: &str, title: &str, state: ActState| Act {
+        id: "a-1".into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: None,
+        at: Some(0),
+        seq: Some(1),
+        cut_bytes: None,
+    };
+    assert!(make_act("wait", "Waiting on child thread", ActState::Working).is_waiting_command());
+    assert!(make_act("command", "tail -f build.log", ActState::Working).is_waiting_command());
+    assert!(!make_act("command", "tail -f build.log", ActState::Done).is_waiting_command());
+    assert!(!make_act("read", "read_clipboard", ActState::Working).is_waiting_command());
+    assert!(!make_act("other", "Compact context", ActState::Working).is_waiting_command());
+}
+
+#[test]
+fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-live",
+            "title": "Live footer",
+            "cwd": "/tmp",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Run checks",
+                "answer": "Checked the first pass.",
+                "state": "working",
+                "started": 1000,
+                "acts": [
+                    {"act": "a-done", "kind": "command", "title": "cargo check", "state": "done", "at": 0, "order": 1},
+                    {"act": "a-live", "kind": "edit", "title": "src/lib.rs", "state": "working", "at": 23, "order": 3},
+                    {"act": "a-wait", "kind": "command", "title": "tail -f build.log", "state": "working", "at": 23, "order": 4}
+                ],
+                "thoughts": [
+                    {"thought": "th-old", "text": "Early thought", "at": 0, "order": 0},
+                    {"thought": "th-live", "text": "**Formatting multiline code**\nUpdating tests", "at": 23, "order": 2}
+                ],
+                "compactions": [
+                    {"compaction": "cmp-live", "state": "in-progress", "started": 1005, "at": 23, "order": 5}
+                ]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let turn = &state.turns()[0];
+    let footer = turn.live_footer().expect("working turn has live footer");
+    assert!(footer.has_rows());
+    assert!(matches!(footer.compaction, Some(LiveCompaction::Structured(c)) if c.id == "cmp-live"));
+    assert_eq!(footer.thought.map(|t| t.id.as_str()), Some("th-live"));
+    assert_eq!(footer.act.map(|a| a.id.as_str()), Some("a-live"));
+    assert_eq!(footer.waiting_commands.len(), 1);
+    assert_eq!(footer.waiting_commands[0].id, "a-wait");
+
+    let settled = turn.timeline_settled();
+    assert!(
+        settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::WorkBurst { key, .. } if key == "burst:a-done")),
+        "settled earlier work burst stays above footer"
+    );
+    assert!(
+        settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Prose(p) if *p == "Checked the first pass.")),
+        "settled prose stays above footer"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Compaction(c) if c.id == "cmp-live")),
+        "live compaction is not duplicated in settled timeline"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Thought(t) if t.id == "th-live")),
+        "live thought is not duplicated in settled timeline"
+    );
+    for item in &settled {
+        if let TimelineItem::WorkBurst { entries, .. } = item {
+            for entry in entries {
+                if let WorkEntry::Act(act) = entry {
+                    assert_ne!(act.id, "a-live");
+                    assert_ne!(act.id, "a-wait");
+                }
+            }
+        }
+    }
+
+    let mut stale_thought_state = AgentState::new(true);
+    stale_thought_state.set_connected_for_test(true);
+    stale_thought_state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-stale-thought",
+            "title": "Stale thought order",
+            "cwd": "/work/project",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Run checks",
+                "answer": "",
+                "state": "working",
+                "started": 1000,
+                "thoughts": [
+                    {"thought": "th-early", "text": "Early reasoning", "at": 0, "order": 1}
+                ],
+                "acts": [
+                    {"act": "a-1", "kind": "command", "title": "cargo check", "state": "done", "at": 0, "order": 2},
+                    {"act": "a-2", "kind": "command", "title": "cargo test", "state": "working", "at": 0, "order": 3}
+                ]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let stale_turn = &stale_thought_state.turns()[0];
+    let stale_footer = stale_turn.live_footer().expect("working turn has footer");
+    assert!(
+        stale_footer.thought.is_none(),
+        "earlier thought before a settled act must stay in chronological order"
+    );
+    assert_eq!(stale_footer.act.map(|a| a.id.as_str()), Some("a-2"));
+    assert!(
+        stale_turn.timeline_settled().iter().any(|item| matches!(
+            item,
+            TimelineItem::WorkBurst { entries, .. }
+                if entries.iter().any(|e| matches!(e, WorkEntry::Thought(t) if t.id == "th-early"))
+        )),
+        "settled earlier thought remains inside its chronological burst"
+    );
+
+    let mut task_after_thought_state = AgentState::new(true);
+    task_after_thought_state.set_connected_for_test(true);
+    task_after_thought_state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-task-order",
+            "title": "Task after thought",
+            "cwd": "/work/project",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Delegate review",
+                "answer": "",
+                "state": "working",
+                "started": 1000,
+                "thoughts": [
+                    {"thought": "th-before-task", "text": "Planning delegation", "at": 0, "order": 1}
+                ],
+                "tasks": [{
+                    "id": "rev-1",
+                    "group": "g-1",
+                    "kind": "review",
+                    "purpose": "Review patch",
+                    "turn": 1,
+                    "position": 0,
+                    "at": 0,
+                    "order": 2,
+                    "state": "working",
+                    "instance": "codex",
+                    "model": "gpt-5.4",
+                    "child": {"thread": "t-child-1", "turn": 1},
+                    "started": 1001
+                }]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let task_turn = &task_after_thought_state.turns()[0];
+    let task_footer = task_turn.live_footer().expect("working turn has footer");
+    assert!(
+        task_footer.thought.is_none(),
+        "thought before a delegated task must stay settled above the task row"
+    );
+    assert!(
+        task_turn.timeline_settled().iter().any(|item| matches!(
+            item,
+            TimelineItem::Thought(t) if t.id == "th-before-task"
+        )),
+        "thought before a delegated task remains in settled timeline"
+    );
+}

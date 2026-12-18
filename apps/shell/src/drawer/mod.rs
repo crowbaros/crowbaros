@@ -128,6 +128,12 @@ pub(crate) fn should_answer_with_alt_digit(is_held: bool, list_view: bool, confi
     !is_held && !list_view && !confirm_delete
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShimmerArea {
+    Thread,
+    Chrome,
+}
+
 /// The controls the drawer lays out in one frame, gathered as it prepaints
 /// so the control socket can say where each is.
 #[derive(Default)]
@@ -136,6 +142,30 @@ pub(crate) struct ControlFrame {
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
     pub(crate) subagent_area: Option<Bounds<Pixels>>,
+    shimmer_targets: Vec<(Bounds<Pixels>, ShimmerArea)>,
+}
+
+impl ControlFrame {
+    pub(super) fn has_visible_shimmer(&self, viewport: Size<Pixels>) -> bool {
+        let screen = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: viewport,
+        };
+        let intersects = |a: Bounds<Pixels>, b: Bounds<Pixels>| {
+            a.size.width > px(0.)
+                && a.size.height > px(0.)
+                && a.right() > b.left()
+                && a.left() < b.right()
+                && a.bottom() > b.top()
+                && a.top() < b.bottom()
+        };
+        self.shimmer_targets.iter().any(|(bounds, area)| match area {
+            ShimmerArea::Thread => self
+                .thread_area
+                .is_some_and(|thread| intersects(*bounds, thread) && intersects(*bounds, screen)),
+            ShimmerArea::Chrome => intersects(*bounds, screen),
+        })
+    }
 }
 
 /// An empty element over its parent that records the parent's bounds under
@@ -144,6 +174,18 @@ pub(crate) fn tracked(frame: &Rc<RefCell<ControlFrame>>, id: String, in_thread: 
     let frame = frame.clone();
     canvas(
         move |bounds, _, _| frame.borrow_mut().controls.push((id, bounds, in_thread)),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+pub(super) fn track_shimmer(frame: &Rc<RefCell<ControlFrame>>, area: ShimmerArea) -> impl IntoElement {
+    let frame = frame.clone();
+    canvas(
+        move |bounds, _, _| frame.borrow_mut().shimmer_targets.push((bounds, area)),
         |_, (), _, _| {},
     )
     .absolute()
@@ -574,7 +616,113 @@ impl AgentSurface {
         self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
+        self.sync_shimmer_ticker(cx);
         cx.notify();
+    }
+
+    pub(super) fn prepare_shimmer_frame(&mut self, cx: &mut Context<Self>) {
+        let should_prepare = {
+            let m = self.model.read(cx);
+            let reachable = m.agent.state().configured() && m.agent.state().connected();
+            render::shimmer::shimmer_should_tick(
+                m.agent.drawer_up(),
+                m.agent.has_live_shimmer(),
+                m.preferences.reduced_motion,
+                reachable,
+            )
+        };
+        if should_prepare {
+            if self.scroll.live_motion.shimmer_start.is_none() {
+                self.scroll.live_motion.shimmer_start = Some(std::time::Instant::now());
+            }
+        } else {
+            self.scroll.live_motion.shimmer_rendered.set(false);
+            self.scroll.live_motion.shimmer_task = None;
+            self.scroll.live_motion.shimmer_start = None;
+        }
+    }
+
+    pub(super) fn finish_shimmer_frame(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.scroll.live_motion.shimmer_rendered.set(visible);
+        self.sync_shimmer_ticker(cx);
+    }
+
+    pub(super) fn sync_shimmer_ticker(&mut self, cx: &mut Context<Self>) {
+        let should_tick = {
+            let m = self.model.read(cx);
+            let reachable = m.agent.state().configured() && m.agent.state().connected();
+            let visible = m.agent.has_live_shimmer() && self.scroll.live_motion.shimmer_rendered.get();
+            render::shimmer::shimmer_should_tick(m.agent.drawer_up(), visible, m.preferences.reduced_motion, reachable)
+        };
+        if !should_tick {
+            self.scroll.live_motion.shimmer_task = None;
+            self.scroll.live_motion.shimmer_start = None;
+            return;
+        }
+        if self.scroll.live_motion.shimmer_start.is_none() {
+            self.scroll.live_motion.shimmer_start = Some(std::time::Instant::now());
+        }
+        if self.scroll.live_motion.shimmer_task.is_some() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(render::shimmer::SHIMMER_TICK_MS))
+                    .await;
+                let keep_going = this.update(cx, |this, cx| {
+                    let should = {
+                        let m = this.model.read(cx);
+                        let reachable = m.agent.state().configured() && m.agent.state().connected();
+                        let visible = m.agent.has_live_shimmer() && this.scroll.live_motion.shimmer_rendered.get();
+                        render::shimmer::shimmer_should_tick(
+                            m.agent.drawer_up(),
+                            visible,
+                            m.preferences.reduced_motion,
+                            reachable,
+                        )
+                    };
+                    if should {
+                        cx.notify();
+                        true
+                    } else {
+                        this.scroll.live_motion.shimmer_task = None;
+                        this.scroll.live_motion.shimmer_start = None;
+                        false
+                    }
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.scroll.live_motion.shimmer_task = Some(task);
+    }
+
+    pub(super) fn shimmer_phase(&self, reduced_motion: bool) -> Option<f32> {
+        let start = self.scroll.live_motion.shimmer_start?;
+        render::shimmer::shimmer_phase_for_elapsed(start.elapsed(), reduced_motion)
+    }
+
+    pub(super) fn live_tails(&self) -> &Rc<RefCell<std::collections::HashMap<String, reading::LiveTailEntry>>> {
+        &self.scroll.live_motion.live_tails
+    }
+
+    pub(super) fn clear_live_tails(&self) {
+        self.scroll.live_motion.live_tails.borrow_mut().clear();
+    }
+
+    pub(super) fn retain_live_tails(&self, keep: &std::collections::HashSet<String>) {
+        self.scroll
+            .live_motion
+            .live_tails
+            .borrow_mut()
+            .retain(|key, _| keep.contains(key));
+    }
+
+    #[cfg(test)]
+    pub(super) fn shimmer_ticking(&self) -> bool {
+        self.scroll.live_motion.shimmer_task.is_some()
     }
 
     fn answering_ask(&self, thread: &str, cx: &App) -> Option<agent::PendingAskSnapshot> {
@@ -839,6 +987,7 @@ impl AgentSurface {
                 }
             }
         }
+        self.sync_shimmer_ticker(cx);
         if refresh {
             cx.refresh_windows();
         }

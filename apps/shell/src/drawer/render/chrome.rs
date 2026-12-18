@@ -15,11 +15,23 @@ pub(super) fn wait_came_line(message: &str) -> String {
     }
 }
 
-/// The tallest the rows of the waits strip grow before they scroll: three
-/// rows and a part of the fourth, so it shows there are more.
-const WAITS_STRIP_MAX: f32 = 196.;
+const WAITS_DETAILS_MAX: f32 = 260.;
 
-/// How a wait's line in the strip reads.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WaitingView {
+    pub(super) shimmer_phase: Option<f32>,
+    pub(super) now: i64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ComposerView {
+    pub(super) column: f32,
+    pub(super) focused: bool,
+    pub(super) waiting: Option<WaitingView>,
+    pub(super) palette: Palette,
+}
+
+/// How a wait's line in the details view reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WaitTone {
     Held,
@@ -31,7 +43,11 @@ pub(super) fn wait_icon(on: &str) -> &'static str {
     match on {
         "time" => "clock",
         "process_exited" => "terminal",
-        _ => "application",
+        "file_changed" => "file",
+        "window_opened" | "window_closed" | "window_drawn" => "application",
+        "service_started" | "service_failed" => "wrench",
+        "notification_arrived" => "alert",
+        _ => "clock",
     }
 }
 
@@ -135,6 +151,125 @@ pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate)
         n => parts.push(format!("started {n} turns")),
     }
     (parts.join(" · "), WaitTone::Quiet)
+}
+
+pub(super) fn wait_countdown(wait: &agent::types::WaitWire, now: i64) -> Option<String> {
+    if wait.on != "time" || wait.held.is_some() || wait.came {
+        return None;
+    }
+    let next = wait.next?;
+    if next > now {
+        Some(format!("in {}", agent::format_elapsed(next - now)))
+    } else {
+        Some("due now".to_string())
+    }
+}
+
+pub(super) fn wait_detail_line(
+    wait: &agent::types::WaitWire,
+    today: chrono::NaiveDate,
+    now: i64,
+) -> (String, WaitTone) {
+    let (line, tone) = wait_line(wait, today);
+    if tone == WaitTone::Quiet
+        && let Some(countdown) = wait_countdown(wait, now)
+    {
+        return (format!("{line} · {countdown}"), tone);
+    }
+    (line, tone)
+}
+
+fn wait_is_held(wait: &agent::types::WaitWire) -> bool {
+    matches!(wait.held.as_deref(), Some(reason) if reason != "passed")
+}
+
+fn wait_is_passed(wait: &agent::types::WaitWire) -> bool {
+    wait.held.as_deref() == Some("passed")
+}
+
+fn wait_is_active(wait: &agent::types::WaitWire) -> bool {
+    wait.held.is_none() && !wait.came
+}
+
+struct WaitStopSpec {
+    el_id: String,
+    control_id: String,
+    aria: &'static str,
+    action: ThreadAction,
+    enabled: bool,
+}
+
+enum WaitingItem<'a> {
+    Lever(&'a agent::types::WaitWire),
+    Command {
+        act: &'a agent::Act,
+        child_thread: Option<String>,
+    },
+}
+
+fn contains_identifier_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !is_ident(bytes[abs - 1]);
+        let end = abs + needle.len();
+        let after_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + haystack[abs..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn detail_named_child(detail: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(raw) = detail else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (None, None);
+    };
+    let thread = val.get("thread").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let task = val.get("task").and_then(serde_json::Value::as_str).map(str::to_owned);
+    (thread, task)
+}
+
+fn waiting_child_thread(state: &agent::AgentState, act: &agent::Act) -> Option<String> {
+    if act.kind != "wait" {
+        return None;
+    }
+    let active: Vec<(&crowbar_protocol::lever::TaskSummary, &str)> = state
+        .active_tasks()
+        .filter_map(|task| {
+            let thread = task.child.as_ref()?.thread.as_str();
+            (!thread.is_empty()).then_some((task, thread))
+        })
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let (json_thread, json_task) = detail_named_child(act.detail.as_deref());
+    if let Some((_, thread)) = active.iter().find(|(task, thread)| {
+        json_thread.as_deref() == Some(*thread) || json_task.as_deref() == Some(task.id.as_str())
+    }) {
+        return Some((*thread).to_owned());
+    }
+    let mentions_id = |needle: &str| {
+        contains_identifier_token(&act.title, needle)
+            || act
+                .detail
+                .as_deref()
+                .is_some_and(|d| contains_identifier_token(d, needle))
+    };
+    active
+        .iter()
+        .find(|(task, thread)| mentions_id(thread) || mentions_id(&task.id))
+        .map(|(_, thread)| (*thread).to_owned())
 }
 
 /// What the drawer shows in its main part.
@@ -1271,134 +1406,441 @@ impl AgentSurface {
             )
     }
 
-    /// The thread's waits that outlast their turn, just above the message box:
-    /// what each waits on, how it stands, and End.
-    pub(super) fn waits_strip(
+    fn waiting_stop_button(&self, spec: WaitStopSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let WaitStopSpec {
+            el_id,
+            control_id,
+            aria,
+            action,
+            enabled,
+        } = spec;
+        let click = action.clone();
+        div()
+            .id(SharedString::from(el_id))
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_disabled(!enabled)
+            .relative()
+            .flex_none()
+            .h(px(22.))
+            .px(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .text_size(px(style::SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.muted))
+            .when(!enabled, |b| b.opacity(0.45))
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .hover(move |s| {
+                        s.bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
+                            .text_color(rgb(p.danger()))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.action(click.clone(), w, cx);
+                        this.focus_composer(w, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(action.clone(), w, cx);
+                    }))
+            })
+            .child("Stop")
+            .child(tracked(&self.frame, control_id, true))
+    }
+
+    /// Unified animated single-line `Waiting` row above the message box, covering
+    /// durable Lever waits and in-turn waiting/background commands with real-time
+    /// expandable `Details` and scoped `Stop`.
+    pub(super) fn waiting_bar(
         &self,
         controller: &AgentRenderSnapshot,
+        view: WaitingView,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        let waits = state.waits_of(state.thread()?);
-        if waits.is_empty() {
+        let mut items: Vec<WaitingItem<'_>> = Vec::new();
+        if let Some(thread) = state.thread() {
+            for wait in state.waits_of(thread) {
+                items.push(WaitingItem::Lever(wait));
+            }
+        }
+        if let Some(turn) = state.turns().last() {
+            for act in turn.waiting_commands() {
+                items.push(WaitingItem::Command {
+                    act,
+                    child_thread: waiting_child_thread(state, act),
+                });
+            }
+        }
+        if items.is_empty() {
             return None;
         }
-        let enabled = state.connected();
+        let connected = state.connected();
+        let can_stop_turn = state.can_stop();
         let today = chrono::Local::now().date_naive();
         let folded = controller.waits_folded;
-        let held = waits.iter().filter(|wait| wait.held.is_some()).count();
-        let heading = match waits.len() {
-            1 => "1 wait".to_string(),
-            n => format!("{n} waits"),
+        let total = items.len();
+        let held = items
+            .iter()
+            .filter(|item| matches!(item, WaitingItem::Lever(w) if wait_is_held(w)))
+            .count();
+        let any_active = items.iter().any(|item| match item {
+            WaitingItem::Lever(w) => wait_is_active(w),
+            WaitingItem::Command { .. } => true,
+        });
+        let row_phase = any_active.then_some(view.shimmer_phase).flatten();
+        let summary_icon = if total == 1 {
+            match &items[0] {
+                WaitingItem::Lever(w) => wait_icon(&w.on),
+                WaitingItem::Command { act, .. } => {
+                    if act.kind == "wait" {
+                        "clock"
+                    } else {
+                        "terminal"
+                    }
+                }
+            }
+        } else if items.iter().any(|item| matches!(item, WaitingItem::Command { .. })) {
+            "terminal"
+        } else {
+            let first = match &items[0] {
+                WaitingItem::Lever(w) => wait_icon(&w.on),
+                WaitingItem::Command { .. } => "terminal",
+            };
+            if items.iter().all(|item| match item {
+                WaitingItem::Lever(w) => wait_icon(&w.on) == first,
+                WaitingItem::Command { .. } => false,
+            }) {
+                first
+            } else {
+                "clock"
+            }
         };
-        let rows = waits
-            .into_iter()
-            .map(|wait| {
-                let (line, tone) = wait_line(wait, today);
-                let title = wait_title(wait, today);
-                let color = match tone {
-                    WaitTone::Held => p.warning(),
-                    WaitTone::Came => p.focus,
-                    WaitTone::Quiet => p.muted,
-                };
-                div()
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(7.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().flex_none().child(icon(
-                        wait_icon(&wait.on),
-                        if tone == WaitTone::Held { color } else { p.muted },
-                        14.,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(style::UI))
-                                    .line_height(px(18.))
-                                    .text_color(rgb(p.text))
-                                    .text_ellipsis()
-                                    .line_clamp(2)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(style::SMALL))
-                                    .text_color(rgb(color))
-                                    .text_ellipsis()
-                                    .child(line),
-                            ),
-                    )
-                    .child(self.button(
-                        SharedString::from(format!("end-wait-{}", wait.wait)),
-                        "End",
-                        ThreadAction::EndWait(wait.wait.clone()),
-                        enabled,
-                        p,
-                        cx,
-                    ))
+        let summary_text = if total == 1 {
+            match &items[0] {
+                WaitingItem::Lever(w) => {
+                    let title = wait_title(w, today);
+                    if wait_is_held(w) {
+                        format!("Waiting · {title} (held)")
+                    } else if wait_is_passed(w) {
+                        format!("Waiting · {title} (passed)")
+                    } else if w.came {
+                        format!("Waiting · {title} (came)")
+                    } else if let Some(countdown) = wait_countdown(w, view.now) {
+                        format!("Waiting · {title} ({countdown})")
+                    } else {
+                        format!("Waiting · {title}")
+                    }
+                }
+                WaitingItem::Command { act, .. } => format!("Waiting · {}", act.display_title()),
+            }
+        } else if held > 0 {
+            format!("Waiting · {total} waits ({held} held)")
+        } else {
+            format!("Waiting · {total} waits")
+        };
+        let icon_color = if held > 0 && held == total {
+            p.warning()
+        } else {
+            shimmer::shimmer_icon_color(p, row_phase)
+        };
+        let details_button = div()
+            .id("agent-waits-fold")
+            .role(Role::Button)
+            .aria_label(if folded {
+                "Show waiting details"
+            } else {
+                "Hide waiting details"
             })
-            .collect::<Vec<_>>();
-        Some(
-            div()
+            .aria_expanded(!folded)
+            .relative()
+            .flex_none()
+            .tab_index(0)
+            .h(px(22.))
+            .px(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(style::SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(if folded { p.muted } else { p.text }))
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+            .child("Details")
+            .child(tracked(&self.frame, "waits".into(), true))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.action(ThreadAction::Waits, w, cx);
+                this.focus_composer(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(ThreadAction::Waits, w, cx);
+            }));
+
+        let single_stop = (total == 1).then(|| match &items[0] {
+            WaitingItem::Lever(wait) => self.waiting_stop_button(
+                WaitStopSpec {
+                    el_id: format!("end-wait-{}", wait.wait),
+                    control_id: format!("end-wait:{}", wait.wait),
+                    aria: "Stop wait",
+                    action: ThreadAction::EndWait(wait.wait.clone()),
+                    enabled: connected,
+                },
+                p,
+                cx,
+            ),
+            WaitingItem::Command {
+                act,
+                child_thread: Some(child),
+            } => self.waiting_stop_button(
+                WaitStopSpec {
+                    el_id: format!("stop-wait-act-{}", act.id),
+                    control_id: format!("stop-wait-child:{child}"),
+                    aria: "Stop delegated task",
+                    action: ThreadAction::StopWaitingChild(child.clone()),
+                    enabled: connected,
+                },
+                p,
+                cx,
+            ),
+            WaitingItem::Command {
+                act,
+                child_thread: None,
+            } => self.waiting_stop_button(
+                WaitStopSpec {
+                    el_id: format!("stop-wait-act-{}", act.id),
+                    control_id: "stop-wait-turn".into(),
+                    aria: "Stop waiting command",
+                    action: ThreadAction::StopWaitingTurn,
+                    enabled: can_stop_turn,
+                },
+                p,
+                cx,
+            ),
+        });
+
+        let header = div()
+            .relative()
+            .w_full()
+            .px(px(4.))
+            .py(px(2.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_none().child(icon(summary_icon, icon_color, 14.)))
+            .child(
+                div()
+                    .id("agent-waiting-summary")
+                    .role(Role::Status)
+                    .aria_label(summary_text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.muted))
+                    .child(shimmer::shimmer_text(summary_text, p, row_phase)),
+            )
+            .child(details_button)
+            .when_some(single_stop, gpui::ParentElement::child)
+            .when(row_phase.is_some(), |row| {
+                row.child(track_shimmer(&self.frame, ShimmerArea::Chrome))
+            });
+
+        let mut container = div().w_full().flex().flex_col().gap(px(6.)).child(header);
+        if !folded {
+            let mut rows = div()
+                .id("agent-waits-rows")
                 .w_full()
-                .rounded(px(style::RADIUS_L))
-                .bg(rgb(field_fill(p)))
-                .py(px(4.))
+                .max_h(px(WAITS_DETAILS_MAX))
+                .overflow_y_scroll()
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(style::block_fill(p)))
+                .px(px(10.))
+                .py(px(8.))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .id("agent-waits-fold")
-                        .relative()
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(4.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .hover(move |s| s.text_color(rgb(p.text)))
-                        .child(disclosure_icon(!folded, p.muted))
-                        .child(div().flex_none().child(heading))
-                        .when(held > 0, |row| {
-                            row.child(div().flex_none().child("·")).child(
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(p.warning()))
-                                    .child(format!("{held} held")),
+                .gap(px(8.));
+            let mut turn_stop_emitted = false;
+            for (ix, item) in items.iter().enumerate() {
+                match item {
+                    WaitingItem::Lever(wait) => {
+                        let (line, tone) = wait_detail_line(wait, today, view.now);
+                        let title = wait_title(wait, today);
+                        let color = match tone {
+                            WaitTone::Held => p.warning(),
+                            WaitTone::Came => p.focus,
+                            WaitTone::Quiet => p.muted,
+                        };
+                        let stop = (total > 1).then(|| {
+                            self.waiting_stop_button(
+                                WaitStopSpec {
+                                    el_id: format!("end-wait-{}", wait.wait),
+                                    control_id: format!("end-wait:{}", wait.wait),
+                                    aria: "Stop wait",
+                                    action: ThreadAction::EndWait(wait.wait.clone()),
+                                    enabled: connected,
+                                },
+                                p,
+                                cx,
                             )
-                        })
-                        .child(tracked(&self.frame, "waits".into(), true))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.action(ThreadAction::Waits, w, cx);
-                        })),
-                )
-                .when(!folded, |strip| {
-                    strip.child(
-                        div()
-                            .id("agent-waits-rows")
-                            .w_full()
-                            .max_h(px(WAITS_STRIP_MAX))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .children(rows),
-                    )
-                }),
-        )
+                        });
+                        rows = rows.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().flex_none().child(icon(
+                                    wait_icon(&wait.on),
+                                    if tone == WaitTone::Held { color } else { p.muted },
+                                    14.,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .text_size(px(style::SMALL))
+                                                .line_height(px(18.))
+                                                .text_color(rgb(p.text))
+                                                .text_ellipsis()
+                                                .line_clamp(2)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(style::META))
+                                                .line_height(px(16.))
+                                                .text_color(rgb(color))
+                                                .text_ellipsis()
+                                                .child(line),
+                                        ),
+                                )
+                                .when_some(stop, gpui::ParentElement::child),
+                        );
+                    }
+                    WaitingItem::Command { act, child_thread } => {
+                        let stop = (total > 1).then(|| match child_thread {
+                            Some(child) => self.waiting_stop_button(
+                                WaitStopSpec {
+                                    el_id: format!("stop-wait-act-{}", act.id),
+                                    control_id: format!("stop-wait-child:{child}"),
+                                    aria: "Stop delegated task",
+                                    action: ThreadAction::StopWaitingChild(child.clone()),
+                                    enabled: connected,
+                                },
+                                p,
+                                cx,
+                            ),
+                            None => {
+                                let control = if turn_stop_emitted {
+                                    format!("stop-wait-turn:{ix}")
+                                } else {
+                                    turn_stop_emitted = true;
+                                    "stop-wait-turn".into()
+                                };
+                                self.waiting_stop_button(
+                                    WaitStopSpec {
+                                        el_id: format!("stop-wait-act-{}", act.id),
+                                        control_id: control,
+                                        aria: "Stop waiting command",
+                                        action: ThreadAction::StopWaitingTurn,
+                                        enabled: can_stop_turn,
+                                    },
+                                    p,
+                                    cx,
+                                )
+                            }
+                        });
+                        let status = if child_thread.is_some() {
+                            "Waiting on delegated task"
+                        } else {
+                            "Running in this turn"
+                        };
+                        let mut block = div().w_full().flex().flex_col().gap(px(6.)).child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().flex_none().child(icon(
+                                    if act.kind == "wait" { "clock" } else { "terminal" },
+                                    p.muted,
+                                    14.,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .font_family("IBM Plex Mono")
+                                                .text_size(px(style::SMALL))
+                                                .line_height(px(18.))
+                                                .text_color(rgb(p.text))
+                                                .text_ellipsis()
+                                                .child(act.display_title()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(style::META))
+                                                .line_height(px(16.))
+                                                .text_color(rgb(p.muted))
+                                                .child(status),
+                                        ),
+                                )
+                                .when_some(stop, gpui::ParentElement::child),
+                        );
+                        if act.shows_live_tail() {
+                            if let Some(tail) = act.formatted_detail() {
+                                block = block.child(self.live_tail_box(
+                                    state,
+                                    &format!("wait-act:{}", act.id),
+                                    &format!("wait-detail:{}", act.id),
+                                    tail,
+                                    p,
+                                    cx,
+                                ));
+                            } else {
+                                block = block.child(
+                                    div()
+                                        .text_size(px(style::META))
+                                        .text_color(rgb(p.muted))
+                                        .child("Waiting for output…"),
+                                );
+                            }
+                        }
+                        rows = rows.child(block);
+                    }
+                }
+            }
+            container = container.child(rows);
+        }
+        Some(container)
     }
 
     pub(super) fn stop_control(
@@ -1574,12 +2016,16 @@ impl AgentSurface {
     pub(super) fn composer_area(
         &self,
         controller: &AgentRenderSnapshot,
-        column: f32,
-        focused: bool,
-        p: Palette,
+        view: ComposerView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ComposerView {
+            column,
+            focused,
+            waiting,
+            palette: p,
+        } = view;
         let state = &controller.state;
         let review = state.task_parent().is_some();
         // Enter takes a row of an open list, so the send control is quiet then.
@@ -1792,7 +2238,10 @@ impl AgentSurface {
                     controller.share_menu == Some(ShareMenuKind::Use) && !self.picker_open,
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
-                .when_some(self.waits_strip(controller, p, cx), gpui::ParentElement::child)
+                .when_some(
+                    waiting.and_then(|w| self.waiting_bar(controller, w, p, cx)),
+                    gpui::ParentElement::child,
+                )
                 .when(controller.checking_start || controller.checking_receipt, |area| {
                     area.child(div().text_color(rgb(p.muted)).text_size(px(style::SMALL)).child(
                         if controller.checking_receipt {

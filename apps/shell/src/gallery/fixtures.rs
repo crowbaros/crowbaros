@@ -821,6 +821,133 @@ pub(super) fn timeline_thread() -> ResumedThread {
     )
 }
 
+/// Active working turn with settled earlier work plus shimmering live reasoning
+/// and edit rows in the bottom active-turn footer.
+pub(super) fn live_reasoning_thread() -> ResumedThread {
+    use crate::agent::types::Thought;
+
+    let intro = "I checked the formatting rules and ran the test suite.";
+    let mut first = turn(
+        1,
+        "Format the multiline test fixtures and verify the suite.",
+        intro,
+        TurnState::Working,
+        (195, 0),
+    );
+    first.acts = vec![
+        Act {
+            at: Some(0),
+            seq: Some(1),
+            ..act(
+                "lr-cmd-1",
+                "command",
+                "cargo test -p crowbar-lever",
+                ActState::Done,
+                Some("test result: ok. 64 passed"),
+            )
+        },
+        Act {
+            at: Some(intro.len()),
+            seq: Some(3),
+            ..act(
+                "lr-edit-1",
+                "edit",
+                "lever/src/claude/tests.rs",
+                ActState::Working,
+                Some("Formatting multiline test vectors in lever/src/claude/tests.rs"),
+            )
+        },
+    ];
+    first.thoughts = vec![Thought {
+        id: "lr-thought-1".into(),
+        text: "**Inspecting test fixtures**\nChecking existing formatting helpers.\n\n**Formatting multiline code**\nWrapping the JSON fixture arrays so each case stays readable and passes rustfmt."
+            .into(),
+        at: Some(intro.len()),
+        seq: Some(2),
+        cut_bytes: None,
+    }];
+    resumed("t-live-reasoning", "Format multiline test fixtures", HOME, vec![first])
+}
+
+/// Active working turn with an expanded live command output tail and an in-turn
+/// waiting command surfaced in the unified `Waiting` row.
+pub(super) fn live_command_tail_thread() -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Run the integration suite and watch the build log.",
+        "Running the integration suite while following the build log.",
+        TurnState::Working,
+        (82, 0),
+    );
+    let tail_lines = (1..=28)
+        .map(|i| format!("[00:{i:02}] running test suite::case_{i:02} ... ok"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let wait_lines = (1..=18)
+        .map(|i| format!("[build] step {i:02}: packaging artifact chunk {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    first.acts = vec![
+        Act {
+            at: Some(0),
+            seq: Some(1),
+            ..act(
+                "lc-cmd-1",
+                "command",
+                "cargo test --test suite",
+                ActState::Working,
+                Some(&tail_lines),
+            )
+        },
+        Act {
+            at: Some(0),
+            seq: Some(2),
+            ..act(
+                "lc-wait-1",
+                "command",
+                "tail -f build.log",
+                ActState::Working,
+                Some(&wait_lines),
+            )
+        },
+    ];
+    resumed(
+        "t-live-tail",
+        "Run integration suite and watch build log",
+        HOME,
+        vec![first],
+    )
+}
+
+/// Active working turn with an in-progress context compaction row.
+pub(super) fn live_compaction_thread() -> ResumedThread {
+    use crate::agent::types::Compaction;
+    use crowbar_protocol::lever::CompactionState;
+
+    let now = unix_now();
+    let mut first = turn(
+        1,
+        "Summarize the earlier investigation before continuing.",
+        "",
+        TurnState::Working,
+        (14, 0),
+    );
+    first.compactions = vec![Compaction {
+        id: "cmp-live".into(),
+        state: CompactionState::InProgress,
+        started: Some(now - 14),
+        ended: None,
+        at: Some(0),
+        seq: Some(1),
+    }];
+    resumed(
+        "t-live-compaction",
+        "Summarize earlier investigation",
+        HOME,
+        vec![first],
+    )
+}
+
 pub(super) const LONG_ANSWER: &str = "\
 The build fails in `compositor/src/backend/session.rs` because `libseat_open_seat` is called before the runtime directory exists.
 

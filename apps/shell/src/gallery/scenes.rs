@@ -86,6 +86,21 @@ pub(super) fn scene(name: &str) -> Scene {
             };
             Scene { events, then }
         }
+        "live-reasoning" => Scene {
+            events: with(live_reasoning_thread()),
+            then: vec![action(ThreadAction::Thought("lr-thought-1".into()))],
+        },
+        "live-command-tail" => Scene {
+            events: with(live_command_tail_thread()),
+            then: vec![
+                action(ThreadAction::Act("lc-cmd-1".into())),
+                action(ThreadAction::Waits),
+            ],
+        },
+        "live-compaction" => Scene {
+            events: with(live_compaction_thread()),
+            then: Vec::new(),
+        },
         "request" => Scene {
             events: with(request_thread()),
             then: Vec::new(),
@@ -1607,7 +1622,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 events.push(AgentEvent::Waits(many));
                 events
             },
-            then: Vec::new(),
+            then: vec![action(ThreadAction::Waits)],
         },
         "waits" | "waits-list" | "waits-folded" => Scene {
             events: vec![
@@ -1622,7 +1637,7 @@ pub(super) fn scene(name: &str) -> Scene {
             ],
             then: match name {
                 "waits-list" => vec![action(ThreadAction::List)],
-                "waits-folded" => vec![action(ThreadAction::Waits)],
+                "waits" => vec![action(ThreadAction::Waits)],
                 _ => Vec::new(),
             },
         },

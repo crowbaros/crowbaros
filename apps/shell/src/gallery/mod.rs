@@ -62,11 +62,14 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 70] = [
+pub(crate) const SCENES: [&str; 73] = [
     "thread",
     "thread-more",
     "timeline",
     "timeline-expanded",
+    "live-reasoning",
+    "live-command-tail",
+    "live-compaction",
     "quotes-one",
     "quotes-mixed",
     "quotes-many",
@@ -654,8 +657,34 @@ mod tests {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");
                     assert_eq!(controller.pending_question().is_some(), name == "review-question");
                 }
-                "waits" | "waits-folded" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
-                "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
+                "live-reasoning" => {
+                    let snapshot = controller.render_snapshot();
+                    assert!(snapshot.expanded_thoughts.contains("lr-thought-1"), "{name}");
+                    let footer = state.turns()[0].live_footer().expect("live footer");
+                    assert!(footer.thought.is_some() && footer.act.is_some(), "{name}");
+                }
+                "live-command-tail" => {
+                    let snapshot = controller.render_snapshot();
+                    assert!(snapshot.expanded_acts.contains("lc-cmd-1"), "{name}");
+                    assert!(!snapshot.waits_folded, "{name}");
+                    assert_eq!(state.turns()[0].waiting_commands().len(), 1, "{name}");
+                }
+                "live-compaction" => {
+                    let footer = state.turns()[0].live_footer().expect("live footer");
+                    assert!(footer.compaction.is_some(), "{name}");
+                }
+                "waits" => {
+                    assert_eq!(state.waits_of("t-site").len(), 3, "{name}");
+                    assert!(!controller.render_snapshot().waits_folded, "{name}");
+                }
+                "waits-folded" => {
+                    assert_eq!(state.waits_of("t-site").len(), 3, "{name}");
+                    assert!(controller.render_snapshot().waits_folded, "{name}");
+                }
+                "waits-many" => {
+                    assert_eq!(state.waits_of("t-site").len(), 8, "{name}");
+                    assert!(!controller.render_snapshot().waits_folded, "{name}");
+                }
                 "waits-list" => {
                     assert!(state.list_view(), "{name}");
                     assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");

@@ -320,6 +320,12 @@ pub(crate) enum ThreadAction {
     },
     /// Fold or show again what the thread waits for, over the message box.
     Waits,
+    /// Collapse or expand the active turn's `Working for <elapsed>` live footer.
+    ToggleLiveFooter(u64),
+    /// Stop a specific delegated child thread from the unified `Waiting` row.
+    StopWaitingChild(String),
+    /// Interrupt the active turn from an in-turn waiting command in the unified `Waiting` row.
+    StopWaitingTurn,
     /// Open or close the menu of a thread's further actions, in its header.
     HeaderMenu,
     /// Take back a message that waits behind a turn.

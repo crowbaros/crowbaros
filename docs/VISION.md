@@ -48,7 +48,12 @@ how the Agent divides the work. From the same thread they can see who did
 what, follow any part of the work, and step in.
 
 The person can always tell when the Agent is working or needs their
-attention. They can stop it without opening the details.
+attention. Inside a thread, settled work folds into interleaved summaries
+alongside inline agent rows, while an active turn keeps its live reasoning,
+current action, compaction state, and waiting commands or durable waits in
+compact rows at the bottom that expand in place for full traces, live output
+tails, or per-wait details. The person can stop an active wait, child, or
+turn without opening the details.
 
 ## Appearance
 

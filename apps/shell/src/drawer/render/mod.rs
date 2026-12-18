@@ -7,10 +7,10 @@
 pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, bar_mark_asset, code, columns, controls_on_display,
-    project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, ShimmerArea, bar_mark_asset, code, columns,
+    controls_on_display, project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
-    thread_list, tracked,
+    thread_list, track_shimmer, tracked,
 };
 pub(super) use crate::{
     agent::{
@@ -51,6 +51,7 @@ mod picker;
 mod quotes;
 mod reviews;
 mod shares;
+pub(super) mod shimmer;
 mod side;
 mod subagent_pane;
 #[cfg(test)]
@@ -60,7 +61,7 @@ mod turn;
 use super::{focus::HeaderMenuFocus, reading::NEWEST_HEIGHT};
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
-use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
+use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
@@ -148,7 +149,7 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
-        let (p, mark_asset, controller, agent_view, mut widths) = {
+        let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
             (
                 m.palette(),
@@ -156,6 +157,7 @@ impl Render for AgentSurface {
                 std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
                 m.drawer_columns,
+                m.preferences.reduced_motion,
             )
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
@@ -164,6 +166,8 @@ impl Render for AgentSurface {
         self.track_list_target(state.list_revision(), window, cx);
         *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
+        self.prepare_shimmer_frame(cx);
+        let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
         self.app_names = {
@@ -183,6 +187,7 @@ impl Render for AgentSurface {
             self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
+            self.clear_live_tails();
             self.reset_selection_for_thread_change(window, cx);
         }
         if state.list_view() {
@@ -548,6 +553,7 @@ impl Render for AgentSurface {
                         now,
                         palette: p,
                         sel: &sel_ctx,
+                        shimmer_phase,
                     };
                     if range.start == 0 {
                         if let Some(before) = state.earlier_before() {
@@ -980,7 +986,17 @@ impl Render for AgentSurface {
                 main.child(self.thread_list_footer("list-settings", p, cx))
             })
             .when(composing, |main| {
-                main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
+                main.child(self.composer_area(
+                    &controller,
+                    chrome::ComposerView {
+                        column,
+                        focused: composer_focused,
+                        waiting: Some(chrome::WaitingView { shimmer_phase, now }),
+                        palette: p,
+                    },
+                    window,
+                    cx,
+                ))
             });
 
         let root = div()
@@ -1599,6 +1615,27 @@ impl Render for AgentSurface {
         if !showing_project_form && (split || state.list_view()) {
             self.focus_list_start(window, cx);
         }
+        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        let mut keep_tails = std::collections::HashSet::new();
+        if main_mounted
+            && in_thread
+            && let Some(turn) = state.turns().last()
+            && let Some(footer) = turn.live_footer()
+        {
+            if let Some(act) = footer.act
+                && controller.expanded_acts.contains(&act.id)
+            {
+                keep_tails.insert(format!("live-act:{}", act.id));
+            }
+            if !controller.waits_folded {
+                for act in footer.waiting_commands {
+                    if act.shows_live_tail() {
+                        keep_tails.insert(format!("wait-act:{}", act.id));
+                    }
+                }
+            }
+        }
+        self.retain_live_tails(&keep_tails);
         root.child({
             let surface = this.clone();
             canvas(
@@ -1657,12 +1694,17 @@ impl Render for AgentSurface {
             let popped = self.popped;
             let list = controller.list_snapshot.clone();
             canvas(
-                move |_, _, cx| {
-                    let (thread_area, parent_area, subagent_area) = {
+                move |_, window, cx| {
+                    let (thread_area, parent_area, subagent_area, shimmer_visible) = {
                         let mut f = frame.borrow_mut();
                         f.parent_area = parent_scroll.as_ref().map(super::reading::Reading::bounds);
-                        (f.thread_area, f.parent_area, f.subagent_area)
+                        let shimmer_visible = f.has_visible_shimmer(window.viewport_size());
+                        (f.thread_area, f.parent_area, f.subagent_area, shimmer_visible)
                     };
+                    let shimmer_surface = surface.clone();
+                    cx.defer(move |cx| {
+                        let _ = shimmer_surface.update(cx, |this, cx| this.finish_shimmer_frame(shimmer_visible, cx));
+                    });
                     let (valid, anchor_changed) = {
                         let mut next = next_sel.borrow_mut();
                         let mut last = last_sel.borrow_mut();
