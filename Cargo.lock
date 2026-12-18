@@ -1702,6 +1702,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-transfer",
+ "nix",
  "rustix",
  "serde",
  "serde_json",
@@ -5084,6 +5085,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

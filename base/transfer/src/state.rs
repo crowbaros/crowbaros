@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::desktop::Notice;
+use crowbar_protocol::transfer::BrowserDropStatus;
 use crowbar_protocol::transfer::{
     Event, MAX_FRAME, Peer, Progress, SendOutcome, SendRecord, TransferConfig, TransferRecord, TransferStatus,
     TrustedPeer, valid_fingerprint,
@@ -131,6 +132,8 @@ pub(super) struct State {
     jobs: BTreeMap<String, Job>,
     recent: VecDeque<TransferRecord>,
     outgoing: VecDeque<SendRecord>,
+    pub(super) browser_drop: BrowserDropStatus,
+    browser_updates: BTreeMap<String, Instant>,
     listeners: BTreeMap<RawFd, SyncSender<Arc<Event>>>,
     desktop: SyncSender<Notice>,
 }
@@ -144,6 +147,8 @@ impl State {
             jobs: BTreeMap::new(),
             recent: VecDeque::new(),
             outgoing: VecDeque::new(),
+            browser_drop: BrowserDropStatus::default(),
+            browser_updates: BTreeMap::new(),
             listeners: BTreeMap::new(),
         }
     }
@@ -183,6 +188,7 @@ impl State {
     pub(super) fn status(&self) -> TransferStatus {
         let mut status = TransferStatus {
             config: self.config.clone(),
+            browser_drop: self.browser_drop,
             ..TransferStatus::default()
         };
         for job in self.jobs.values() {
@@ -212,6 +218,51 @@ impl State {
 
     pub(super) fn recent(&self) -> Vec<TransferRecord> {
         self.recent.iter().cloned().collect()
+    }
+
+    fn remember(&mut self, transfer: &TransferRecord) {
+        self.recent.push_front(transfer.clone());
+        self.recent.truncate(MAX_RECENT);
+        while !self.recent.is_empty() && encoded_size(&self.recent) + 128 > MAX_FRAME {
+            self.recent.pop_back();
+        }
+    }
+
+    pub(super) fn browser_status(&mut self, status: BrowserDropStatus) {
+        self.browser_drop = status;
+        if !status.active {
+            self.browser_updates.clear();
+        }
+        self.broadcast(Event::BrowserDropChanged { status });
+    }
+
+    pub(super) fn browser_progress(&mut self, id: String, name: String, received: u64, total: u64) {
+        if received != total
+            && self
+                .browser_updates
+                .get(&id)
+                .is_some_and(|when| when.elapsed() < Duration::from_millis(80))
+        {
+            return;
+        }
+        self.browser_updates.insert(id.clone(), Instant::now());
+        self.broadcast(Event::BrowserProgress {
+            id,
+            name,
+            received,
+            total,
+        });
+    }
+
+    pub(super) fn browser_received(&mut self, transfer: TransferRecord) {
+        self.browser_updates.remove(&transfer.id);
+        self.remember(&transfer);
+        self.broadcast(Event::TransferCompleted { transfer });
+    }
+
+    pub(super) fn browser_failed(&mut self, id: String, message: String) {
+        self.browser_updates.remove(&id);
+        self.broadcast(Event::TransferFailed { id, message });
     }
 
     pub(super) fn devices(&mut self) -> Vec<Peer> {
@@ -422,11 +473,7 @@ impl State {
                     if job.notify {
                         let _ = self.desktop.try_send(Notice::Received(transfer.sender.clone()));
                     }
-                    self.recent.push_front(transfer.clone());
-                    self.recent.truncate(MAX_RECENT);
-                    while !self.recent.is_empty() && encoded_size(&self.recent) + 128 > MAX_FRAME {
-                        self.recent.pop_back();
-                    }
+                    self.remember(transfer);
                 }
             }
             Event::TransferFailed { id, .. } | Event::TransferCancelled { id } => {

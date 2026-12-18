@@ -10,6 +10,8 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
+mod browser_drop;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Fixture {

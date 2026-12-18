@@ -283,6 +283,16 @@ directory descriptors without following symbolic links. It publishes a
 file without replacing an existing name only after checking the declared
 length and any supplied checksum.
 
+The Transfer window can start Browser Drop independently of LocalSend.
+The service opens an ephemeral HTTP port on the selected interface.
+The starting connection owns that listener and receives its private URL.
+Only that connection can stage or remove downloads. The URL carries a
+random 256-bit token. Anyone who has it can upload and get the staged
+files over plain HTTP, so Transfer asks the person to use a trusted
+network. Stop, disconnect and five idle minutes each close the listener
+and revoke the link. Only the active flag and staged count appear in
+session status.
+
 ## The trust model
 
 CrowbarOS guards three things: an act as root, what the Agent may see and use
@@ -1798,7 +1808,8 @@ check decides it that way.
   cannot run it. `crowbar-ipc` has it for one accessor on
   `Secret` and `crowbar-protocol` for a table of lines its readers' tests
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
-  the second. Studio Settings and Theme Studio enable `test-support` on
+  the second. Transfer uses `crowbar-protocol`'s test support to exercise
+  Browser Drop over a private socket pair. Studio Settings and Theme Studio enable `test-support` on
   their `crowbar-actions` dev-dependency. Both use `preview_fixture` to
   receive a desktop preview and check when the editor releases it.
   Theme Studio also uses `artwork_for_test` to stage a returned picture
