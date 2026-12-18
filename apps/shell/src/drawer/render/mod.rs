@@ -1028,6 +1028,7 @@ impl Render for AgentSurface {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &composer::Outdent, w, cx| this.tab_step(false, w, cx)))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.request_key("enter", w, cx) {
