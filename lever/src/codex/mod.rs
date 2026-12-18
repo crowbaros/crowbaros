@@ -89,6 +89,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
             instance: config.id.clone(),
             store,
             account: options.session_continuation_key,
+            non_archive_unflushed: true,
             ..Default::default()
         },
     }))
@@ -126,6 +127,8 @@ struct Protocol {
     deferred_archive: Option<String>,
     background_archives: HashMap<u64, String>,
     fork_archive_unflushed: bool,
+    non_archive_unflushed: bool,
+    exited: bool,
     forked: bool,
     model: Option<String>,
     effort: Option<EffortSelector>,
@@ -488,6 +491,7 @@ impl Harness for Codex {
         }
         if !self.process.wants_write() {
             self.protocol.fork_archive_unflushed = false;
+            self.protocol.non_archive_unflushed = false;
         }
         true
     }
@@ -530,7 +534,7 @@ impl Harness for Codex {
         self.process.kill_tree(keep_pids);
     }
     fn stop(mut self: Box<Self>) -> Vec<Departing> {
-        if self.protocol.fork_archive_unflushed {
+        if self.protocol.fork_archive_unflushed && !self.protocol.non_archive_unflushed {
             let _ = self.process.on_writable();
             if !self.process.wants_write() {
                 self.protocol.fork_archive_unflushed = false;
@@ -623,6 +627,9 @@ impl Harness for Codex {
     fn session_continuation_key(&self) -> Option<&str> {
         self.protocol.account.as_deref()
     }
+    fn store_identity(&self) -> Option<&str> {
+        (!self.protocol.store.is_empty()).then_some(self.protocol.store.as_str())
+    }
     fn opening_session(&self) -> bool {
         matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckPrompt(_)))
     }
@@ -666,16 +673,36 @@ impl Harness for Codex {
         }) = self.protocol.discarding_fork.as_ref()
             && expected == session_id
         {
-            if allowed {
-                let request_id = self.queue_fork_archive(session_id, Some(Pending::DiscardFork));
-                if let Some(discard) = self.protocol.discarding_fork.as_mut() {
-                    discard.phase = DiscardPhase::Archiving {
-                        session_id: session_id.to_string(),
-                        request_id,
-                    };
-                }
-            } else {
+            if !allowed {
                 self.finish_fork_discard(DiscardEnd::Refused);
+                return;
+            }
+            if self.protocol.discard_timed_out() {
+                let Some(discard) = self.protocol.take_discard() else {
+                    return;
+                };
+                self.protocol.fork = None;
+                if discard.stop_for_access {
+                    self.protocol.deferred_archive = Some(session_id.to_string());
+                    self.stop_for_access(&discard.message);
+                } else if self.protocol.exited {
+                    self.protocol.deferred_archive = Some(session_id.to_string());
+                    self.protocol.fail(&discard.message);
+                } else {
+                    let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
+                    self.protocol
+                        .background_archives
+                        .insert(request_id, session_id.to_string());
+                    self.protocol.fail(&discard.message);
+                }
+                return;
+            }
+            let request_id = self.queue_fork_archive(session_id, Some(Pending::DiscardFork));
+            if let Some(discard) = self.protocol.discarding_fork.as_mut() {
+                discard.phase = DiscardPhase::Archiving {
+                    session_id: session_id.to_string(),
+                    request_id,
+                };
             }
             return;
         }
@@ -687,8 +714,10 @@ impl Harness for Codex {
             return;
         }
         if self.protocol.deferred_archive.as_deref() == Some(session_id) {
-            self.protocol.deferred_archive = None;
-            if allowed {
+            if !allowed {
+                self.protocol.deferred_archive = None;
+            } else if !self.protocol.exited {
+                self.protocol.deferred_archive = None;
                 let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
                 self.protocol
                     .background_archives
@@ -698,7 +727,11 @@ impl Harness for Codex {
     }
     fn archive_orphan_session(&mut self, session_id: &str) -> bool {
         if !self.protocol.initialized
+            || self.protocol.exited
             || self.process.stdin_fd().is_none()
+            || self.process.wants_write()
+            || self.protocol.non_archive_unflushed
+            || self.protocol.work.is_some()
             || self.protocol.discarding_fork.is_some()
             || matches!(self.protocol.events.last(), Some(Event::Exited))
         {
@@ -708,6 +741,13 @@ impl Harness for Codex {
         self.protocol
             .background_archives
             .insert(request_id, session_id.to_string());
+        if !self.process.on_writable() {
+            self.protocol.pending.remove(&request_id);
+            self.protocol.background_archives.remove(&request_id);
+            self.protocol.fork_archive_unflushed = false;
+            return false;
+        }
+        self.protocol.fork_archive_unflushed = self.process.wants_write();
         true
     }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
@@ -986,6 +1026,11 @@ impl Protocol {
     }
 }
 
+fn queue_non_archive(process: &mut HarnessProcess, protocol: &mut Protocol, value: &Value) {
+    process.queue_line(value);
+    protocol.non_archive_unflushed = true;
+}
+
 impl Codex {
     pub(super) fn respond(
         &mut self,
@@ -1009,7 +1054,11 @@ impl Codex {
             }
         } else {
             let result = req.answer(answer, responses);
-            self.process.queue_line(&json!({"id":req.id,"result":result}));
+            queue_non_archive(
+                &mut self.process,
+                &mut self.protocol,
+                &json!({"id":req.id,"result":result}),
+            );
         }
         true
     }

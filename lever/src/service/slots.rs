@@ -21,6 +21,7 @@ const MAX_PENDING_ORPHAN_ARCHIVES: usize = 64;
 
 struct PendingOrphanArchive {
     instance_id: String,
+    store_identity: String,
     kind: Option<crowbar_protocol::lever::HarnessKind>,
     session_id: String,
 }
@@ -781,10 +782,15 @@ impl Service {
         {
             return;
         }
+        let Some(store_identity) = slot.harness.store_identity().map(str::to_string) else {
+            return;
+        };
         let instance_id = slot.instance_id.clone();
         let kind = self.slot_kind(key);
         let duplicate = self.harnesses.pending_orphan_archives.iter().any(|entry| {
-            entry.instance_id == instance_id && slot.harness.same_session_id(&entry.session_id, session_id)
+            entry.instance_id == instance_id
+                && entry.store_identity == store_identity
+                && slot.harness.same_session_id(&entry.session_id, session_id)
         });
         if duplicate {
             return;
@@ -794,74 +800,110 @@ impl Service {
         }
         self.harnesses.pending_orphan_archives.push(PendingOrphanArchive {
             instance_id,
+            store_identity,
             kind,
             session_id: session_id.to_string(),
         });
     }
 
-    fn orphan_archive_targets(&self, instance_id: &str) -> Vec<HarnessKey> {
+    fn has_live_slot_for_store(&self, instance_id: &str, store_identity: &str) -> bool {
+        self.harnesses.slots.values().any(|slot| {
+            slot.instance_id == instance_id
+                && slot.kill_wanted.is_none()
+                && slot.harness.store_identity() == Some(store_identity)
+                && !slot
+                    .review_store
+                    .as_deref()
+                    .is_some_and(crate::factory::private_review_store)
+        })
+    }
+
+    fn orphan_archive_targets(&self, instance_id: &str, store_identity: &str) -> Vec<HarnessKey> {
         let eligible = |slot: &ManagedHarness| {
             slot.instance_id == instance_id
                 && slot.kill_wanted.is_none()
                 && slot.harness.is_initialized()
+                && slot.harness.store_identity() == Some(store_identity)
+                && !slot.harness.wants_write()
+                && !slot.harness.opening_session()
+                && !slot.harness.probing_models()
                 && !slot
                     .review_store
                     .as_deref()
                     .is_some_and(crate::factory::private_review_store)
         };
-        let mut keys: Vec<HarnessKey> = self
-            .harnesses
-            .slots
-            .iter()
-            .filter(|(_, slot)| eligible(slot) && slot.review.is_none())
-            .map(|(key, _)| key.clone())
-            .collect();
-        keys.extend(
-            self.harnesses
-                .slots
-                .iter()
-                .filter(|(_, slot)| eligible(slot) && slot.review.is_some())
-                .map(|(key, _)| key.clone()),
-        );
+        let mut keys = Vec::new();
+        for (prefer_fresh, prefer_non_review) in [(true, true), (true, false), (false, true), (false, false)] {
+            keys.extend(
+                self.harnesses
+                    .slots
+                    .iter()
+                    .filter(|(_, slot)| {
+                        eligible(slot)
+                            && (!slot.env_stale == prefer_fresh)
+                            && (slot.review.is_none() == prefer_non_review)
+                    })
+                    .map(|(key, _)| key.clone()),
+            );
+        }
         keys
     }
 
-    fn drain_pending_orphan_archives(&mut self) {
+    pub(super) fn drain_pending_orphan_archives(&mut self) {
+        self.drain_pending_orphan_archives_with(|service| service.known_sessions_for_fork_excluding(None));
+    }
+
+    fn drain_pending_orphan_archives_with(&mut self, load_known: impl FnOnce(&Self) -> Option<Vec<String>>) {
         if self.harnesses.pending_orphan_archives.is_empty() {
             return;
         }
-        let Some(mut known) = self.known_sessions_for_fork_excluding(None) else {
-            return;
-        };
         let pending = std::mem::take(&mut self.harnesses.pending_orphan_archives);
         let mut remaining = Vec::with_capacity(pending.len());
+        let mut ready: Vec<(PendingOrphanArchive, Vec<HarnessKey>)> = Vec::new();
         for entry in pending {
+            if !self.has_live_slot_for_store(&entry.instance_id, &entry.store_identity)
+                && self.continuation_key_for_instance(&entry.instance_id).as_deref()
+                    != Some(entry.store_identity.as_str())
+            {
+                continue;
+            }
             if self.has_unresolved_session_open_for_kind(None, entry.kind) {
                 remaining.push(entry);
                 continue;
             }
-            let targets = self.orphan_archive_targets(&entry.instance_id);
+            let targets = self.orphan_archive_targets(&entry.instance_id, &entry.store_identity);
             if targets.is_empty() {
                 remaining.push(entry);
                 continue;
             }
-            let colliding = self.harnesses.harness(&targets[0]).is_none_or(|harness| {
-                known
-                    .iter()
-                    .any(|owned| harness.same_session_id(&entry.session_id, owned))
-            });
-            if colliding {
-                continue;
-            }
-            let archived = targets.iter().any(|target_key| {
-                self.harnesses
-                    .harness_mut(target_key)
-                    .is_some_and(|harness| harness.archive_orphan_session(&entry.session_id))
-            });
-            if archived {
-                known.push(entry.session_id);
+            ready.push((entry, targets));
+        }
+        if !ready.is_empty() {
+            if let Some(mut known) = load_known(self) {
+                for (entry, targets) in ready {
+                    let colliding = self.harnesses.harness(&targets[0]).is_none_or(|harness| {
+                        known
+                            .iter()
+                            .any(|owned| harness.same_session_id(&entry.session_id, owned))
+                    });
+                    if colliding {
+                        continue;
+                    }
+                    let archived = targets.iter().any(|target_key| {
+                        self.harnesses
+                            .harness_mut(target_key)
+                            .is_some_and(|harness| harness.archive_orphan_session(&entry.session_id))
+                    });
+                    if archived {
+                        known.push(entry.session_id);
+                    } else {
+                        remaining.push(entry);
+                    }
+                }
             } else {
-                remaining.push(entry);
+                for (entry, _) in ready {
+                    remaining.push(entry);
+                }
             }
         }
         self.harnesses.pending_orphan_archives = remaining;
@@ -1733,5 +1775,319 @@ impl Service {
             HarnessKey::Title(_) => {}
         }
         replies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::ProductionHarnessFactory;
+    use crate::harness::{EffortSelector, HarnessCapabilities, HarnessEvent, PromptAttachments};
+    use crate::mcp::McpServerSpec;
+    use crate::store::Store;
+    use std::cell::Cell;
+    use std::os::fd::RawFd;
+    use std::sync::{Arc, Mutex};
+
+    struct StubHarness {
+        store: Option<String>,
+        initialized: bool,
+        wants_write: bool,
+        opening: bool,
+        unresolved_open: bool,
+        accept_archive: bool,
+        archived: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StubHarness {
+        fn new(store: Option<&str>) -> (Self, Arc<Mutex<Vec<String>>>) {
+            let archived = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    store: store.map(str::to_string),
+                    initialized: true,
+                    wants_write: false,
+                    opening: false,
+                    unresolved_open: false,
+                    accept_archive: true,
+                    archived: Arc::clone(&archived),
+                },
+                archived,
+            )
+        }
+    }
+
+    impl Harness for StubHarness {
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+        fn start_time(&self) -> Option<u64> {
+            None
+        }
+        fn stdout_fd(&self) -> Option<RawFd> {
+            None
+        }
+        fn stdin_fd(&self) -> Option<RawFd> {
+            None
+        }
+        fn wants_write(&self) -> bool {
+            self.wants_write
+        }
+        fn on_writable(&mut self) -> bool {
+            true
+        }
+        fn on_readable(&mut self) -> Vec<HarnessEvent> {
+            Vec::new()
+        }
+        fn fault(&self) -> Option<&'static str> {
+            None
+        }
+        fn kill_tree(self: Box<Self>, _: &[u32]) {}
+        fn stop(self: Box<Self>) -> Vec<Departing> {
+            Vec::new()
+        }
+        fn is_initialized(&self) -> bool {
+            self.initialized
+        }
+        fn capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities::default()
+        }
+        fn session_for_thread(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn thread_for_session(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn is_subagent_session(&self, _: &str) -> bool {
+            false
+        }
+        fn own_session_ids(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn launcher_of(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn retired_turn_of(&self, _: &str) -> Option<u64> {
+            None
+        }
+        fn session_current_model(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn session_current_mode(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn session_effort(&self, _: &str) -> Option<&EffortSelector> {
+            None
+        }
+        fn store_identity(&self) -> Option<&str> {
+            self.store.as_deref()
+        }
+        fn opening_session(&self) -> bool {
+            self.opening
+        }
+        fn has_unresolved_session_open(&self) -> bool {
+            self.unresolved_open
+        }
+        fn archive_orphan_session(&mut self, session_id: &str) -> bool {
+            if !self.accept_archive {
+                return false;
+            }
+            self.archived.lock().unwrap().push(session_id.to_string());
+            true
+        }
+        fn ensure_session(&mut self, _: &str, _: u64, _: &str, _: Option<&str>, _: &[McpServerSpec]) {}
+        fn load_session_history(&mut self, _: &str, _: &str, _: &str, _: &[McpServerSpec]) -> bool {
+            false
+        }
+        fn delete_session(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn detach_session(&mut self, _: &str, _: Option<u64>) {}
+        fn forget_session(&mut self, _: &str) {}
+        fn send_prompt(&mut self, _: &str, _: u64, _: &str, _: Option<&str>, _: PromptAttachments<'_>, _: &str) {}
+        fn steer(&mut self, _: &str, _: u64, _: &str, _: Option<&str>, _: PromptAttachments<'_>, _: &str) {}
+        fn cancel_session(&mut self, _: &str) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) -> bool {
+            false
+        }
+        fn probing_models(&self) -> bool {
+            false
+        }
+        fn probe_models(&mut self, _: &str) {}
+        fn probe_efforts(&mut self, _: &str, _: &str) {}
+        fn take_new_probe_sessions(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn set_session_model(&mut self, _: &str, _: Option<u64>, _: &str, _: &str) {}
+        fn set_session_mode(&mut self, _: &str, _: Option<u64>, _: &str, _: &str) {}
+        fn set_session_effort(&mut self, _: &str, _: u64, _: &str, _: &str) {}
+        fn is_listing_sessions(&self) -> bool {
+            false
+        }
+        fn abandon_list_sessions(&mut self) {}
+        fn list_sessions(&mut self) -> bool {
+            false
+        }
+        fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
+        fn remember_subagent_ids(&mut self, _: &str, _: Vec<String>) {}
+    }
+
+    fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, review: bool) -> ManagedHarness {
+        ManagedHarness {
+            review: review.then(|| ReviewSession {
+                cwd: "/tmp".into(),
+                model: "m".into(),
+                effort: "high".into(),
+            }),
+            review_store: None,
+            instance_id: instance_id.into(),
+            harness: Box::new(harness),
+            generation: 1,
+            idle_since: None,
+            context: LiveContext::default(),
+            suggestion: None,
+            env_stale,
+            free_models_stale: false,
+            kill_wanted: None,
+            live_list_unanswered: false,
+            in_cgroup: false,
+            deferred_fork_discard: None,
+        }
+    }
+
+    fn test_service(label: &str) -> (Service, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-slots-{label}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+        let service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        (service, dir)
+    }
+
+    #[test]
+    fn orphan_archive_requires_matching_store_skips_db_when_ineligible_and_orders_targets() {
+        let (mut service, dir) = test_service("orphan-drain");
+
+        let (no_store, _) = StubHarness::new(None);
+        let key_none = HarnessKey::Thread("t-none".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_none.clone(), managed("inst-1", no_store, false, false));
+        service.park_orphan_archive(&key_none, "orphan-no-store");
+        assert!(service.harnesses.pending_orphan_archives.is_empty());
+
+        let (orig, _) = StubHarness::new(Some("store:a"));
+        let key_orig = HarnessKey::Thread("t-orig".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_orig.clone(), managed("inst-1", orig, false, false));
+        service.park_orphan_archive(&key_orig, "orphan-1");
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+        service.harnesses.slots.remove(&key_orig);
+
+        let (mut competing, _) = StubHarness::new(Some("store:b"));
+        competing.unresolved_open = true;
+        let key_other = HarnessKey::Thread("t-other".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_other.clone(), managed("inst-2", competing, false, false));
+
+        let (stale_non_review, archived_stale) = StubHarness::new(Some("store:a"));
+        let key_stale = HarnessKey::Thread("t-stale".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_stale.clone(), managed("inst-1", stale_non_review, true, false));
+
+        let (fresh_review, archived_review) = StubHarness::new(Some("store:a"));
+        let key_review = HarnessKey::Thread("t-review".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_review.clone(), managed("inst-1", fresh_review, false, true));
+
+        let (mut busy_fresh, _) = StubHarness::new(Some("store:a"));
+        busy_fresh.wants_write = true;
+        let key_busy = HarnessKey::Thread("t-busy".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_busy.clone(), managed("inst-1", busy_fresh, false, false));
+
+        let (wrong_store, archived_wrong) = StubHarness::new(Some("store:replacement"));
+        let key_wrong = HarnessKey::Thread("t-wrong".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_wrong.clone(), managed("inst-1", wrong_store, false, false));
+
+        let loads = Cell::new(0usize);
+        service.drain_pending_orphan_archives_with(|_| {
+            loads.set(loads.get() + 1);
+            Some(Vec::new())
+        });
+        assert_eq!(loads.get(), 0);
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+
+        service.harnesses.slots.remove(&key_other);
+        assert_eq!(
+            service.orphan_archive_targets("inst-1", "store:a"),
+            vec![key_review.clone(), key_stale.clone()]
+        );
+
+        let (fresh_non_review, archived_fresh) = StubHarness::new(Some("store:a"));
+        let key_fresh = HarnessKey::Thread("t-fresh".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_fresh.clone(), managed("inst-1", fresh_non_review, false, false));
+        assert_eq!(
+            service.orphan_archive_targets("inst-1", "store:a"),
+            vec![key_fresh.clone(), key_review.clone(), key_stale.clone()]
+        );
+
+        service.drain_pending_orphan_archives_with(|_| {
+            loads.set(loads.get() + 1);
+            Some(Vec::new())
+        });
+        assert_eq!(loads.get(), 1);
+        assert!(service.harnesses.pending_orphan_archives.is_empty());
+        assert_eq!(*archived_fresh.lock().unwrap(), vec!["orphan-1"]);
+        assert!(archived_review.lock().unwrap().is_empty());
+        assert!(archived_stale.lock().unwrap().is_empty());
+        assert!(archived_wrong.lock().unwrap().is_empty());
+
+        service.park_orphan_archive(&key_fresh, "orphan-dropped");
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+        service.harnesses.slots.remove(&key_fresh);
+        service.harnesses.slots.remove(&key_review);
+        service.harnesses.slots.remove(&key_stale);
+        service.harnesses.slots.remove(&key_busy);
+        service.drain_pending_orphan_archives_with(|_| {
+            loads.set(loads.get() + 1);
+            Some(Vec::new())
+        });
+        assert_eq!(loads.get(), 1);
+        assert!(service.harnesses.pending_orphan_archives.is_empty());
+        assert!(archived_wrong.lock().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

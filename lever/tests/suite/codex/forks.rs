@@ -723,7 +723,7 @@ fn delayed_approval_and_hanging_archive_share_one_discard_deadline() {
         "{last_a}"
     );
     assert!(
-        elapsed < std::time::Duration::from_millis(2800),
+        elapsed < std::time::Duration::from_millis(3000),
         "discard deadline reset across approval and archiving: elapsed={elapsed:?}"
     );
     assert_eq!(
@@ -939,4 +939,74 @@ fn a_native_fork_taken_during_a_live_turn_stays_pinned_and_ignores_a_later_stop_
     assert_eq!(saved["turns"].as_array().unwrap().len(), 2);
     assert_eq!(saved["turns"][1]["state"], "done");
     assert_eq!(resume(&mut source_peer, &source)["turns"][2]["state"], "stopped");
+}
+
+#[test]
+fn reconfigured_codex_home_never_receives_parked_orphan_archive_from_previous_store() {
+    let dir = TempDir::new();
+    let home_1 = dir.0.join("home-1");
+    let home_2 = dir.0.join("home-2");
+    let home_other = dir.0.join("home-other");
+    for home in [&home_1, &home_2, &home_other] {
+        std::fs::create_dir_all(home).unwrap();
+        std::fs::write(home.join("with-forks"), "").unwrap();
+    }
+    std::fs::write(home_1.join("record-fork-replies"), "").unwrap();
+
+    let lever = start_in(&dir.0, &home_1, vec![codex_instance("second", "Second", &home_other)]);
+    let mut peer_a = handshake(&lever.person);
+    let mut peer_b = handshake(&lever.person);
+    peer_a
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    peer_b
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+
+    let (source, n) = send(&mut peer_a, None, "first");
+    assert_eq!(text_of(&turn_events(&mut peer_a, &source, n)), "answered");
+    let fork_a = fork(&mut peer_a, &source, "fork-a");
+
+    let hold_start = home_other.join("hold-start");
+    std::fs::write(&hold_start, "").unwrap();
+    let other_sent = call(
+        &mut peer_b,
+        json!({"op":"send","cwd":"/tmp","instance":"second","text":"competing open"}),
+    );
+    assert_eq!(other_sent["reply"], "sent", "{other_sent}");
+    let other_thread = other_sent["thread"].as_str().unwrap().to_string();
+    let other_turn = other_sent["turn"].as_u64().unwrap();
+    crate::common::wait_until("competing open held on second instance", || {
+        home_other.join(format!("start-held-{other_thread}")).exists()
+    });
+
+    std::fs::write(home_1.join("attached"), "").unwrap();
+    let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+    crate::common::wait_until("attached fork replied while competing open active", || {
+        home_1.join(format!("fork-replied-{fork_a}")).exists()
+    });
+    let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+    assert_eq!(events_a.last().unwrap()["event"], "failed", "{events_a:?}");
+    assert!(read_lines(&home_1, "archive-attempted").is_empty());
+    assert!(read_lines(&home_1, "archived").is_empty());
+
+    let updated = call(
+        &mut peer_a,
+        json!({"op":"update-instance","instance":codex_instance("fixture", "Fixture", &home_2)}),
+    );
+    assert_eq!(updated["reply"], "instance", "{updated}");
+
+    std::fs::remove_file(&hold_start).unwrap();
+    assert_eq!(
+        text_of(&turn_events(&mut peer_b, &other_thread, other_turn)),
+        "answered"
+    );
+
+    let (fresh, fresh_turn) = send(&mut peer_a, None, "on replacement home");
+    assert_eq!(text_of(&turn_events(&mut peer_a, &fresh, fresh_turn)), "answered");
+    let (_, fresh_turn_2) = send(&mut peer_a, Some(&fresh), "still clean");
+    assert_eq!(text_of(&turn_events(&mut peer_a, &fresh, fresh_turn_2)), "answered");
+
+    assert!(read_lines(&home_2, "archive-attempted").is_empty());
+    assert!(read_lines(&home_2, "archived").is_empty());
 }

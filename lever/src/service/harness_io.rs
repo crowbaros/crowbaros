@@ -108,6 +108,9 @@ impl Service {
             effects.replies.extend(self.drain_peer_replies());
             return effects;
         }
+        if self.harnesses.harness(key).is_some_and(|h| !h.wants_write()) {
+            self.drain_pending_orphan_archives();
+        }
         wire::Effects::default()
     }
 

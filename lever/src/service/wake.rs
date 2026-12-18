@@ -136,8 +136,8 @@ impl Service {
         effects.extend(self.reap_harnesses(log));
         self.advance_departures(log);
         effects.extend(self.release_held(log));
-        self.recheck_deferred_fork_discards();
         effects.extend(self.apply_pending_harness_events(log));
+        self.recheck_deferred_fork_discards();
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);

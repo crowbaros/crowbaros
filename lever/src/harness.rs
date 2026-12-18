@@ -860,6 +860,11 @@ pub trait Harness {
         None
     }
 
+    /// Backing store identity for this harness process, if known.
+    fn store_identity(&self) -> Option<&str> {
+        None
+    }
+
     fn review_process_cwd(&self) -> Option<PathBuf> {
         None
     }

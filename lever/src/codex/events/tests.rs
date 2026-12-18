@@ -1211,16 +1211,15 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     codex.request_fork_discard("fork-access".into(), "access violated".into(), true);
     codex.protocol.events.clear();
     codex.finish_fork_discard(DiscardEnd::TimedOut);
-    assert!(codex.pending_fork_discard().is_none());
-    assert!(!codex.own_session_ids().contains(&"fork-access".to_string()));
+    assert_eq!(codex.pending_fork_discard(), Some("fork-access"));
+    assert!(codex.own_session_ids().contains(&"fork-access".to_string()));
     assert!(matches!(
         codex.protocol.events.as_slice(),
         [
-            Event::UnknownUpdate { plain_text, .. },
             Event::AccessChanged { .. },
             Event::SessionFailed { turn: 1, message, .. },
             Event::Exited
-        ] if plain_text.contains("in time") && message == "access violated"
+        ] if message == "access violated"
     ));
     finish_departing(Box::new(codex).stop());
     assert!(std::fs::read_to_string(&access_out).unwrap().is_empty());
@@ -1306,8 +1305,13 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert!(!codex.archive_orphan_session("orphan-during-discard"));
     codex.protocol.clear_discard();
 
+    codex.protocol.work = Some(Work::History);
+    assert!(!codex.archive_orphan_session("orphan-during-work"));
+    assert!(codex.protocol.background_archives.is_empty());
+    codex.protocol.work = None;
+
     assert!(codex.archive_orphan_session("orphan-1"));
-    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(!codex.protocol.fork_archive_unflushed);
     assert!(codex.own_session_ids().contains(&"orphan-1".to_string()));
     let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
     codex.protocol.turn = Some(1);
@@ -1327,6 +1331,7 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert_eq!(codex.protocol.turn, Some(1));
     assert!(codex.protocol.work.is_some());
 
+    codex.protocol.work = None;
     codex.push_exited();
     assert!(!codex.archive_orphan_session("orphan-after-exit"));
 
@@ -1339,4 +1344,243 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["method"], "thread/archive");
     assert_eq!(lines[0]["params"]["threadId"], "orphan-1");
+}
+
+fn backpressured_codex(script: &str, args: &[&std::path::Path]) -> (Codex, usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", script, "_"]);
+    for arg in args {
+        cmd.arg(arg);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let filler = [b'\n'; 4096];
+    let mut written = 0usize;
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        crate::sys::set_nonblocking(stdin.as_raw_fd()).unwrap();
+        loop {
+            match stdin.write(&filler) {
+                Ok(0) => break,
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => panic!("failed to fill stdin pipe: {e}"),
+            }
+        }
+    }
+    assert!(written > 0, "expected kernel pipe buffer to accept filler bytes");
+    let process = HarnessProcess::from_child("test", child).ok().unwrap();
+    (
+        Codex {
+            process,
+            in_cgroup: false,
+            unsaved: false,
+            protocol: Protocol {
+                initialized: true,
+                thread: "t-1".into(),
+                cwd: "/tmp".into(),
+                ..Default::default()
+            },
+        },
+        written,
+    )
+}
+
+#[test]
+fn stop_never_flushes_unrelated_turn_start_when_mixed_with_orphan_archive() {
+    let dir = TempDir::new("mixed-buffer");
+
+    let out_before = dir.join("before.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out_before));
+    codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
+    assert!(codex.wants_write());
+    assert!(codex.protocol.non_archive_unflushed);
+    assert!(!codex.archive_orphan_session("orphan-blocked"));
+    assert!(codex.protocol.background_archives.is_empty());
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&out_before).unwrap().is_empty());
+
+    let out_candidate = dir.join("candidate.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out_candidate));
+    codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
+    codex.protocol.fork_candidate = Some("fork-cand".into());
+    codex.resolve_fork_discard("fork-cand", true);
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(codex.protocol.non_archive_unflushed);
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&out_candidate).unwrap().is_empty());
+
+    let release = dir.join("release");
+    let out_after = dir.join("after.jsonl");
+    let (mut codex, filler_len) = backpressured_codex(
+        r#"while [ ! -f "$1" ]; do sleep 0.01; done; cat > "$2""#,
+        &[&release, &out_after],
+    );
+    assert!(codex.archive_orphan_session("orphan-mixed"));
+    assert!(codex.wants_write());
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(!codex.protocol.non_archive_unflushed);
+    codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
+    assert!(codex.protocol.non_archive_unflushed);
+
+    std::fs::write(&release, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::metadata(&out_after).is_ok_and(|meta| meta.len() >= filler_len as u64) {
+        assert!(Instant::now() < deadline, "child never drained filler bytes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    finish_departing(Box::new(codex).stop());
+    let non_empty: Vec<String> = std::fs::read_to_string(&out_after)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert!(non_empty.is_empty(), "stop flushed mixed write buffer: {non_empty:?}");
+}
+
+#[test]
+fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive() {
+    let dir = TempDir::new("expired-resolve");
+    let past = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(Instant::now);
+
+    let bg_out = dir.join("bg.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&bg_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-late-bg".into(), "original fork failure".into(), false);
+    codex.protocol.events.clear();
+    codex.protocol.discarding_fork.as_mut().unwrap().deadline = past;
+    codex.resolve_fork_discard("fork-late-bg", true);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(codex.own_session_ids().contains(&"fork-late-bg".to_string()));
+    assert_eq!(codex.protocol.background_archives.len(), 1);
+    let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
+    assert!(matches!(
+        codex.protocol.pending.get(&bg_id),
+        Some(Pending::BackgroundDiscard)
+    ));
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+    ));
+    finish_departing(Box::new(codex).stop());
+    let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["method"], "thread/archive");
+    assert_eq!(lines[0]["params"]["threadId"], "fork-late-bg");
+
+    let access_out = dir.join("access.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&access_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-late-access".into(), "access violated".into(), true);
+    codex.protocol.events.clear();
+    codex.protocol.discarding_fork.as_mut().unwrap().deadline = past;
+    codex.resolve_fork_discard("fork-late-access", true);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-late-access"));
+    assert!(codex.own_session_ids().contains(&"fork-late-access".to_string()));
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::AccessChanged { .. },
+            Event::SessionFailed { turn: 2, message, .. },
+            Event::Exited
+        ] if message == "access violated"
+    ));
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&access_out).unwrap().is_empty());
+}
+
+#[test]
+fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing() {
+    let dir = TempDir::new("unflushed-timeout");
+
+    let bg_out = dir.join("bg.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&bg_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-unflushed-bg".into(), "original fork failure".into(), false);
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-unflushed-bg", true);
+    assert!(codex.protocol.fork_archive_unflushed);
+    let DiscardPhase::Archiving { request_id, .. } = codex.protocol.discarding_fork.as_ref().unwrap().phase else {
+        panic!("expected Archiving phase");
+    };
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(matches!(
+        codex.protocol.pending.get(&request_id),
+        Some(Pending::BackgroundDiscard)
+    ));
+    assert_eq!(
+        codex.protocol.background_archives.get(&request_id).map(String::as_str),
+        Some("fork-unflushed-bg")
+    );
+    assert!(codex.own_session_ids().contains(&"fork-unflushed-bg".to_string()));
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+    ));
+    finish_departing(Box::new(codex).stop());
+    let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["method"], "thread/archive");
+    assert_eq!(lines[0]["params"]["threadId"], "fork-unflushed-bg");
+
+    let access_out = dir.join("access.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&access_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-unflushed-access".into(), "access violated".into(), true);
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-unflushed-access", true);
+    assert!(codex.protocol.fork_archive_unflushed);
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-unflushed-access"));
+    assert!(codex.own_session_ids().contains(&"fork-unflushed-access".to_string()));
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::AccessChanged { .. },
+            Event::SessionFailed { turn: 2, message, .. },
+            Event::Exited
+        ] if message == "access violated"
+    ));
+    Box::new(codex).kill_tree(&[]);
 }

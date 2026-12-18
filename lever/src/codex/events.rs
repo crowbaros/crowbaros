@@ -42,7 +42,11 @@ impl Codex {
                     message: "Codex could not initialize. Check its version and settings.".into(),
                 });
             } else {
-                self.process.queue_line(&json!({"method":"initialized","params":{}}));
+                queue_non_archive(
+                    &mut self.process,
+                    &mut self.protocol,
+                    &json!({"method":"initialized","params":{}}),
+                );
                 self.protocol.initialized = true;
                 self.protocol.events.push(Event::Initialized);
             }
@@ -809,8 +813,11 @@ impl Codex {
     pub(super) fn call(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
         let id = self.protocol.next();
         self.protocol.pending.insert(id, pending);
-        self.process
-            .queue_line(&json!({"id":id,"method":method,"params":params}));
+        queue_non_archive(
+            &mut self.process,
+            &mut self.protocol,
+            &json!({"id":id,"method":method,"params":params}),
+        );
         id
     }
 
@@ -1009,6 +1016,7 @@ impl Codex {
     }
 
     pub(super) fn push_exited(&mut self) {
+        self.protocol.exited = true;
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) {
             self.protocol.events.push(Event::Exited);
         }
@@ -1064,13 +1072,30 @@ impl Codex {
             return;
         };
         self.protocol.fork = None;
-        if end == DiscardEnd::TimedOut
-            && !discard.stop_for_access
-            && let DiscardPhase::AwaitingApproval { session_id } = discard.phase
-        {
-            self.protocol.deferred_archive = Some(session_id);
-            self.protocol.fail(&discard.message);
-            return;
+        if end == DiscardEnd::TimedOut {
+            match discard.phase {
+                DiscardPhase::AwaitingApproval { session_id } => {
+                    self.protocol.deferred_archive = Some(session_id);
+                    if discard.stop_for_access {
+                        self.stop_for_access(&discard.message);
+                    } else {
+                        self.protocol.fail(&discard.message);
+                    }
+                    return;
+                }
+                DiscardPhase::Archiving { session_id, request_id } if self.protocol.fork_archive_unflushed => {
+                    if discard.stop_for_access {
+                        self.protocol.deferred_archive = Some(session_id);
+                        self.stop_for_access(&discard.message);
+                    } else {
+                        self.protocol.pending.insert(request_id, Pending::BackgroundDiscard);
+                        self.protocol.background_archives.insert(request_id, session_id);
+                        self.protocol.fail(&discard.message);
+                    }
+                    return;
+                }
+                DiscardPhase::AwaitingForkReply { .. } | DiscardPhase::Archiving { .. } => {}
+            }
         }
         if !self.unsaved && !self.protocol.thread.is_empty() {
             let note = match end {
@@ -1095,7 +1120,7 @@ impl Codex {
         }
     }
 
-    fn stop_for_access(&mut self, message: &str) {
+    pub(super) fn stop_for_access(&mut self, message: &str) {
         if let Some(sid) = self.protocol.fork_candidate.take() {
             self.request_fork_discard(sid, message.into(), true);
             return;
