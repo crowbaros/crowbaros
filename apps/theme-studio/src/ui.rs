@@ -422,12 +422,12 @@ impl Studio {
 
     fn live_edit(&self, cx: &App) -> Option<LiveEdit> {
         let draft = self.design.as_ref()?;
-        if self.comparison.is_some() || self.reviewing_artwork() || self.superseded() {
+        if self.comparison.is_some() || self.superseded() {
             return None;
         }
         let colors = self.colors.open().then(|| self.colors.preview(draft, cx));
         let study = self.art.preview();
-        let edit = LiveEdit::design(colors.as_ref().unwrap_or(draft), study);
+        let edit = LiveEdit::design(colors.as_ref().unwrap_or(draft), study)?;
         (self.saved_preview.as_ref() != Some(&edit)).then_some(edit)
     }
 

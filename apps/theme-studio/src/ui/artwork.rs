@@ -82,7 +82,7 @@ impl Studio {
     pub(super) fn show_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         let name = draft.name.clone();
         if !self.draft.is_dirty() {
-            self.saved_preview = Some(super::LiveEdit::design(&draft, None));
+            self.saved_preview = super::LiveEdit::design(&draft, None);
         }
         self.design = Some(draft);
         if self.name.read(cx).value().as_str() != name {

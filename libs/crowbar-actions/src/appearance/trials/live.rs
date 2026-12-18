@@ -97,16 +97,20 @@ impl LiveEdit {
         self
     }
 
-    pub fn design(draft: &Draft, study: Option<&WallpaperStudy>) -> Self {
+    /// Keep returned artwork and its working copies local until explicitly saved.
+    pub fn design(draft: &Draft, study: Option<&WallpaperStudy>) -> Option<Self> {
+        if draft.pending_artwork {
+            return None;
+        }
         let picture = match (study, draft.selected()) {
             (Some(study), _) => PictureSource::Study(study.recipe()),
             (None, Some(index)) => PictureSource::Draft(ReviewedPicture(draft.pictures()[index].clone())),
             _ => PictureSource::Builtin,
         };
-        Self {
+        Some(Self {
             palette: Palette::Design(draft.variant, Box::new(draft.colors())),
             picture,
-        }
+        })
     }
 
     fn prepare(
@@ -469,7 +473,7 @@ mod tests {
         let draft = Draft::blank();
         let recipe = Recipe::new(Default::default(), &draft.colors());
         let study = WallpaperStudy::render(recipe, &|| false).unwrap();
-        let edit = LiveEdit::design(&draft, Some(&study));
+        let edit = LiveEdit::design(&draft, Some(&study)).unwrap();
         let mut preview = LivePreview::new(|| {});
         let generation = preview.worker.lock().generation;
         preview.cancel();

@@ -306,8 +306,9 @@ offline without checking first.
 The trial stays in **Drafts** if you close Studio. Both choices work
 offline and leave the original file alone. If another window already
 made a choice, use [**Edit a copy**](docs/assets/agent-artwork-copy.webp)
-to keep your changes independently. Imported artwork stays private
-when you [export a theme](#export-a-theme).
+to keep your changes independently. The copy stays in Studio until you
+save it. Your next visual edit can then preview on the desktop. Imported
+artwork stays private when you [export a theme](#export-a-theme).
 
 ## Compare warmer versions
 

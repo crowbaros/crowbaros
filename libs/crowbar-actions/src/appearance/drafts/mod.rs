@@ -100,6 +100,7 @@ pub struct Draft {
     import: Option<Box<ImportReport>>,
     original: Option<Original>,
     saved: Option<Box<DraftSummary>>,
+    pub(super) pending_artwork: bool,
     pub name: String,
     pub variant: Appearance,
     pub study: Study,
@@ -114,6 +115,7 @@ impl Draft {
         let mut draft = Self::blank();
         draft.picture(path, PictureUse::Study)?;
         draft.pictures[0].use_generic_name()?;
+        draft.pending_artwork = true;
         Ok(draft)
     }
 
@@ -134,6 +136,7 @@ impl Draft {
             import: None,
             original: None,
             saved: None,
+            pending_artwork: false,
             name: String::new(),
             variant: Appearance::Dark,
             study: Study::Natural,
@@ -191,6 +194,7 @@ impl Draft {
         }
         Self {
             saved: None,
+            pending_artwork: false,
             name,
             variant,
             study: Study::Natural,

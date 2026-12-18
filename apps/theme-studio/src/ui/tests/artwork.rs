@@ -164,6 +164,51 @@ fn a_concurrent_keep_leaves_the_other_windows_edits_available_as_a_copy(cx: &mut
 }
 
 #[gpui::test]
+async fn a_copy_of_discarded_artwork_stays_local_until_saved(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    use std::os::unix::net::UnixListener;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, paths, id) = trial(&dir);
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let paths = paths.with_launcher_socket(socket);
+    cx.update(init);
+    let (studio, first) = window(cx, store.clone(), None);
+    first.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
+    keys(first, "ctrl-b home enter ctrl-l");
+    {
+        let (_, other) = window(first, store.clone(), None);
+        keys(other, "ctrl-b home enter");
+        click(other, "Discard artwork…");
+        keys(other, "tab enter");
+    }
+    assert!(drafts::open_draft(&paths, &id).is_err());
+    keys(first, "ctrl-r");
+    click(first, "Edit a copy");
+    keys(first, "b a y ctrl-2");
+    first.read(|cx| {
+        let s = studio.read(cx);
+        assert!(s.design.as_ref().unwrap().id().is_none());
+        assert!(s.live_edit(cx).is_none());
+    });
+    keys(first, "ctrl-s");
+    let saved = drafts::open_draft(&paths, "bay").unwrap();
+    assert_eq!(saved.pictures().len(), 1);
+    assert!(first.read(|cx| studio.read(cx).live_edit(cx).is_none()));
+    let peer = preview_fixture::receive(&listener);
+    keys(first, "ctrl-l");
+    first.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = peer.join().unwrap();
+    let (_, pixels) = crowbar_theme::wallpaper::decode(&shown.pixels).unwrap();
+    assert_eq!(pixels, [25, 146, 184, 255].repeat(32 * 18));
+    keys(first, "ctrl-s");
+    shown.assert_released();
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
 fn checking_agent_artwork_offers_local_generation_without_a_picture_or_a_model(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));

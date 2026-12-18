@@ -12,17 +12,21 @@ use std::fs;
 
 #[test]
 fn returned_artwork_can_only_be_reviewed_for_a_desktop_trial_after_keep() {
+    use super::super::LiveEdit;
     use super::{Draft, keep_artwork, open_draft, storage};
     let home = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
     let picture = home.path().join("art.png");
     fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
     let draft = Draft::returned_artwork(&picture).unwrap();
+    assert!(LiveEdit::design(&draft, None).is_none());
     let info = storage::stage_artwork(&paths, &draft, || Ok(())).unwrap();
     let pending = open_draft(&paths, &info.id).unwrap();
+    assert!(LiveEdit::design(&pending, None).is_none());
     let review = pending.saved().unwrap().review(pending.variant);
     assert!(review.is_err_and(|e| e.kind == ErrorKind::Conflict));
     let kept = keep_artwork(&paths, &pending).unwrap();
+    assert!(LiveEdit::design(&kept, None).is_some());
     let reviewed = kept.saved().unwrap().review(kept.variant).unwrap();
     let trial = super::super::ThemeTrial::stage_draft(&paths, &reviewed).unwrap();
     assert!(trial.wallpaper().is_some());

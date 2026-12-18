@@ -104,7 +104,7 @@ fn a_shell_shortcut_respects_a_live_edit_only_until_the_next_save_even_before_no
     d.shell.writes.trials.set_locked(false);
     let (paths, server) = d.endpoint(1);
     let (mut live, changed) = controller();
-    live.update(&paths, Some(LiveEdit::design(&Draft::blank(), None)));
+    live.update(&paths, LiveEdit::design(&Draft::blank(), None));
     changed();
     assert!(live.showing());
     assert_eq!(next(&mut d.shell(Request::CycleBackground {}))["ok"], false);
@@ -141,8 +141,7 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
         },
     )
     .unwrap();
-    let edit = LiveEdit::design(&draft, None);
-    live.update(&paths, Some(edit));
+    live.update(&paths, LiveEdit::design(&draft, None));
     changed();
     assert!(live.showing());
     let shown = d.snapshot();
@@ -161,7 +160,7 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
     let pinned = d.snapshot();
     assert!(pinned["trial_sequence"].is_null());
     draft.variant = Appearance::Dark;
-    live.update(&paths, Some(LiveEdit::design(&draft, None)));
+    live.update(&paths, LiveEdit::design(&draft, None));
     changed();
     assert!(live.showing());
     assert_eq!(d.snapshot()["wallpaper"], pinned["wallpaper"]);
@@ -184,7 +183,7 @@ fn a_design_without_artwork_previews_the_same_wallpaper_as_apply() {
     assert!(saved["wallpaper"].is_object());
     let mut draft = Draft::blank();
     draft.name = "Seabird".into();
-    live.update(&paths, Some(LiveEdit::design(&draft, None)));
+    live.update(&paths, LiveEdit::design(&draft, None));
     changed();
     assert!(live.showing());
     let preview = d.snapshot();
