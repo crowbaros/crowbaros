@@ -147,7 +147,10 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
         Event::TransferPending {
             transfer: transfer.clone(),
         },
-        Event::TransferStarted { id: id.clone() },
+        Event::TransferStarted {
+            id: id.clone(),
+            sending: true,
+        },
         Event::TransferProgress {
             id: id.clone(),
             received: 7,
@@ -179,7 +182,13 @@ fn new_fields_are_ignored_and_required_fields_and_known_operations_remain_requir
     let reply: Reply = serde_json::from_str(r#"{"op":"sent","id":"one","extra":true}"#).unwrap();
     assert_eq!(reply, Reply::Sent { id: "one".into() });
     let event: Event = serde_json::from_str(r#"{"kind":"transfer_started","id":"one","future":1}"#).unwrap();
-    assert_eq!(event, Event::TransferStarted { id: "one".into() });
+    assert_eq!(
+        event,
+        Event::TransferStarted {
+            id: "one".into(),
+            sending: false
+        }
+    );
     assert!(serde_json::from_str::<Request>(r#"{"op":"decline"}"#).is_err());
     assert!(serde_json::from_str::<Request>(r#"{"op":"future"}"#).is_err());
 }

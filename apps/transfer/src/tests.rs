@@ -109,6 +109,28 @@ fn the_keyboard_visits_and_activates_tabs_fields_and_peer_selection(cx: &mut Tes
 }
 
 #[gpui::test]
+fn revoke_distinguishes_trusted_devices_even_when_they_have_no_name(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for digit in ["a", "b"] {
+                app.model.config.trusted_peers.push(transfer::TrustedPeer {
+                    fingerprint: digit.repeat(64),
+                    ..Default::default()
+                });
+            }
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("ctrl-3");
+    let tree = assert_window_tree(cx);
+    for pin in ["aaaaaaaa…aaaaaaaa", "bbbbbbbb…bbbbbbbb"] {
+        let name = format!("Revoke trust for Unnamed device, {pin}");
+        assert!(tree.find(Role::Button, &name).is_some());
+    }
+}
+
+#[gpui::test]
 fn trust_is_a_separate_choice_and_can_only_be_selected_for_a_verified_device(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     cx.simulate_resize(size(px(440.), px(400.)));
@@ -210,6 +232,24 @@ fn the_agent_receives_the_paths_or_text_in_a_versioned_quote() {
 }
 
 #[gpui::test]
+fn the_first_send_event_already_labels_progress_as_sending(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.model.apply_event(Event::TransferStarted {
+                id: "send".into(),
+                sending: true,
+            });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::ProgressIndicator, "Sending").is_some());
+    assert!(tree.find(Role::ProgressIndicator, "Receiving").is_none());
+}
+
+#[gpui::test]
 fn keyboard_shortcuts_still_work_when_a_focused_approval_disappears(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     cx.update(|_, cx| {
@@ -228,7 +268,10 @@ fn keyboard_shortcuts_still_work_when_a_focused_approval_disappears(cx: &mut Tes
                     .unwrap()
                     .is_focused(w)
             );
-            app.model.apply_event(Event::TransferStarted { id: "incoming".into() });
+            app.model.apply_event(Event::TransferStarted {
+                id: "incoming".into(),
+                sending: false,
+            });
             cx.notify();
         });
     });

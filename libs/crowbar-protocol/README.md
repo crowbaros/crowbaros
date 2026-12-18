@@ -205,7 +205,9 @@ links none of what is here (`xtask` checks it,
   `subscribe()` sends `events`, reads `subscribed` and returns an iterator
   over `Event` lines tagged by `kind`. Subscribe before reading `status` to
   follow changes to settings, discovery, requests awaiting review, progress,
-  completion, cancellation and failures. Reconnect and refresh the snapshot
+  completion, cancellation and failures. The `sending` flag on
+  `transfer_started` identifies outgoing jobs from the first event.
+  Reconnect and refresh the snapshot
   after a disconnect. File contents travel directly between LocalSend peers.
 
 ## Test

@@ -245,6 +245,8 @@ pub enum Event {
     },
     TransferStarted {
         id: String,
+        #[serde(default)]
+        sending: bool,
     },
     TransferProgress {
         id: String,

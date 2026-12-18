@@ -86,7 +86,10 @@ impl Shared {
             state.cancel(id)?;
             return Err(io::Error::other("The sender disconnected."));
         }
-        state.broadcast(Event::TransferStarted { id: id.into() });
+        state.broadcast(Event::TransferStarted {
+            id: id.into(),
+            sending: false,
+        });
         Ok(())
     }
 }
@@ -279,7 +282,7 @@ impl State {
                 last_update: None,
             },
         );
-        self.broadcast(Event::TransferStarted { id });
+        self.broadcast(Event::TransferStarted { id, sending: true });
         Ok(())
     }
 
@@ -307,7 +310,10 @@ impl State {
             (
                 Stage::Active(progress),
                 Admission::Ready(self.config.download_dir.clone().into()),
-                Event::TransferStarted { id: id.clone() },
+                Event::TransferStarted {
+                    id: id.clone(),
+                    sending: false,
+                },
             )
         } else {
             let pending: Vec<_> = self
@@ -497,6 +503,28 @@ mod tests {
     }
 
     #[test]
+    fn first_event_identifies_a_send_before_any_progress_or_status_refresh() {
+        let mut config = TransferConfig::with_defaults("Desk", "/downloads");
+        config.discoverable = true;
+        let mut state = State::new(config, mpsc::sync_channel(1).0);
+        let source = SocketAddr::from(([192, 0, 2, 1], 53317));
+        let peer = state
+            .discover(
+                source,
+                Announcement::local("Phone", &"b".repeat(64), source.port()),
+                false,
+            )
+            .unwrap();
+        let (stream, _reader) = UnixStream::pair().unwrap();
+        let events = state.subscribe(&stream).unwrap();
+        state.outgoing("file".into(), &peer, Cancellation::default()).unwrap();
+        let start = serde_json::to_value(&*events.try_recv().unwrap()).unwrap();
+        assert_eq!(start["kind"], "transfer_started");
+        assert_eq!(start["id"], "file");
+        assert_eq!(start["sending"], true);
+    }
+
+    #[test]
     fn finished_sends_are_bounded_and_newest_first_even_when_errors_are_large() {
         let mut config = TransferConfig::with_defaults("Desk", "/downloads");
         config.discoverable = true;
@@ -583,7 +611,10 @@ mod tests {
         state.configure(TransferConfig::with_defaults("Desk", "/downloads"));
         assert!(matches!(&*second.try_recv().unwrap(), Event::ConfigChanged { .. }));
         for _ in 0..33 {
-            state.broadcast(Event::TransferStarted { id: "item".into() });
+            state.broadcast(Event::TransferStarted {
+                id: "item".into(),
+                sending: false,
+            });
         }
         assert!(state.listeners.is_empty());
     }

@@ -74,11 +74,12 @@ impl TransferModel {
                     self.pending.push(transfer);
                 }
             }
-            transfer::Event::TransferStarted { id } => {
+            transfer::Event::TransferStarted { id, sending } => {
                 self.pending.retain(|item| item.id != id);
                 if !self.active.iter().any(|item| item.id == id) {
                     self.active.push(transfer::Progress {
                         id,
+                        sending,
                         ..transfer::Progress::default()
                     });
                 }

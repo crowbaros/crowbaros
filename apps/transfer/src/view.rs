@@ -182,6 +182,7 @@ impl TransferApp {
             .when(focused, gpui::Styled::border_dashed)
             .bg(rgb(p.canvas))
             .when(enabled, |d| d.cursor_pointer().hover(gpui::Styled::underline))
+            .when(!enabled, |d| d.opacity(0.5))
             .child(div().font_weight(p.interface.emphasis()).child(label))
             .child(toggle_pill(on, p));
         scroll::target(
@@ -582,14 +583,19 @@ impl TransferApp {
             trusted = trusted.child(caption(p, "No trusted devices"));
         }
         for peer in self.model.config.trusted_peers.clone() {
+            let name = if peer.alias.is_empty() {
+                "Unnamed device".to_owned()
+            } else {
+                peer.alias
+            };
+            let pin = short_fingerprint(&peer.fingerprint);
+            let revoke = self
+                .button(Control::Revoke(peer.fingerprint), "Revoke", Secondary, enabled, w, cx)
+                .aria_label(format!("Revoke trust for {name}, {pin}"));
             trusted = trusted.child(
                 row()
-                    .child(
-                        section_header(peer.alias, Some(&short_fingerprint(&peer.fingerprint)), p)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(self.button(Control::Revoke(peer.fingerprint), "Revoke", Secondary, enabled, w, cx)),
+                    .child(section_header(name, Some(&pin), p).flex_1().min_w_0())
+                    .child(revoke),
             );
         }
         stack().gap_3().child(settings).child(trusted)
