@@ -16,7 +16,7 @@ use super::serde_helpers::{
 };
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
-    ActWire, ChangeSummary, ChangedFile, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
+    ActWire, ChangeSummary, ChangedFile, CompactionWire, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
     ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire,
     ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire,
     ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
@@ -227,6 +227,8 @@ pub enum ClientRequest {
         text: TurnText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         act: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -964,6 +966,26 @@ pub enum Event {
         turn: u64,
         #[serde(flatten)]
         act: ActWire,
+    },
+    ActOutput {
+        thread: String,
+        turn: u64,
+        act: String,
+        text: String,
+    },
+    Thought {
+        thread: String,
+        turn: u64,
+        thought: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    Compaction {
+        thread: String,
+        turn: u64,
+        #[serde(flatten)]
+        compaction: CompactionWire,
     },
     Note {
         thread: String,

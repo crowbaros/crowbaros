@@ -44,6 +44,12 @@ pub(super) struct LiveContext {
     candidate: Option<Candidate>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CompactionDecision {
+    pub(super) accepted: bool,
+    pub(super) completed: bool,
+}
+
 impl LiveContext {
     pub(super) fn bind(&mut self, session: &str) {
         if self.session.as_deref().is_some_and(|old| old != session) {
@@ -52,6 +58,10 @@ impl LiveContext {
         if self.session.is_none() {
             self.session = Some(session.to_owned());
         }
+    }
+
+    pub(super) fn clear_active(&mut self) {
+        self.active.clear();
     }
 
     pub(super) fn compacting(&self, turn: u64) -> bool {
@@ -111,11 +121,19 @@ impl LiveContext {
         compact
     }
 
-    pub(super) fn compaction(&mut self, session: &str, id: Option<String>, status: CompactionStatus) -> bool {
+    pub(super) fn compaction(
+        &mut self,
+        session: &str,
+        id: Option<String>,
+        status: CompactionStatus,
+    ) -> CompactionDecision {
         self.bind(session);
         if let Some(id) = id {
             if self.finished.contains(&id) {
-                return false;
+                return CompactionDecision {
+                    accepted: false,
+                    completed: false,
+                };
             }
             if status == CompactionStatus::InProgress {
                 self.active.insert(id);
@@ -129,10 +147,16 @@ impl LiveContext {
             self.reported = Some(status);
         }
         if status != CompactionStatus::Completed {
-            return false;
+            return CompactionDecision {
+                accepted: true,
+                completed: false,
+            };
         }
         self.wait_for_lower_usage = true;
-        true
+        CompactionDecision {
+            accepted: true,
+            completed: true,
+        }
     }
 
     pub(super) fn take_candidate(&mut self) -> Option<Candidate> {

@@ -285,6 +285,9 @@ pub(crate) struct ClaudeHarness {
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
     main_stream_saw_text: bool,
+    main_stream_saw_thinking: bool,
+    main_thought_seq: u64,
+    main_active_thought_id: Option<String>,
     pending_steers: Vec<PendingSteer>,
 
     permissions: HashMap<u64, PendingPermission>,
@@ -378,6 +381,9 @@ impl ClaudeHarness {
             deferred_turn_finish: None,
             stop_requested: false,
             main_stream_saw_text: false,
+            main_stream_saw_thinking: false,
+            main_thought_seq: 0,
+            main_active_thought_id: None,
             pending_steers: Vec::new(),
             permissions: HashMap::new(),
             next_permission: 1,
@@ -755,6 +761,8 @@ impl Harness for ClaudeHarness {
     ) {
         self.stop_requested = false;
         self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));

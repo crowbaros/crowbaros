@@ -54,6 +54,16 @@ fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64
     (sent["thread"].as_str().unwrap().into(), sent["turn"].as_u64().unwrap())
 }
 
+pub(crate) fn exercise_status_examples() -> Vec<Value> {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (id, n) = send(&mut peer, None, "stream-status");
+    let events = turn_events(&mut peer, &id, n);
+    assert_eq!(text_of(&events), "status streamed");
+    events
+}
+
 #[test]
 fn codex_suggestions_default_on_and_never_hold_a_new_turn() {
     let dir = TempDir::new();

@@ -7,8 +7,8 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, act_event, queued_event, request_event, store_failed, subagent_act_event,
-    subagent_text_event, text_event, thread_moved, unix_now,
+    Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
+    subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, unix_now,
 };
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
@@ -26,8 +26,8 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink, RequestState,
-    ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
+    CompactionState, Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink,
+    RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -1086,6 +1086,10 @@ impl<'a> Recorder<'a> {
                 message: super::wire::subagent_event(thread_id, turn, &record),
             })
             .collect::<Vec<_>>();
+        broadcasts.extend(ended.compactions.into_iter().map(|(turn, record)| Broadcast {
+            thread_id: thread_id.to_string(),
+            message: compaction_event(thread_id, turn, &record),
+        }));
         broadcasts.extend(ended.turns.into_iter().map(|turn| Broadcast {
             thread_id: thread_id.to_string(),
             message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
@@ -1645,12 +1649,15 @@ impl<'a> Recorder<'a> {
         self.turns.forget_deliveries(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
+        self.turns.drop_text_redactors_of(thread_id);
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
             .map(|(thread, mut task)| {
                 task.child = None;
                 task.independent = false;
+                task.activity = None;
+                task.excerpt = None;
                 task_event(thread, task)
             })
             .collect())
@@ -1660,13 +1667,14 @@ impl<'a> Recorder<'a> {
     /// may be kept is written and told to who watches the thread, after any
     /// break the store put before it, though the store did not take it.
     /// None while all of it may yet be part of a picture.
-    pub(super) fn answer_text(&mut self, thread_id: &str, turn: u64, text: &str, log: &mut Log) -> Option<Broadcast> {
+    pub(super) fn answer_text(&mut self, thread_id: &str, turn: u64, text: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.break_thought(thread_id, turn, log);
         let safe_text = self
             .turns
             .text_redactor((thread_id.to_string(), String::new()))
             .push(text);
         if safe_text.is_empty() {
-            return None;
+            return broadcasts;
         }
         let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
             Ok(lead) => lead,
@@ -1675,10 +1683,295 @@ impl<'a> Recorder<'a> {
                 ""
             }
         };
-        Some(Broadcast {
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: text_event(thread_id, turn, format!("{lead}{safe_text}")),
+        });
+        broadcasts
+    }
+
+    pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let _ = self.turns.break_thought(thread_id, turn);
+        let mut broadcasts = Vec::new();
+        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
+            let tail = redactor.flush();
+            if tail.is_empty() {
+                continue;
+            }
+            match self
+                .store
+                .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
+            {
+                Ok((id, at, _)) => broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: thought_event(thread_id, turn, &id, tail, at),
+                }),
+                Err(err) => self.could_not_save(thread_id, &err, log),
+            }
+        }
+        broadcasts
+    }
+
+    pub(super) fn thought_text(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        harness_thought_id: Option<&str>,
+        text: &str,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let key = self.turns.thought_key(thread_id, turn, harness_thought_id);
+        let safe_text = self.turns.thought_redactor(thread_id, &key).push(text);
+        if safe_text.is_empty() {
+            return Vec::new();
+        }
+        let mut broadcasts = Vec::new();
+        match self
+            .store
+            .append_thought(thread_id, turn, Some(&key), &safe_text, unix_now())
+        {
+            Ok((id, at, is_new)) => {
+                let notify_child = is_new
+                    || safe_text.contains('\n')
+                    || self
+                        .turns
+                        .child_thought_needs_activity_refresh(thread_id, safe_text.len());
+                broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: thought_event(thread_id, turn, &id, safe_text, at),
+                });
+                if notify_child {
+                    broadcasts.extend(self.child_task_activity(thread_id, log));
+                }
+            }
+            Err(err) => self.could_not_save(thread_id, &err, log),
+        }
+        broadcasts
+    }
+
+    pub(super) fn discard_live_act_output_for_call(&mut self, thread_id: &str, turn: u64, harness_call_id: &str) {
+        if let Ok(Some((act_id, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
+            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+            let _ = self.turns.take_live_act_output(thread_id, &act_id);
+        }
+    }
+
+    pub(super) fn take_live_act_output_for_call(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        harness_call_id: &str,
+    ) -> Option<String> {
+        let (act_id, title) = self
+            .store
+            .act_id_for_call(thread_id, turn, harness_call_id, false)
+            .ok()??;
+        let blocked = self
+            .turns
+            .shares()
+            .act_output_blocked(thread_id, turn, harness_call_id, &title);
+        let pending = self.turns.take_pending_act_output(thread_id, &act_id);
+        let redactor_tail = self
+            .turns
+            .take_act_output_redactor(thread_id, &act_id)
+            .map(|mut r| r.flush())
+            .filter(|s| !s.is_empty());
+        let mut fence_stripper = self
+            .turns
+            .take_act_output_fence_stripper(thread_id, &act_id)
+            .unwrap_or_default();
+        let mut suffix = String::new();
+        if let Some(p) = pending {
+            suffix.push_str(&p);
+        }
+        if let Some(t) = redactor_tail {
+            suffix.push_str(&fence_stripper.push(&t));
+        }
+        suffix.push_str(&fence_stripper.flush());
+        if !suffix.is_empty() && !blocked {
+            self.turns.append_live_act_output(thread_id, &act_id, &suffix);
+        }
+        let live_tail = self.turns.take_live_act_output(thread_id, &act_id);
+        (!blocked).then_some(live_tail).flatten()
+    }
+
+    pub(super) fn act_output(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        harness_call_id: &str,
+        text: &str,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        let (act_id, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
+            Ok(Some(found)) => found,
+            Ok(None) => return None,
+            Err(err) => {
+                store_failed(log, &err);
+                return None;
+            }
+        };
+        if self
+            .turns
+            .shares()
+            .act_output_blocked(thread_id, turn, harness_call_id, &title)
+        {
+            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+            let _ = self.turns.take_live_act_output(thread_id, &act_id);
+            return None;
+        }
+        let safe_text = self.turns.act_output_redactor(thread_id, &act_id).push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        let safe_text = self
+            .turns
+            .act_output_fence_stripper(thread_id, &act_id)
+            .push(&safe_text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        let holdback = self.turns.shares().act_output_share_holdback(thread_id);
+        let emit = if holdback > 0 {
+            let pending = self
+                .turns
+                .push_pending_act_output(thread_id, &act_id, &safe_text)
+                .clone();
+            let prior_tail = self.turns.live_act_output(thread_id, &act_id);
+            if let Some(kind) = self
+                .turns
+                .shares()
+                .act_output_share_match(thread_id, &pending, prior_tail)
+            {
+                self.turns
+                    .shares_mut()
+                    .taint_act_output_share(thread_id, turn, harness_call_id, kind);
+                let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+                let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
+                let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+                let _ = self.turns.take_live_act_output(thread_id, &act_id);
+                return None;
+            }
+            if pending.len() <= holdback {
+                return None;
+            }
+            let cut = pending.floor_char_boundary(pending.len() - holdback);
+            if cut == 0 {
+                return None;
+            }
+            let release = pending[..cut].to_string();
+            let rest = pending[cut..].to_string();
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+            if !rest.is_empty() {
+                self.turns.push_pending_act_output(thread_id, &act_id, &rest);
+            }
+            release
+        } else {
+            safe_text
+        };
+        if emit.is_empty() {
+            return None;
+        }
+        self.turns.append_live_act_output(thread_id, &act_id, &emit);
+        Some(Broadcast {
+            thread_id: thread_id.to_string(),
+            message: act_output_event(thread_id, turn, &act_id, emit),
         })
+    }
+
+    pub(super) fn compaction(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        harness_compaction_id: Option<&str>,
+        state: &CompactionState,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        match self
+            .store
+            .upsert_compaction(thread_id, turn, harness_compaction_id, state, unix_now())
+        {
+            Ok((record, true)) => Some(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: compaction_event(thread_id, turn, &record),
+            }),
+            Ok((_, false)) => None,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    pub(super) fn settle_compactions(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        state: &CompactionState,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match self
+            .store
+            .settle_in_progress_compactions(thread_id, turn, state, unix_now())
+        {
+            Ok(records) => records
+                .into_iter()
+                .map(|record| Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: compaction_event(thread_id, turn, &record),
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn settle_thread_compactions(
+        &mut self,
+        thread_id: &str,
+        state: &CompactionState,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match self
+            .store
+            .settle_in_progress_compactions_for_thread(thread_id, state, unix_now())
+        {
+            Ok(records) => records
+                .into_iter()
+                .map(|(turn, record)| Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: compaction_event(thread_id, turn, &record),
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn child_task_activity(&mut self, child_thread: &str, log: &mut Log) -> Option<Broadcast> {
+        let (parent, task) = match self.store.active_task_for_child(child_thread) {
+            Ok(Some(found)) => found,
+            Ok(None) => return None,
+            Err(err) => {
+                store_failed(log, &err);
+                return None;
+            }
+        };
+        if !self
+            .turns
+            .note_child_task_activity(child_thread, task.activity.as_deref())
+        {
+            return None;
+        }
+        Some(task_event(parent, task))
     }
 
     /// Takes a piece of what a subagent says in `role` as the harness sends
@@ -1871,6 +2164,21 @@ impl<'a> Recorder<'a> {
                     Ok(lead) => broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
                         message: text_event(thread_id, turn, format!("{lead}{tail}")),
+                    }),
+                }
+            }
+        }
+        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
+            let tail = redactor.flush();
+            if !tail.is_empty() {
+                match self
+                    .store
+                    .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
+                {
+                    Err(err) => store_failed(log, &err),
+                    Ok((id, at, _)) => broadcasts.push(Broadcast {
+                        thread_id: thread_id.to_string(),
+                        message: thought_event(thread_id, turn, &id, tail, at),
                     }),
                 }
             }

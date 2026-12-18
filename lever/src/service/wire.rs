@@ -5,13 +5,13 @@ pub(super) use crate::channel::{Broadcast, Effects, EventFrame, PeerReply, Reply
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
 use crate::log::{Event, Log};
 use crate::store::{
-    ActRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TurnRecord,
+    ActRecord, CompactionRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThoughtRecord,
+    ThreadMoveRecord, ThreadRecord, ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
-    self as wire, ActWire, CommandInfo, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer, PendingMoveWire,
-    QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
-    SubagentMessage, SubagentWire, ThreadMoveWire, TurnWire,
+    self as wire, ActWire, CommandInfo, CompactionWire, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer,
+    PendingMoveWire, QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire,
+    SubagentEventWire, SubagentMessage, SubagentWire, ThoughtWire, ThreadMoveWire, TurnWire,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -250,6 +250,36 @@ pub(super) fn text_event(thread_id: &str, turn: u64, text: String) -> EventFrame
         thread: thread_id.to_string(),
         turn,
         text,
+    }
+    .into()
+}
+
+pub(super) fn thought_event(thread_id: &str, turn: u64, thought_id: &str, text: String, at: Option<u64>) -> EventFrame {
+    wire::Event::Thought {
+        thread: thread_id.to_string(),
+        turn,
+        thought: thought_id.to_string(),
+        text,
+        at,
+    }
+    .into()
+}
+
+pub(super) fn act_output_event(thread_id: &str, turn: u64, act_id: &str, text: String) -> EventFrame {
+    wire::Event::ActOutput {
+        thread: thread_id.to_string(),
+        turn,
+        act: act_id.to_string(),
+        text,
+    }
+    .into()
+}
+
+pub(super) fn compaction_event(thread_id: &str, turn: u64, c: &CompactionRecord) -> EventFrame {
+    wire::Event::Compaction {
+        thread: thread_id.to_string(),
+        turn,
+        compaction: compaction_wire(c),
     }
     .into()
 }
@@ -525,6 +555,8 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         images: t.images.clone(),
         documents: t.documents.clone(),
         acts: t.acts.iter().map(act_wire).collect(),
+        thoughts: t.thoughts.iter().map(thought_wire).collect(),
+        compactions: t.compactions.iter().map(compaction_wire).collect(),
         requests: t.requests.iter().map(request_wire).collect(),
         share_requests: t.share_requests.clone(),
         notes: t.notes.iter().map(note_wire).collect(),
@@ -533,6 +565,24 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         steered: t.steered.iter().map(steer_wire).collect(),
         queued: t.queued.iter().map(queued_wire).collect(),
         cut: Vec::new(),
+    }
+}
+
+fn thought_wire(t: &ThoughtRecord) -> ThoughtWire {
+    ThoughtWire {
+        id: t.id.clone(),
+        text: t.text.clone(),
+        at: t.at,
+    }
+}
+
+fn compaction_wire(c: &CompactionRecord) -> CompactionWire {
+    CompactionWire {
+        id: c.id.clone(),
+        state: c.state.clone(),
+        started: Some(c.started),
+        ended: c.ended,
+        at: c.at,
     }
 }
 

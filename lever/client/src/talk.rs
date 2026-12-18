@@ -335,6 +335,9 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Steered { thread, .. }
         | Event::Queued { thread, .. }
         | Event::Act { thread, .. }
+        | Event::ActOutput { thread, .. }
+        | Event::Thought { thread, .. }
+        | Event::Compaction { thread, .. }
         | Event::Note { thread, .. }
         | Event::Request { thread, .. }
         | Event::Task { thread, .. }
@@ -804,6 +807,7 @@ fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> 
                 turn: turn.turn,
                 text: cut.text,
                 act: cut.act.clone(),
+                thought: cut.thought.clone(),
                 subagent: cut.subagent.clone(),
                 index: cut.index,
                 offset: whole.len() as u64,
@@ -814,6 +818,7 @@ fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> 
                         && slice.turn == turn.turn
                         && slice.text == cut.text
                         && slice.act == cut.act
+                        && slice.thought == cut.thought
                         && slice.subagent == cut.subagent
                         && slice.index == cut.index
                         && slice.offset == whole.len() as u64
@@ -1326,6 +1331,8 @@ mod tests {
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
             notes: Vec::new(),
@@ -1421,6 +1428,7 @@ mod tests {
                 turn: 3,
                 text: crowbar_protocol::lever::TurnText::Answer,
                 act: None,
+                thought: None,
                 subagent: None,
                 index: None,
                 offset: 4,

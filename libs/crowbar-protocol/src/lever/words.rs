@@ -186,6 +186,17 @@ wire_word! {
 }
 
 wire_word! {
+    /// Where a context compaction is: the `state` of a compaction item in a
+    /// turn and of a `compaction` event.
+    CompactionState {
+        InProgress => "in-progress",
+        Completed => "completed",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
+}
+
+wire_word! {
     /// Where a request is: the `state` of a request in a turn and of a
     /// `request` event.
     RequestState {

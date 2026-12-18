@@ -1011,8 +1011,10 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "threads",
                 "thread-changes",
                 "act",
+                "act-output",
                 "activity",
                 "commands",
+                "compaction",
                 "done",
                 "failed",
                 "free-models",
@@ -1033,6 +1035,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "subagent-text",
                 "task",
                 "text",
+                "thought",
                 "thread-updated",
                 "wait"
             ]
@@ -1114,6 +1117,7 @@ fn lever_speaks_every_message_documented_in_readme() {
             let as_documented = match e {
                 "thread-updated" => v.get("title").is_some(),
                 "commands" => v.get("thread").is_some(),
+                "compaction" => v.get("ended").is_some(),
                 _ => true,
             };
             if as_documented {
@@ -1553,6 +1557,9 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     record(starting, &mut seen_replies, &mut seen_events);
     record(completed, &mut seen_replies, &mut seen_events);
+    for event in crate::codex::exercise_status_examples() {
+        record(event, &mut seen_replies, &mut seen_events);
+    }
     let sent = ask_lever(
         &mut person,
         json!({"op":"send","project":opened["project"],"cwd":book.0,"text":"Read"}),
@@ -3235,7 +3242,7 @@ fn seed_task_history(lever: &RunningLever) {
 }
 
 #[test]
-fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
+fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     let dir = TempDir::new();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     seed_task_history(&lever);
@@ -3245,11 +3252,13 @@ fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
     let recent = newest["turns"].as_array().unwrap().last().unwrap();
     assert_eq!(recent["tasks"][0]["id"], "check");
     assert_eq!(recent["tasks"][0]["child"], json!({"thread":"child","turn":1}));
+    assert_eq!(recent["tasks"][0]["excerpt"], "Private answer");
     let earlier = newest["earlier_tasks"].as_array().unwrap();
     assert_eq!(earlier.len(), 2);
     assert_eq!(earlier[0]["id"], "live");
     assert_eq!(earlier[1]["id"], "sibling");
-    assert!(!newest.to_string().contains("Private"));
+    assert!(!newest.to_string().contains("Private brief"));
+    assert!(!newest.to_string().contains("Private request"));
     let older = ask_lever(
         &mut parent,
         json!({

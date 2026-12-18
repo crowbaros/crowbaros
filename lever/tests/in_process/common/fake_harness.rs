@@ -482,7 +482,9 @@ impl FakeHarness {
             | HarnessEvent::SubagentMessage { thread_id, .. }
             | HarnessEvent::SubagentAct { thread_id, .. }
             | HarnessEvent::TextChunk { thread_id, .. }
+            | HarnessEvent::ThoughtChunk { thread_id, .. }
             | HarnessEvent::Act { thread_id, .. }
+            | HarnessEvent::ActOutput { thread_id, .. }
             | HarnessEvent::TitleUpdated { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
             | HarnessEvent::PromptFinished { thread_id, .. }

@@ -507,6 +507,14 @@ for line in sys.stdin:
         elif text == "with history":
             assert "answered" in str(params["input"][:-1])
             done("recovered")
+        elif text == "stream-status":
+            emit("item/reasoning/summaryTextDelta", turnId=str(turn), itemId="r1", delta="Inspecting state")
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "cmd1", "command": "echo hi", "status": "inProgress"})
+            emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="cmd1", delta="line 1\n")
+            emit("item/completed", turnId=str(turn), item={"type": "commandExecution", "id": "cmd1", "command": "echo hi", "status": "completed"})
+            emit("item/started", turnId=str(turn), item={"type": "contextCompaction", "id": "cmp1"})
+            emit("item/completed", turnId=str(turn), item={"type": "contextCompaction", "id": "cmp1", "status": "completed"})
+            done("status streamed")
         elif text == "broken":
             print("invalid JSON",flush=True)
         elif text == "malformed":

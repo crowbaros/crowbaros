@@ -5,7 +5,7 @@
 use super::wire::turn_wire;
 use crate::store::TurnRecord;
 use crowbar_protocol::lever::{
-    ActState, CutText, QueuedState, RequestState, SubagentState, TurnState, TurnText, TurnWire,
+    ActState, CompactionState, CutText, QueuedState, RequestState, SubagentState, TurnState, TurnText, TurnWire,
 };
 
 /// The bytes of turns a part holds, unless one turn alone, or the turns that
@@ -38,6 +38,10 @@ pub(super) fn can_change(turn: &TurnRecord, newest: bool) -> bool {
             .iter()
             .any(|request| request.state == RequestState::Waiting)
         || !turn.share_requests.is_empty()
+        || turn
+            .compactions
+            .iter()
+            .any(|compaction| compaction.state == CompactionState::InProgress)
         || turn.queued.iter().any(|queued| queued.state == QueuedState::Queued)
 }
 
@@ -95,14 +99,19 @@ impl Part {
 pub(super) fn cut_texts(turn: &mut TurnWire) {
     let mut cut = Vec::new();
     if let Some(bytes) = cut_text(&mut turn.message) {
-        cut.push(named(TurnText::Message, None, None, None, bytes));
+        cut.push(named(TurnText::Message, None, None, None, None, bytes));
     }
     if let Some(bytes) = cut_text(&mut turn.answer) {
-        cut.push(named(TurnText::Answer, None, None, None, bytes));
+        cut.push(named(TurnText::Answer, None, None, None, None, bytes));
     }
     for act in &mut turn.acts {
         if let Some(bytes) = act.detail.as_mut().and_then(cut_text) {
-            cut.push(named(TurnText::Act, Some(&act.id), None, None, bytes));
+            cut.push(named(TurnText::Act, Some(&act.id), None, None, None, bytes));
+        }
+    }
+    for thought in &mut turn.thoughts {
+        if let Some(bytes) = cut_text(&mut thought.text) {
+            cut.push(named(TurnText::Thought, None, Some(&thought.id), None, None, bytes));
         }
     }
     for sub in &mut turn.subagents {
@@ -110,6 +119,7 @@ pub(super) fn cut_texts(turn: &mut TurnWire) {
             if let Some(bytes) = cut_text(&mut message.text) {
                 cut.push(named(
                     TurnText::SubagentMessage,
+                    None,
                     None,
                     Some(&sub.id),
                     Some(index as u64),
@@ -119,17 +129,32 @@ pub(super) fn cut_texts(turn: &mut TurnWire) {
         }
         for act in &mut sub.acts {
             if let Some(bytes) = act.detail.as_mut().and_then(cut_text) {
-                cut.push(named(TurnText::SubagentAct, Some(&act.id), Some(&sub.id), None, bytes));
+                cut.push(named(
+                    TurnText::SubagentAct,
+                    Some(&act.id),
+                    None,
+                    Some(&sub.id),
+                    None,
+                    bytes,
+                ));
             }
         }
     }
     turn.cut = cut;
 }
 
-fn named(text: TurnText, act: Option<&str>, subagent: Option<&str>, index: Option<u64>, bytes: usize) -> CutText {
+fn named(
+    text: TurnText,
+    act: Option<&str>,
+    thought: Option<&str>,
+    subagent: Option<&str>,
+    index: Option<u64>,
+    bytes: usize,
+) -> CutText {
     CutText {
         text,
         act: act.map(str::to_string),
+        thought: thought.map(str::to_string),
         subagent: subagent.map(str::to_string),
         index,
         bytes: bytes as u64,
@@ -199,6 +224,8 @@ mod tests {
             started: 0,
             ended: None,
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
             notes: Vec::new(),
@@ -293,6 +320,11 @@ mod tests {
         let mut ended = turn(1, &long, TurnState::Done);
         ended.message.clone_from(&long);
         ended.acts.push(act("act-1", ActState::Done, &long));
+        ended.thoughts.push(crate::store::ThoughtRecord {
+            id: "th-1".into(),
+            text: long.clone(),
+            at: Some(0),
+        });
         let mut sub = subagent(SubagentState::Done, &long);
         sub.acts.push(act("act-2", ActState::Done, &long));
         ended.subagents.push(sub);
@@ -307,17 +339,27 @@ mod tests {
         let named: Vec<_> = cut
             .cut
             .iter()
-            .map(|c| (c.text, c.act.as_deref(), c.subagent.as_deref(), c.index, c.bytes))
+            .map(|c| {
+                (
+                    c.text,
+                    c.act.as_deref(),
+                    c.thought.as_deref(),
+                    c.subagent.as_deref(),
+                    c.index,
+                    c.bytes,
+                )
+            })
             .collect();
         let bytes = long.len() as u64;
         assert_eq!(
             named,
             [
-                (TurnText::Message, None, None, None, bytes),
-                (TurnText::Answer, None, None, None, bytes),
-                (TurnText::Act, Some("act-1"), None, None, bytes),
-                (TurnText::SubagentMessage, None, Some("sub-1"), Some(0), bytes),
-                (TurnText::SubagentAct, Some("act-2"), Some("sub-1"), None, bytes),
+                (TurnText::Message, None, None, None, None, bytes),
+                (TurnText::Answer, None, None, None, None, bytes),
+                (TurnText::Act, Some("act-1"), None, None, None, bytes),
+                (TurnText::Thought, None, Some("th-1"), None, None, bytes),
+                (TurnText::SubagentMessage, None, None, Some("sub-1"), Some(0), bytes),
+                (TurnText::SubagentAct, Some("act-2"), None, Some("sub-1"), None, bytes),
             ]
         );
         for c in &cut.cut {

@@ -1224,7 +1224,10 @@ from what [Lever supports today](../lever/README.md#review).
   external program never acted, so uncertain work needs the person to
   resume it.
 - **Clients read the same record.** Parent events and history carry
-  bounded task summaries keyed by task ID. Opening a child reads its
+  bounded task summaries keyed by task ID, including at most a single-line live
+  activity preview while working or a bounded single-line excerpt of a finished
+  answer (never the child's brief, raw failure, or full transcript, and never on
+  list watches). Opening a child reads its
   thread. A client never has to infer relationships from tool text or
   subscribe to every child's output to know what needs attention.
 - **A copy preserves the person's choice.** Keep the starting state and

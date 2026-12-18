@@ -732,6 +732,7 @@ impl Service {
     pub(super) fn cancel_compaction(&mut self, key: &HarnessKey) {
         if let Some(context) = self.harnesses.context_mut(key) {
             context.take_candidate();
+            context.clear_active();
         }
     }
 
@@ -748,7 +749,14 @@ impl Service {
             .is_some_and(|ctx| ctx.compacting(turn))
     }
 
-    pub(super) fn context_prompt(&mut self, thread: &str, session: &str, turn: u64, text: &str, standalone: bool) {
+    pub(super) fn context_prompt(
+        &mut self,
+        thread: &str,
+        session: &str,
+        turn: u64,
+        text: &str,
+        standalone: bool,
+    ) -> bool {
         let key = HarnessKey::Thread(thread.into());
         let candidate = (self.idle_compaction_enabled(&key)
             && !text.trim_start().starts_with('/')
@@ -761,9 +769,9 @@ impl Service {
                 .and_then(|h| h.session_current_model(session))
                 .map(str::to_owned),
         });
-        if let Some(context) = self.harnesses.context_mut(&key) {
-            context.prompt(session, turn, text, standalone, candidate);
-        }
+        self.harnesses
+            .context_mut(&key)
+            .is_some_and(|context| context.prompt(session, turn, text, standalone, candidate))
     }
 
     pub(super) fn cancel_idle_compactions(&mut self, instance: Option<&str>) {

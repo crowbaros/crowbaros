@@ -238,6 +238,103 @@ pub(crate) fn escape_untrusted_tag(text: &str, tag: &str) -> String {
 /// from a tool's output, so what the person shared never enters Lever's
 /// SQLite, whatever title a harness gave the call. Preserves whitespace on
 /// ordinary streaming chunks when no share fence is present.
+const SHARE_FENCE_TAGS: [(&str, &str); 6] = [
+    ("<shared-clipboard>", "</shared-clipboard>"),
+    ("<shared-selection>", "</shared-selection>"),
+    ("<shared-window>", "</shared-window>"),
+    ("<shared-display>", "</shared-display>"),
+    ("<shared-terminal>", "</shared-terminal>"),
+    ("<shared-tree>", "</shared-tree>"),
+];
+
+fn longest_prefix_suffix(haystack: &str, needles: &[&str]) -> usize {
+    let max_needle = needles.iter().map(|n| n.len().saturating_sub(1)).max().unwrap_or(0);
+    let max_check = haystack.len().min(max_needle);
+    for len in (1..=max_check).rev() {
+        let start = haystack.len() - len;
+        if !haystack.is_char_boundary(start) {
+            continue;
+        }
+        let suffix = &haystack[start..];
+        if needles.iter().any(|n| n.starts_with(suffix)) {
+            return len;
+        }
+    }
+    0
+}
+
+#[derive(Default)]
+pub(crate) struct StreamingShareFenceStripper {
+    closing_tag: Option<&'static str>,
+    skip_leading_newlines: bool,
+    pending: String,
+}
+
+impl StreamingShareFenceStripper {
+    pub(crate) fn push(&mut self, chunk: &str) -> String {
+        if chunk.is_empty() {
+            return String::new();
+        }
+        self.pending.push_str(chunk);
+        let buf = std::mem::take(&mut self.pending);
+        let mut out = String::new();
+        let mut cursor = 0;
+        let open_tags: [&str; 6] = SHARE_FENCE_TAGS.map(|(open, _)| open);
+        while cursor < buf.len() {
+            if let Some(close) = self.closing_tag {
+                if let Some(rel) = buf[cursor..].find(close) {
+                    cursor += rel + close.len();
+                    self.closing_tag = None;
+                    self.skip_leading_newlines = true;
+                } else {
+                    let hold = longest_prefix_suffix(&buf[cursor..], &[close]);
+                    if hold > 0 {
+                        self.pending.push_str(&buf[buf.len() - hold..]);
+                    }
+                    break;
+                }
+            } else {
+                if self.skip_leading_newlines {
+                    while cursor < buf.len() && buf.as_bytes()[cursor] == b'\n' {
+                        cursor += 1;
+                    }
+                    if cursor == buf.len() {
+                        break;
+                    }
+                    self.skip_leading_newlines = false;
+                }
+                let earliest = SHARE_FENCE_TAGS
+                    .iter()
+                    .filter_map(|&(open, close)| buf[cursor..].find(open).map(|rel| (rel, open, close)))
+                    .min_by_key(|(rel, _, _)| *rel);
+                if let Some((rel, open, close)) = earliest {
+                    out.push_str(&buf[cursor..cursor + rel]);
+                    cursor += rel + open.len();
+                    self.closing_tag = Some(close);
+                } else {
+                    let hold = longest_prefix_suffix(&buf[cursor..], &open_tags);
+                    let emit_end = buf.len() - hold;
+                    out.push_str(&buf[cursor..emit_end]);
+                    if hold > 0 {
+                        self.pending.push_str(&buf[emit_end..]);
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn flush(&mut self) -> String {
+        if self.closing_tag.is_some() {
+            self.pending.clear();
+            String::new()
+        } else {
+            std::mem::take(&mut self.pending)
+        }
+    }
+}
+
 pub(crate) fn strip_share_fences(text: &str) -> String {
     let mut current = text.to_string();
     let mut stripped_any = false;
@@ -833,6 +930,27 @@ mod tests {
         assert_eq!(strip_share_fences(&combined), "Please summarize this");
         assert!(!strip_share_fences(&combined).contains("super-secret-password"));
         assert!(!strip_share_fences(&combined).contains("highlighted-secret"));
+    }
+
+    #[test]
+    fn streaming_share_fence_stripper_handles_every_chunk_boundary_and_unclosed_fences() {
+        let input = "before <shared-clipboard>chunk1 secret\nchunk2 secret</shared-clipboard>\n\nafter";
+        for split in 1..input.len() {
+            if !input.is_char_boundary(split) {
+                continue;
+            }
+            let mut s = StreamingShareFenceStripper::default();
+            let mut out = s.push(&input[..split]);
+            out.push_str(&s.push(&input[split..]));
+            out.push_str(&s.flush());
+            assert_eq!(out, "before after", "split at {split}");
+        }
+        let mut unclosed = StreamingShareFenceStripper::default();
+        let mut out = unclosed.push("ok <shared-clip");
+        out.push_str(&unclosed.push("board>SECRET_PART_1"));
+        out.push_str(&unclosed.push("SECRET_PART_2"));
+        out.push_str(&unclosed.flush());
+        assert_eq!(out, "ok ");
     }
 
     #[test]
