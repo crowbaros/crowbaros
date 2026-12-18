@@ -115,6 +115,9 @@ impl Service {
             Request::Status => Reply::Status {
                 status: self.shared.lock().status(),
             },
+            Request::Discoverability => Reply::Discoverability {
+                discoverable: self.shared.lock().config.discoverable,
+            },
             Request::Recent => Reply::Recent {
                 items: self.shared.lock().recent(),
             },

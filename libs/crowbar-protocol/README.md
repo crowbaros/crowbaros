@@ -184,8 +184,10 @@ links none of what is here (`xtask` checks it,
   ignore additional fields and reject unknown operations and incomplete lines.
 
   `exchange(&Request)` validates the request before connecting and returns
-  one `Reply`. The `op` field names `status`, `devices`, `set`, `send`, `recent`,
-  `accept`, `decline` or `cancel`. Settings include discoverability, the local
+  one `Reply`. The `op` field names `status`, `discoverability`, `devices`, `set`,
+  `send`, `recent`, `accept`, `decline` or `cancel`. The launcher reads
+  `discoverability` for Quick Settings. Its reply contains only the
+  `discoverable` flag alongside `op`. Settings include discoverability, the local
   alias, the download folder and trusted certificate fingerprints. An
   `accept` names a pending transfer by ID. Its optional `trust` flag asks
   the service to remember a verified sender. A `send` names a fingerprint

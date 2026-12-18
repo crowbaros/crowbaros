@@ -25,7 +25,9 @@ keyring's daemon too.
 The shell asks the launcher for `transfer_status` and sends
 `set_transfer_discoverable` with a boolean `discoverable` to change it.
 The launcher reaches the [Transfer service](../README.md#nearby-transfers)
-as the person. It serializes these writes and returns only whether the
+as the person. It refreshes the flag with `discoverability` so the service
+can keep transfer history and pending requests private. The launcher
+serializes writes and returns only whether the
 service is available and the device is discoverable. If the service is
 unavailable, the shell hides the toggle. The [Transfer app](../../apps/transfer/README.md)
 handles incoming requests, trusted devices and received items.

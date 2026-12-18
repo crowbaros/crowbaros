@@ -40,6 +40,7 @@ fn every_request_survives_a_bounded_line() {
     let id = "session".to_owned();
     for request in [
         Request::Status,
+        Request::Discoverability,
         Request::Devices,
         Request::Recent,
         Request::Events,
@@ -121,6 +122,7 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
     };
     for reply in [
         Reply::Status { status },
+        Reply::Discoverability { discoverable: true },
         Reply::Config { config: config() },
         Reply::Devices { devices: vec![peer()] },
         Reply::Sent { id: id.clone() },

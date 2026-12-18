@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{FakeRunner, SHELL_UID, answer, person};
-use crowbar_protocol::transfer::{
-    Reply, Request, SOCKET_ENV, TransferConfig, TransferStatus, read_request, write_reply,
-};
+use crowbar_protocol::transfer::{Reply, Request, SOCKET_ENV, TransferConfig, read_request, write_reply};
 use serde_json::json;
 use std::io::BufReader;
 use std::os::unix::net::UnixListener;
@@ -70,12 +68,9 @@ fn quick_settings_can_only_read_and_change_discoverability() {
                 config.discoverable = enabled;
                 Reply::Config { config: config.clone() }
             } else {
-                assert_eq!(request, Request::Status);
-                Reply::Status {
-                    status: TransferStatus {
-                        config: config.clone(),
-                        ..Default::default()
-                    },
+                assert_eq!(request, Request::Discoverability);
+                Reply::Discoverability {
+                    discoverable: config.discoverable,
                 }
             };
             write_reply(&mut stream, &reply).unwrap();

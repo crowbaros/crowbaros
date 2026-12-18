@@ -392,10 +392,10 @@ pub(super) fn quick_status(person: &Account, backlight_root: &Path, runner: &mut
 }
 
 pub(super) fn transfer_status() -> crowbar_protocol::launcher::TransferStatus {
-    match transfer::exchange(&TransferRequest::Status) {
-        Ok(TransferReply::Status { status }) => crowbar_protocol::launcher::TransferStatus {
+    match transfer::exchange(&TransferRequest::Discoverability) {
+        Ok(TransferReply::Discoverability { discoverable }) => crowbar_protocol::launcher::TransferStatus {
             available: true,
-            discoverable: status.config.discoverable,
+            discoverable,
         },
         _ => crowbar_protocol::launcher::TransferStatus::default(),
     }

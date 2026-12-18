@@ -485,5 +485,9 @@ fn socket_is_private_incomplete_clients_are_isolated_and_events_continue_after_s
         fixture.call(toggle(enabled));
         assert!(matches!(event(&mut events), Event::ConfigChanged { config } if config.discoverable == enabled));
         assert_eq!(fixture.status().config.discoverable, enabled);
+        assert_eq!(
+            fixture.call(Request::Discoverability),
+            Reply::Discoverability { discoverable: enabled }
+        );
     }
 }

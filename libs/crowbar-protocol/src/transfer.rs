@@ -182,6 +182,7 @@ pub struct TransferStatus {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    Discoverability,
     Set {
         #[serde(default)]
         discoverable: Option<bool>,
@@ -218,6 +219,7 @@ pub enum Request {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Reply {
     Status { status: TransferStatus },
+    Discoverability { discoverable: bool },
     Config { config: TransferConfig },
     Devices { devices: Vec<Peer> },
     Sent { id: String },
