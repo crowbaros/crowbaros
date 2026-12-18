@@ -726,23 +726,31 @@ def appearance_drafts(session, settings, *, review=False):
     capture('01-dark', 'dark', 'dark')
     session.key('ctrl', 'f')
     session.key('ret')
-    settings_key(session, 'preview theme=Light ', 'right')
-    preview = capture('02-preview-light', 'light', 'dark')
-    session.check('preview has not written preferences', session.preferences() is None)
     shell_offset = len(session.shell_log())
+    settings_key(session, 'preview theme=Light ', 'right')
+    session.wait('the shell previews Light with its wallpaper',
+                 lambda: all(event in session.shell_log()[shell_offset:] for event in
+                             ('SHELL appearance theme=Light', 'SHELL wallpaper=custom')))
+    preview = capture('02-preview-light', 'light', 'light')
+    session.check('preview has not written preferences', session.preferences() is None)
     settings_key(session, 'saved theme=Light ', 'ctrl', 's')
     saved = session.wait('Settings Save', lambda: session.preferences())
-    session.check('Save persists Light appearance', saved['theme'] == 'light')
-    session.wait('shell follows saved appearance',
-                 lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
+    session.check('Save persists Light and its wallpaper',
+                  saved['theme'] == 'light' and saved['selected_background'] == 'hoarfrost.png')
     if review:
         appearance_frame(session, settings, '03-saved-light', 'light', 'light', preview=preview)
     else:
         session.capture('03-settings-saved')
+    shell_offset = len(session.shell_log())
     settings_key(session, 'preview theme=WarmPaper ', 'right')
-    capture('04-preview-warm-paper', 'warm-paper', 'light')
+    session.wait('the shell previews Warm Paper',
+                 lambda: 'SHELL appearance theme=WarmPaper' in session.shell_log()[shell_offset:])
+    capture('04-preview-warm-paper', 'warm-paper', 'warm-paper')
     session.check('Warm Paper preview leaves Light saved', session.preferences() == saved)
+    shell_offset = len(session.shell_log())
     settings_key(session, 'undo', 'ctrl', 'z')
+    session.wait('Undo restores the Light desktop',
+                 lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
     capture('05-undo', 'light', 'light')
     session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
     session.key('ctrl', 'q')
