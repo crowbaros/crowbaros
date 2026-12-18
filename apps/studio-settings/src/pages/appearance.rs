@@ -1378,6 +1378,9 @@ impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
         self.live.cancel();
         self.state.desktop_preview = false;
+        if self.state.trial.take().is_some() {
+            self.state.preview_paused = true;
+        }
         self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);

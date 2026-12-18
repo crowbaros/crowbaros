@@ -73,8 +73,9 @@ keyboard focus. The check mark stays with the selected card as you Tab.
 **Customize** to bring a live preview here. Settings checks the saved
 revision, design and artwork before accepting the choice as an unsaved
 draft. **Desktop preview** means the desktop is trying the same choice.
-The switcher preview keeps its original deadline. Your first edit
-starts a new desktop preview. You can also start directly in Settings.
+The switcher preview keeps its original deadline. Leaving Appearance
+ends that preview and keeps the draft. Your first edit starts a new
+desktop preview. You can also start directly in Settings.
 
 Try a theme, edit an accent, change the font or adjust the bar. The
 shell and participating apps show the draft as you work. Editor also
@@ -371,8 +372,9 @@ after **Save changes**. **Undo** discards the draft.
   or requesting a reload. It keeps the files as they are. Editor has
   no separate color settings.
 
-Editor updates live. Open a new Foot window for its colors. Ghostty
-can reload when its configuration includes the CrowbarOS palette.
+Editor shows its colors during **Desktop preview**. The terminals keep
+their settings until Save. Then open a new Foot window for its colors.
+Ghostty can reload when its configuration includes the CrowbarOS palette.
 Settings flags an existing personal configuration or an edited palette
 that CrowbarOS leaves alone. See [application settings](../../libs/crowbar-theme/README.md#application-settings)
 for how the files work. The choices leave the desktop, other apps,

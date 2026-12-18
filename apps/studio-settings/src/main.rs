@@ -117,6 +117,9 @@ impl Settings {
                         Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
                     }
                     this.pages.appearance.finish_open(state, preview_end, cx);
+                    if this.page != PageId::Appearance {
+                        this.pages.appearance.on_leave(cx);
+                    }
                     cx.notify();
                 })
                 .is_err()

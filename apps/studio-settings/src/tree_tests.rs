@@ -1145,9 +1145,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
-        cx: &mut TestAppContext,
-    ) {
+    async fn customize_keeps_the_reviewed_picture_and_releases_the_desktop_on_exit(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixListener;
@@ -1155,7 +1153,7 @@ pub(crate) mod tests {
 
         cx.executor().allow_parking();
         cx.update(crate::bind_settings_keys);
-        for finish in ["ctrl-z", "ctrl-s", "alt-r", "expire"] {
+        for finish in ["ctrl-z", "ctrl-s", "alt-r", "expire", "leave", "leave-while-opening"] {
             let dir = tempfile::tempdir().unwrap();
             let (paths, mut backends) = fake_backends(&dir);
             let harbor = super::add_harbor(&paths);
@@ -1190,9 +1188,23 @@ pub(crate) mod tests {
                 .unwrap();
                 owner
             });
-            let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut settings = Settings::new(paths, backends, window, cx);
+                if finish == "leave-while-opening" {
+                    settings.select_page(PageId::Displays, window, cx);
+                }
+                settings
+            });
             cx.simulate_resize(size(px(800.), px(640.)));
             cx.run_until_parked();
+            if finish == "leave-while-opening" {
+                let mut owner = peer.join().unwrap();
+                owner.set_nonblocking(true).unwrap();
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                assert_eq!(store.display_appearance().unwrap(), baseline);
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                continue;
+            }
             focused_radio(cx, "Theme: Harbor");
             let tree = assert_window_tree(cx);
             let footer = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.footer_status());
@@ -1229,7 +1241,20 @@ pub(crate) mod tests {
             let mut owner = peer.join().unwrap();
             owner.set_nonblocking(true).unwrap();
             assert_eq!(owner.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-            if finish == "expire" {
+            if finish == "leave" {
+                cx.simulate_resize(size(px(980.), px(720.)));
+                cx.run_until_parked();
+                click_control(cx, Role::Tab, "Displays");
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                assert_eq!(store.display_appearance().unwrap(), baseline);
+                click_control(cx, Role::Tab, "Appearance");
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                cx.simulate_resize(size(px(213.), px(133.)));
+                cx.run_until_parked();
+                super::compact::visible(cx, Role::Status, "Settings preview");
+                keypress(cx, "ctrl-s");
+                cx.run_until_parked();
+            } else if finish == "expire" {
                 drop(owner);
                 cx.condition(&view, |settings, _| {
                     settings
@@ -1255,7 +1280,7 @@ pub(crate) mod tests {
                 assert_eq!(owner.read(&mut [0]).unwrap(), 0);
             }
             let saved = store.display_appearance().unwrap();
-            if matches!(finish, "ctrl-s" | "expire") {
+            if matches!(finish, "ctrl-s" | "expire" | "leave") {
                 assert!(saved.matches_theme(&harbor));
                 assert_eq!(saved.background(), Some(picture));
                 assert_eq!(saved.revision(), revision + 1);
