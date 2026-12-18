@@ -75,6 +75,55 @@ fn reviewing_a_returned_picture_precedes_keeping_and_applying_it(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn compare_keeps_returned_artwork_local_until_keep(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, paths, id) = trial(&dir);
+    cx.update(init);
+    let (_, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-b home enter");
+    keys(cx, "ctrl-shift-c");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Try A on desktop")
+            .unwrap()
+            .disabled
+    );
+    keys(cx, "ctrl-t");
+    let tree = assert_window_tree(cx);
+    assert!(
+        tree.find(Role::Status, "Keep the artwork before trying it on the desktop.")
+            .is_some()
+    );
+    assert!(drafts::open_draft(&paths, &id).unwrap().saved().unwrap().info.artwork);
+    cx.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
+    keys(cx, "ctrl-t");
+    let compact = assert_window_tree(cx);
+    assert!(
+        compact
+            .find(Role::Status, "Keep artwork to try A on the desktop.")
+            .is_some()
+    );
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    keys(cx, "right");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Try B on desktop")
+            .unwrap()
+            .disabled
+    );
+    keys(cx, "escape ctrl-s");
+    keys(cx, "ctrl-shift-c");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Try A on desktop")
+            .unwrap()
+            .disabled
+    );
+    assert!(!drafts::open_draft(&paths, &id).unwrap().saved().unwrap().info.artwork);
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
 fn compact_artwork_review_starts_on_cancel_and_only_discards_the_selected_trial(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (store, paths, id) = trial(&dir);

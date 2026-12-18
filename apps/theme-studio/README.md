@@ -531,9 +531,10 @@ screen readers.
 Choose **Try A on desktop** or **Try B on desktop** (Ctrl+T). The shell
 and participating apps show the chosen tone for up to two minutes.
 The desktop keeps a pinned photo and honors your personal locks.
-An unsaved side stays in the simulator while Compare is open. In a
-narrow window the toolbar shows a save reminder in place of **Try**.
-Return to the editor to see unsaved changes on the desktop.
+An unsaved side stays in the simulator while Compare is open. Return
+to the editor to see unsaved changes on the desktop. For artwork from
+the Agent, choose **Keep draft** before trying it on the desktop.
+In a narrow window the toolbar shows the next step in place of **Try**.
 
 ![A light draft on the desktop with Cancel desktop preview focused above the comparison.](docs/assets/compare-trial.webp)
 

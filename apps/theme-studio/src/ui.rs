@@ -990,6 +990,7 @@ impl Studio {
         } else if command == CompareCommand::Open
             && let Some(work) = &self.design
         {
+            self.desktop.cancel();
             self.library.open = false;
             self.comparison = Some(compare::Comparison::new(work, &self.library.drafts));
             CompareCommand::Select(compare::Side::A)

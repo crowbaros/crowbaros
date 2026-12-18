@@ -140,14 +140,19 @@ impl View<'_> {
         }
         if compact && !c.enabled(Command::Try) {
             let wrap = w.viewport_size().width < px(460.);
-            let hint = format!("Save draft to try {side} on the desktop.");
+            let (verb, action) = if c.needs_keep() {
+                ("Keep", "Keep artwork")
+            } else {
+                ("Save", "Save draft")
+            };
+            let hint = format!("{action} to try {side} on the desktop.");
             return bar.child(
                 self.notice("compare-save", wrap)
                     .aria_label(hint.clone())
                     .child(if wrap {
-                        format!("Save to\ntry {side}")
+                        format!("{verb} to\ntry {side}")
                     } else {
-                        format!("Save draft to try {side}")
+                        format!("{action} to try {side}")
                     })
                     .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
             );
@@ -160,7 +165,7 @@ impl View<'_> {
         let help = if c.enabled(Command::Try) {
             format!("{name} · Ctrl+T")
         } else {
-            "Save draft before trying it on the desktop.".to_owned()
+            c.try_hint().to_owned()
         };
         bar.child(
             self.button(Command::Try, if compact { short } else { name.clone() }, w, cx)

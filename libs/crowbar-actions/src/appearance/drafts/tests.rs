@@ -11,6 +11,25 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn returned_artwork_can_only_be_reviewed_for_a_desktop_trial_after_keep() {
+    use super::{Draft, keep_artwork, open_draft, storage};
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let picture = home.path().join("art.png");
+    fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+    let draft = Draft::returned_artwork(&picture).unwrap();
+    let info = storage::stage_artwork(&paths, &draft, || Ok(())).unwrap();
+    let pending = open_draft(&paths, &info.id).unwrap();
+    let review = pending.saved().unwrap().review(pending.variant);
+    assert!(review.is_err_and(|e| e.kind == ErrorKind::Conflict));
+    let kept = keep_artwork(&paths, &pending).unwrap();
+    let reviewed = kept.saved().unwrap().review(kept.variant).unwrap();
+    let trial = super::super::ThemeTrial::stage_draft(&paths, &reviewed).unwrap();
+    assert!(trial.wallpaper().is_some());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}
+
+#[test]
 fn theme_actions_create_edit_reopen_and_save_a_reviewed_draft_without_applying_it() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();
