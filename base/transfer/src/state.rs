@@ -2,7 +2,7 @@
 
 use crate::desktop::Notice;
 use crowbar_protocol::transfer::{
-    Event, MAX_FRAME, Peer, Progress, TransferConfig, TransferRecord, TransferStatus, TrustedPeer,
+    Event, MAX_FRAME, Peer, Progress, TransferConfig, TransferRecord, TransferStatus, TrustedPeer, valid_fingerprint,
 };
 use crowbar_transfer::{Announcement, Cancellation, ConfigStore, Discovery, Identity, now_seconds};
 use std::collections::{BTreeMap, VecDeque};
@@ -209,11 +209,11 @@ impl State {
 
     pub(super) fn select(&mut self, selector: &str) -> io::Result<Peer> {
         let devices = self.devices();
-        if let Some(device) = devices
-            .iter()
-            .find(|peer| peer.fingerprint.eq_ignore_ascii_case(selector))
-        {
-            return Ok(device.clone());
+        if valid_fingerprint(selector) {
+            return devices
+                .into_iter()
+                .find(|peer| peer.fingerprint.eq_ignore_ascii_case(selector))
+                .ok_or_else(|| io::Error::other("No nearby device has that fingerprint."));
         }
         let mut aliases = devices.into_iter().filter(|peer| peer.alias == selector);
         let device = aliases
@@ -373,6 +373,21 @@ fn encoded_size(value: &impl serde::Serialize) -> usize {
 mod tests {
     use super::*;
     use crowbar_protocol::transfer::{MAX_TEXT, Reply, write_reply};
+
+    #[test]
+    fn a_fingerprint_never_selects_a_device_by_its_alias() {
+        let mut config = TransferConfig::with_defaults("Desk", "/downloads");
+        config.discoverable = true;
+        let mut state = State::new(config, mpsc::sync_channel(1).0);
+        let selector = "a".repeat(64);
+        let source = SocketAddr::from(([127, 0, 0, 1], 53317));
+        let alias = Announcement::local(&selector, &"b".repeat(64), source.port());
+        state.discover(source, alias).unwrap();
+        assert!(state.select(&selector).is_err());
+        let peer = Announcement::local("Phone", &selector, source.port());
+        state.discover(source, peer).unwrap();
+        assert_eq!(state.select(&selector).unwrap().alias, "Phone");
+    }
 
     #[test]
     fn subscriptions_end_independently_even_during_a_quiet_period() {
