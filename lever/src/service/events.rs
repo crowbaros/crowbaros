@@ -358,6 +358,12 @@ impl Service {
     /// Sends a thread's ready harness the turn and the history load that
     /// waited for it.
     fn dispatch_held_for_harness(&mut self, thread_id: &str, log: &mut Log) -> Effects {
+        if self
+            .thread_harness(thread_id)
+            .is_none_or(|h| !h.is_initialized() || h.has_background_archive())
+        {
+            return Effects::default();
+        }
         let mut effects = Effects::default();
         let waiting = self
             .turns
@@ -374,7 +380,7 @@ impl Service {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {
             let key = HarnessKey::Thread(tid.clone());
-            if let Held::Start { instance_id, config } = held {
+            if let Held::Start { instance_id, config } | Held::BackgroundArchive { instance_id, config } = held {
                 if !self.slot_has_active_work(&key) {
                     self.cancel_thread_socket_request(&tid);
                     continue;
@@ -389,7 +395,7 @@ impl Service {
             }
             if self
                 .thread_harness(&tid)
-                .is_some_and(crate::harness::Harness::is_initialized)
+                .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
             {
                 effects.extend(self.dispatch_held_for_harness(&tid, log));
                 effects.extend(self.dispatch_deletes_for(&key, log));

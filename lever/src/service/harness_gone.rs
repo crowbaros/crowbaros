@@ -33,6 +33,22 @@ impl Service {
     /// What the harness wrote outside its protocol is shown in its thread,
     /// and Lever's log has only how much.
     pub(super) fn on_harness_exited_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        if let Some(tid) = key.thread_id()
+            && self.can_recover_background_archive_hold(tid)
+            && let Some((instance_id, config)) = self.take_background_archive_hold(tid)
+        {
+            let folder = self.take_starting_session_folder(tid);
+            let (stopped_instance, _) = self.reap_exited_slot(key, log);
+            let replies = self.forget_gone_slot(key, stopped_instance.as_deref(), "The harness exited unexpectedly.");
+            if let Some(folder) = folder {
+                self.note_starting_session_folder(tid, Some(folder));
+            }
+            self.hold_start(tid, instance_id, config);
+            return Effects {
+                broadcasts: Vec::new(),
+                replies,
+            };
+        }
         let (instance_id, off_protocol) = self.reap_exited_slot(key, log);
         let said = match (key.thread_id(), off_protocol) {
             (Some(tid), Some(said)) => self.note_harness_exit(tid, &said.tail, log),

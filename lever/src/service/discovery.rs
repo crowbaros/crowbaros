@@ -1096,7 +1096,7 @@ impl Service {
             .insert(thread_id.to_string(), (session_id.to_string(), cwd.to_string()));
         if self
             .thread_harness(thread_id)
-            .is_some_and(crate::harness::Harness::is_initialized)
+            .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
         {
             if self.session_owned_or_loading_elsewhere(instance_id, thread_id, session_id)
                 || self.session_disputed(instance_id, session_id)

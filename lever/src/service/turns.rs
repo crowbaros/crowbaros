@@ -1909,6 +1909,15 @@ impl Service {
         }
     }
 
+    pub(super) fn can_recover_background_archive_hold(&self, tid: &str) -> bool {
+        self.turns
+            .working_turn(tid)
+            .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit))
+            && !self.turns.has_working_subagent(tid)
+            && !self.turns.has_waiting_request(tid)
+            && !self.turns.has_pending_steer(tid)
+    }
+
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_working_subagent(thread_id)

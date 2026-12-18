@@ -1089,7 +1089,7 @@ impl Codex {
                         self.stop_for_access(&discard.message);
                     } else {
                         self.protocol.pending.insert(request_id, Pending::BackgroundDiscard);
-                        self.protocol.background_archives.insert(request_id, session_id);
+                        self.protocol.insert_background_archive(request_id, session_id);
                         self.protocol.fail(&discard.message);
                     }
                     return;

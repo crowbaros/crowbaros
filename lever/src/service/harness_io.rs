@@ -103,6 +103,7 @@ impl Service {
                 effects.extend(self.on_harness_exited_for(key, log));
             }
             self.recheck_deferred_fork_discards();
+            effects.extend(self.release_held(log));
             effects.broadcasts.extend(self.drain_queues(&[], log));
             effects.broadcasts.extend(self.activity_changed());
             effects.replies.extend(self.drain_peer_replies());
@@ -167,6 +168,7 @@ impl Service {
             effects.extend(self.on_harness_exited_for(key, log));
         }
         self.recheck_deferred_fork_discards();
+        effects.extend(self.release_held(log));
         // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
         effects.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();

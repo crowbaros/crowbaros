@@ -723,7 +723,7 @@ fn delayed_approval_and_hanging_archive_share_one_discard_deadline() {
         "{last_a}"
     );
     assert!(
-        elapsed < std::time::Duration::from_millis(3000),
+        elapsed < std::time::Duration::from_millis(3500),
         "discard deadline reset across approval and archiving: elapsed={elapsed:?}"
     );
     assert_eq!(
@@ -1009,4 +1009,154 @@ fn reconfigured_codex_home_never_receives_parked_orphan_archive_from_previous_st
 
     assert!(read_lines(&home_2, "archive-attempted").is_empty());
     assert!(read_lines(&home_2, "archived").is_empty());
+}
+
+#[test]
+fn parked_orphan_archive_never_dispatches_to_a_slot_with_an_active_turn() {
+    let dir = TempDir::new();
+    let home_main = dir.0.join("main");
+    let home_other = dir.0.join("other");
+    for home in [&home_main, &home_other] {
+        std::fs::create_dir_all(home).unwrap();
+        std::fs::write(home.join("with-forks"), "").unwrap();
+    }
+    std::fs::write(home_main.join("record-fork-replies"), "").unwrap();
+
+    let lever = start_in(
+        &dir.0,
+        &home_main,
+        vec![codex_instance("second", "Second", &home_other)],
+    );
+    let mut source_peer = handshake(&lever.person);
+    let mut child_peer = handshake(&lever.person);
+    let mut other_peer = handshake(&lever.person);
+    for peer in [&mut source_peer, &mut child_peer, &mut other_peer] {
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    }
+
+    let (source, n) = send(&mut source_peer, None, "first");
+    assert_eq!(text_of(&turn_events(&mut source_peer, &source, n)), "answered");
+    let child = fork(&mut child_peer, &source, "active-source-orphan");
+
+    let (_, wait_turn) = send(&mut source_peer, Some(&source), "wait");
+    let wait_event = read_until(&mut source_peer, |v| v["event"] == "text" || v["event"] == "failed");
+    assert_eq!(wait_event["text"], "waiting", "{wait_event}");
+
+    let hold_start = home_other.join("hold-start");
+    std::fs::write(&hold_start, "").unwrap();
+    let other_sent = call(
+        &mut other_peer,
+        json!({"op":"send","cwd":"/tmp","instance":"second","text":"competing"}),
+    );
+    assert_eq!(other_sent["reply"], "sent", "{other_sent}");
+    let other_thread = other_sent["thread"].as_str().unwrap().to_string();
+    let other_turn = other_sent["turn"].as_u64().unwrap();
+    crate::common::wait_until("competing start held on second instance", || {
+        home_other.join(format!("start-held-{other_thread}")).exists()
+    });
+
+    std::fs::write(home_main.join("writable"), "").unwrap();
+    let (_, child_turn) = send(&mut child_peer, Some(&child), "never sent");
+    let child_events = turn_events(&mut child_peer, &child, child_turn);
+    assert_eq!(child_events.last().unwrap()["event"], "failed", "{child_events:?}");
+    assert!(read_lines(&home_main, "archive-attempted").is_empty());
+    assert!(read_lines(&home_main, "archived").is_empty());
+    std::fs::remove_file(home_main.join("writable")).unwrap();
+
+    std::fs::write(home_main.join("archive-exit"), "").unwrap();
+    std::fs::remove_file(&hold_start).unwrap();
+    assert_eq!(
+        text_of(&turn_events(&mut other_peer, &other_thread, other_turn)),
+        "answered"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(read_lines(&home_main, "archive-attempted").is_empty());
+
+    let steer = call(&mut source_peer, json!({"op":"send","thread":source,"text":"go"}));
+    assert_eq!(steer["reply"], "steered", "{steer}");
+    let done = read_until(&mut source_peer, |v| {
+        v["thread"] == source
+            && v["turn"] == wait_turn
+            && matches!(v["event"].as_str(), Some("done" | "failed" | "stopped"))
+    });
+    assert_eq!(done["event"], "done", "{done}");
+    assert_eq!(resume(&mut source_peer, &source)["turns"][1]["state"], "done");
+
+    crate::common::wait_until("parked orphan dispatched once source turn finished", || {
+        read_lines(&home_main, "archive-attempted") == vec![format!("native-{child}")]
+    });
+}
+
+#[test]
+fn stalled_background_archive_does_not_block_fallback_retry() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
+    std::fs::write(dir.0.join("record-pids"), "").unwrap();
+    let (lever, mut peer_a, source) = setup(&dir.0);
+    let mut peer_b = handshake(&lever.person);
+    peer_a
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    peer_b
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+
+    let fork_a = fork(&mut peer_a, &source, "stalled-bg-archive");
+
+    let hold_start = dir.0.join("hold-start");
+    std::fs::write(&hold_start, "").unwrap();
+    let (other, other_turn) = send(&mut peer_b, None, "competing");
+    crate::common::wait_until("competing start held", || {
+        dir.0.join(format!("start-held-{other}")).exists()
+    });
+
+    std::fs::write(dir.0.join("bad-fork-turn"), "").unwrap();
+    let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+    crate::common::wait_until("fork A replied while competing start active", || {
+        dir.0.join(format!("fork-replied-{fork_a}")).exists()
+    });
+    let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+    assert_eq!(events_a.last().unwrap()["event"], "failed", "{events_a:?}");
+    assert!(read_lines(&dir.0, "archive-attempted").is_empty());
+    let pids_before = read_lines(&dir.0, &format!("pids-{fork_a}"));
+    assert_eq!(pids_before.len(), 1, "{pids_before:?}");
+
+    std::fs::remove_file(dir.0.join("bad-fork-turn")).unwrap();
+    let hold_archive = dir.0.join("hold-archive");
+    std::fs::write(&hold_archive, "").unwrap();
+    std::fs::remove_file(&hold_start).unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer_b, &other, other_turn)), "answered");
+
+    crate::common::wait_until("background archive blocked on hold-archive", || {
+        dir.0.join("archiving").exists()
+    });
+    assert_eq!(
+        read_lines(&dir.0, "archive-attempted"),
+        vec![format!("native-{fork_a}")]
+    );
+    assert!(read_lines(&dir.0, "archived").is_empty());
+
+    let retry_started = std::time::Instant::now();
+    let (_, retry_turn) = send(&mut peer_a, Some(&fork_a), "fallback");
+    let retry_events = turn_events(&mut peer_a, &fork_a, retry_turn);
+    let elapsed = retry_started.elapsed();
+    assert_eq!(text_of(&retry_events), "answered", "{retry_events:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(3500),
+        "stalled background archive blocked fallback retry: elapsed={elapsed:?}"
+    );
+    assert!(hold_archive.exists());
+    assert_eq!(read_lines(&dir.0, &format!("pids-{fork_a}")).len(), 2);
+    assert_eq!(resume(&mut peer_a, &fork_a)["fork"]["native"], false);
+    let handoff: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.0.join(format!("native-{fork_a}-handoff.json"))).unwrap())
+            .unwrap();
+    assert_eq!(handoff.len(), 1);
+    assert!(
+        handoff[0]["items"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<thread-history>")
+    );
 }

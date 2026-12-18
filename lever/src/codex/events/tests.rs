@@ -1310,7 +1310,25 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert!(codex.protocol.background_archives.is_empty());
     codex.protocol.work = None;
 
+    codex.protocol.turn = Some(1);
+    assert!(!codex.archive_orphan_session("orphan-during-turn"));
+    assert!(codex.protocol.background_archives.is_empty());
+    codex.protocol.turn = None;
+
+    codex.protocol.turn_id = Some("turn-1".into());
+    assert!(!codex.archive_orphan_session("orphan-during-turn-id"));
+    assert!(codex.protocol.background_archives.is_empty());
+    codex.protocol.turn_id = None;
+
+    codex.protocol.child_turns.insert("child-1".into(), "turn-1".into());
+    assert!(!codex.archive_orphan_session("orphan-during-child-turn"));
+    assert!(codex.protocol.background_archives.is_empty());
+    codex.protocol.child_turns.clear();
+
     assert!(codex.archive_orphan_session("orphan-1"));
+    assert!(codex.has_background_archive());
+    assert!(!codex.archive_orphan_session("orphan-while-background-in-flight"));
+    assert_eq!(codex.protocol.background_archives.len(), 1);
     assert!(!codex.protocol.fork_archive_unflushed);
     assert!(codex.own_session_ids().contains(&"orphan-1".to_string()));
     let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
@@ -1327,10 +1345,12 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
         result: json!({}),
         error: None,
     });
+    assert!(!codex.has_background_archive());
     assert!(!codex.own_session_ids().contains(&"orphan-1".to_string()));
     assert_eq!(codex.protocol.turn, Some(1));
     assert!(codex.protocol.work.is_some());
 
+    codex.protocol.turn = None;
     codex.protocol.work = None;
     codex.push_exited();
     assert!(!codex.archive_orphan_session("orphan-after-exit"));
@@ -1541,7 +1561,11 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
         Some(Pending::BackgroundDiscard)
     ));
     assert_eq!(
-        codex.protocol.background_archives.get(&request_id).map(String::as_str),
+        codex
+            .protocol
+            .background_archives
+            .get(&request_id)
+            .map(|archive| archive.session_id.as_str()),
         Some("fork-unflushed-bg")
     );
     assert!(codex.own_session_ids().contains(&"fork-unflushed-bg".to_string()));
@@ -1582,5 +1606,30 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
             Event::Exited
         ] if message == "access violated"
     ));
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn background_archive_deadline_expires_and_exits_stalled_harness() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.initialized = true;
+    assert!(codex.archive_orphan_session("orphan-stalled"));
+    assert!(codex.has_background_archive());
+    assert!(codex.next_timeout().is_some());
+    assert!(!codex.has_pending_events());
+
+    let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
+    codex.protocol.background_archives.get_mut(&bg_id).unwrap().deadline = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(Instant::now);
+
+    assert_eq!(codex.next_timeout(), Some(Duration::ZERO));
+    assert!(codex.has_pending_events());
+
+    let events = codex.on_readable();
+    assert!(matches!(events.as_slice(), [Event::Exited]));
+    assert!(!codex.has_background_archive());
+    assert!(!codex.protocol.pending.contains_key(&bg_id));
+
     Box::new(codex).kill_tree(&[]);
 }

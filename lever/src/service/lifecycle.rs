@@ -527,7 +527,7 @@ impl Service {
             let ready = self
                 .harnesses
                 .harness(&harness_key)
-                .is_some_and(crate::harness::Harness::is_initialized);
+                .is_some_and(|h| h.is_initialized() && !h.has_background_archive());
             if !ready {
                 self.turns.pending_delete_at_mut(i).remaining.push_front(target);
                 return Effects::default();
@@ -556,7 +556,7 @@ impl Service {
         let ready = self
             .harnesses
             .harness(key)
-            .is_some_and(crate::harness::Harness::is_initialized);
+            .is_some_and(|h| h.is_initialized() && !h.has_background_archive());
         if !ready {
             return Effects::default();
         }

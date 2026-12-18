@@ -908,6 +908,11 @@ pub trait Harness {
         false
     }
 
+    /// Whether a background session archival request is currently in flight.
+    fn has_background_archive(&self) -> bool {
+        false
+    }
+
     fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
     }
