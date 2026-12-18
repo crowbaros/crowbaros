@@ -142,3 +142,64 @@ fn staging_and_removal_preserve_distinct_ids_for_files_with_the_same_name() {
     assert_eq!(panel.staged, [file("right")]);
     assert_eq!(panel.status.staged_count, 1);
 }
+
+#[gpui::test]
+fn a_window_keeps_the_qr_private_and_closes_the_owner_when_it_exits(cx: &mut gpui::TestAppContext) {
+    use crate::{Page, TransferApp};
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+
+    let (mut panel, mut server) = sharing();
+    panel.connected = true;
+    panel.add(vec![file("first")]);
+    panel.event(&Event::BrowserProgress {
+        id: "upload".into(),
+        name: "picture.jpg".into(),
+        received: 15,
+        total: 60,
+    });
+    cx.update(crowbar_ui::bootstrap_app);
+    let (app, window) = cx.add_window_view(|w, cx| {
+        let mut app = TransferApp::new(Vec::new(), w, cx);
+        app.model.page = Page::Browser;
+        app.session.connected = true;
+        app.browser.update(cx, |browser, _| *browser = panel);
+        app
+    });
+    window.simulate_resize(size(px(440.), px(530.)));
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::Image, "QR code for the private Browser Drop link")
+            .is_some()
+    );
+    assert!(tree.find(Role::Button, "Stop sharing").is_some());
+    assert!(tree.find(Role::Button, "Stop sharing notes.txt").is_some());
+    assert_eq!(
+        tree.find(Role::ProgressIndicator, "Receiving picture.jpg")
+            .unwrap()
+            .numeric_value,
+        Some(15.)
+    );
+    assert!(!tree.controls.iter().any(|item| item.name.contains("practice")));
+    drop(app);
+    window.update(|w, _| w.remove_window());
+    window.run_until_parked();
+    assert_eq!(server.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn disconnect_invalidates_the_selected_interface_and_any_pending_start() {
+    let mut panel = Panel {
+        connected: true,
+        operation: Operation::Starting,
+        ..Panel::default()
+    };
+    panel.interfaces(vec![interface(1)]);
+    let revision = panel.revision;
+    panel.offline();
+    assert!(!panel.connected);
+    assert!(panel.selected.is_none());
+    assert!(!panel.busy());
+    assert_ne!(panel.revision, revision);
+}

@@ -11,6 +11,7 @@ pub(crate) enum Page {
     Send,
     Recent,
     Settings,
+    Browser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,7 @@ impl TransferModel {
 
     pub(crate) fn apply_event(&mut self, event: transfer::Event) {
         match event {
+            transfer::Event::BrowserDropChanged { .. } | transfer::Event::BrowserProgress { .. } => {}
             transfer::Event::ConfigChanged { config } => self.update_config(config),
             transfer::Event::Discovered { peer } => {
                 if !self.config.discoverable || (peer.expires_at != 0 && peer.expires_at <= unix_now()) {

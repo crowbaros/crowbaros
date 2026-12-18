@@ -18,9 +18,11 @@ gpui = { workspace = true }
 gpui_platform = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
+qrcode = { version = "0.15", default-features = false }
 url = "2"
 
 [dev-dependencies]
+crowbar-protocol = { path = "../../libs/crowbar-protocol", features = ["test-support"] }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

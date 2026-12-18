@@ -6,10 +6,10 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use super::TransferApp;
 use crowbar_protocol::transfer::{
     BrowserDropStatus, BrowserInterface, BrowserSession, Event, Reply, Request, StagedFile, exchange,
 };
+use crowbar_ui::{FocusPool, UiPalette};
 use gpui::{ClipboardItem, Context, PathPromptOptions};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Action {
+enum Action {
     Interface(IpAddr),
     Refresh,
     Start,
@@ -66,6 +66,12 @@ enum Operation {
 
 #[derive(Default)]
 pub(super) struct Panel {
+    pub(super) palette: UiPalette,
+    controls: FocusPool<Action>,
+    connected: bool,
+    revision: u64,
+    error: Option<String>,
+    notice: Option<String>,
     interfaces: Vec<BrowserInterface>,
     selected: Option<IpAddr>,
     owner: Option<Owner>,
@@ -76,7 +82,33 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn interfaces(&mut self, interfaces: Vec<BrowserInterface>) {
+    pub(super) fn new(palette: UiPalette) -> Self {
+        Self {
+            palette,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.status.active
+    }
+
+    pub(super) fn offline(&mut self) {
+        self.revision += 1;
+        self.connected = false;
+        self.interfaces(Vec::new());
+        self.disconnected();
+    }
+
+    fn prune_handles(&mut self) {
+        self.controls.retain(|action| match action {
+            Action::Interface(address) => self.interfaces.iter().any(|item| item.address == *address),
+            Action::Remove(id) => self.staged.iter().any(|file| &file.id == id),
+            _ => true,
+        });
+    }
+
+    fn interfaces(&mut self, interfaces: Vec<BrowserInterface>) {
         if !interfaces.iter().any(|item| Some(item.address) == self.selected) {
             self.selected = interfaces.first().map(|item| item.address);
         }
@@ -88,18 +120,20 @@ impl Panel {
     }
 
     pub(super) fn snapshot(&mut self, status: BrowserDropStatus) {
+        self.connected = true;
         if self.owner.is_none() && self.operation != Operation::Starting {
             self.status(status);
         }
     }
 
-    pub(super) fn disconnected(&mut self) {
+    fn disconnected(&mut self) {
         self.status(BrowserDropStatus::default());
     }
 
     fn status(&mut self, status: BrowserDropStatus) {
         self.status = status;
         if !status.active {
+            self.notice = None;
             self.owner = None;
             self.staged.clear();
             self.uploads.clear();
@@ -165,37 +199,37 @@ impl Panel {
     }
 }
 
-impl TransferApp {
-    pub(super) fn browser_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.model.error = None;
-        self.model.notice = None;
+impl Panel {
+    fn browser_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.error = None;
+        self.notice = None;
         match action {
-            Action::Interface(address) if !self.browser.busy() && !self.browser.status.active => {
-                self.browser.selected = Some(address);
+            Action::Interface(address) if !self.busy() && !self.status.active => {
+                self.selected = Some(address);
             }
             Action::Refresh => self.refresh_interfaces(cx),
             Action::Start => {
-                let Some(address) = self.browser.selected else { return };
-                if self.browser.busy() || self.browser.status.active {
+                let Some(address) = self.selected else { return };
+                if !self.connected || self.busy() || self.status.active {
                     return;
                 }
-                self.browser.operation = Operation::Starting;
+                self.operation = Operation::Starting;
                 let job = cx.background_executor().spawn(async move { Owner::start(address) });
                 cx.spawn(async move |this, cx| {
                     let result = job.await;
-                    let _ = this.update(cx, |app, cx| {
-                        if app.browser.operation != Operation::Starting {
+                    let _ = this.update(cx, |panel, cx| {
+                        if panel.operation != Operation::Starting {
                             return;
                         }
-                        app.browser.operation = Operation::Idle;
+                        panel.operation = Operation::Idle;
                         match result {
                             Ok(owner) => {
-                                app.browser.owner = Some(owner);
-                                app.browser.status.active = true;
+                                panel.owner = Some(owner);
+                                panel.status.active = true;
                             }
                             Err(message) => {
-                                app.model.error = Some(message);
-                                app.refresh_interfaces(cx);
+                                panel.error = Some(message);
+                                panel.refresh_interfaces(cx);
                             }
                         }
                         cx.notify();
@@ -204,18 +238,18 @@ impl TransferApp {
                 .detach();
             }
             Action::Stop => {
-                let Some(session) = self.browser.stop() else { return };
+                let Some(session) = self.stop() else { return };
                 let job = cx.background_executor().spawn(async move {
                     let result = session.stop();
                     (session, result)
                 });
                 cx.spawn(async move |this, cx| {
                     let (session, result) = job.await;
-                    let _ = this.update(cx, |app, cx| {
-                        if app.browser.same_owner(&session) {
-                            app.browser.disconnected();
+                    let _ = this.update(cx, |panel, cx| {
+                        if panel.same_owner(&session) {
+                            panel.disconnected();
                             if let Err(error) = result {
-                                app.model.error = Some(error.to_string());
+                                panel.error = Some(error.to_string());
                             }
                             cx.notify();
                         }
@@ -224,30 +258,35 @@ impl TransferApp {
                 .detach();
             }
             Action::Copy => {
-                if let Some(owner) = &self.browser.owner {
+                if let Some(owner) = &self.owner {
                     cx.write_to_clipboard(ClipboardItem::new_string(owner.session.url().0.clone()));
-                    self.model.notice = Some("Private link copied".into());
+                    self.notice = Some("Private link copied".into());
                 }
             }
-            Action::Add if !self.browser.busy() => self.choose_staged(cx),
-            Action::Remove(id) if !self.browser.busy() => self.remove_staged(id, cx),
+            Action::Add if !self.busy() => self.choose_staged(cx),
+            Action::Remove(id) if !self.busy() => self.remove_staged(id, cx),
             _ => {}
         }
         cx.notify();
     }
 
-    fn refresh_interfaces(&self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_interfaces(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        let revision = self.revision;
         let job = cx
             .background_executor()
             .spawn(async { exchange(&Request::BrowserInterfaces) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update(cx, |panel, cx| {
+                if revision != panel.revision {
+                    return;
+                }
                 match result {
-                    Ok(Reply::BrowserInterfaces { interfaces }) => app.browser.interfaces(interfaces),
-                    Ok(Reply::Error { message }) => app.model.error = Some(message),
-                    Err(error) => app.model.error = Some(error.to_string()),
-                    Ok(_) => app.model.error = Some("Could not list network interfaces.".into()),
+                    Ok(Reply::BrowserInterfaces { interfaces }) => panel.interfaces(interfaces),
+                    Ok(Reply::Error { message }) => panel.error = Some(message),
+                    Err(error) => panel.error = Some(error.to_string()),
+                    Ok(_) => panel.error = Some("Could not list network interfaces.".into()),
                 }
                 cx.notify();
             });
@@ -256,7 +295,7 @@ impl TransferApp {
     }
 
     fn choose_staged(&mut self, cx: &mut Context<Self>) {
-        let Some(owner) = &self.browser.owner else { return };
+        let Some(owner) = &self.owner else { return };
         let session = Arc::clone(&owner.session);
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -264,22 +303,22 @@ impl TransferApp {
             multiple: true,
             prompt: Some("Share files with this browser session".into()),
         });
-        self.browser.operation = Operation::Editing;
+        self.operation = Operation::Editing;
         cx.spawn(async move |this, cx| {
             let result = match picker.await {
                 Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
                 Ok(Err(error)) => Err(error.to_string()),
                 Err(_) => Err("The file picker closed.".into()),
             };
-            let _ = this.update(cx, |app, cx| {
-                if !app.browser.editing(&session) {
+            let _ = this.update(cx, |panel, cx| {
+                if !panel.editing(&session) {
                     return;
                 }
-                app.browser.operation = Operation::Idle;
+                panel.operation = Operation::Idle;
                 match result {
-                    Ok(paths) if !paths.is_empty() => app.stage_paths(paths, cx),
+                    Ok(paths) if !paths.is_empty() => panel.stage_paths(paths, cx),
                     Ok(_) => {}
-                    Err(message) => app.model.error = Some(message),
+                    Err(message) => panel.error = Some(message),
                 }
                 cx.notify();
             });
@@ -288,9 +327,9 @@ impl TransferApp {
     }
 
     fn stage_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(owner) = &self.browser.owner else { return };
+        let Some(owner) = &self.owner else { return };
         let session = Arc::clone(&owner.session);
-        self.browser.operation = Operation::Editing;
+        self.operation = Operation::Editing;
         let job = cx.background_executor().spawn(async move {
             let mut added = Vec::new();
             let mut failed = None;
@@ -311,11 +350,11 @@ impl TransferApp {
         });
         cx.spawn(async move |this, cx| {
             let (session, files, failed) = job.await;
-            let _ = this.update(cx, |app, cx| {
-                if app.browser.editing(&session) {
-                    app.browser.operation = Operation::Idle;
-                    app.browser.add(files);
-                    app.model.error = failed;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.editing(&session) {
+                    panel.operation = Operation::Idle;
+                    panel.add(files);
+                    panel.error = failed;
                     cx.notify();
                 }
             });
@@ -324,21 +363,21 @@ impl TransferApp {
     }
 
     fn remove_staged(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(owner) = &self.browser.owner else { return };
+        let Some(owner) = &self.owner else { return };
         let session = Arc::clone(&owner.session);
-        self.browser.operation = Operation::Editing;
+        self.operation = Operation::Editing;
         let job = cx.background_executor().spawn(async move {
             let result = session.unstage(id.clone());
             (session, id, result)
         });
         cx.spawn(async move |this, cx| {
             let (session, id, result) = job.await;
-            let _ = this.update(cx, |app, cx| {
-                if app.browser.editing(&session) {
-                    app.browser.operation = Operation::Idle;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.editing(&session) {
+                    panel.operation = Operation::Idle;
                     match result {
-                        Ok(()) => app.browser.remove(&id),
-                        Err(error) => app.model.error = Some(error.to_string()),
+                        Ok(()) => panel.remove(&id),
+                        Err(error) => panel.error = Some(error.to_string()),
                     }
                     cx.notify();
                 }

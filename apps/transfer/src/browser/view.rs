@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Operation, TransferApp};
-use crate::Control;
+use super::{Action, Operation, Panel};
 use crowbar_ui::{ButtonVariant, action_button};
 use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
-impl TransferApp {
+impl Render for Panel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prune_handles();
+        self.browser_view(window, cx)
+    }
+}
+
+impl Panel {
     fn drop_button(
         &mut self,
         action: Action,
@@ -16,28 +22,29 @@ impl TransferApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = SharedString::from(format!("browser-{action:?}"));
-        let focus = self.controls.handle(Control::Browser(action.clone()), cx);
+        let focus = enabled.then(|| self.controls.handle(action.clone(), cx));
         let entity = cx.weak_entity();
         action_button(
             id,
-            &focus,
+            focus.as_ref(),
             label.into(),
             self.palette,
             window,
             variant,
             enabled,
             move |_, cx| {
-                let _ = entity.update(cx, |app, cx| app.browser_action(action.clone(), cx));
+                let _ = entity.update(cx, |panel, cx| panel.browser_action(action.clone(), cx));
             },
         )
         .flex_none()
+        .map(|button| crowbar_ui::scroll::target(button, focus.as_ref().is_some_and(|f| f.is_focused(window))))
     }
 
-    pub(crate) fn browser_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn browser_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let active = self.browser.status.active;
-        let busy = self.browser.busy();
-        if self.browser.operation == Operation::Stopping {
+        let active = self.status.active;
+        let busy = self.busy();
+        if self.operation == Operation::Stopping {
             return div().child("Stopping Browser Drop…");
         }
         let mut head = div().flex().items_center().justify_between().gap_2().child(
@@ -47,20 +54,30 @@ impl TransferApp {
                 "Browser Drop is off"
             }),
         );
-        if self.browser.owner.is_some() {
+        if self.owner.is_some() {
             head = head.child(self.drop_button(Action::Stop, "Stop sharing", ButtonVariant::Danger, true, window, cx));
         } else if !active {
             head = head.child(self.drop_button(
                 Action::Start,
                 if busy { "Starting…" } else { "Start sharing" },
                 ButtonVariant::Primary,
-                !busy && self.browser.selected.is_some(),
+                self.connected && !busy && self.selected.is_some(),
                 window,
                 cx,
             ));
         }
         let mut panel = div().w_full().flex_none().flex().flex_col().gap_3().child(head);
-        if let Some(owner) = &self.browser.owner {
+        if let Some(status) = self.error.as_ref().or(self.notice.as_ref()) {
+            panel = panel.child(
+                div()
+                    .id("browser-status")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
+                    .text_color(rgb(if self.error.is_some() { p.danger } else { p.muted }))
+                    .child(status.clone()),
+            );
+        }
+        if let Some(owner) = &self.owner {
             let link = owner.session.url().0.clone();
             let code = owner.code.render();
             let compact = window.viewport_size().width < px(640.);
@@ -108,14 +125,14 @@ impl TransferApp {
         } else {
             panel = panel
                 .child("Send files or text from a nearby browser. Choose which files the other device can download.")
-                .child(self.interfaces(window, cx));
+                .child(self.interface_list(window, cx));
         }
         panel.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(13.)).child(
             "Use a trusted network. Anyone with the link can send and download shared files over unencrypted HTTP.",
         ))
     }
 
-    fn interfaces(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn interface_list(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut list = div()
             .flex()
@@ -134,16 +151,16 @@ impl TransferApp {
                         Action::Refresh,
                         "Refresh",
                         ButtonVariant::Ghost,
-                        !self.browser.busy(),
+                        !self.busy(),
                         window,
                         cx,
                     )),
             );
-        if self.browser.interfaces.is_empty() {
+        if self.interfaces.is_empty() {
             return list.child("Connect to a local network, then refresh.");
         }
-        for item in self.browser.interfaces.clone() {
-            let selected = Some(item.address) == self.browser.selected;
+        for item in self.interfaces.clone() {
+            let selected = Some(item.address) == self.selected;
             let name = format!("{}  ·  {}", item.name, item.address);
             list = list.child(
                 self.drop_button(
@@ -154,7 +171,7 @@ impl TransferApp {
                     } else {
                         ButtonVariant::Secondary
                     },
-                    !self.browser.busy(),
+                    !self.busy(),
                     window,
                     cx,
                 )
@@ -177,21 +194,21 @@ impl TransferApp {
                     Action::Add,
                     "Add files…",
                     ButtonVariant::Secondary,
-                    !self.browser.busy(),
+                    !self.busy(),
                     window,
                     cx,
                 )),
         );
-        if self.browser.staged.is_empty() {
+        if self.staged.is_empty() {
             return items.child(div().text_color(rgb(p.muted)).child("No files shared for download."));
         }
-        for file in self.browser.staged.clone() {
+        for file in self.staged.clone() {
             let remove = self
                 .drop_button(
                     Action::Remove(file.id),
                     "Remove",
                     ButtonVariant::Secondary,
-                    !self.browser.busy(),
+                    !self.busy(),
                     window,
                     cx,
                 )
@@ -216,7 +233,7 @@ impl TransferApp {
 
     fn browser_uploads(&self) -> Div {
         let mut rows = div().flex().flex_col().gap_2();
-        for (id, upload) in &self.browser.uploads {
+        for (id, upload) in &self.uploads {
             let fraction = if upload.total == 0 {
                 1.0
             } else {
@@ -242,6 +259,9 @@ impl TransferApp {
                             .role(Role::ProgressIndicator)
                             .aria_label(format!("Receiving {}", upload.name))
                             .aria_value(detail)
+                            .aria_numeric_value(upload.received as f64)
+                            .aria_min_numeric_value(0.)
+                            .aria_max_numeric_value(upload.total as f64)
                             .h(px(5.))
                             .rounded_full()
                             .bg(rgb(self.palette.line))

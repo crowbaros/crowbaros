@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    BackTab, Compose, Control, Page, Pick, PickFolders, Quit, Recent, Refresh, Send, Settings, Tab, TransferApp,
-    control_id, model,
+    BackTab, BrowserDrop, Compose, Control, Page, Pick, PickFolders, Quit, Recent, Refresh, Send, Settings, Tab,
+    TransferApp, control_id, model,
 };
 use chrono::{DateTime, Local};
 use crowbar_protocol::transfer::{Peer, Progress, SendOutcome, TransferRecord};
@@ -617,9 +617,10 @@ impl TransferApp {
             (Page::Send, Icon::Transfer, "Send"),
             (Page::Recent, Icon::Clock, "Recent"),
             (Page::Settings, Icon::Settings, "Settings"),
+            (Page::Browser, Icon::Browser, "Browser Drop"),
         ] {
             let selected = self.model.page == page;
-            let label = if w.viewport_size().width < px(520.) {
+            let label = if w.viewport_size().width < px(600.) {
                 ButtonLabel::from(name)
             } else {
                 ButtonLabel::leading(icon, name)
@@ -642,7 +643,7 @@ impl TransferApp {
         tabs
     }
 
-    fn footer(&self) -> Stateful<Div> {
+    fn footer(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let status = if !self.session.connected {
             "Transfer service unavailable. Reconnecting…".to_owned()
@@ -664,6 +665,9 @@ impl TransferApp {
             .text_size(p.interface.px(12.))
             .text_color(rgb(if self.model.error.is_some() { p.danger } else { p.muted }))
             .child(div().flex_1().min_w_0().child(status))
+            .when(self.browser.read(cx).active(), |d| {
+                d.child(badge("Browser Drop active", p, true))
+            })
     }
 
     fn prune_handles(&mut self) {
@@ -715,6 +719,7 @@ impl Render for TransferApp {
             Page::Send => body.child(self.nearby(w, cx)).child(self.compose(w, cx)),
             Page::Recent => body.child(self.recent(w, cx)),
             Page::Settings => body.child(self.settings(w, cx)),
+            Page::Browser => body.child(self.browser.clone()),
         };
         let body = scroll::follow(body, &self.scroll, w.last_input_was_keyboard(), Some(&self.focus))
             .id("transfer-body")
@@ -746,7 +751,7 @@ impl Render for TransferApp {
             ))
             .child(tabs)
             .child(body)
-            .child(self.footer())
+            .child(self.footer(cx))
             .on_action(|_: &Tab, w, cx| w.focus_next(cx))
             .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
             .on_key_down(cx.listener(|app, event, window, cx| {
@@ -763,6 +768,7 @@ impl Render for TransferApp {
             .on_action(cx.listener(|app, _: &Compose, w, cx| app.execute(Control::Page(Page::Send), w, cx)))
             .on_action(cx.listener(|app, _: &Settings, w, cx| app.execute(Control::Page(Page::Settings), w, cx)))
             .on_action(cx.listener(|app, _: &Recent, w, cx| app.execute(Control::Page(Page::Recent), w, cx)))
+            .on_action(cx.listener(|app, _: &BrowserDrop, w, cx| app.execute(Control::Page(Page::Browser), w, cx)))
             .on_action(cx.listener(|app, _: &Quit, w, cx| app.execute(Control::Close, w, cx)))
     }
 }

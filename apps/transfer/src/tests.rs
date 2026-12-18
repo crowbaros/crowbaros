@@ -97,7 +97,7 @@ fn the_keyboard_visits_and_activates_tabs_fields_and_peer_selection(cx: &mut Tes
             cx.notify();
         });
     });
-    cx.simulate_keystrokes("ctrl-1 tab tab tab tab space");
+    cx.simulate_keystrokes("ctrl-1 tab tab tab tab tab space");
     let tree = assert_window_tree(cx);
     assert_eq!(
         tree.find(Role::RadioButton, "Tablet").unwrap().toggled,
@@ -141,7 +141,7 @@ fn trust_is_a_separate_choice_and_can_only_be_selected_for_a_verified_device(cx:
         });
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("tab tab tab tab space");
+    cx.simulate_keystrokes("tab tab tab tab tab space");
     let tree = assert_window_tree(cx);
     let review = tree.find(Role::Group, "Incoming transfer from Studio").unwrap();
     let details = review.value.as_deref().unwrap();
@@ -341,7 +341,7 @@ fn keyboard_shortcuts_still_work_when_a_focused_approval_disappears(cx: &mut Tes
         });
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("tab tab tab tab tab");
+    cx.simulate_keystrokes("tab tab tab tab tab tab");
     cx.update(|w, cx| {
         app.update(cx, |app, cx| {
             assert!(

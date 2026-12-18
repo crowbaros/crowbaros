@@ -44,13 +44,38 @@ device to require review again. The app uses the same
 [`crowbar-actions` calls](../../libs/crowbar-actions/README.md#nearby-transfers)
 as the command for settings and sends.
 
+## Browser Drop
+
+Use **Browser Drop** on a trusted network to share with someone who has
+only a browser. Choose a network address, then **Start sharing**. Scan
+the QR code or use **Copy link** on a device connected to that network.
+The connection uses plain HTTP. Anyone with the link can upload files and
+text and download the items you share. Keep the link private.
+
+- In the browser, choose or drop files, or send a text message. Uploads go
+  to the folder selected when sharing started. Files have a 4 GiB limit
+  each, and text has a 32 KiB limit. Watch progress in Transfer and find
+  completed items in **Recent**.
+- In Transfer, choose **Add files…** to make selected files available to
+  the browser. Refresh the download list in the browser after a change.
+  **Remove** stops sharing that file, including downloads in progress.
+- Choose **Stop sharing** or close the window that started the session to
+  revoke the link. Five idle minutes also end the session. The next
+  session starts with a new link and an empty download list.
+
+LocalSend discovery can stay off while Browser Drop is running. Changing
+the discovery switch leaves an active browser session running.
+[`crowbar transfer status`](../../libs/crowbar-actions/README.md#nearby-transfers)
+reports whether Browser Drop is active and how many files are shared.
+Only the owning window receives the link.
+
 ## Keyboard
 
 | Keys | Action |
 | --- | --- |
 | Tab, Shift+Tab | Move to the next or previous control |
 | Enter, Space | Activate the focused control |
-| Ctrl+1, Ctrl+2, Ctrl+3 | Show Send, Recent or Settings |
+| Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Show Send, Recent, Settings or Browser Drop |
 | Ctrl+R | Refresh nearby devices and transfer status |
 | Ctrl+O, Ctrl+Shift+O | Choose files or folders |
 | Ctrl+Enter | Send from the Send page |
