@@ -870,7 +870,7 @@ impl Service {
         let documents_json = (!pending.documents.is_empty())
             .then(|| serde_json::to_string(&pending.documents).ok())
             .flatten();
-        if let Err(err) = self.record().steer_taken(
+        let seq = match self.record().steer_taken(
             &pending.queued.id,
             crate::store::NewSteer {
                 thread_id: &thread_id,
@@ -882,15 +882,20 @@ impl Service {
                 now: super::unix_now(),
             },
         ) {
-            self.record().could_not_save(&thread_id, &err, log);
-            self.record().queued_forgotten(&pending.queued.id, log);
-        }
+            Ok(seq) => Some(seq),
+            Err(err) => {
+                self.record().could_not_save(&thread_id, &err, log);
+                self.record().queued_forgotten(&pending.queued.id, log);
+                None
+            }
+        };
         let event = WireEvent::Steered {
             thread: thread_id.clone(),
             turn: pending.turn,
             steer: SteerWire {
                 text: pending.text,
                 at: None,
+                seq,
                 shares: pending.shares,
                 images: pending.images,
                 documents: pending.documents,

@@ -596,6 +596,8 @@ pub(crate) struct Steer {
     /// How many bytes of the turn's answer had come when the harness took
     /// it: where in the answer it shows.
     pub(crate) at: usize,
+    #[serde(rename = "order", skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1081,11 +1083,13 @@ impl Turn {
         let max_comp = self.compactions.iter().filter_map(|c| c.seq).max().unwrap_or(0);
         let max_sub = self.subagents.iter().filter_map(|s| s.seq).max().unwrap_or(0);
         let max_task = self.tasks.iter().filter_map(|t| t.seq).max().unwrap_or(0);
+        let max_steer = self.steered.iter().filter_map(|s| s.seq).max().unwrap_or(0);
         max_act
             .max(max_thought)
             .max(max_comp)
             .max(max_sub)
             .max(max_task)
+            .max(max_steer)
             .saturating_add(1)
     }
 
@@ -1260,7 +1264,11 @@ impl Turn {
         for (idx, s) in self.steered.iter().enumerate() {
             let at = s.at.max(prev);
             prev = at;
-            events.push(((at, 1, u64::MAX, 5, idx), Positioned::Steer(s)));
+            let key = match s.seq {
+                Some(seq) => (at, 0, seq, 5, idx),
+                None => (at, 1, u64::MAX, 5, idx),
+            };
+            events.push((key, Positioned::Steer(s)));
         }
         events.sort_by_key(|(key, _)| *key);
 

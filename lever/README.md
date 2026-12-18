@@ -4231,16 +4231,19 @@ has ended, when (`"ended"`), in seconds. The reply carries the thread's
 recorded before modes), its requests (`"requests":[...]`, each as the
 [`request` event](#events) has it, without `event`, `thread`, and `turn`), and
 its subagents (`"subagents":[...]`, each with Lever's `subagent` ID, `title`,
-`state`, `started`, optional `ended` and `error`, `messages` with `role` and
-`text`, and `acts`), its reasoning traces (`"thoughts":[...]`, each with Lever's
-`thought` ID, `text`, and optional `at`, omitted when empty and cut/paged like
-answers via `read-text`), and its context compactions (`"compactions":[...]`,
-each with Lever's `compaction` ID, `state`, `started`, optional `ended`, and
-optional `at`, omitted when empty). A turn the harness took messages into while it worked
-carries them in the order it took them (`"steered":[...]`, each with its
-`text`, the `context` it carried when it had one, and `at`: how many bytes of
-the turn's `answer` had come when the harness took it, so it shows there; an
-act of the turn carries the same `at` for where it began),
+`state`, `started`, optional `ended`, `error`, `at`, and `order`, `messages`
+with `role` and `text`, and `acts`), its reasoning traces (`"thoughts":[...]`,
+each with Lever's `thought` ID, `text`, optional `at`, and optional `order`,
+omitted when empty and cut/paged like answers via `read-text`), and its context
+compactions (`"compactions":[...]`, each with Lever's `compaction` ID, `state`,
+`started`, optional `ended`, optional `at`, and optional `order`, omitted when
+empty). A turn the harness took messages into while it worked carries them in
+the order it took them (`"steered":[...]`, each with its `text`, the `context`
+it carried when it had one, `at` for how many bytes of the turn's `answer` had
+come when the harness took it, and optional `order` sharing the thread-wide
+chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
+`tasks`; an act of the turn carries the same `at` and `order` for where it
+began),
 and the messages that wait behind it, that a Stop dropped, or whose delivery
 is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
 `context` it carried when it had one, and a `state` of `queued`, `dropped`,
@@ -4638,10 +4641,11 @@ which the examples below leave out:
   ```
 
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come:
+  under way. It shows after what of the answer has come, with optional `order`
+  sharing the thread-wide timeline sequence:
 
   ```json
-  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs"}
+  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","order":2}
   ```
 
 - **`queued`** — a message that waits behind the turn, and each change to it.
@@ -4755,7 +4759,8 @@ which the examples below leave out:
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
   the act began, over all its messages that are no `prompt`, and its `order`
-  counts acts within that subagent:
+  counts acts within that subagent only (do not compare it against the
+  thread-wide `order` values on top-level turn items):
 
   ```json
   {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}

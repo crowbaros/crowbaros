@@ -5357,6 +5357,17 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
+                "event": "threads",
+                "threads": [
+                    {"thread": "parent", "title": "Narrow layout", "working": true},
+                    {"thread": "child-wait", "title": "Waiting review", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow-wait"}},
+                    {"thread": "child-done", "title": "Done review", "working": false, "waiting": false, "parent": {"thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow"}}
+                ]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Narrow layout",
@@ -5373,20 +5384,35 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                         "state": "working",
                         "started": now.saturating_sub(45)
                     }],
-                    "tasks": [{
-                        "id": "task-narrow",
-                        "group": "g-narrow",
-                        "turn": 1,
-                        "position": 0,
-                        "state": "done",
-                        "purpose": "Very long delegated review title that must also stay inside narrow bounds",
-                        "instance": "work",
-                        "model": "example",
-                        "started": now.saturating_sub(120),
-                        "ended": now.saturating_sub(30),
-                        "excerpt": "Checking narrow bounds",
-                        "child": {"thread": "child", "turn": 1}
-                    }],
+                    "tasks": [
+                        {
+                            "id": "task-narrow-wait",
+                            "group": "g-narrow",
+                            "turn": 1,
+                            "position": 0,
+                            "state": "working",
+                            "purpose": "Very long waiting delegated review title that must stay inside narrow bounds",
+                            "instance": "work",
+                            "model": "example",
+                            "started": now.saturating_sub(50),
+                            "activity": "Checking narrow bounds",
+                            "child": {"thread": "child-wait", "turn": 1}
+                        },
+                        {
+                            "id": "task-narrow",
+                            "group": "g-narrow",
+                            "turn": 1,
+                            "position": 1,
+                            "state": "done",
+                            "purpose": "Very long delegated review title that must also stay inside narrow bounds",
+                            "instance": "work",
+                            "model": "example",
+                            "started": now.saturating_sub(120),
+                            "ended": now.saturating_sub(30),
+                            "excerpt": "Checking narrow bounds",
+                            "child": {"thread": "child-done", "turn": 1}
+                        }
+                    ],
                     "requests": [{
                         "request": "req-sub",
                         "subagent": "sub-wait",
@@ -5408,7 +5434,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
-            for control in ["subagent:sub-wait", "task:task-narrow"] {
+            for control in ["subagent:sub-wait", "task:task-narrow-wait", "task:task-narrow"] {
                 let (_, bounds, _) = frame
                     .controls
                     .iter()
@@ -5465,8 +5491,8 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
             }
         }
         assert!(
-            saw_waiting_badges >= 1 && saw_timers >= 2,
-            "expected waiting badge and both agent row timers at {width}px (badges={saw_waiting_badges}, timers={saw_timers})"
+            saw_waiting_badges >= 2 && saw_timers >= 3,
+            "expected waiting badges for native + delegated rows and all three timers at {width}px (badges={saw_waiting_badges}, timers={saw_timers})"
         );
     }
 
@@ -5799,6 +5825,251 @@ fn historical_native_subagent_keeps_pre_move_harness_mark(cx: &mut gpui::TestApp
             .iter()
             .any(|l| l.contains("Later Codex helper") && l.contains("Codex")),
         "post-move subagent must show destination harness mark: {labels:?}"
+    );
+    let _ = view;
+}
+
+#[gpui::test]
+fn narrow_subagent_pane_selects_opened_subagents_waiting_ask_and_preserves_question_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Two waiting agents",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit",
+                    "state": "working",
+                    "answer": "Running two agents.",
+                    "subagents": [
+                        {"subagent": "sub-a", "title": "Agent A", "state": "working", "started": 100},
+                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100}
+                    ],
+                    "requests": [
+                        {
+                            "request": "req-a",
+                            "subagent": "sub-a",
+                            "kind": "question",
+                            "title": "Pick checks",
+                            "state": "waiting",
+                            "answers": [{"answer": "reply", "name": "Answer"}],
+                            "questions": [{
+                                "id": "q1",
+                                "header": "Checks",
+                                "prompt": "Which checks should run?",
+                                "multi_select": true,
+                                "options": [
+                                    {"id": "o1", "label": "Unit"},
+                                    {"id": "o2", "label": "Lint"}
+                                ]
+                            }]
+                        },
+                        {
+                            "request": "req-b",
+                            "subagent": "sub-b",
+                            "kind": "permission",
+                            "title": "Run tool in B",
+                            "state": "waiting",
+                            "answers": [{"answer": "once", "name": "Allow once"}]
+                        }
+                    ]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 400., false, cx));
+    win.simulate_resize(size(px(400.), px(800.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m
+            .agent
+            .pending_question()
+            .map(|pq| (pq.request_id, pq.selected_options))),
+        Some(("req-a".into(), vec!["Unit".into()])),
+        "queue head question should record draft selection"
+    );
+
+    click_drawer_control(&view, win, "subagent:sub-b");
+    assert!(
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            frame.subagent_area.is_some() && frame.controls.iter().any(|(id, _, _)| id == "answer:req-b:once")
+        }),
+        "opening waiting Agent B must show Agent B's permission request even when Agent A is ahead in the queue"
+    );
+
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m
+            .agent
+            .pending_question()
+            .map(|pq| (pq.request_id, pq.selected_options))),
+        Some(("req-a".into(), vec!["Unit".into()])),
+        "closing Agent B must restore Agent A's question with its draft preserved"
+    );
+}
+
+#[gpui::test]
+fn narrow_subagent_show_all_toggle_keeps_escape_working_and_blocks_hidden_enter(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let long_detail = (0..40)
+        .map(|i| format!("line {i} of subagent command output"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Narrow toggle focus",
+                "working": false,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit",
+                    "state": "done",
+                    "answer": "Done.",
+                    "subagents": [{
+                        "subagent": "sub-long",
+                        "title": "Long output agent",
+                        "state": "done",
+                        "started": 100,
+                        "ended": 120,
+                        "acts": [{
+                            "act": "sa-long",
+                            "kind": "command",
+                            "title": "cargo test",
+                            "state": "done",
+                            "detail": long_detail,
+                            "at": 0
+                        }]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        m.agent
+            .handle_intent(crate::agent::AgentIntent::DraftChanged("unsent draft".into()));
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 400., false, cx));
+    win.simulate_resize(size(px(400.), px(800.)));
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "subagent:sub-long");
+    click_drawer_control(&view, win, "act:sa-long");
+    click_drawer_control(&view, win, "act-whole:sa-long");
+
+    assert!(
+        !win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)),
+        "Show all of it inside narrow subagent pane must not focus hidden composer"
+    );
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.render_snapshot().draft),
+        "unsent draft",
+        "Enter inside narrow subagent pane must not send hidden main composer draft"
+    );
+
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(
+        view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()),
+        "Escape must still close narrow subagent pane after toggling Show all of it"
+    );
+}
+
+#[gpui::test]
+fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "threads",
+                "threads": [
+                    {"thread": "parent", "title": "Parent", "working": false},
+                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}}
+                ]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Parent",
+                "working": false,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Review",
+                    "answer": "Done.",
+                    "state": "done",
+                    "tasks": [{
+                        "id": "task-followup",
+                        "group": "g-1",
+                        "turn": 1,
+                        "position": 0,
+                        "state": "done",
+                        "purpose": "Check the tests",
+                        "instance": "work",
+                        "model": "example",
+                        "started": now.saturating_sub(90),
+                        "ended": now.saturating_sub(30),
+                        "child": {"thread": "child", "turn": 1}
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(800.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let row_label = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| (n.role() == gpui::Role::Button).then(|| n.label()).flatten())
+        .find(|l| l.starts_with("Check the tests"))
+        .expect("delegated task button label present");
+    assert!(
+        row_label.contains("Waiting for you") && !row_label.contains("· Done ·"),
+        "waiting delegated follow-up must announce Waiting for you, got: {row_label}"
     );
     let _ = view;
 }

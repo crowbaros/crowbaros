@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::super::types::AgentCommand;
+use crowbar_protocol::lever::RequestLink;
+
+use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
 
 impl AgentController {
@@ -768,7 +770,15 @@ impl AgentController {
                 if self.state.find_subagent(&id).is_none() {
                     return false;
                 }
+                let previous = self.unfolded.open_subagent.clone();
                 self.unfolded.toggle_subagent(id);
+                if self.unfolded.open_subagent.is_some() {
+                    self.sync_open_subagent_ask();
+                    self.sync_pending_question(effects);
+                } else if let Some(closed) = previous.as_deref() {
+                    self.clear_closed_subagent_ask(closed);
+                    self.sync_pending_question(effects);
+                }
                 effects.push(AgentEffect::Focus(if self.unfolded.open_subagent.is_some() {
                     FocusTarget::Surface
                 } else {
@@ -776,8 +786,13 @@ impl AgentController {
                 }));
             }
             ThreadAction::CloseSubagent => {
+                let previous = self.unfolded.open_subagent.clone();
                 if !self.unfolded.close_subagent() {
                     return false;
+                }
+                if let Some(closed) = previous.as_deref() {
+                    self.clear_closed_subagent_ask(closed);
+                    self.sync_pending_question(effects);
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
@@ -1194,5 +1209,69 @@ impl AgentController {
             thread,
             delete,
         }));
+    }
+
+    pub(super) fn sync_open_subagent_ask(&mut self) {
+        let Some(sub_id) = self.unfolded.open_subagent.as_deref() else {
+            return;
+        };
+        let Some(thread) = self.state.thread() else {
+            return;
+        };
+        let chosen_belongs = self.asks.chosen.as_ref().is_some_and(|key| {
+            !key.share
+                && key.thread == thread
+                && self.state.turns().iter().any(|turn| {
+                    turn.turn == key.turn
+                        && turn.requests.iter().any(|req| {
+                            req.id == key.request
+                                && req.subagent.as_deref() == Some(sub_id)
+                                && matches!(
+                                    request_view(&turn.state, req),
+                                    RequestView::Waiting | RequestView::Sending(_)
+                                )
+                        })
+                })
+        });
+        if chosen_belongs {
+            return;
+        }
+        if let Some((turn_no, req_id)) = self.state.turns().iter().find_map(|turn| {
+            turn.requests.iter().find_map(|req| {
+                (req.subagent.as_deref() == Some(sub_id)
+                    && matches!(
+                        request_view(&turn.state, req),
+                        RequestView::Waiting | RequestView::Sending(_)
+                    ))
+                .then(|| (turn.turn, req.id.clone()))
+            })
+        }) {
+            self.asks.chosen = Some(RequestLink {
+                thread: thread.to_owned(),
+                turn: turn_no,
+                request: req_id,
+                share: false,
+            });
+        }
+    }
+
+    fn clear_closed_subagent_ask(&mut self, sub_id: &str) {
+        let Some(thread) = self.state.thread() else {
+            return;
+        };
+        let belongs_to_closed = self.asks.chosen.as_ref().is_some_and(|key| {
+            !key.share
+                && key.thread == thread
+                && self.state.turns().iter().any(|turn| {
+                    turn.turn == key.turn
+                        && turn
+                            .requests
+                            .iter()
+                            .any(|req| req.id == key.request && req.subagent.as_deref() == Some(sub_id))
+                })
+        });
+        if belongs_to_closed {
+            self.asks.chosen = None;
+        }
     }
 }

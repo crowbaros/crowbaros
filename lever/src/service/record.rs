@@ -1582,7 +1582,7 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a message the harness took into a turn with that turn and removes
     /// its steering reservation in one SQLite transaction.
-    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<(), String> {
+    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<u64, String> {
         self.store.accept_queued_steer(queued_id, steer)
     }
 

@@ -61,7 +61,8 @@ impl AgentController {
                 self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
                 return;
             }
-            let prev = self.asks.take_pending_question(&mut self.composer.drafts, recovering);
+            let preserve = recovering || self.asks.pending_question_still_waiting(&self.state);
+            let prev = self.asks.take_pending_question(&mut self.composer.drafts, preserve);
             let had_pending = prev.is_some();
             let restored = prev.flatten();
             let key = draft_key(&self.state);
@@ -99,7 +100,8 @@ impl AgentController {
             return;
         }
 
-        if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, recovering) {
+        let preserve = recovering || self.asks.pending_question_still_waiting(&self.state);
+        if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, preserve) {
             if !self.state.list_view() {
                 let key = draft_key(&self.state);
                 let restored = match stashed_opt {

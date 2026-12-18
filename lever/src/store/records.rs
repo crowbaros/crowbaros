@@ -666,6 +666,8 @@ pub struct SteerRecord {
     /// How much of the turn's answer, in bytes, had come when the harness
     /// took it: where in the answer it was taken.
     pub at: u64,
+    /// Thread-wide chronological sequence shared with acts, thoughts, compactions, and agents.
+    pub seq: Option<u64>,
 }
 
 /// One message in a subagent's record: either the `prompt` given to it or

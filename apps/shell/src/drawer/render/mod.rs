@@ -24,6 +24,8 @@ pub(super) use crate::{
     ui::{Next, Previous, SendMessage, icon},
 };
 
+pub(crate) use subagent_pane::subagent_owns_ask;
+
 /// The most rows of a list shown at once. A longer list moves with the keys.
 pub(super) const LIST_ROWS: usize = 10;
 
@@ -254,6 +256,16 @@ impl Render for AgentSurface {
         let narrow_subagent = subagent_narrow
             .then(|| open_subagent.map(|(turn, sub)| (turn.turn, sub.id.clone())))
             .flatten();
+        let narrow_subagent_has_composer = open_subagent.is_some_and(|(turn, sub)| {
+            subagent_narrow
+                && controller.pending_ask.as_ref().is_some_and(|ask| {
+                    matches!(ask.kind, agent::PendingAskKind::Question(_))
+                        && subagent_pane::subagent_owns_ask(turn, &sub.id, ask)
+                })
+        });
+        if subagent_narrow && !narrow_subagent_has_composer && self.input.focus_handle(cx).is_focused(window) {
+            cx.defer_in(window, |this, w, cx| w.focus(&this.focus, cx));
+        }
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
         }
@@ -1328,6 +1340,30 @@ impl Render for AgentSurface {
                     cx.notify();
                     return;
                 }
+                if narrow_subagent.is_some()
+                    && !this.picker_open
+                    && !this.model.read(cx).agent.share_menu_open()
+                    && this.renaming.is_none()
+                    && !modifiers.modified()
+                    && !this.input.focus_handle(cx).is_focused(w)
+                    && super::reading::scroll_by_key(&this.scroll.subagent, key, px(20.))
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let composer_mounted = narrow_subagent.as_ref().is_none_or(|(turn_no, sub_id)| {
+                    let agent = &this.model.read(cx).agent;
+                    agent.pending_ask().is_some_and(|ask| {
+                        matches!(ask.kind, agent::PendingAskKind::Question(_))
+                            && agent
+                                .state()
+                                .turns()
+                                .iter()
+                                .find(|t| t.turn == *turn_no)
+                                .is_some_and(|t| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
+                    })
+                });
                 if key == "enter"
                     && event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.control
@@ -1338,6 +1374,7 @@ impl Render for AgentSurface {
                 {
                     cx.stop_propagation();
                 } else if key == "enter"
+                    && composer_mounted
                     && should_take_composer_enter(
                         false,
                         &event.keystroke.modifiers,

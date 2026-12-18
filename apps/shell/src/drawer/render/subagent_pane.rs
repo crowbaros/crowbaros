@@ -3,7 +3,7 @@ use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
 use super::turn::{ActRowScope, SubagentStands, selectable_failure_card, turn_harness_mark};
 use super::*;
 
-pub(super) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
+pub(crate) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
     match &ask.kind {
         agent::PendingAskKind::Request { request, .. } => request.subagent.as_deref() == Some(sub_id),
         agent::PendingAskKind::Question(pq) => turn

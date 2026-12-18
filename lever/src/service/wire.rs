@@ -621,6 +621,7 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
     SteerWire {
         text: s.text.clone(),
         at: Some(s.at),
+        seq: s.seq,
         shares: s.shares.clone(),
         images: s.images.clone(),
         documents: s.documents.clone(),

@@ -689,7 +689,13 @@ impl AgentSurface {
             || format!("{} · {model}", mark.name),
             |turn| format!("{} · {model} · {turn}", mark.name),
         );
-        let mut label = format!("{title} · {status}");
+        let aria_status = match activity {
+            Activity::Waiting => "Waiting for you",
+            Activity::Working if task.state == TaskState::Done => "Working",
+            Activity::Failed if task.state == TaskState::Done => "Follow-up failed",
+            _ => status,
+        };
+        let mut label = format!("{title} · {aria_status}");
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }

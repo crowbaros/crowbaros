@@ -698,6 +698,7 @@ impl AgentController {
         {
             self.unfolded.open_subagent = None;
         }
+        self.sync_open_subagent_ask();
         if !self.state.thread_options_available() {
             self.unfolded.header_menu = false;
             self.shares.close_share_menu();

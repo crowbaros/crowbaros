@@ -452,11 +452,11 @@ impl Store {
     /// Atomically promotes a steering reservation in `queued` into a durable
     /// `steers` row so a failure never drops the reservation before recording
     /// the steer and its attachments.
-    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<(), String> {
+    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
-            self.insert_steer(steer)?;
+            let seq = self.insert_steer(steer)?;
             self.delete_queued(queued_id, None)?;
-            Ok(())
+            Ok(seq)
         })
     }
 
@@ -832,6 +832,8 @@ impl Store {
                      UNION ALL \
                      SELECT COALESCE(MAX(t.seq), 0) AS s FROM tasks t \
                      JOIN task_groups g ON g.id = t.group_id WHERE g.parent_thread = ?1 \
+                     UNION ALL \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM steers WHERE thread_id = ?1 \
                  )",
                 params![thread_id],
                 |r| r.get(0),
@@ -1163,7 +1165,7 @@ impl Store {
 
     /// Keeps a message the harness took into a turn under way, at the place
     /// in the turn's answer it had come to.
-    pub(crate) fn insert_steer(&self, steer: NewSteer<'_>) -> Result<(), String> {
+    pub(crate) fn insert_steer(&self, steer: NewSteer<'_>) -> Result<u64, String> {
         let NewSteer {
             thread_id,
             turn_number,
@@ -1174,11 +1176,12 @@ impl Store {
             now,
         } = steer;
         let context: Option<&str> = None;
+        let seq = self.next_activity_seq(thread_id)?;
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, documents, at, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, length(CAST(answer AS BLOB)), ?8 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, documents, at, seq, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, length(CAST(answer AS BLOB)), ?8, ?9 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
                 params![
                     thread_id,
@@ -1188,6 +1191,7 @@ impl Store {
                     shares,
                     images,
                     documents,
+                    seq,
                     now
                 ],
             )
@@ -1195,7 +1199,8 @@ impl Store {
         if kept == 0 {
             return Err(format!("could not insert steered message: no turn {turn_number}"));
         }
-        self.touch_thread(thread_id, now)
+        self.touch_thread(thread_id, now)?;
+        Ok(seq as u64)
     }
 
     /// Keeps a message that waits behind turn `turn_number` of a thread, and

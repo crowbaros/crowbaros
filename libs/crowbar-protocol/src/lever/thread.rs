@@ -642,6 +642,8 @@ pub struct SteerWire {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

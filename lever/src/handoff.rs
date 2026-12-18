@@ -911,6 +911,7 @@ mod tests {
             images: Vec::new(),
             documents: Vec::new(),
             at: 5,
+            seq: None,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
         let t3 = sample_turn(3, "Current turn", "");
@@ -1346,6 +1347,7 @@ mod tests {
         t1.steered.push(SteerRecord {
             text: String::new(),
             at: 10,
+            seq: None,
             context: None,
             shares: Vec::new(),
             images: Vec::new(),

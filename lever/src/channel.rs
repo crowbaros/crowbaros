@@ -1406,6 +1406,18 @@ mod tests {
                     acts: Vec::new(),
                 },
             },
+            WireEvent::Steered {
+                thread: "t-1".into(),
+                turn: 1,
+                steer: crowbar_protocol::lever::SteerWire {
+                    text: "Switch approach".into(),
+                    at: None,
+                    seq: Some(9),
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                },
+            },
         ];
 
         for (offset, event) in events.iter().enumerate() {

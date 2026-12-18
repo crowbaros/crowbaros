@@ -266,6 +266,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  context TEXT,\n\
                  shares TEXT,\n\
                  at INTEGER NOT NULL,\n\
+                 seq INTEGER,\n\
                  created_at INTEGER NOT NULL\n\
              );\n\
              CREATE INDEX IF NOT EXISTS steers_by_turn ON steers(thread_id, turn_number);\n\
@@ -507,6 +508,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
+    ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
             .execute_batch(

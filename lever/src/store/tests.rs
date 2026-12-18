@@ -3664,13 +3664,26 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
             16,
         )
         .unwrap();
+    let steer_seq = store
+        .insert_steer(super::NewSteer {
+            thread_id: tid,
+            turn_number: turn,
+            text: "Check docs too",
+            shares: None,
+            images: None,
+            documents: None,
+            now: 17,
+        })
+        .unwrap();
 
     assert_eq!(act1.at, Some(0));
     assert_eq!(th_at, Some(0));
     assert_eq!(act2.at, Some(0));
     assert_eq!(sub.at, Some(prose_len));
     assert_eq!(cmp.at, Some(prose_len));
-    assert!(act1.seq < th_seq && th_seq < act2.seq && act2.seq < sub.seq && sub.seq < cmp.seq);
+    assert!(
+        act1.seq < th_seq && th_seq < act2.seq && act2.seq < sub.seq && sub.seq < cmp.seq && cmp.seq < Some(steer_seq)
+    );
 
     let loaded = store.get_thread(tid).unwrap().unwrap();
     let t = &loaded.turns[0];
@@ -3680,6 +3693,7 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
     assert_eq!(t.subagents[0].at, Some(prose_len));
     assert_eq!(t.subagents[0].seq, sub.seq);
     assert_eq!(t.compactions[0].seq, cmp.seq);
+    assert_eq!(t.steered[0].seq, Some(steer_seq));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

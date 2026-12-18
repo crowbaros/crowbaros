@@ -545,6 +545,7 @@ impl AgentState {
                 }
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     steer.at = existing.answer_bytes();
+                    steer.seq = steer.seq.or_else(|| Some(existing.next_local_seq()));
                     existing.steered.push(steer);
                     return true;
                 }
@@ -614,6 +615,7 @@ impl AgentState {
                 ) {
                     return false;
                 }
+                existing_act.cut_bytes = None;
                 let buf = existing_act.detail.get_or_insert_with(String::new);
                 buf.push_str(&text);
                 if buf.len() > MAX_LIVE_ACT_OUTPUT_BYTES {

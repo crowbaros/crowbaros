@@ -526,6 +526,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
     Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
+        seq: s.seq,
         shares: s.shares,
         images: s.images,
         documents: s.documents,
@@ -835,7 +836,8 @@ mod tests {
                 "acts": [{"act": "act-1", "kind": "command", "title": "ls", "state": "done", "at": 0, "order": 2}],
                 "thoughts": [{"thought": "th-1", "text": "Plan", "at": 0, "order": 3}],
                 "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "done", "at": 0, "order": 4}],
-                "tasks": [{"id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}]
+                "tasks": [{"id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
+                "steered": [{"text": "Pivot", "at": 0, "order": 6}]
             }]
         }"#;
         let Some(AgentEvent::Resumed(thread)) = decode_agent_event(resumed).unwrap() else {
@@ -849,6 +851,7 @@ mod tests {
         assert_eq!(turn.subagents[0].at, Some(0));
         assert_eq!(turn.tasks[0].seq, Some(5));
         assert_eq!(turn.tasks[0].at, Some(5));
+        assert_eq!(turn.steered[0].seq, Some(6));
 
         let live_act = br#"{"event":"act","thread":"t-1","turn":1,"act":"act-2","kind":"read","title":"a.rs","state":"done","at":0,"order":11,"seq":200}"#;
         assert!(matches!(
@@ -864,6 +867,11 @@ mod tests {
         assert!(matches!(
             decode_agent_event(live_sub).unwrap(),
             Some(AgentEvent::Subagent { subagent, .. }) if subagent.at == Some(3) && subagent.seq == Some(13)
+        ));
+        let live_steer = br#"{"event":"steered","thread":"t-1","turn":1,"text":"Check tests","order":14,"seq":203}"#;
+        assert!(matches!(
+            decode_agent_event(live_steer).unwrap(),
+            Some(AgentEvent::Steered { steer, .. }) if steer.seq == Some(14)
         ));
     }
 }

@@ -209,6 +209,7 @@ fn full_turn() -> Turn {
             Steer {
                 text: "Also the tests.".into(),
                 at: 4,
+                seq: None,
                 shares: vec![wire(share())],
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -216,6 +217,7 @@ fn full_turn() -> Turn {
             Steer {
                 text: "And the docs.".into(),
                 at: 0,
+                seq: None,
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),

@@ -245,7 +245,12 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
 }
 
 pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> Option<rows::HarnessMark> {
-    if let Some(later_move) = state.moves().iter().find(|m| !m.failed && m.turn > turn_number) {
+    if let Some(later_move) = state
+        .moves()
+        .iter()
+        .filter(|m| !m.failed && m.turn > turn_number)
+        .min_by_key(|m| m.turn)
+    {
         return Some(rows::move_endpoint_mark(
             &later_move.from_instance,
             &later_move.from_harness_name,
@@ -254,7 +259,12 @@ pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> 
             state.instances(),
         ));
     }
-    if let Some(earlier_move) = state.moves().iter().rev().find(|m| !m.failed && m.turn <= turn_number) {
+    if let Some(earlier_move) = state
+        .moves()
+        .iter()
+        .filter(|m| !m.failed && m.turn <= turn_number)
+        .max_by_key(|m| m.turn)
+    {
         return Some(rows::move_endpoint_mark(
             &earlier_move.to_instance,
             &earlier_move.to_harness_name,
@@ -272,10 +282,11 @@ pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> 
             state.instances(),
         ));
     }
-    state
-        .active_instance()
-        .and_then(|id| state.instances().iter().find(|i| i.config.id == id))
-        .map(|inst| rows::instance_mark(inst, state.instances()))
+    let active = state.active_instance()?;
+    if let Some(inst) = state.instances().iter().find(|i| i.config.id == active) {
+        return Some(rows::instance_mark(inst, state.instances()));
+    }
+    Some(rows::removed_mark(state.thread_harness_name().unwrap_or(active)))
 }
 
 pub(super) struct ActRowScope<'a> {
@@ -445,14 +456,18 @@ impl AgentSurface {
                 let mut actions = div().flex().items_center().gap(px(8.));
                 if long {
                     actions = actions.child(self.toggle(
-                        if whole {
-                            "All of it".into()
-                        } else {
-                            "Show all of it".into()
+                        controls::ToggleSpec {
+                            label: if whole {
+                                "All of it".into()
+                            } else {
+                                "Show all of it".into()
+                            },
+                            open: whole,
+                            action: ThreadAction::ActWhole(act.id.clone()),
+                            color: p.muted,
+                            stretch: false,
+                            focus_composer,
                         },
-                        whole,
-                        ThreadAction::ActWhole(act.id.clone()),
-                        p.muted,
                         p,
                         cx,
                     ));

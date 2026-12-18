@@ -623,11 +623,28 @@ impl AgentSurface {
                     }
                 }
             }
-        } else if self.model.read(cx).agent.composer_visible() {
+        } else if self.model.read(cx).agent.composer_visible() && self.composer_mounted(window, cx) {
             window.focus(&self.input.focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+
+    fn composer_mounted(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let Some(sub_id) = self.scroll.subagent_id.as_deref() else {
+            return true;
+        };
+        if f32::from(window.viewport_size().width) >= style::WIDE_FROM {
+            return true;
+        }
+        let agent = &self.model.read(cx).agent;
+        agent.pending_ask().is_some_and(|ask| {
+            matches!(ask.kind, agent::PendingAskKind::Question(_))
+                && agent
+                    .state()
+                    .find_subagent(sub_id)
+                    .is_some_and(|(turn, _)| render::subagent_owns_ask(turn, sub_id, &ask))
+        })
     }
 
     pub(crate) fn schedule_question_auto_advance(

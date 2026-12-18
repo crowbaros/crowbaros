@@ -5354,6 +5354,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
+            seq: Some(1),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5372,6 +5373,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
+            seq: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -5640,6 +5642,7 @@ fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
         turn.steered.push(Steer {
             text: "Check the count".into(),
             at,
+            seq: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -8160,6 +8163,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         steered: vec![Steer {
             text: "Also check b.rs".into(),
             at: at_p2,
+            seq: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -8552,6 +8556,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
     turn.steered = vec![super::types::Steer {
         text: "Steer at 600".into(),
         at: 600,
+        seq: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -8746,6 +8751,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             steered: vec![Steer {
                                 text: "Nudge".into(),
                                 at: 8,
+                                seq: None,
                                 shares: Vec::new(),
                                 images: Vec::new(),
                                 documents: Vec::new(),
@@ -8879,4 +8885,75 @@ fn truncated_act_detail_pages_through_read_act_while_share_reads_never_page() {
         Some("sub slice sub rest")
     );
     assert_eq!(state.turns()[0].subagents[0].acts[0].next_detail_offset(), None);
+}
+
+#[test]
+fn equal_offset_steer_splits_acts_in_chronological_order() {
+    use super::types::TimelineItem;
+
+    let mut state = AgentState::new(true);
+    let resumed = parse_agent_event(&serde_json::json!({
+        "reply": "resumed",
+        "thread": "t-1",
+        "title": "Steer ordering",
+        "working": true,
+        "turns": [{
+            "turn": 1,
+            "message": "Investigate",
+            "answer": "",
+            "state": "working"
+        }]
+    }))
+    .unwrap();
+    assert!(state.apply(resumed, true));
+
+    let act_a = parse_agent_event(&serde_json::json!({
+        "event": "act",
+        "thread": "t-1",
+        "turn": 1,
+        "act": "a-1",
+        "kind": "command",
+        "title": "cargo check",
+        "state": "done",
+        "at": 0,
+        "order": 1
+    }))
+    .unwrap();
+    let steer = parse_agent_event(&serde_json::json!({
+        "event": "steered",
+        "thread": "t-1",
+        "turn": 1,
+        "text": "Run clippy instead",
+        "order": 2
+    }))
+    .unwrap();
+    let act_b = parse_agent_event(&serde_json::json!({
+        "event": "act",
+        "thread": "t-1",
+        "turn": 1,
+        "act": "a-2",
+        "kind": "command",
+        "title": "cargo clippy",
+        "state": "done",
+        "at": 0,
+        "order": 3
+    }))
+    .unwrap();
+    assert!(state.apply(act_a, true));
+    assert!(state.apply(steer, true));
+    assert!(state.apply(act_b, true));
+
+    let items = state.turns()[0].timeline();
+    assert_eq!(items.len(), 3, "steer must split equal-offset acts into two bursts");
+    assert!(matches!(items[0], TimelineItem::WorkBurst { ref key, .. } if key == "burst:a-1"));
+    assert!(matches!(items[1], TimelineItem::Steer(s) if s.text == "Run clippy instead"));
+    assert!(matches!(items[2], TimelineItem::WorkBurst { ref key, .. } if key == "burst:a-2"));
+
+    let mut legacy = state.turns()[0].clone();
+    legacy.steered[0].seq = None;
+    let legacy_items = legacy.timeline();
+    assert!(matches!(
+        legacy_items.last(),
+        Some(TimelineItem::Steer(s)) if s.text == "Run clippy instead"
+    ));
 }

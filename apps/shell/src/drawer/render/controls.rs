@@ -256,6 +256,7 @@ pub(super) struct ToggleSpec {
     pub(super) action: ThreadAction,
     pub(super) color: u32,
     pub(super) stretch: bool,
+    pub(super) focus_composer: bool,
 }
 
 impl AgentSurface {
@@ -534,26 +535,8 @@ impl AgentSurface {
             }))
     }
 
-    pub(super) fn toggle(
-        &self,
-        label: String,
-        open: bool,
-        action: ThreadAction,
-        color: u32,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.toggle_sized(
-            ToggleSpec {
-                label,
-                open,
-                action,
-                color,
-                stretch: true,
-            },
-            p,
-            cx,
-        )
+    pub(super) fn toggle(&self, spec: ToggleSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.toggle_sized(spec, p, cx)
     }
 
     pub(super) fn compact_toggle(
@@ -597,6 +580,7 @@ impl AgentSurface {
             action,
             color,
             stretch,
+            focus_composer,
         } = spec;
         let control = control_id(&action);
         let key_action = action.clone();
@@ -633,7 +617,9 @@ impl AgentSurface {
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                if focus_composer {
+                    this.focus_composer(w, cx);
+                }
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
