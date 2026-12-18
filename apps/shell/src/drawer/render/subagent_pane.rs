@@ -76,7 +76,7 @@ impl AgentSurface {
             SubagentStands::Failed => p.danger(),
             SubagentStands::Ended => p.muted,
         };
-        let harness_icon = turn_harness_mark(&controller.state, turn.turn).map_or_else(
+        let harness_icon = turn_harness_mark(&controller.state, controller.state.instances(), turn.turn).map_or_else(
             || icon("robot", p.muted, 15.).into_any_element(),
             |mark| thread_list::harness_icon(&mark, 15., p.canvas, p).into_any_element(),
         );

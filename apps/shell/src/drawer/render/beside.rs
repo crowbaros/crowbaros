@@ -163,6 +163,9 @@ impl AgentSurface {
                                 let headline = thought.headline();
                                 record = record.child(
                                     div()
+                                        .id(SharedString::from(format!("parent-thought:{}", thought.id)))
+                                        .role(Role::Label)
+                                        .aria_label(headline.clone())
                                         .w_full()
                                         .px(px(4.))
                                         .py(px(2.))
@@ -183,7 +186,7 @@ impl AgentSurface {
                                         ),
                                 );
                             }
-                            agent::TimelineItem::WorkBurst { entries, .. } => {
+                            agent::TimelineItem::WorkBurst { key, entries } => {
                                 let running = matches!(turn.state, agent::TurnState::Working)
                                     && entries.iter().any(|entry| {
                                         matches!(
@@ -198,6 +201,9 @@ impl AgentSurface {
                                 let (burst_icon, summary) = agent::format_work_burst_summary(&entries, running);
                                 record = record.child(
                                     div()
+                                        .id(SharedString::from(format!("parent-{key}")))
+                                        .role(Role::Label)
+                                        .aria_label(summary.clone())
                                         .w_full()
                                         .px(px(4.))
                                         .py(px(2.))
@@ -260,7 +266,8 @@ impl AgentSurface {
                                     super::turn::SubagentStands::Failed => p.danger(),
                                     _ => p.muted,
                                 };
-                                let harness_mark = super::turn::turn_harness_mark(&parent, turn.turn);
+                                let harness_mark =
+                                    super::turn::turn_harness_mark(&parent, controller.state.instances(), turn.turn);
                                 let harness_icon = harness_mark.as_ref().map_or_else(
                                     || icon("robot", p.muted, 14.).into_any_element(),
                                     |mark| thread_list::harness_icon(mark, 14., p.canvas, p).into_any_element(),
@@ -279,6 +286,9 @@ impl AgentSurface {
                                     aria.push_str(&mark.name);
                                 }
                                 let parent_thread = parent.thread().unwrap_or_default().to_owned();
+                                let row_enabled = controller.state.connected()
+                                    && !controller.state.is_busy()
+                                    && !parent_thread.is_empty();
                                 let action = ThreadAction::OpenParentSubagent {
                                     parent: parent_thread,
                                     subagent: sub.id.clone(),
@@ -290,18 +300,21 @@ impl AgentSurface {
                                         .id(SharedString::from(control.clone()))
                                         .role(Role::Button)
                                         .aria_label(aria)
+                                        .aria_disabled(!row_enabled)
                                         .relative()
                                         .w_full()
-                                        .tab_index(0)
+                                        .when(row_enabled, |row| {
+                                            row.tab_index(0)
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                                                .focus(move |s| s.border_color(rgb(p.focus)))
+                                        })
                                         .pl(px(4.))
                                         .pr(px(6.))
                                         .py(px(4.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
                                         .border_color(transparent_black())
-                                        .focus(move |s| s.border_color(rgb(p.focus)))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
@@ -381,11 +394,15 @@ impl AgentSurface {
                                         .child(tracked(&surface.frame, control, true))
                                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.action(click.clone(), w, cx);
+                                            if row_enabled {
+                                                this.action(click.clone(), w, cx);
+                                            }
                                         }))
                                         .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                            cx.stop_propagation();
-                                            this.action(action.clone(), w, cx);
+                                            if row_enabled {
+                                                cx.stop_propagation();
+                                                this.action(action.clone(), w, cx);
+                                            }
                                         })),
                                 );
                             }

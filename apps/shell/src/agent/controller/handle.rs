@@ -690,15 +690,18 @@ impl AgentController {
             notify_drawer = true;
         }
 
-        if let Some((ref target_thread, ref sub_id)) = self.unfolded.pending_subagent
-            && self.state.thread() == Some(target_thread.as_str())
-            && !self.state.list_view()
-        {
-            let sub_id = sub_id.clone();
-            self.unfolded.pending_subagent = None;
-            if self.state.find_subagent(&sub_id).is_some() {
-                self.unfolded.open_subagent = Some(sub_id);
-                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        if let Some((target_thread, sub_id)) = self.unfolded.pending_subagent.clone() {
+            if self.state.list_view() || self.state.thread() != Some(target_thread.as_str()) {
+                self.unfolded.pending_subagent = None;
+            } else if !self.state.loading() {
+                if self.state.find_subagent(&sub_id).is_some() {
+                    self.unfolded.pending_subagent = None;
+                    self.unfolded.changes = None;
+                    self.unfolded.open_subagent = Some(sub_id);
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                } else if self.state.earlier_before().is_none() {
+                    self.unfolded.pending_subagent = None;
+                }
             }
         }
         if self
@@ -776,6 +779,7 @@ impl AgentController {
             && self.menu().is_none()
             && self.unfolded.changes.is_none()
             && self.unfolded.open_subagent.is_none()
+            && self.unfolded.pending_subagent.is_none()
             && self.suggestion().is_none()
             && self.state.beside_parent().is_some()
     }
@@ -1029,6 +1033,8 @@ impl AgentController {
                     self.apply_action(ThreadAction::ChangeView, &mut effects);
                 } else if self.unfolded.open_subagent.is_some() {
                     self.apply_action(ThreadAction::CloseSubagent, &mut effects);
+                } else if self.unfolded.pending_subagent.take().is_some() {
+                    effects.push(AgentEffect::NotifyDrawer);
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);

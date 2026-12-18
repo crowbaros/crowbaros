@@ -244,7 +244,11 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
         })
 }
 
-pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> Option<rows::HarnessMark> {
+pub(super) fn turn_harness_mark(
+    state: &agent::AgentState,
+    instances: &[crowbar_protocol::lever::HarnessInstanceStatus],
+    turn_number: u64,
+) -> Option<rows::HarnessMark> {
     if let Some(later_move) = state
         .moves()
         .iter()
@@ -256,7 +260,7 @@ pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> 
             &later_move.from_harness_name,
             later_move.from_kind,
             later_move.from_accent.as_deref(),
-            state.instances(),
+            instances,
         ));
     }
     if let Some(earlier_move) = state
@@ -270,7 +274,7 @@ pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> 
             &earlier_move.to_harness_name,
             earlier_move.to_kind,
             earlier_move.to_accent.as_deref(),
-            state.instances(),
+            instances,
         ));
     }
     if let Some(pending) = state.pending_move() {
@@ -279,12 +283,12 @@ pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> 
             &pending.from_harness_name,
             pending.from_kind,
             pending.from_accent.as_deref(),
-            state.instances(),
+            instances,
         ));
     }
     let active = state.active_instance()?;
-    if let Some(inst) = state.instances().iter().find(|i| i.config.id == active) {
-        return Some(rows::instance_mark(inst, state.instances()));
+    if let Some(inst) = instances.iter().find(|i| i.config.id == active) {
+        return Some(rows::instance_mark(inst, instances));
     }
     Some(rows::removed_mark(state.thread_harness_name().unwrap_or(active)))
 }
@@ -738,7 +742,7 @@ impl AgentSurface {
             SubagentStands::Failed => p.danger(),
             _ => p.muted,
         };
-        let harness_mark = turn_harness_mark(&controller.state, turn.turn);
+        let harness_mark = turn_harness_mark(&controller.state, controller.state.instances(), turn.turn);
         let harness_name = harness_mark.as_ref().map(|m| m.name.clone());
         let harness_icon = harness_mark.map_or_else(
             || icon("robot", p.muted, 14.).into_any_element(),

@@ -778,6 +778,7 @@ impl AgentController {
                 if self.state.find_subagent(&id).is_none() {
                     return false;
                 }
+                self.unfolded.pending_subagent = None;
                 let previous = self.unfolded.open_subagent.clone();
                 self.unfolded.toggle_subagent(id);
                 if previous != self.unfolded.open_subagent {
@@ -794,10 +795,15 @@ impl AgentController {
                 }));
             }
             ThreadAction::OpenParentSubagent { parent, subagent } => {
+                if !self.state.connected() || parent.is_empty() {
+                    return false;
+                }
                 if self.state.thread() == Some(parent.as_str()) && !self.state.list_view() {
                     if self.state.find_subagent(&subagent).is_none() {
                         return false;
                     }
+                    self.unfolded.pending_subagent = None;
+                    self.unfolded.changes = None;
                     let previous = self.unfolded.open_subagent.clone();
                     self.unfolded.open_subagent = Some(subagent);
                     if previous != self.unfolded.open_subagent {
@@ -814,6 +820,7 @@ impl AgentController {
                 }
             }
             ThreadAction::CloseSubagent => {
+                self.unfolded.pending_subagent = None;
                 let previous = self.unfolded.open_subagent.clone();
                 if !self.unfolded.close_subagent() {
                     return false;

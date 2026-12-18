@@ -786,20 +786,23 @@ impl AgentSurface {
                 )
             })
             .when(stale, |row| row.child(evidence::stale_note(p)))
-            .child(
-                div()
-                    .id(SharedString::from(format!("task-status:{}", task.id)))
-                    .role(Role::Label)
-                    .aria_label(right_text.clone())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(right_color))
-                    .child(right_text)
-                    .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
-            );
+            .when(!right_text.is_empty() || is_active, |row| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("task-status:{}", task.id)))
+                        .when(!right_text.is_empty(), |status| {
+                            status.role(Role::Label).aria_label(right_text.clone())
+                        })
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(right_color))
+                        .when(!right_text.is_empty(), |status| status.child(right_text))
+                        .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
+                )
+            });
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)

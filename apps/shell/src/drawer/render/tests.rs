@@ -6286,48 +6286,51 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
     use gpui::{px, size};
     use serde_json::json;
 
+    let answer = "First pass.\n\nRunning helpers.";
+    let after_first = "First pass.\n\n".len();
+    let turn_1 = json!({
+        "turn": 1,
+        "message": "Audit everything",
+        "answer": answer,
+        "state": "working",
+        "thoughts": [{"thought": "th-1", "text": "Checking architecture", "at": 0, "order": 1}],
+        "acts": [{"act": "act-1", "kind": "command", "title": "cargo test", "state": "done", "at": after_first, "order": 2}],
+        "subagents": [{
+            "subagent": "sub-native",
+            "title": "Native sibling",
+            "state": "working",
+            "started": 100,
+            "at": after_first,
+            "order": 3
+        }],
+        "requests": [{
+            "request": "req-native",
+            "subagent": "sub-native",
+            "kind": "permission",
+            "title": "Run sibling tool",
+            "state": "waiting",
+            "answers": [{"answer": "once", "name": "Allow once"}]
+        }],
+        "tasks": [{
+            "id": "test",
+            "group": "check",
+            "purpose": "Check the tests",
+            "turn": 1,
+            "position": 0,
+            "state": "done",
+            "instance": "work",
+            "model": "example",
+            "started": 1,
+            "ended": 5,
+            "child": {"thread": "child", "turn": 1},
+            "at": after_first,
+            "order": 4
+        }]
+    });
     let parent_record = json!({
         "thread": "parent",
         "title": "Mixed agents",
-        "turns": [{
-            "turn": 1,
-            "message": "Audit everything",
-            "answer": "Running helpers.",
-            "state": "working",
-            "thoughts": [{"thought": "th-1", "text": "Checking architecture", "at": 0, "order": 1}],
-            "acts": [{"act": "act-1", "kind": "command", "title": "cargo test", "state": "done", "at": 0, "order": 2}],
-            "subagents": [{
-                "subagent": "sub-native",
-                "title": "Native sibling",
-                "state": "working",
-                "started": 100,
-                "at": 0,
-                "order": 3
-            }],
-            "requests": [{
-                "request": "req-native",
-                "subagent": "sub-native",
-                "kind": "permission",
-                "title": "Run sibling tool",
-                "state": "waiting",
-                "answers": [{"answer": "once", "name": "Allow once"}]
-            }],
-            "tasks": [{
-                "id": "test",
-                "group": "check",
-                "purpose": "Check the tests",
-                "turn": 1,
-                "position": 0,
-                "state": "done",
-                "instance": "work",
-                "model": "example",
-                "started": 1,
-                "ended": 5,
-                "child": {"thread": "child", "turn": 1},
-                "at": 0,
-                "order": 4
-            }]
-        }]
+        "turns": [turn_1.clone()]
     });
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
@@ -6363,6 +6366,14 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
     assert!(
+        labels.contains(&"Checking architecture"),
+        "parent column beside delegated child must keep standalone thought headline: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Ran 1 command"),
+        "parent column beside delegated child must keep work burst summary: {labels:?}"
+    );
+    assert!(
         labels
             .iter()
             .any(|l| l.contains("Native sibling") && l.contains("Waiting for you")),
@@ -6379,10 +6390,52 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
     );
 
     click_drawer_control(&view, win, "parent-subagent:sub-native");
-    let mut parent_resumed = parent_record.clone();
-    parent_resumed["reply"] = json!("resumed");
     model.update(win, |m, _| {
-        m.agent.handle_event(parse_agent_event(&parent_resumed).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "thread-changes",
+                "threads": [{"thread": "parent", "title": "Mixed agents", "working": true, "waiting": true}]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Mixed agents",
+                "turns": [{
+                    "turn": 2,
+                    "message": "Latest turn",
+                    "answer": "Done.",
+                    "state": "done"
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.open_subagent_showing().map(str::to_owned)),
+        None,
+        "subagent stays pending while waiting for its earlier history page"
+    );
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "turns",
+                "thread": "parent",
+                "more": false,
+                "turns": [turn_1]
+            }))
+            .unwrap(),
+        );
     });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
