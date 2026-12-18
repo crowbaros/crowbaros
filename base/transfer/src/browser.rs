@@ -55,15 +55,17 @@ pub(super) fn connected_interfaces(entries: impl IntoIterator<Item = InterfaceAd
             });
         }
     }
-    interfaces.sort_by_key(|interface| {
-        let local = match interface.address {
-            IpAddr::V4(ip) => ip.is_private(),
-            IpAddr::V6(ip) => ip.is_unique_local(),
-        };
-        (!local, interface.address)
-    });
+    interfaces.sort_by(|a, b| interface_key(a).cmp(&interface_key(b)));
     interfaces.dedup_by_key(|interface| interface.address);
     interfaces
+}
+
+fn interface_key(interface: &BrowserInterface) -> (bool, IpAddr, &str) {
+    let local = match interface.address {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    };
+    (!local, interface.address, &interface.name)
 }
 
 fn callbacks(shared: &Arc<Shared>) -> BrowserDropCallbacks {

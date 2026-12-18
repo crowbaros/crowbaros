@@ -187,7 +187,7 @@ fn connected_lan_addresses_come_first_without_offering_disconnected_or_duplicate
         adapter("down", [192, 0, 2, 2].into(), Flags::IFF_UP),
         adapter("lan6", unique, running),
         adapter("lan", local, running),
-        adapter("duplicate", local, running),
+        adapter("lan-alias", local, running),
         adapter("loop", [192, 0, 2, 3].into(), running | Flags::IFF_LOOPBACK),
     ];
     let mut reverse = entries.clone();
@@ -195,8 +195,8 @@ fn connected_lan_addresses_come_first_without_offering_disconnected_or_duplicate
     for order in [entries, reverse] {
         let result = browser::connected_interfaces(order);
         assert_eq!(
-            result.iter().map(|i| i.address).collect::<Vec<_>>(),
-            [local, unique, public]
+            result.iter().map(|i| (i.address, i.name.as_str())).collect::<Vec<_>>(),
+            [(local, "lan"), (unique, "lan6"), (public, "public")]
         );
     }
 }
