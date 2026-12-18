@@ -68,15 +68,19 @@ impl ThemeTrial {
         edit: EditPreview<ActiveTheme>,
         pixels: Option<Arc<Vec<u8>>>,
     ) -> Result<Self, ActionError> {
-        let expected = paths.theme_store().display_appearance().map_err(revision::store_error)?;
+        let expected = paths
+            .theme_store()
+            .display_appearance()
+            .map_err(revision::store_error)?;
         revision::check_revision(&expected, Some(edit.settings.base_revision))?;
         let active = &edit.active;
         let invalid = || ActionError::invalid_input("Invalid desktop preview.");
         if !active.valid_preview()
             || edit.settings.editor.as_ref().is_some_and(|editor| {
-                !editor.valid_preview() || editor.studio != active.studio
-                || (editor.contrast == crowbar_theme::accessibility::ContrastMode::High)
-                    != (active.contrast == crowbar_theme::accessibility::ContrastMode::High)
+                !editor.valid_preview()
+                    || editor.studio != active.studio
+                    || (editor.contrast == crowbar_theme::accessibility::ContrastMode::High)
+                        != (active.contrast == crowbar_theme::accessibility::ContrastMode::High)
             })
             || pixels.as_ref().map_or(0, |data| data.len()) != edit.wallpaper_bytes as usize
             || edit.keep_wallpaper && pixels.is_some()
@@ -84,7 +88,11 @@ impl ThemeTrial {
             return Err(invalid());
         }
         if !edit.keep_wallpaper {
-            let info = pixels.as_ref().map(|data| wallpaper::decode(data).map(|(info, _)| info)).transpose().map_err(|_| invalid())?;
+            let info = pixels
+                .as_ref()
+                .map(|data| wallpaper::decode(data).map(|(info, _)| info))
+                .transpose()
+                .map_err(|_| invalid())?;
             if info.as_ref().map(|i| &i.revision) != active.background_revision.as_ref() {
                 return Err(invalid());
             }
@@ -112,20 +120,28 @@ impl ThemeTrial {
     /// Mutable previews carry their own resolved settings until the next saved revision.
     pub fn edit(&self) -> Option<&EditSettings<ActiveTheme>> {
         match &self.source {
-            Source::Draft(StagedDraft { choice: Preview::Edit(edit), .. }) => Some(&edit.settings),
+            Source::Draft(StagedDraft {
+                choice: Preview::Edit(edit),
+                ..
+            }) => Some(&edit.settings),
             _ => None,
         }
     }
 
     pub fn edit_pixels(&self) -> Option<Arc<Vec<u8>>> {
         match &self.source {
-            Source::Draft(StagedDraft { choice: Preview::Edit(_), pixels, .. }) => pixels.clone(),
+            Source::Draft(StagedDraft {
+                choice: Preview::Edit(_),
+                pixels,
+                ..
+            }) => pixels.clone(),
             _ => None,
         }
     }
 
     pub fn applies_to(&self, saved: &SavedAppearance) -> bool {
-        self.base_revision() >= saved.last_reset() && self.edit().is_none_or(|edit| edit.base_revision == saved.revision())
+        self.base_revision() >= saved.last_reset()
+            && self.edit().is_none_or(|edit| edit.base_revision == saved.revision())
     }
 
     fn from_prepared(prepared: PreparedTheme) -> Result<Self, AppearanceError> {
@@ -168,7 +184,10 @@ impl ThemeTrial {
 
     pub fn draft(&self) -> Option<&DraftChoice> {
         match &self.source {
-            Source::Draft(StagedDraft { choice: Preview::Saved(draft), .. }) => Some(draft),
+            Source::Draft(StagedDraft {
+                choice: Preview::Saved(draft),
+                ..
+            }) => Some(draft),
             _ => None,
         }
     }
@@ -198,7 +217,11 @@ impl ThemeTrial {
 
     /// Resolve the staged design against the most recent Studio Mode setting.
     pub fn active(&self, studio: bool) -> ActiveTheme {
-        if let Source::Draft(StagedDraft { choice: Preview::Edit(edit), .. }) = &self.source {
+        if let Source::Draft(StagedDraft {
+            choice: Preview::Edit(edit),
+            ..
+        }) = &self.source
+        {
             return edit.active.clone();
         }
         let saved = self.expected();

@@ -375,7 +375,14 @@ impl AppearancePage {
         cx.spawn(async move |this, cx| {
             let opened = launch.await.is_ok();
             let _ = this.update(cx, |this, cx| {
-                let inspector = &mut this.pages.appearance.inspector;
+                let page = &mut this.pages.appearance;
+                if opened {
+                    page.state.trial = None;
+                    page.live.cancel();
+                    page.state.desktop_preview = false;
+                    page.state.preview_paused = true;
+                }
+                let inspector = &mut page.inspector;
                 inspector.opening = false;
                 inspector.notice = Some(if opened {
                     "Theme Studio opened. Your draft stays in Settings."

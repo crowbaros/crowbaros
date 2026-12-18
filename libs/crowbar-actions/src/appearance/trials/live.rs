@@ -10,7 +10,9 @@ use crate::{
     },
 };
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{EditPreview, EditReady, EditSettings, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo};
+use crowbar_protocol::launcher::{
+    EditPreview, EditReady, EditSettings, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo,
+};
 use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, artwork::Recipe, personalization::Field, wallpaper};
 use std::{
     io::Write,
@@ -56,7 +58,11 @@ impl LiveEdit {
         Self {
             palette: Palette::Settings(Box::new(EditPreview {
                 active,
-                settings: EditSettings { base_revision, reduced_motion, editor: Some(editor) },
+                settings: EditSettings {
+                    base_revision,
+                    reduced_motion,
+                    editor: Some(editor),
+                },
                 keep_wallpaper: true,
                 wallpaper_bytes: 0,
             })),
@@ -80,7 +86,10 @@ impl LiveEdit {
             (None, Some(index)) => PictureSource::Draft(ReviewedPicture(draft.pictures()[index].clone())),
             _ => PictureSource::Keep,
         };
-        Self { palette: Palette::Design(draft.variant, Box::new(draft.colors())), picture }
+        Self {
+            palette: Palette::Design(draft.variant, Box::new(draft.colors())),
+            picture,
+        }
     }
 
     fn prepare(self, paths: &AppearancePaths, cache: &mut Option<Cached>) -> Result<Prepared, ActionError> {
@@ -88,14 +97,21 @@ impl LiveEdit {
         let mut edit = match self.palette {
             Palette::Settings(edit) => *edit,
             Palette::Design(tone, colors) => {
-                let saved = paths.theme_store().display_appearance().map_err(revision::store_error)?;
+                let saved = paths
+                    .theme_store()
+                    .display_appearance()
+                    .map_err(revision::store_error)?;
                 if saved.wallpaper_pinned() {
                     picture = PictureSource::Keep;
                 }
-                let display = saved.preferences().display_colors(tone, &colors, Field {
-                    locked: saved.personalization().locked_accent,
-                    ..Default::default()
-                });
+                let display = saved.preferences().display_colors(
+                    tone,
+                    &colors,
+                    Field {
+                        locked: saved.personalization().locked_accent,
+                        ..Default::default()
+                    },
+                );
                 EditPreview {
                     active: ActiveTheme {
                         theme_id: "draft-preview".into(),
@@ -156,7 +172,10 @@ impl Cached {
             }
             _ => return Err(invalid_reply()),
         };
-        Ok(Self { source, pixels: Arc::new(pixels) })
+        Ok(Self {
+            source,
+            pixels: Arc::new(pixels),
+        })
     }
 }
 
@@ -175,12 +194,16 @@ impl Prepared {
             socket.write_all(&bytes).map_err(|_| invalid_reply())?;
         }
         let reply = read_bounded_line(&socket, MAX_REPLY_BYTES).map_err(|_| invalid_reply())?;
-        let Reply::Accepted(info) = serde_json::from_str::<Reply<TrialInfo>>(&reply).map_err(|_| invalid_reply())? else {
+        let Reply::Accepted(info) = serde_json::from_str::<Reply<TrialInfo>>(&reply).map_err(|_| invalid_reply())?
+        else {
             return Err(invalid_reply());
         };
-        if !valid(&info) || info.base_revision != self.edit.settings.base_revision
-            || info.theme_id != self.edit.active.theme_id || info.draft.is_some()
-            || info.background != self.edit.active.background || info.keeps_photo != self.edit.keep_wallpaper
+        if !valid(&info)
+            || info.base_revision != self.edit.settings.base_revision
+            || info.theme_id != self.edit.active.theme_id
+            || info.draft.is_some()
+            || info.background != self.edit.active.background
+            || info.keeps_photo != self.edit.keep_wallpaper
         {
             return Err(invalid_reply());
         }
@@ -229,13 +252,21 @@ impl Worker {
             }
             state.cache = cache;
             let weak = Arc::downgrade(&self);
-            state.shown = result.ok().and_then(|trial| trial.watch_end(move || Self::ended(weak, generation)).ok());
+            state.shown = result
+                .ok()
+                .and_then(|trial| trial.watch_end(move || Self::ended(weak, generation)).ok());
             drop(state);
             (self.changed)();
         }
     }
 
-    fn send(&self, paths: &AppearancePaths, generation: u64, edit: LiveEdit, cache: &mut Option<Cached>) -> Result<ConnectedTrial, ActionError> {
+    fn send(
+        &self,
+        paths: &AppearancePaths,
+        generation: u64,
+        edit: LiveEdit,
+        cache: &mut Option<Cached>,
+    ) -> Result<ConnectedTrial, ActionError> {
         let prepared = edit.prepare(paths, cache)?;
         let socket = connect(paths)?.ok_or_else(unavailable)?;
         {
@@ -270,7 +301,10 @@ pub struct LivePreview {
 impl LivePreview {
     pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
-            worker: Arc::new(Worker { state: Mutex::default(), changed: Box::new(changed) }),
+            worker: Arc::new(Worker {
+                state: Mutex::default(),
+                changed: Box::new(changed),
+            }),
             requested: None,
         }
     }
@@ -296,7 +330,10 @@ impl LivePreview {
         } else if !state.running {
             let paths = paths.clone();
             let worker = self.worker.clone();
-            state.running = std::thread::Builder::new().name("desktop-edit".into()).spawn(move || worker.run(paths)).is_ok();
+            state.running = std::thread::Builder::new()
+                .name("desktop-edit".into())
+                .spawn(move || worker.run(paths))
+                .is_ok();
             if !state.running {
                 state.shown = None;
             }

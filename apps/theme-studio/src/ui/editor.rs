@@ -909,6 +909,8 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edit = self.live_edit(cx);
+        self.desktop.update(&self.paths, edit);
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);

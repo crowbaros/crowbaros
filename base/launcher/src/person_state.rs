@@ -189,7 +189,9 @@ pub(super) fn desktop_picture<T>(
 ) -> Result<T, String> {
     let store = theme_store(home);
     let saved = read_appearance(&store, uid)?;
-    let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved)) else {
+    let Some(Overlay { choice, .. }) =
+        trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved))
+    else {
         return wallpaper_data_in(
             home,
             uid,
@@ -300,7 +302,9 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
     active.background_path = None;
     let catalog = store.list_themes();
     let selected = catalog.iter().find(|theme| match &trial {
-        Some(shown) => shown.choice.edit().is_none() && shown.choice.draft().is_none() && *theme == shown.choice.design(),
+        Some(shown) => {
+            shown.choice.edit().is_none() && shown.choice.draft().is_none() && *theme == shown.choice.design()
+        }
         None => saved.matches_theme(theme),
     });
     let shipped_backgrounds = if trial.is_some() {

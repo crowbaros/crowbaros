@@ -300,7 +300,7 @@ fn a_contrast_notice_keeps_the_saved_name_readable_at_desktop_width(cx: &mut Tes
     );
     assert!(
         report
-            .find(Role::Status, "Desktop preview: Nullkeel Light · Signal Feather")
+            .find(Role::Status, "Desktop preview: Nullkeel Light · Hoarfrost")
             .is_some()
     );
 }

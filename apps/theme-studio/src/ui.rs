@@ -17,7 +17,7 @@ use colors::Command as ColorCommand;
 use compare::Command as CompareCommand;
 use crowbar_actions::appearance::drafts::{Draft, PictureUse as Pick};
 use crowbar_actions::appearance::{
-    AppearancePaths,
+    AppearancePaths, LiveEdit, LivePreview,
     drafts::{self, PICTURE_LIMIT},
 };
 use crowbar_theme::{
@@ -253,6 +253,8 @@ struct Studio {
     name: Entity<InputState>,
     theme_name: Entity<InputState>,
     design: Option<Draft>,
+    saved_preview: Option<LiveEdit>,
+    desktop: LivePreview,
     previews: Vec<Arc<RenderImage>>,
     review: Option<review::Sheet>,
     comparison: Option<compare::Comparison>,
@@ -311,7 +313,21 @@ impl Studio {
                 cx.notify();
             }
         });
+        let (tx, rx) = async_channel::bounded(1);
+        let desktop = LivePreview::new(move || {
+            let _ = tx.try_send(());
+        });
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut s = Self {
+            desktop,
+            saved_preview: None,
             draft: DraftGuard::default(),
             _subscriptions: [edits, create],
             paths,
@@ -402,6 +418,17 @@ impl Studio {
                 }
             });
         }));
+    }
+
+    fn live_edit(&self, cx: &App) -> Option<LiveEdit> {
+        let draft = self.design.as_ref()?;
+        if self.comparison.is_some() || self.reviewing_artwork() || self.superseded() {
+            return None;
+        }
+        let colors = self.colors.open().then(|| self.colors.preview(draft, cx));
+        let study = self.art.preview();
+        let edit = LiveEdit::design(colors.as_ref().unwrap_or(draft), study);
+        (self.saved_preview.as_ref() != Some(&edit)).then_some(edit)
     }
 
     fn preview_palette(&self) -> UiPalette {
@@ -808,6 +835,8 @@ impl Studio {
 
     fn clear_design(&mut self, w: &mut Window) {
         self.design = None;
+        self.saved_preview = None;
+        self.desktop.cancel();
         self.draft = Default::default();
         self.colors.reset();
         for image in self.previews.drain(..) {

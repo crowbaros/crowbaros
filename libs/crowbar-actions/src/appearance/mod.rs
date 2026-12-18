@@ -54,8 +54,9 @@ pub use themes::{
     save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, DraftConnection, EditorTrial, LiveEdit, LivePreview, ThemeApplied, TrialWatch, accept_trial, apply_named_theme,
-    apply_saved_draft, cancel_trial, connect_draft_trial, connected_trial, current_trial, preview_theme,
+    ConnectedTrial, DraftConnection, EditorTrial, LiveEdit, LivePreview, ThemeApplied, TrialWatch, accept_trial,
+    apply_named_theme, apply_saved_draft, cancel_trial, connect_draft_trial, connected_trial, current_trial,
+    preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, AppAppearance, Appearance, AppearanceEdits, AppearanceGetArgs,

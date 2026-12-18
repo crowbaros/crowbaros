@@ -64,6 +64,59 @@ impl AppearanceState {
             .is_some_and(|draft| draft.edited_apps().any(|edited| edited == app))
     }
 
+    pub(super) fn live_edit(&self) -> Option<appearance::LiveEdit> {
+        if self.trial.is_some() || self.load_error || self.preview_paused || !self.has_unsaved_edits() {
+            return None;
+        }
+        let saved = self.latest_revision()?.choice();
+        let prefs = self.displayed();
+        let design = self.chosen_design();
+        let mut active = saved.active_without_path();
+        if let Some(theme) = design {
+            active.theme_id.clone_from(&theme.id);
+            active.theme_name.clone_from(&theme.name);
+            active.appearance = theme.appearance;
+        }
+        let colors = self.display_colors(design)?;
+        active.studio = prefs.studio;
+        active.colors = colors.colors;
+        active.contrast = colors.contrast;
+        active.visuals = self.visuals();
+        active.typography = self.typography();
+        active.cursor = self.cursor();
+        active.icons = self.icons();
+        if let Some(draft) = &self.catalog_draft {
+            active.background.clone_from(&draft.background);
+            active.background_revision = None;
+        } else if self.selection.wallpaper {
+            active.background = Some(prefs.wallpaper.background_filename().into());
+            active.background_revision = None;
+        }
+        let mut editor = active.clone();
+        if let Some(theme) = self.app_palette(Application::Editor) {
+            let display = self.display_colors(Some(&theme))?;
+            editor.theme_id.clone_from(&theme.id);
+            editor.theme_name.clone_from(&theme.name);
+            editor.appearance = theme.appearance;
+            editor.colors = display.colors;
+            editor.contrast = display.contrast;
+            editor.background = None;
+            editor.background_revision = None;
+        }
+        let edit = appearance::LiveEdit::settings(saved.revision(), active, editor, prefs.reduced_motion);
+        Some(
+            if let Some(draft) = &self.catalog_draft
+                && let Some(name) = &draft.background
+            {
+                edit.catalog(&draft.theme, name, draft.digest)
+            } else if self.selection.wallpaper || (self.catalog_draft.is_some() && !self.photo_lock()) {
+                edit.builtin()
+            } else {
+                edit
+            },
+        )
+    }
+
     pub(super) fn app_edition_changed(&self, app: Application) -> bool {
         let Some(prefs) = self.personalization() else {
             return false;

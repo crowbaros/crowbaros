@@ -227,15 +227,22 @@ impl ActiveTheme {
             && self.background_path.is_none()
             && validate_slug(&self.theme_id).is_ok()
             && validate_label(&self.theme_name).is_ok()
-            && self.background.as_ref().is_none_or(|name| validate_filename(name).is_ok())
-            && self.background_revision.as_ref().is_none_or(|revision| wallpaper::valid_revision(revision))
+            && self
+                .background
+                .as_ref()
+                .is_none_or(|name| validate_filename(name).is_ok())
+            && self
+                .background_revision
+                .as_ref()
+                .is_none_or(|revision| wallpaper::valid_revision(revision))
             && preferences::AppearancePreferences {
                 studio: self.studio,
                 high_contrast: self.contrast == accessibility::ContrastMode::High,
                 ..Default::default()
             }
             .display_colors(self.appearance, &self.colors, Default::default())
-            .colors == self.colors
+            .colors
+                == self.colors
     }
 
     /// Keep the preview's local choices while following global settings during a desktop trial.

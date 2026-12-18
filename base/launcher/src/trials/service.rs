@@ -13,7 +13,8 @@ use crowbar_ipc::{
     process::peer_invocation,
 };
 use crowbar_protocol::launcher::{
-    EditPreview, EditReady, MAX_TRIAL_PALETTE_BYTES, Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialReview, TrialStatus,
+    EditPreview, EditReady, MAX_TRIAL_PALETTE_BYTES, Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette,
+    TrialReview, TrialStatus,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -205,7 +206,9 @@ impl Trials {
     pub(crate) fn observe_saved(&self, saved: &crowbar_theme::store::SavedAppearance) {
         self.with(|s, _| {
             s.observe_reset(saved.last_reset());
-            if s.visible().is_some_and(|shown| shown.choice.edit().is_some() && shown.choice.base_revision() < saved.revision()) {
+            if s.visible()
+                .is_some_and(|shown| shown.choice.edit().is_some() && shown.choice.base_revision() < saved.revision())
+            {
                 s.visible = None;
             }
         });
@@ -364,11 +367,20 @@ impl Trials {
         .to_value())
     }
 
-    fn read_edit(&self, paths: &AppearancePaths, client: &Client, stream: &UnixStream) -> Result<ThemeTrial, ActionError> {
-        let previous = self.with(|s, _| s.visible()
-            .filter(|shown| shown.ticket.owned_by(client))
-            .and_then(|shown| Some((shown.choice.wallpaper()?.revision.clone(), shown.choice.edit_pixels()?))));
-        let ready = EditReady { wallpaper_revision: previous.as_ref().map(|(revision, _)| revision.clone()) };
+    fn read_edit(
+        &self,
+        paths: &AppearancePaths,
+        client: &Client,
+        stream: &UnixStream,
+    ) -> Result<ThemeTrial, ActionError> {
+        let previous = self.with(|s, _| {
+            s.visible()
+                .filter(|shown| shown.ticket.owned_by(client))
+                .and_then(|shown| Some((shown.choice.wallpaper()?.revision.clone(), shown.choice.edit_pixels()?)))
+        });
+        let ready = EditReady {
+            wallpaper_revision: previous.as_ref().map(|(revision, _)| revision.clone()),
+        };
         write_json_line(&mut &*stream, &Reply::Accepted(ready)).map_err(unavailable)?;
         let mut reader = BufReader::new(stream);
         let invalid = || ActionError::invalid_input("Invalid desktop preview.");
@@ -379,7 +391,9 @@ impl Trials {
             None
         } else if !(crowbar_theme::wallpaper::HEADER_LEN..=crowbar_theme::wallpaper::MAX_FILE_BYTES).contains(&count) {
             return Err(invalid());
-        } else if let Some((revision, pixels)) = previous && edit.active.background_revision.as_ref() == Some(&revision) {
+        } else if let Some((revision, pixels)) = previous
+            && edit.active.background_revision.as_ref() == Some(&revision)
+        {
             Some(pixels)
         } else {
             let mut data = vec![0; count];
@@ -404,7 +418,10 @@ impl Trials {
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         if !matches!(
             command,
-            TrialCommand::Preview { .. } | TrialCommand::PreviewEdit {} | TrialCommand::PreviewDraft { .. } | TrialCommand::Browse { .. }
+            TrialCommand::Preview { .. }
+                | TrialCommand::PreviewEdit {}
+                | TrialCommand::PreviewDraft { .. }
+                | TrialCommand::Browse { .. }
         ) && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
             && let Ok(saved) = paths.theme_store().display_appearance()
         {
@@ -422,7 +439,9 @@ impl Trials {
             }
             TrialCommand::PreviewEdit {} => {
                 if !matches!(client, Client::Person { .. }) {
-                    return Err(ActionError::permission_denied("A desktop edit needs a personal editor connection."));
+                    return Err(ActionError::permission_denied(
+                        "A desktop edit needs a personal editor connection.",
+                    ));
                 }
                 return self.stage(stream, paths, client, true, || self.read_edit(paths, client, stream));
             }

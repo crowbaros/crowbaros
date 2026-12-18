@@ -226,6 +226,8 @@ impl Studio {
                 "Review artwork · Keep saves a private draft.".into()
             } else if suggestion {
                 "Temporary suggestion".into()
+            } else if self.desktop.showing() {
+                "Desktop preview · Apply to keep these changes.".into()
             } else if clean {
                 "Saved draft".into()
             } else if self.draft.is_dirty() {
@@ -268,7 +270,13 @@ impl Studio {
                         })
                         .when(compact_artwork && clean && !warning, |d| d.child("Trial"))
                         .when(small && has_draft && !clean && !warning, |d| {
-                            d.child(if self.draft.is_dirty() { "Unsaved" } else { "New" })
+                            d.child(if self.desktop.showing() {
+                                "Live"
+                            } else if self.draft.is_dirty() {
+                                "Unsaved"
+                            } else {
+                                "New"
+                            })
                         }),
                 )
                 .when(has_draft, |d| {

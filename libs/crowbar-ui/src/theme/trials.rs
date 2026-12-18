@@ -121,7 +121,9 @@ impl Shared {
         if palette.trial == change {
             return !palette.tx.is_closed();
         }
-        let continuing = change.as_ref().and_then(|event| event.edit.as_ref())
+        let continuing = change
+            .as_ref()
+            .and_then(|event| event.edit.as_ref())
             .is_some_and(|edit| edit.base_revision == palette.revision && palette.trial.is_some());
         palette.trial = change;
         if !continuing && let Ok(saved) = store.display_appearance() {
@@ -184,7 +186,9 @@ impl Shared {
 }
 
 fn valid(change: &TrialPalette<ActiveTheme>) -> bool {
-    let Some(active) = &change.active else { return change.edit.is_none() };
+    let Some(active) = &change.active else {
+        return change.edit.is_none();
+    };
     if change.sequence == 0 || !active.valid_preview() {
         return false;
     }

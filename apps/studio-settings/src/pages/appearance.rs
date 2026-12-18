@@ -151,6 +151,8 @@ pub(crate) struct AppearanceState {
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     trial: Option<appearance::TrialWatch>,
+    desktop_preview: bool,
+    preview_paused: bool,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -290,6 +292,8 @@ impl AppearanceState {
             results: None,
             catalog_draft: None,
             trial: None,
+            desktop_preview: false,
+            preview_paused: false,
             previewing: false,
             load_error: false,
             error: None,
@@ -675,6 +679,7 @@ impl AppearanceState {
 
     fn mark_changed(&mut self) {
         self.trial = None;
+        self.preview_paused = false;
         self.previewing = self.has_unsaved_edits();
         if !self.previewing
             && let Some(latest) = self.external.take()
@@ -939,11 +944,12 @@ impl AppearanceState {
     }
 
     pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
-        self.has_unsaved_edits().then_some(if self.trial.is_some() {
-            PreviewScope::Desktop
-        } else {
-            PreviewScope::Settings
-        })
+        self.has_unsaved_edits()
+            .then_some(if self.trial.is_some() || self.desktop_preview {
+                PreviewScope::Desktop
+            } else {
+                PreviewScope::Settings
+            })
     }
 
     fn needs_footer(&self) -> bool {
@@ -1012,6 +1018,7 @@ impl PreviewScope {
 
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
+    live: appearance::LivePreview,
     gallery: gallery::Gallery,
     history: Option<history::Browser>,
     inspector: inspector::Inspector,
@@ -1031,7 +1038,36 @@ impl AppearancePage {
         cx: &mut Context<Settings>,
     ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
+        let (tx, rx) = async_channel::bounded(1);
+        let live = appearance::LivePreview::new(move || {
+            let _ = tx.try_send(());
+        });
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        let page = &mut this.pages.appearance;
+                        let visible = page.live.showing();
+                        if page.state.desktop_preview
+                            && !visible
+                            && page.state.has_unsaved_edits()
+                            && !page.state.in_flight()
+                            && page.state.status.is_empty()
+                        {
+                            page.state.status = PREVIEW_ENDED.into();
+                        }
+                        page.state.desktop_preview = visible;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            live,
             gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
             history: None,
@@ -1175,6 +1211,7 @@ impl AppearancePage {
                     let _ = this.update(cx, |this, cx| {
                         let state = &mut this.pages.appearance.state;
                         if state.trial.take().is_some() {
+                            state.preview_paused = true;
                             if !state.in_flight() && state.status.is_empty() && !state.load_error {
                                 state.status = PREVIEW_ENDED.into();
                             }
@@ -1202,7 +1239,7 @@ impl AppearancePage {
             .active_palette()
             .with_fonts(book.resolve(state.typography()))
             .with_icons(state.icons().resolve(studio));
-        if state.trial.is_some() || !state.has_unsaved_edits() {
+        if state.trial.is_some() || state.desktop_preview || !state.has_unsaved_edits() {
             return (preview, preview);
         }
         let saved = state.live_theme.palette;
@@ -1333,6 +1370,8 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.live.cancel();
+        self.state.desktop_preview = false;
         self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
@@ -1355,6 +1394,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        self.live.update(&self.state.paths, self.state.live_edit());
         self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
         self.inspector.prepare_applications(&self.state, window, cx);
@@ -1426,6 +1466,8 @@ impl SettingsPage for AppearancePage {
                 let page = &mut this.pages.appearance;
                 let outcome = page.state.finish_save(result);
                 if outcome != SaveOutcome::Failed {
+                    page.live.cancel();
+                    page.state.desktop_preview = false;
                     this.close_guard.keep_editing();
                 }
                 if outcome == SaveOutcome::Refresh {
@@ -1441,6 +1483,8 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.browsing_history() && self.state.undo() {
+            self.live.cancel();
+            self.state.desktop_preview = false;
             if !self.state.load_error {
                 self.state.status = format!("Back to {}.", self.state.saved_name());
             }
@@ -1486,7 +1530,7 @@ impl SettingsPage for AppearancePage {
         if !state.status.is_empty() || state.in_flight() || state.load_error || !state.has_unsaved_edits() {
             return state.footer_status();
         }
-        if state.trial.is_some() {
+        if state.trial.is_some() || state.desktop_preview {
             return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
         }
         "Preview in Settings. Save to keep your changes.".into()
@@ -1649,9 +1693,13 @@ mod tests {
         let mut state = AppearanceState::load(fx.paths.clone());
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
-        assert_eq!(state.selected_picture(), None);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        let saved = AppearanceState::load(fx.paths.clone());
+        assert_eq!(saved.selected_picture(), Some("nightwatch.png"));
+        assert!(state.live_edit().is_some());
         save_and_reload(&mut state);
-        assert_eq!(state.selected_picture(), None);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        assert!(state.live_edit().is_none());
         assert!(state.choose_picture(2, None));
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         save_and_reload(&mut state);
