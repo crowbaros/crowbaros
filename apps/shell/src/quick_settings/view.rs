@@ -35,6 +35,7 @@ impl Control {
             Self::Microphone => "Microphone",
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
+            Self::Transfer => "Transfer",
             Self::Settings => "Studio Settings",
             Self::Lock => "Lock",
             Self::Power => "Power",
@@ -54,6 +55,7 @@ impl Control {
             Self::Wifi => Icon::Wifi,
             Self::Bluetooth if !status.bluetooth.powered => Icon::BluetoothOff,
             Self::Bluetooth => Icon::Bluetooth,
+            Self::Transfer => Icon::Transfer,
             Self::Settings => Icon::Settings,
             Self::Lock => Icon::Lock,
             Self::Power | Self::Off => Icon::Power,
@@ -73,6 +75,8 @@ impl Change {
             Self::Microphone => "Updating microphone…",
             Self::Wifi(true) | Self::Bluetooth(true) => "Turning on…",
             Self::Wifi(false) | Self::Bluetooth(false) => "Turning off…",
+            Self::Transfer(true) => "Making discoverable…",
+            Self::Transfer(false) => "Hiding from nearby devices…",
         }
     }
 
@@ -95,6 +99,8 @@ impl Change {
             Self::Wifi(false) => "Couldn’t turn off Wi-Fi. Try again.",
             Self::Bluetooth(true) => "Couldn’t turn on Bluetooth. Try again.",
             Self::Bluetooth(false) => "Couldn’t turn off Bluetooth. Try again.",
+            Self::Transfer(true) => "Couldn’t make this device discoverable. Try again.",
+            Self::Transfer(false) => "Couldn’t hide this device. Try again.",
         }
     }
 }
@@ -254,6 +260,7 @@ impl QuickSettingsPopover {
             Control::Microphone => Some(!status.audio.mic_muted),
             Control::Wifi => Some(status.wifi.powered),
             Control::Bluetooth => Some(status.bluetooth.powered),
+            Control::Transfer => Some(status.transfer.discoverable),
             _ => None,
         };
         let disabled = self.disabled(id, cx);
@@ -318,7 +325,7 @@ impl QuickSettingsPopover {
                 d.aria_description(state.clone())
                     .child(
                         div()
-                            .id("quick-device-state")
+                            .id(SharedString::from(format!("quick-device-state-{id:?}")))
                             .when(pending.is_some(), |d| d.role(Role::Status).aria_label(state.clone()))
                             .flex_1()
                             .min_w_0()
@@ -561,7 +568,7 @@ impl QuickSettingsPopover {
                         let message = request.failure();
                         d.child(
                             div()
-                                .id("quick-error")
+                                .id(SharedString::from(format!("quick-error-{id:?}")))
                                 .role(Role::Alert)
                                 .aria_label(message)
                                 .px(px(7.))

@@ -5,7 +5,9 @@ use super::{QuickSettingsPopover, toggle};
 use crate::{
     launcher_client::LauncherClient,
     model::Model,
-    quick_status::{AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState},
+    quick_status::{
+        AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, TransferQuickState, WifiQuickState,
+    },
     tests::test_model,
 };
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
@@ -29,10 +31,21 @@ fn devices() -> QuickStatus {
             available: true,
             powered: false,
         },
+        transfer: Default::default(),
         brightness: BrightnessState {
             available: true,
             percent: 50,
         },
+    }
+}
+
+fn transfer_devices() -> QuickStatus {
+    QuickStatus {
+        transfer: TransferQuickState {
+            available: true,
+            discoverable: false,
+        },
+        ..devices()
     }
 }
 
@@ -52,6 +65,18 @@ fn open(status: QuickStatus, cx: &mut TestAppContext) -> (Entity<Model>, VisualT
     win.simulate_resize(size(px(800.), px(640.)));
     win.run_until_parked();
     (model, win)
+}
+
+#[gpui::test]
+fn transfer_discoverability_is_named_and_keyboard_reachable(cx: &mut TestAppContext) {
+    let (_, mut win) = open(transfer_devices(), cx);
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let transfer = report.find(Role::Switch, "Transfer").unwrap();
+    assert_eq!(transfer.toggled, Some(gpui::Toggled::False));
+    for _ in 0..7 {
+        win.simulate_keystrokes("tab");
+    }
+    focused(&mut win, Role::Switch, "Transfer");
 }
 
 fn focused(win: &mut VisualTestContext, role: Role, name: &str) {
@@ -154,6 +179,8 @@ fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext
                 "set_brightness" => json!({"ok":true, "brightness":{"available":true,"percent":op["percent"]}}),
                 "set_wifi_power" => json!({"ok":true,"wifi":{"available":true,"powered":op["powered"]}}),
                 "set_bluetooth_power" => json!({"ok":false,"error":"Radio unavailable"}),
+                "transfer_status" => json!({"ok":true,"available":true,"discoverable":true}),
+                "set_transfer_discoverable" => json!({"ok":true,"available":true,"discoverable":op["discoverable"]}),
                 _ => json!({"ok":false,"error":"Unexpected operation"}),
             };
             requests.push(op);
@@ -165,6 +192,41 @@ fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext
     win.run_until_parked();
     drop(UnixStream::connect(socket).unwrap());
     task.join().unwrap()
+}
+
+#[gpui::test]
+fn transfer_tracks_external_changes_only_while_quick_settings_is_open(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        let advance = |win: &mut VisualTestContext| {
+            win.executor().advance_clock(std::time::Duration::from_secs(1));
+            win.run_until_parked();
+        };
+        let check = |win: &mut VisualTestContext, expected: bool| {
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert_eq!(
+                tree.find(Role::Switch, "Transfer").unwrap().toggled,
+                Some(expected.into())
+            );
+        };
+        advance(win);
+        check(win, true);
+        let position = center(win, Role::Switch, "Transfer");
+        win.simulate_click(position, gpui::Modifiers::none());
+        win.run_until_parked();
+        check(win, false);
+        advance(win);
+        check(win, true);
+        win.simulate_keystrokes("escape");
+        advance(win);
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"transfer_status"}),
+            json!({"op":"set_transfer_discoverable","discoverable":false}),
+            json!({"op":"transfer_status"}),
+        ]
+    );
 }
 
 fn center(win: &mut VisualTestContext, role: Role, name: &str) -> gpui::Point<gpui::Pixels> {
@@ -401,6 +463,7 @@ fn reopening_and_media_keys_follow_the_last_slider_set(cx: &mut TestAppContext) 
             json!({"op":"set_volume","percent":60}),
             json!({"op":"set_volume","percent":50}),
             json!({"op":"quick_status"}),
+            json!({"op":"transfer_status"}),
             json!({"op":"step_volume","delta":5}),
         ]
     );
@@ -526,7 +589,10 @@ fn device_discovery_keeps_the_focused_shortcut_visible(cx: &mut TestAppContext) 
         focused(win, Role::Button, "Studio Settings");
         assert!(center(win, Role::Button, "Studio Settings").y < px(192.));
     });
-    assert_eq!(requests, [json!({"op":"quick_status"})]);
+    assert_eq!(
+        requests,
+        [json!({"op":"quick_status"}), json!({"op":"transfer_status"})]
+    );
 }
 
 #[gpui::test]
