@@ -22,10 +22,23 @@ enum Step {
 pub(in crate::service) enum CopyCompletion {
     Project(PeerReply),
     Launch(u64, Result<Box<ProjectCopy>, ProjectError>),
+    RetryLaunch(u64),
+}
+
+pub(in crate::service) enum LaunchCopyJoin {
+    None,
+    Shared(Box<CreateProjectCopy>),
+    WaitForCancel(Box<CreateProjectCopy>),
+}
+
+pub(in crate::service) struct CancelledCopy {
+    pub(in crate::service) launch: Option<CopyLaunch>,
+    pub(in crate::service) folder: Option<String>,
 }
 
 pub(in crate::service::instances) struct PendingCopy {
     peers: Vec<u64>,
+    waiters: Vec<u64>,
     launch: Option<CopyLaunch>,
     request: CreateProjectCopy,
     cancel: Arc<AtomicBool>,
@@ -59,6 +72,7 @@ impl PendingCopy {
 
     pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
         self.peers.retain(|&id| id != peer);
+        self.waiters.retain(|&id| id != peer);
         if self.peers.is_empty() {
             self.cancel();
         }
@@ -94,9 +108,9 @@ impl Service {
         args: &LaunchThread,
         project: Option<&str>,
         folder: &str,
-    ) -> Result<Option<Box<CreateProjectCopy>>, RequestOutcome> {
+    ) -> Result<LaunchCopyJoin, RequestOutcome> {
         let Some(key) = args.request_id.as_deref() else {
-            return Ok(None);
+            return Ok(LaunchCopyJoin::None);
         };
         for job in &mut self.instances.copies {
             let Some(launch) = &job.launch else { continue };
@@ -112,27 +126,55 @@ impl Service {
                     "This request ID already names a different launch. Use a new ID for new work.",
                 ));
             }
-            if job.peers.is_empty() {
+            if job.deadline <= Instant::now() {
                 return Err(error_outcome(
                     ErrorCode::Working,
                     "The copy is still being saved or cancelled. Try again shortly.",
                 ));
             }
+            if job.cancel.load(Ordering::Relaxed) {
+                job.waiters.push(peer);
+                return Ok(LaunchCopyJoin::WaitForCancel(Box::new(job.request.clone())));
+            }
             job.peers.push(peer);
-            return Ok(Some(Box::new(job.request.clone())));
+            return Ok(LaunchCopyJoin::Shared(Box::new(job.request.clone())));
         }
-        Ok(None)
+        Ok(LaunchCopyJoin::None)
     }
 
-    pub(in crate::service) fn cancel_copy(&self, project: &str, key: &str) -> bool {
-        self.instances.copies.iter().any(|job| {
-            job.request.project == project
+    pub(in crate::service) fn cancel_copy(&mut self, project: &str, key: &str) -> Option<CancelledCopy> {
+        for job in &mut self.instances.copies {
+            let matches = job.request.project == project
                 && (job.request.key == key
                     || job.launch.as_ref().is_some_and(|launch| {
                         launch.caller.is_none() && launch.request.request_id.as_deref() == Some(key)
-                    }))
-                && job.cancel()
-        })
+                    }));
+            if matches && job.cancel() {
+                job.peers.append(&mut job.waiters);
+                return Some(CancelledCopy {
+                    launch: job
+                        .launch
+                        .as_ref()
+                        .filter(|launch| launch.request.request_id.is_some())
+                        .map(|launch| CopyLaunch {
+                            caller: launch.caller.clone(),
+                            request: launch.request.clone(),
+                        }),
+                    folder: job.request.folder.clone(),
+                });
+            }
+        }
+        None
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn expire_pending_copies_for_test(&mut self) {
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        for job in &mut self.instances.copies {
+            job.deadline = past;
+        }
     }
 
     pub(in crate::service) fn cancel_launch_copy(&mut self, peer: u64) {
@@ -170,6 +212,7 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         let job = PendingCopy {
             peers: vec![peer],
+            waiters: Vec::new(),
             launch,
             request: request.clone(),
             cancel: cancel.clone(),
@@ -212,7 +255,7 @@ impl Service {
         self.instances
             .copies
             .iter()
-            .filter(|job| !job.peers.is_empty())
+            .filter(|job| !job.peers.is_empty() || !job.waiters.is_empty())
             .map(|job| job.deadline.saturating_duration_since(Instant::now()))
             .min()
     }
@@ -221,7 +264,7 @@ impl Service {
         let mut replies = Vec::new();
         let mut pending = std::mem::take(&mut self.instances.copies);
         pending.retain_mut(|job| {
-            if job.deadline <= Instant::now() && !job.peers.is_empty() {
+            if job.deadline <= Instant::now() && (!job.peers.is_empty() || !job.waiters.is_empty()) {
                 let error = if job.cancel.load(Ordering::Relaxed) {
                     ProjectError::Cancelled
                 } else if job.cancel() {
@@ -234,6 +277,9 @@ impl Service {
                 };
                 for peer_id in std::mem::take(&mut job.peers) {
                     replies.push(job.complete(peer_id, Err(error.clone())));
+                }
+                for peer_id in std::mem::take(&mut job.waiters) {
+                    replies.push(job.complete(peer_id, Err(ProjectError::Filesystem(copies::TIMEOUT.into()))));
                 }
             }
             let result = match job.step() {
@@ -277,6 +323,9 @@ impl Service {
                 for peer_id in std::mem::take(&mut job.peers) {
                     replies.push(job.complete(peer_id, finished.clone()));
                 }
+            }
+            for peer_id in std::mem::take(&mut job.waiters) {
+                replies.push(CopyCompletion::RetryLaunch(peer_id));
             }
             false
         });

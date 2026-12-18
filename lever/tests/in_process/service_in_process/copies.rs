@@ -348,3 +348,438 @@ fn a_retry_during_preparation_never_switches_to_a_new_root_default() {
     assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0);
     assert_eq!(handle.spawns(), 0);
 }
+
+fn drive_launch_replies(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    expected: usize,
+) -> Vec<(u64, Value)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut replies = Vec::new();
+    let mut initialized = handle.spawns();
+    while replies.len() < expected {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} launch replies, got {replies:?}"
+        );
+        if handle.spawns() > initialized {
+            handle.push_event(HarnessEvent::Initialized);
+            for reply in svc.on_harness_readable(log).replies {
+                replies.push((reply.peer_id, reply.message));
+            }
+            initialized = handle.spawns();
+        }
+        for call in handle.take_calls() {
+            if let RecordedCall::ProbeModels { cwd } = call {
+                let mut catalog = one_model_catalog("fake-model");
+                catalog.modes = vec!["ask-first".into(), "full-access".into()];
+                handle.push_event(HarnessEvent::ModelsProbed {
+                    cwd,
+                    result: Ok(catalog),
+                });
+                for reply in svc.on_harness_readable(log).replies {
+                    replies.push((reply.peer_id, reply.message));
+                }
+            }
+        }
+        for reply in svc.on_wake(log).replies {
+            replies.push((reply.peer_id, reply.message));
+        }
+        if replies.len() < expected {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    replies
+}
+
+#[test]
+fn retries_wait_for_a_disconnected_copy_to_cancel_or_publish_and_launch_once() {
+    for saved_before_disconnect in [false, true] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let start =
+            json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"concurrent"});
+        prepare_launch(&mut svc, &mut log, &start);
+        let copies = state.0.join("copies");
+        let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+        let first_id = staging
+            .to_str()
+            .unwrap()
+            .strip_prefix(".preparing-")
+            .unwrap()
+            .to_owned();
+        if saved_before_disconnect {
+            assert!(svc.on_wake(&mut log).replies.is_empty());
+            let cancel = json!({"op":"cancel-project-copy","project":project,"key":"concurrent"});
+            assert_eq!(request(&mut svc, &mut log, 4, &cancel).unwrap()["code"], "refused");
+        }
+        svc.on_peer_gone(1);
+        for peer in [2, 3] {
+            let immediate = request(&mut svc, &mut log, peer, &start);
+            assert!(
+                immediate.is_none(),
+                "saved={saved_before_disconnect} peer={peer}: {immediate:?}"
+            );
+        }
+        let replies = drive_launch_replies(&mut svc, &handle, &mut log, 2);
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        let second = &replies.iter().find(|(p, _)| *p == 2).unwrap().1;
+        let third = &replies.iter().find(|(p, _)| *p == 3).unwrap().1;
+        assert_eq!(second["reply"], "thread-launched", "{second}");
+        assert_eq!(third["reply"], "thread-launched", "{third}");
+        assert_eq!(second["thread_id"], third["thread_id"]);
+        let copy_id = second["copy_id"].as_str().unwrap();
+        assert!(!copy_id.is_empty());
+        assert_eq!(third["copy_id"].as_str(), Some(copy_id));
+        if saved_before_disconnect {
+            assert_eq!(copy_id, first_id);
+        } else {
+            assert_ne!(copy_id, first_id);
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let persisted_copy: String = db
+            .query_row("SELECT id FROM project_copies", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(persisted_copy, copy_id);
+        let counts: (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn retry_after_explicit_cancel_waits_and_launches_while_cancel_stop_and_disconnect_end_a_waiter() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+    let project = open(&mut svc, &mut log, &root);
+    fs::write(root.0.join("text"), "original").unwrap();
+    let start =
+        json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"retry-after-cancel"});
+    prepare_launch(&mut svc, &mut log, &start);
+    let copies = state.0.join("copies");
+    let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+    let first_id = staging
+        .to_str()
+        .unwrap()
+        .strip_prefix(".preparing-")
+        .unwrap()
+        .to_owned();
+    let cancel = json!({"op":"cancel-project-copy","project":project,"key":"retry-after-cancel"});
+    assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
+    assert!(request(&mut svc, &mut log, 2, &start).is_none());
+    let replies = drive_launch_replies(&mut svc, &handle, &mut log, 2);
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(replies.iter().find(|(p, _)| *p == 1).unwrap().1["code"], "cancelled");
+    let launched = &replies.iter().find(|(p, _)| *p == 2).unwrap().1;
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let copy_id = launched["copy_id"].as_str().unwrap();
+    assert!(!copy_id.is_empty());
+    assert_ne!(copy_id, first_id);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let persisted_copy: String = db
+        .query_row("SELECT id FROM project_copies", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(persisted_copy, copy_id);
+    let counts: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (1, 1));
+    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+
+    for action in ["cancel", "stop", "disconnect"] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let idle = svc.wait_poll_fds().len();
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let start = json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"work"});
+        prepare_launch(&mut svc, &mut log, &start);
+        svc.on_peer_gone(1);
+        assert!(request(&mut svc, &mut log, 2, &start).is_none());
+        match action {
+            "cancel" => {
+                let cancel = json!({"op":"cancel-project-copy","project":project,"key":"work"});
+                assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
+            }
+            "stop" => {
+                let stopped = request(&mut svc, &mut log, 3, &json!({"op":"stop-all"})).unwrap();
+                assert_eq!(stopped["stopped"], json!([]));
+            }
+            _ => svc.on_peer_gone(2),
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut replies = Vec::new();
+        while svc.wait_poll_fds().len() > idle {
+            replies.extend(svc.on_wake(&mut log).replies);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replies.len(), usize::from(action != "disconnect"), "{action}");
+        for reply in replies {
+            assert_eq!(reply.peer_id, 2);
+            assert_eq!(
+                reply.message["code"],
+                if action == "cancel" { "cancelled" } else { "refused" }
+            );
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let counts: (i64, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM project_copies),
+                 (SELECT count(*) FROM launch_requests), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 0), "{action}");
+        assert_eq!(handle.spawns(), 0, "{action}");
+        assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0, "{action}");
+    }
+}
+
+#[test]
+fn waiting_retry_never_switches_to_a_new_root_default_after_cancellation() {
+    for change_while_waiting in [true, false] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let idle = svc.wait_poll_fds().len();
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let set_default = |choice: &str| {
+            db.execute(
+                "UPDATE projects SET default_workspace=?1 WHERE id=?2",
+                [choice, project.as_str().unwrap()],
+            )
+            .unwrap();
+        };
+        set_default("copy");
+        let start = json!({"op":"launch-thread","project":project,"request_id":"default-copy"});
+        prepare_launch(&mut svc, &mut log, &start);
+        let copies = state.0.join("copies");
+        let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+        let first_id = staging
+            .to_str()
+            .unwrap()
+            .strip_prefix(".preparing-")
+            .unwrap()
+            .to_owned();
+        if !change_while_waiting {
+            set_default("root");
+        }
+        svc.on_peer_gone(1);
+        assert!(request(&mut svc, &mut log, 2, &start).is_none());
+        if change_while_waiting {
+            set_default("root");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut replies = Vec::new();
+            while svc.wait_poll_fds().len() > idle || replies.is_empty() {
+                replies.extend(svc.on_wake(&mut log).replies);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].peer_id, 2);
+            assert_eq!(replies[0].message["code"], "refused");
+            let counts: (i64, i64) = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (0, 0));
+            assert_eq!(handle.spawns(), 0);
+            assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+        } else {
+            let replies = drive_launch_replies(&mut svc, &handle, &mut log, 1);
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].0, 2);
+            assert_eq!(replies[0].1["reply"], "thread-launched", "{}", replies[0].1);
+            let copy_id = replies[0].1["copy_id"].as_str().unwrap();
+            assert!(!copy_id.is_empty());
+            assert_ne!(copy_id, first_id);
+            let counts: (i64, i64) = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (1, 1));
+            assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
+fn expired_copy_waiter_receives_one_timeout_and_never_relaunches() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+    let idle = svc.wait_poll_fds().len();
+    let project = open(&mut svc, &mut log, &root);
+    fs::write(root.0.join("text"), "original").unwrap();
+    let start = json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"expire"});
+    prepare_launch(&mut svc, &mut log, &start);
+    svc.on_peer_gone(1);
+    assert!(request(&mut svc, &mut log, 2, &start).is_none());
+    svc.expire_copies_for_test();
+    assert_eq!(request(&mut svc, &mut log, 3, &start).unwrap()["code"], "working");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut replies = Vec::new();
+    while svc.wait_poll_fds().len() > idle {
+        replies.extend(svc.on_wake(&mut log).replies);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 2);
+    assert_eq!(replies[0].message["code"], "project-error");
+    assert_eq!(
+        replies[0].message["message"],
+        "The copy took more than two minutes. Try a smaller folder or exclude large files."
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let counts: (i64, i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM project_copies),
+             (SELECT count(*) FROM launch_requests), (SELECT count(*) FROM threads)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0);
+}
+
+#[test]
+fn bridge_copy_waiter_stops_with_caller_and_relaunches_when_caller_stays_live() {
+    for stop_caller in [true, false] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_with_config(
+            &state,
+            full_capabilities(),
+            None,
+            HarnessConfig {
+                kind: HarnessKind::OpenCode,
+                ..fake_config()
+            },
+        );
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let send = json!({"op":"send","cwd":root.0,"project":project,"mode":"full-access","text":"Launch a copy"});
+        let sent = request(&mut svc, &mut log, 1, &send).unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        let caller = sent["thread"].as_str().unwrap().to_owned();
+        drive_harness_start(&mut svc, &mut log, &caller);
+        handle.set_session_mode("main", "full-access");
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: caller.clone(),
+            session_id: "main".into(),
+            afresh: false,
+            catalog: Some(ModelCatalog {
+                modes: vec!["full-access".into()],
+                ..one_model_catalog("fake-model")
+            }),
+            current_model: Some("fake-model".into()),
+        });
+        svc.on_harness_readable(&mut log);
+        wait_for_project_prompt(&mut svc, &handle, &mut log, &caller, 1);
+        let (auth, token) = mcp_credentials(&handle, &caller);
+        let call = json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": token,
+            "meta_session": "main",
+            "tool": "launch_thread",
+            "arguments": {
+                "project": project,
+                "workspace": {"type": "copy"},
+                "instance": "fake",
+                "model": "fake-model",
+                "mode": "full-access",
+                "request_id": "bridge-copy"
+            }
+        });
+        let idle = svc.wait_poll_fds().len();
+        assert!(svc.handle_request(10, false, true, &call, &mut log).reply.is_none());
+        wait_for_copy_step(&svc);
+        assert!(svc.on_wake(&mut log).replies.is_empty());
+        wait_for_copy_step(&svc);
+        let copies = state.0.join("copies");
+        let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+        let first_id = staging
+            .to_str()
+            .unwrap()
+            .strip_prefix(".preparing-")
+            .unwrap()
+            .to_owned();
+        svc.on_peer_gone(10);
+        assert!(svc.handle_request(11, false, true, &call, &mut log).reply.is_none());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        if stop_caller {
+            let stop = json!({"op":"stop","thread":caller});
+            assert_eq!(request(&mut svc, &mut log, 1, &stop).unwrap()["reply"], "ok");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut replies = Vec::new();
+            while svc.wait_poll_fds().len() > idle || replies.is_empty() {
+                replies.extend(svc.on_wake(&mut log).replies);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].peer_id, 11);
+            assert_eq!(replies[0].message["reply"], "mcp-result");
+            assert_eq!(replies[0].message["ok"], false);
+            let counts: (i64, i64) = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (0, 1));
+            assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+        } else {
+            let replies = drive_launch_replies(&mut svc, &handle, &mut log, 1);
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].0, 11);
+            assert_eq!(replies[0].1["reply"], "mcp-result");
+            assert_eq!(replies[0].1["ok"], true, "{}", replies[0].1);
+            let receipt: Value = serde_json::from_str(replies[0].1["text"].as_str().unwrap()).unwrap();
+            let copy_id = receipt["copy_id"].as_str().unwrap();
+            assert!(!copy_id.is_empty());
+            assert_ne!(copy_id, first_id);
+            let counts: (i64, i64) = db
+                .query_row(
+                    "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (1, 2));
+            assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+        }
+    }
+}

@@ -1,7 +1,7 @@
 mod moves;
 
 use super::Service;
-use super::instances::ProjectCheck;
+use super::instances::{CancelledCopy, ProjectCheck};
 use super::wire::{
     Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request,
     store_failed, thread_updated,
@@ -97,16 +97,25 @@ impl Service {
         }
     }
 
-    pub(super) fn cancel_project_copy(&self, request: &CancelProjectCopy) -> RequestOutcome {
+    pub(super) fn cancel_project_copy(
+        &mut self,
+        request: &CancelProjectCopy,
+    ) -> (RequestOutcome, Option<CancelledCopy>) {
         if !copies::valid_id(&request.project) || !copies::valid_id(&request.key) {
-            return error_outcome(ErrorCode::InvalidRequest, "Check the project ID and copy request key.");
+            return (
+                error_outcome(ErrorCode::InvalidRequest, "Check the project ID and copy request key."),
+                None,
+            );
         }
-        if self.cancel_copy(&request.project, &request.key) {
-            answer(Reply::Ok)
+        if let Some(cancelled) = self.cancel_copy(&request.project, &request.key) {
+            (answer(Reply::Ok), Some(cancelled))
         } else {
-            error_outcome(
-                ErrorCode::Refused,
-                "No matching copy can be cancelled. Check the project's copies.",
+            (
+                error_outcome(
+                    ErrorCode::Refused,
+                    "No matching copy can be cancelled. Check the project's copies.",
+                ),
+                None,
             )
         }
     }

@@ -281,6 +281,10 @@ impl Service {
         self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
     }
 
+    pub fn expire_copies_for_test(&mut self) {
+        self.expire_pending_copies_for_test();
+    }
+
     fn answer_request(
         &mut self,
         peer_id: u64,

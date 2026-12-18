@@ -3,7 +3,9 @@ mod setup;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
-use super::super::instances::{LaunchCallerFolder, ProjectCheck, ProjectResult, ReviewFolders};
+use super::super::instances::{
+    CancelledCopy, LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders,
+};
 use super::super::turns::RequestTarget;
 use super::caller::{STALE, Source};
 use super::{
@@ -56,6 +58,7 @@ enum Stage {
     Opening,
     PrepareApproved,
     Copying,
+    WaitingCopy,
     Selecting(Instant),
     Ready,
     Approved,
@@ -76,19 +79,26 @@ pub(super) struct PendingLaunch {
 impl PendingLaunch {
     fn join_copy(&mut self, service: &mut Service, peer: u64) -> Result<bool, RequestOutcome> {
         let caller = self.source.as_ref().map(|s| s.thread.as_str());
-        let Some(request) = service.join_launch_copy(
+        match service.join_launch_copy(
             peer,
             caller,
             &self.args,
             self.destination.project_id(),
             &self.destination.cwd,
-        )?
-        else {
-            return Ok(false);
-        };
-        self.stage = Stage::Copying;
-        self.workspace = Workspace::Create(request);
-        Ok(true)
+        )? {
+            LaunchCopyJoin::None => Ok(false),
+            LaunchCopyJoin::Shared(request) => {
+                self.stage = Stage::Copying;
+                self.workspace = Workspace::Create(request);
+                Ok(true)
+            }
+            LaunchCopyJoin::WaitForCancel(mut request) => {
+                request.key = format!("launch-{}", crate::sys::random_hex(12));
+                self.stage = Stage::WaitingCopy;
+                self.workspace = Workspace::Create(request);
+                Ok(true)
+            }
+        }
     }
 
     fn approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
@@ -228,6 +238,44 @@ impl Service {
         respond(result.unwrap_or_else(|err| err), bridge)
     }
 
+    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
+        let Some(key) = launch.args.request_id.as_deref() else {
+            return Ok(());
+        };
+        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
+        let pending = self
+            .mcp
+            .launches
+            .values()
+            .chain(self.mcp.confirmations.values().filter_map(|held| match held {
+                Confirmation::Launch(other) => Some(other.as_ref()),
+                _ => None,
+            }));
+        for other in pending {
+            if other.source.as_ref().map(|s| s.thread.as_str()) != caller
+                || other.args.request_id.as_deref() != Some(key)
+            {
+                continue;
+            }
+            if other.args != launch.args
+                || other.destination.project_id() != launch.destination.project_id()
+                || other.destination.cwd != launch.destination.cwd
+            {
+                return Err(invalid(
+                    "This request ID already names a different launch. Use a new ID for new work.",
+                ));
+            }
+            if let Workspace::Create(request) = &other.workspace
+                && matches!(launch.workspace, Workspace::Root)
+            {
+                let mut fresh = (**request).clone();
+                fresh.key = format!("launch-{}", crate::sys::random_hex(12));
+                launch.workspace = Workspace::Create(Box::new(fresh));
+            }
+        }
+        Ok(())
+    }
+
     fn check_launch(&mut self, peer: u64, mut launch: PendingLaunch) -> RequestOutcome {
         if self.mcp.launches.len() >= MAX_LAUNCHES
             || self.mcp.launches.contains_key(&peer)
@@ -245,6 +293,9 @@ impl Service {
                 return RequestOutcome::default();
             }
             Ok(false) => {}
+        }
+        if let Err(outcome) = self.sync_pending_copy(&mut launch) {
+            return outcome;
         }
         let folders = self.review_folders(launch.workspace.cwd(&launch.destination).into());
         let source = if let Some(s) = &launch.source {
@@ -306,6 +357,103 @@ impl Service {
         respond(outcome, bridge)
     }
 
+    pub(in super::super) fn retry_launch_after_copy(&mut self, peer: u64) -> RequestOutcome {
+        let Some(mut launch) = self.mcp.launches.remove(&peer) else {
+            return RequestOutcome::default();
+        };
+        let bridge = launch.source.is_some();
+        let outcome = match (&launch.stage, launch.approval(self)) {
+            (Stage::WaitingCopy, Ok(_)) => {
+                launch.stage = Stage::Opening;
+                launch.selection = None;
+                self.check_launch(peer, launch)
+            }
+            (Stage::WaitingCopy, Err(err)) => err,
+            _ => refused(CHANGED),
+        };
+        respond(outcome, bridge)
+    }
+
+    fn verify_checked_launch(
+        &self,
+        launch: &mut PendingLaunch,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        self.sync_pending_copy(launch)?;
+        launch.verify(self, folders, result)
+    }
+
+    pub(in super::super) fn cancel_opening_copy_launches(
+        &mut self,
+        project: &str,
+        cancelled: &CancelledCopy,
+        log: &mut Log,
+    ) -> Vec<super::Broadcast> {
+        let Some(cancelled_launch) = &cancelled.launch else {
+            return Vec::new();
+        };
+        let Some(key) = cancelled_launch.request.request_id.as_deref() else {
+            return Vec::new();
+        };
+        let mut broadcasts = Vec::new();
+        let affected: Vec<(u64, PendingLaunch)> = self
+            .mcp
+            .launches
+            .extract_if(|_, launch| {
+                matches!(
+                    launch.stage,
+                    Stage::Opening | Stage::PrepareApproved | Stage::Selecting(_) | Stage::Ready | Stage::Approved
+                ) && launch.source.as_ref().map(|s| s.thread.as_str()) == cancelled_launch.caller.as_deref()
+                    && launch.args.request_id.as_deref() == Some(key)
+            })
+            .collect();
+        let confirmed: Vec<(u64, PendingLaunch)> = self
+            .mcp
+            .confirmations
+            .extract_if(|_, held| {
+                matches!(
+                    held,
+                    Confirmation::Launch(launch)
+                        if launch.source.as_ref().map(|s| s.thread.as_str())
+                            == cancelled_launch.caller.as_deref()
+                            && launch.args.request_id.as_deref() == Some(key)
+                )
+            })
+            .filter_map(|(peer_id, held)| match held {
+                Confirmation::Launch(launch) => Some((peer_id, *launch)),
+                _ => None,
+            })
+            .collect();
+        let finish_cancelled = |this: &mut Self, peer_id: u64, launch: &PendingLaunch| {
+            let matches = launch.args == cancelled_launch.request
+                && launch.destination.project_id() == Some(project)
+                && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str());
+            let outcome = if matches {
+                request::project_error(crate::project::ProjectError::Cancelled)
+            } else {
+                invalid("This request ID already names a different launch. Use a new ID for new work.")
+            };
+            if let Some(message) = respond(outcome, launch.source.is_some()).reply {
+                this.reply_later(PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: None,
+                });
+            }
+        };
+        for (peer_id, launch) in affected {
+            self.cancel_catalog_lookup(peer_id);
+            self.forget_project_check(peer_id);
+            finish_cancelled(self, peer_id, &launch);
+        }
+        for (peer_id, launch) in confirmed {
+            broadcasts.extend(self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer_id), log));
+            finish_cancelled(self, peer_id, &launch);
+        }
+        broadcasts
+    }
+
     pub(in super::super) fn checked_launch(
         &mut self,
         peer: u64,
@@ -332,7 +480,7 @@ impl Service {
         log: &mut Log,
     ) -> Result<RequestOutcome, RequestOutcome> {
         let approval = launch.approval(self)?;
-        launch.verify(self, folders, result)?;
+        self.verify_checked_launch(&mut launch, folders, result)?;
         if launch.join_copy(self, peer)? {
             self.mcp.launches.insert(peer, launch);
             return Ok(RequestOutcome::default());
@@ -620,5 +768,549 @@ impl Service {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::PeerProcess;
+    use crate::factory::ProductionHarnessFactory;
+    use crate::harness::HarnessConfig;
+    use crate::service::decode::{MainCaller, MainProof};
+    use crate::service::instances::{CopyCompletion, ProjectCheck};
+    use crate::service::wire;
+    use crate::store::Store;
+    use crowbar_protocol::lever::{CopyStart, CreateProjectCopy, HarnessKind, LaunchWorkspace, ProjectDelegation};
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    struct Fixture {
+        dir: PathBuf,
+        root: PathBuf,
+        db_path: PathBuf,
+        service: Service,
+        log: Log,
+        person: PeerProcess,
+        project: String,
+        idle_fds: usize,
+    }
+
+    impl Fixture {
+        fn new(name: &str, restrict_root: bool) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "crowbar-lever-launch-{name}-{}-{}",
+                std::process::id(),
+                crate::sys::random_hex(6)
+            ));
+            let root = dir.join("root");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("text"), "original").unwrap();
+            let db_path = dir.join("lever.sqlite");
+            let store = Store::open(&db_path, wire::unix_now()).unwrap();
+            let mut service = Service::new(
+                store,
+                Some(HarnessConfig {
+                    id: "fake".into(),
+                    name: "Fake".into(),
+                    program: "fake-harness".into(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    watch_paths: Vec::new(),
+                    kind: HarnessKind::Acp,
+                }),
+                Box::new(ProductionHarnessFactory),
+                None,
+                None,
+                dir.join("tool.sock"),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            );
+            if restrict_root {
+                let mut cfg = service.instances.settings().clone();
+                cfg.project_delegation.push(ProjectDelegation {
+                    folder: root.to_string_lossy().into_owned(),
+                    allowed: BTreeSet::new(),
+                });
+                service.instances.save_settings(cfg).unwrap();
+            }
+            let mut log = Log::open(dir.join("lever.log")).unwrap();
+            let pid = std::process::id();
+            let person = PeerProcess {
+                pid,
+                start_time: crate::sys::start_time(pid),
+            };
+            let idle_fds = service.wait_poll_fds().len();
+            let open = serde_json::json!({"op":"open-project","path":root});
+            assert!(
+                service
+                    .handle_request_from(1, true, false, Some(person), &open, &mut log)
+                    .reply
+                    .is_none()
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let project = loop {
+                let effects = service.on_wake(&mut log);
+                if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
+                    assert_eq!(reply.message["reply"], "project-saved", "{}", reply.message);
+                    break reply.message["project"].as_str().unwrap().to_owned();
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            Self {
+                dir,
+                root,
+                db_path,
+                service,
+                log,
+                person,
+                project,
+                idle_fds,
+            }
+        }
+
+        fn set_default_workspace(&self, choice: &str) {
+            let db = rusqlite::Connection::open(&self.db_path).unwrap();
+            db.execute(
+                "UPDATE projects SET default_workspace=?1 WHERE id=?2",
+                [choice, self.project.as_str()],
+            )
+            .unwrap();
+        }
+
+        fn counts(&self) -> (i64, i64) {
+            let db = rusqlite::Connection::open(&self.db_path).unwrap();
+            db.query_row(
+                "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        }
+
+        fn launch_args(&self, workspace: Option<LaunchWorkspace>, key: &str) -> LaunchThread {
+            LaunchThread {
+                project: Some(self.project.clone()),
+                cwd: None,
+                create_folder: false,
+                plain_talk: false,
+                workspace,
+                title: None,
+                message: None,
+                instance: None,
+                model: None,
+                effort: None,
+                mode: None,
+                request_id: Some(key.into()),
+            }
+        }
+
+        fn fake_source(&self, thread: &str) -> Source {
+            Source {
+                thread: thread.into(),
+                caller: Box::new(MainCaller {
+                    turn: 1,
+                    proof: MainProof::Queued(self.person),
+                    session: "main".into(),
+                    auth: "auth".into(),
+                    token: "tok".into(),
+                }),
+                identity: None,
+                cwd: self.root.to_string_lossy().into_owned(),
+                mode: "ask-first".into(),
+            }
+        }
+
+        fn pending_launch(
+            &self,
+            args: LaunchThread,
+            source: Option<Source>,
+            workspace: Workspace,
+            stage: Stage,
+        ) -> PendingLaunch {
+            let Ok(destination) = Destination::resolve(&self.service, &args, None) else {
+                panic!("resolve test launch destination");
+            };
+            let revision = self.service.project_revision();
+            PendingLaunch {
+                args,
+                source,
+                destination,
+                workspace,
+                revision,
+                selection: None,
+                setup: None,
+                stage,
+            }
+        }
+
+        fn copy_request(&self, key: &str) -> CreateProjectCopy {
+            CreateProjectCopy {
+                project: self.project.clone(),
+                key: key.into(),
+                folder: Some(self.root.to_string_lossy().into_owned()),
+                start: CopyStart::Current,
+                branch: None,
+                exclude: Vec::new(),
+            }
+        }
+
+        fn drain_to_idle(&mut self) -> Vec<crate::service::PeerReply> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut replies = Vec::new();
+            while self.service.wait_poll_fds().len() > self.idle_fds {
+                replies.extend(self.service.on_wake(&mut self.log).replies);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            replies.extend(self.service.on_wake(&mut self.log).replies);
+            replies
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.service.handle_request_from(
+                99,
+                true,
+                false,
+                Some(self.person),
+                &serde_json::json!({"op":"stop-all"}),
+                &mut self.log,
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.service.wait_poll_fds().len() > self.idle_fds && Instant::now() < deadline {
+                let _ = self.service.on_wake(&mut self.log);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn explicit_cancel_forgets_registered_checks_and_rejects_conflicting_opening_launches() {
+        let mut fx = Fixture::new("cancel-opening", false);
+        let args = fx.launch_args(Some(LaunchWorkspace::Copy(Box::default())), "race-cancel");
+        let mut mismatched = args.clone();
+        mismatched.title = Some("Different".into());
+
+        assert!(fx.service.handle_launch(1, args.clone(), None).reply.is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (f1, r1) = loop {
+            let mut ready = fx.service.checked_projects();
+            if let Some(idx) = ready.iter().position(|(peer, _, _)| *peer == Some(1)) {
+                let (_, check, result) = ready.remove(idx);
+                if let ProjectCheck::Launch { folders, .. } = check {
+                    break (folders, result);
+                }
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        assert!(fx.service.handle_launch(2, args.clone(), None).reply.is_none());
+        let mismatch_reply = fx.service.handle_launch(5, mismatched.clone(), None).reply.unwrap();
+        assert_eq!(
+            serde_json::to_value(&mismatch_reply).unwrap()["code"],
+            "invalid-request"
+        );
+
+        let peer2_fd = *fx.service.project_check_fds().collect::<Vec<_>>().last().unwrap();
+        let mut pfd = [libc::pollfd {
+            fd: peer2_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(crate::sys::poll(&mut pfd, 3000).unwrap(), 1);
+
+        assert!(fx.service.checked_launch(1, &f1, &r1, &mut fx.log).reply.is_none());
+
+        let conflict = fx.pending_launch(
+            mismatched,
+            None,
+            Workspace::Create(Box::new(fx.copy_request("launch-conflict123456"))),
+            Stage::Opening,
+        );
+        fx.service.mcp.launches.insert(6, conflict);
+
+        let cancel = serde_json::json!({"op":"cancel-project-copy","project":fx.project,"key":"race-cancel"});
+        let cancelled = fx
+            .service
+            .handle_request_from(3, true, false, Some(fx.person), &cancel, &mut fx.log)
+            .reply
+            .unwrap();
+        assert_eq!(cancelled["reply"], "ok", "{cancelled}");
+        assert!(fx.service.checked_projects().is_empty());
+
+        let replies = fx.drain_to_idle();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(
+            replies.iter().find(|r| r.peer_id == 1).unwrap().message["code"],
+            "cancelled"
+        );
+        assert_eq!(
+            replies.iter().find(|r| r.peer_id == 2).unwrap().message["code"],
+            "cancelled"
+        );
+        assert_eq!(
+            replies.iter().find(|r| r.peer_id == 6).unwrap().message["code"],
+            "invalid-request"
+        );
+        assert_eq!(fx.counts(), (0, 0));
+    }
+
+    #[test]
+    fn retry_arriving_during_replacement_folder_check_never_switches_to_root_default() {
+        let mut fx = Fixture::new("replacement-root", false);
+        fx.set_default_workspace("copy");
+        let args = fx.launch_args(None, "replace-copy");
+
+        assert!(fx.service.handle_launch(1, args.clone(), None).reply.is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fx.service.pending_copy_key(&fx.project).is_none() {
+            assert!(fx.service.on_wake(&mut fx.log).replies.is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        fx.set_default_workspace("root");
+        fx.service.on_peer_gone(1);
+        assert!(fx.service.handle_launch(2, args.clone(), None).reply.is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fx.service.pending_copy_key(&fx.project).is_some() {
+            for completion in fx.service.advance_copies(&mut fx.log) {
+                if let CopyCompletion::RetryLaunch(peer) = completion {
+                    assert!(fx.service.retry_launch_after_copy(peer).reply.is_none());
+                }
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        assert!(fx.service.handle_launch(3, args.clone(), None).reply.is_none());
+
+        let mut checks = std::collections::HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while checks.len() < 2 {
+            for (peer, check, result) in fx.service.checked_projects() {
+                if let (Some(peer), ProjectCheck::Launch { folders, .. }) = (peer, check) {
+                    checks.insert(peer, (folders, result));
+                }
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let (f3, r3) = checks.remove(&3).unwrap();
+        assert!(fx.service.checked_launch(3, &f3, &r3, &mut fx.log).reply.is_none());
+        assert!(fx.service.pending_copy_key(&fx.project).is_some());
+
+        let (f2, r2) = checks.remove(&2).unwrap();
+        assert!(fx.service.checked_launch(2, &f2, &r2, &mut fx.log).reply.is_none());
+
+        assert_eq!(fx.counts(), (0, 0));
+    }
+
+    #[test]
+    fn agent_confirmations_and_prepare_approved_preserve_copy_intent_and_respect_explicit_cancel() {
+        let mut fx = Fixture::new("agent-approval-cancel", false);
+        fx.set_default_workspace("copy");
+        let args = fx.launch_args(None, "agent-copy");
+        let mut mismatched = args.clone();
+        mismatched.title = Some("Conflict".into());
+
+        let confirm_launch = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-confirm123456"))),
+            Stage::Opening,
+        );
+        fx.service
+            .mcp
+            .confirmations
+            .insert(20, Confirmation::Launch(Box::new(confirm_launch)));
+
+        fx.set_default_workspace("root");
+        let root_peer = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Root,
+            Stage::Selecting(Instant::now() + Duration::from_secs(30)),
+        );
+        fx.service.mcp.launches.insert(19, root_peer);
+
+        let mut arriving = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Root,
+            Stage::Opening,
+        );
+        assert!(fx.service.sync_pending_copy(&mut arriving).is_ok());
+        assert!(matches!(arriving.workspace, Workspace::Create(_)));
+
+        let mut conflicting = fx.pending_launch(
+            mismatched,
+            Some(fx.fake_source("t-caller")),
+            Workspace::Root,
+            Stage::Opening,
+        );
+        let Err(conflict_err) = fx.service.sync_pending_copy(&mut conflicting) else {
+            panic!("expected conflicting launch error");
+        };
+        assert_eq!(
+            serde_json::to_value(conflict_err.reply.unwrap()).unwrap()["code"],
+            "invalid-request"
+        );
+
+        let now = wire::unix_now();
+        let db = rusqlite::Connection::open(&fx.db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('t-caller', 'Caller', ?1, ?2, ?2)",
+            rusqlite::params![fx.root.to_string_lossy().as_ref(), now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('t-caller', 1, 'Hi', 'working', ?1)",
+            [now],
+        )
+        .unwrap();
+        let answers = [("once".into(), "Prepare once".into()), ("no".into(), "Decline".into())];
+        let req = NewRequest {
+            thread_id: "t-caller",
+            turn_number: 1,
+            act: None,
+            subagent: None,
+            kind: "other",
+            title: crate::mcp::COPY_APPROVAL_TITLE,
+            detail: Some("Prepare a copy"),
+            path: None,
+            answers: &answers,
+            questions: &[],
+        };
+        assert!(
+            fx.service
+                .record()
+                .request_waits(&req, RequestTarget::Bridge(20), &mut fx.log)
+                .is_some()
+        );
+
+        let opening_retry = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-opening123456"))),
+            Stage::Opening,
+        );
+        let approved_retry = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-approved12345"))),
+            Stage::PrepareApproved,
+        );
+        fx.service.mcp.launches.insert(21, opening_retry);
+        fx.service.mcp.launches.insert(22, approved_retry);
+
+        let intent = CopyLaunch {
+            caller: Some("t-caller".into()),
+            request: args,
+        };
+        let copy_req = fx.copy_request("launch-agentkey123456");
+        assert!(
+            fx.service
+                .create_project_copy(10, copy_req, Some(intent))
+                .reply
+                .is_none()
+        );
+        let key = fx.service.pending_copy_key(&fx.project).unwrap().to_owned();
+
+        let cancel = serde_json::json!({"op":"cancel-project-copy","project":fx.project,"key":key});
+        let outcome = fx
+            .service
+            .handle_request_from(3, true, false, Some(fx.person), &cancel, &mut fx.log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        assert!(
+            outcome
+                .broadcasts
+                .iter()
+                .any(|b| b.message["event"] == "request" && b.message["state"] == "withdrawn"),
+            "{:?}",
+            outcome.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
+        );
+        assert!(fx.service.mcp.launches.is_empty());
+        assert!(fx.service.mcp.confirmations.is_empty());
+
+        let replies = fx.drain_to_idle();
+        assert_eq!(replies.len(), 4);
+        for peer in [19, 20, 21, 22] {
+            let reply = &replies.iter().find(|r| r.peer_id == peer).unwrap().message;
+            assert_eq!(reply["reply"], "mcp-result", "peer={peer}: {reply}");
+            assert_eq!(reply["ok"], false, "peer={peer}: {reply}");
+        }
+        assert_eq!(fx.counts(), (0, 1));
+    }
+
+    #[test]
+    fn sync_pending_copy_before_verify_enforces_copy_limits_for_upgraded_root_launch() {
+        let mut fx = Fixture::new("root-to-copy-limits", true);
+        let now = wire::unix_now();
+        let db = rusqlite::Connection::open(&fx.db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, cwd, project_id, project_state, created_at, updated_at) VALUES ('t-caller', 'Caller', ?1, ?2, 'chosen', ?3, ?3)",
+            rusqlite::params![fx.root.to_string_lossy().as_ref(), fx.project.as_str(), now],
+        )
+        .unwrap();
+
+        let args = fx.launch_args(None, "limit-check");
+        let peer_copy = fx.pending_launch(
+            args.clone(),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-peercopy123456"))),
+            Stage::Opening,
+        );
+        fx.service.mcp.launches.insert(30, peer_copy);
+
+        let mut root_launch =
+            fx.pending_launch(args, Some(fx.fake_source("t-caller")), Workspace::Root, Stage::Opening);
+        let folders = fx.service.review_folders(fx.root.to_string_lossy().into_owned());
+        let check = ProjectCheck::Launch {
+            source: Some(LaunchCallerFolder {
+                thread: "t-caller".into(),
+                cwd: fx.root.clone(),
+                process: None,
+                copy: None,
+            }),
+            copy: None,
+            folders,
+        };
+        assert!(fx.service.check_project_folders(31, check).reply.is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (folders, result) = loop {
+            let mut ready = fx.service.checked_projects();
+            if let Some(idx) = ready.iter().position(|(peer, _, _)| *peer == Some(31)) {
+                let (_, check, result) = ready.remove(idx);
+                if let ProjectCheck::Launch { folders, .. } = check {
+                    break (folders, result);
+                }
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        let Err(err) = fx.service.verify_checked_launch(&mut root_launch, &folders, &result) else {
+            panic!("expected copy delegation limit refusal");
+        };
+        assert!(matches!(root_launch.workspace, Workspace::Create(_)));
+        let val = serde_json::to_value(err.reply.unwrap()).unwrap();
+        assert_eq!(val["code"], "refused");
+        assert!(
+            val["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot prepare a copy under this folder's limits"),
+            "{val}"
+        );
     }
 }
