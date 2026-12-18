@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Design, DesignKey, SavedAppearance};
+use super::{AppRequest, Design, DesignKey, SavedAppearance};
 use crate::ThemeStore;
 use crate::{
     ActiveTheme, Theme,
@@ -71,7 +71,7 @@ impl SavedAppearance {
     pub(in crate::store::revisions) fn resolve_apps(
         &mut self,
         store: &ThemeStore,
-        requested: &std::collections::BTreeSet<Application>,
+        requested: &std::collections::BTreeMap<Application, AppRequest>,
         context_changed: impl Fn(Application) -> bool,
     ) -> io::Result<()> {
         let catalog = std::cell::LazyCell::new(|| store.app_themes());
@@ -80,34 +80,32 @@ impl SavedAppearance {
                 continue;
             };
             let choice = &selection.choice;
-            let requested = requested.contains(&app);
-            let follow = choice.follows_tone() && context_changed(app);
-            if !requested && !follow {
+            let request = requested.get(&app);
+            if request.is_none() && !(choice.follows_tone() && context_changed(app)) {
                 continue;
             }
-            let palette = match choice {
-                AppChoice::FollowDesktop | AppChoice::LeaveUnchanged => None,
-                _ => match self.app_design(choice, None, &*catalog) {
-                    AppDesign::Selected(theme) => {
-                        if requested && !follow && selection.palette.as_ref().is_some_and(|p| !p.matches_theme(theme)) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::WouldBlock,
-                                "The app theme changed. Refresh and review its colors.",
-                            ));
-                        }
-                        Some(Design::from(theme))
-                    }
-                    AppDesign::Unavailable if requested => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            format!(
-                                "{} · {choice} is unavailable for this theme. Choose another appearance.",
-                                app.label()
-                            ),
-                        ));
-                    }
-                    _ => None,
-                },
+            let design = match choice {
+                AppChoice::FollowDesktop | AppChoice::LeaveUnchanged => continue,
+                _ => self.app_design(choice, None, &*catalog),
+            };
+            if request.is_some() && design == AppDesign::Unavailable {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} · {choice} is unavailable for this theme. Choose another appearance.",
+                        app.label()
+                    ),
+                ));
+            }
+            if request == Some(&AppRequest::Reviewed) && !self.personalization.app_matches(app, design) {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The app theme changed. Refresh and review its colors.",
+                ));
+            }
+            let palette = match design {
+                AppDesign::Selected(theme) => Some(Design::from(theme)),
+                _ => None,
             };
             if let Some(value) = self.personalization.apps.get_mut(&app) {
                 value.palette = palette;

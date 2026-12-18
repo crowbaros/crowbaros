@@ -57,12 +57,20 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    pub(super) fn app_edited(&self, app: Application) -> bool {
+        self.selection
+            .personalization
+            .as_ref()
+            .is_some_and(|draft| draft.edited_apps().any(|edited| edited == app))
+    }
+
     pub(super) fn app_edition_changed(&self, app: Application) -> bool {
         let Some(prefs) = self.personalization() else {
             return false;
         };
         let choice = prefs.app(app);
         if matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+            && !self.app_edited(app)
             && self
                 .chosen_design()
                 .zip(self.latest_revision())
@@ -229,7 +237,6 @@ impl AppearanceState {
                 .and_then(|saved| saved.background_for(&theme))
                 .and_then(|name| theme.backgrounds.iter().position(|entry| entry == name));
             let changed = self.select_theme(preset);
-            self.update_edited_tones();
             if let Some(index) = remembered {
                 self.choose_picture(index, None);
             }

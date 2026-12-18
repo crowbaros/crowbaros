@@ -462,7 +462,7 @@ fn an_unreviewed_replacement_cannot_change_a_selected_tone_on_save() {
     let mut reviewed = builtin::nullkeel_light();
     reviewed.colors.accent ^= 0xffffff;
     let mut draft = base.choice().personalization().draft();
-    draft.values.select_app(Editor, AppChoice::AlwaysLight, Some(&reviewed));
+    draft.select_app(Editor, AppChoice::AlwaysLight, Some(&reviewed));
     let edits = AppearanceEdits {
         personalization: Some(draft),
         ..Default::default()
@@ -584,9 +584,7 @@ fn app_conflicts_distinguish_editions_with_the_same_name_and_accent() {
             .unwrap();
         let (base, _) = load_for_edit(&fx.paths).unwrap();
         let mut draft = base.choice().personalization().draft();
-        draft
-            .values
-            .select_app(Editor, AppChoice::specific(&theme), Some(&theme));
+        draft.select_app(Editor, AppChoice::specific(&theme), Some(&theme));
         store.delete_custom_theme("harbor").unwrap();
         let updated = store.save_custom_theme("Harbor", palette, appearance, &[]).unwrap();
         set(&fx.paths, &edit([(Editor, AppChoice::specific(&updated))])).unwrap();

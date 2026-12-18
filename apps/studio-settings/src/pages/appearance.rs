@@ -389,6 +389,14 @@ impl AppearanceState {
         self.catalog.iter().find(|entry| latest.choice().matches_theme(entry))
     }
 
+    fn choose_app(&mut self, app: Application, choice: AppChoice) {
+        let selected = match self.app_design(&choice) {
+            AppDesign::Selected(theme) => Some(theme.clone()),
+            _ => None,
+        };
+        self.edit_component(|draft, _, _| draft.select_app(app, choice, selected.as_ref()));
+    }
+
     fn update_edited_tones(&mut self) {
         let Some(mut draft) = self.selection.personalization.take() else {
             return;
@@ -404,7 +412,7 @@ impl AppearanceState {
                 AppDesign::Selected(theme) => Some(theme),
                 _ => None,
             };
-            draft.values.select_app(app, choice.clone(), palette);
+            draft.select_app(app, choice.clone(), palette);
         }
         self.selection.personalization = draft.changed().then_some(draft);
     }
@@ -629,6 +637,7 @@ impl AppearanceState {
                 .revision
                 .as_ref()
                 .is_some_and(|base| !base.uses_builtin_theme() || base.preferences().theme != theme);
+        self.update_edited_tones();
         self.mark_changed();
         true
     }
@@ -898,19 +907,19 @@ impl AppearanceState {
         }
         self.load_error = false;
         if keep_draft {
-            let switched = !self.targets_theme()
-                && self
-                    .latest_revision()
-                    .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
+            let before = self.chosen_design().cloned();
+            let saved_changed = self
+                .latest_revision()
+                .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
             let resolved = self.selection.personalization.take_if(|draft| {
                 draft.follow(latest.choice().personalization());
                 !draft.changed()
             });
             self.external = Some(latest);
-            if switched {
+            if before.as_ref() != self.chosen_design() || (before.is_none() && saved_changed) {
                 self.update_edited_tones();
             }
-            if (resolved.is_some() || switched && !self.has_unsaved_edits()) && !self.busy {
+            if (resolved.is_some() || !self.has_unsaved_edits()) && !self.busy {
                 self.mark_changed();
             }
         } else {
@@ -2173,6 +2182,85 @@ mod tests {
         assert_eq!(restored.background, active.background);
         assert!(!restored.studio);
         assert!(!state.draft.reduced_motion);
+    }
+
+    #[test]
+    fn returning_to_a_saved_preset_and_app_choice_follows_the_next_external_edit() {
+        let fx = TempAppearance::new("app-return");
+        let editor = Application::Editor;
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                apps: [(editor, AppChoice::AlwaysLight)].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        state.choose_app(editor, AppChoice::AlwaysDark);
+        state.choose_app(editor, AppChoice::AlwaysLight);
+        state.mark_changed();
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.previewing);
+        let current = appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.revision.as_ref().unwrap().choice().revision(), current.revision);
+        assert!(state.toggle(AppearanceToggle::Studio));
+        save_and_reload(&mut state);
+        assert!(!appearance::get(&fx.paths).unwrap().studio);
+    }
+
+    #[test]
+    fn wallpaper_edits_follow_the_effective_desktop_when_an_external_theme_switches_back_to_a_preset() {
+        let fx = TempAppearance::new("app-picture");
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        state.choose_app(Application::Editor, AppChoice::AlwaysLight);
+        state.mark_changed();
+        appearance::apply_theme(&fx.paths, "nord", None).unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.chosen_design().unwrap().id, "nullkeel-dark");
+        assert_eq!(state.app_palette(Application::Editor).unwrap().id, "nullkeel-light");
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::WarmPaper),
+                wallpaper: Some(Wallpaper::SignalFeather),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.chosen_design().unwrap().id, "warm-paper");
+        assert!(!state.app_edition_changed(Application::Editor));
+        assert!(state.app_palette(Application::Editor).is_none());
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        let result = appearance::get(&fx.paths).unwrap();
+        assert_eq!(
+            result.apps[&Application::Editor].theme_id.as_deref(),
+            Some("warm-paper")
+        );
+        assert_eq!(result.wallpaper, Wallpaper::Nightwatch);
     }
 
     fn catalog_index(state: &AppearanceState, id: &str) -> usize {

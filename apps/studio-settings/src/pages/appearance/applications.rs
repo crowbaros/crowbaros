@@ -148,12 +148,7 @@ impl Program {
             .collect::<Vec<_>>();
         rows.row(field, value, labels, move |this, index, cx| {
             editor::edit(this, cx, |state| {
-                let choice = options[index].1.clone();
-                let selected = match state.app_design(&choice) {
-                    AppDesign::Selected(theme) => Some(theme.clone()),
-                    _ => None,
-                };
-                state.change_personalization(|prefs| prefs.select_app(app, choice, selected.as_ref()));
+                state.choose_app(app, options[index].1.clone());
             });
         })
     }
@@ -210,11 +205,7 @@ impl Program {
         let palette = state.app_palette(self.app);
         let theme = palette.as_ref().or_else(|| state.chosen_design());
         let name = theme.map_or_else(|| state.saved_name(), |theme| theme.name.clone());
-        let edited = state
-            .selection
-            .personalization
-            .as_ref()
-            .is_some_and(|draft| draft.edited_apps().any(|app| app == self.app));
+        let edited = state.app_edited(self.app);
         let message = if changed && palette.is_some() {
             if edited {
                 let next = if design == AppDesign::Unavailable {

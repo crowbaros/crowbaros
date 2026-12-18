@@ -120,6 +120,7 @@ pub struct PersonalizationDraft {
     reviewed: Personalization,
     retained: AccentChanges,
     retained_apps: BTreeSet<Application>,
+    reviewed_apps: BTreeSet<Application>,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
     retained_cursors: CursorChanges,
@@ -134,8 +135,21 @@ pub struct PersonalizationDraft {
 }
 
 impl PersonalizationDraft {
+    /// Keep the reviewed edition with a selection so a catalog refresh cannot silently replace it.
+    pub fn select_app(&mut self, app: Application, choice: AppChoice, design: Option<&Theme>) {
+        self.reviewed_apps.insert(app);
+        self.values.set_selection(
+            app,
+            AppSelection {
+                choice,
+                palette: design.map(Design::from),
+            },
+        );
+    }
+
     pub fn apply_apps(&mut self, edits: &AppChoices) {
         for (&app, choice) in edits {
+            self.reviewed_apps.remove(&app);
             self.values.set_selection(
                 app,
                 AppSelection {
@@ -166,6 +180,7 @@ impl PersonalizationDraft {
     fn follow_apps(&mut self, latest: &Personalization) {
         let edited: BTreeSet<_> = self.edited_apps().collect();
         self.retained_apps.clear();
+        self.reviewed_apps.retain(|app| edited.contains(app));
         for app in Application::ALL {
             if !edited.contains(&app) {
                 let value = latest.apps.get(&app).cloned().unwrap_or_default();
@@ -391,17 +406,6 @@ impl Personalization {
         format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
     }
 
-    /// Keep the reviewed edition with a selection so a catalog refresh cannot silently replace it.
-    pub fn select_app(&mut self, app: Application, choice: AppChoice, design: Option<&Theme>) {
-        self.set_selection(
-            app,
-            AppSelection {
-                choice,
-                palette: design.map(Design::from),
-            },
-        );
-    }
-
     /// The author colors saved with an explicit app selection, without catalog paths or artwork.
     pub fn app_palette(&self, app: Application) -> Option<Theme> {
         let palette = self.apps.get(&app)?.palette.as_ref()?;
@@ -494,6 +498,7 @@ impl Personalization {
             reviewed: self.clone(),
             retained: AccentChanges::default(),
             retained_apps: Default::default(),
+            reviewed_apps: Default::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
             retained_cursors: CursorChanges::default(),
@@ -679,9 +684,15 @@ impl AccentChanges {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppRequest {
+    Resolve,
+    Reviewed,
+}
+
 pub(super) struct StagedPersonalization {
     pub(super) values: Personalization,
-    pub(super) requested: BTreeSet<Application>,
+    pub(super) requested: BTreeMap<Application, AppRequest>,
 }
 
 impl AppearanceLock {
@@ -695,8 +706,15 @@ impl AppearanceLock {
             ));
         }
         let mut next = self.current.personalization.clone();
+        let mut requested = BTreeMap::new();
         for app in draft.edited_apps() {
             next.set_selection(app, draft.values.apps.get(&app).cloned().unwrap_or_default());
+            let request = if draft.reviewed_apps.contains(&app) {
+                AppRequest::Reviewed
+            } else {
+                AppRequest::Resolve
+            };
+            requested.insert(app, request);
         }
         draft.font_edits().apply(&mut next);
         draft.cursor_edits().apply(&mut next);
@@ -707,7 +725,7 @@ impl AppearanceLock {
         next.validate()?;
         self.staged = Some(StagedPersonalization {
             values: next,
-            requested: draft.edited_apps().collect(),
+            requested,
         });
         Ok(())
     }

@@ -281,3 +281,70 @@ fn an_edited_tone_that_loses_its_variant_requires_a_choice_before_save(cx: &mut 
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap(), saved);
 }
+
+#[gpui::test]
+fn a_new_companion_requires_review_after_an_edited_tone_became_unavailable(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::install::{ThemeInstallArgs, ThemeUpdateArgs, install, update};
+    use serde_json::{Value, json};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let bundle = root.path().join("package");
+    std::fs::create_dir(&bundle).unwrap();
+    let manifest = bundle.join("theme.json");
+    let mut family: Value = serde_json::from_str(include_str!(
+        "../../../../libs/crowbar-theme/tests/fixtures/theme-v2/valid/harbor/theme.json"
+    ))
+    .unwrap();
+    std::fs::write(&manifest, serde_json::to_vec(&family).unwrap()).unwrap();
+    let source = bundle.to_str().unwrap().to_owned();
+    install(
+        &paths,
+        &ThemeInstallArgs {
+            source: source.clone(),
+            alias: None,
+            sha256: None,
+            review: false,
+        },
+        None,
+        &|| false,
+    )
+    .unwrap();
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-a");
+    choose(cx, "Editor", "Always light");
+    appearance::apply_theme(&paths, "harbor", None).unwrap();
+    super::tests::notify(cx, &view, &paths);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    let has = |cx: &mut gpui::VisualTestContext, text: &str| {
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.contains(text))
+    };
+    assert!(has(cx, "Always light is unavailable. Choose another appearance"));
+    family["version"] = json!("2.0.0");
+    family["variants"]["day"] = family["variants"]["dark"].clone();
+    family["variants"]["day"]["appearance"] = json!("light");
+    std::fs::write(&manifest, serde_json::to_vec(&family).unwrap()).unwrap();
+    let mut proposal = ThemeUpdateArgs {
+        id: "harbor".into(),
+        proposal: Some(source),
+        accept: None,
+    };
+    proposal.accept = update(&paths, &proposal, None, &|| false).unwrap().review;
+    update(&paths, &proposal, None, &|| false).unwrap();
+    super::tests::notify(cx, &view, &paths);
+    assert!(has(cx, "Select Always light again"));
+    keypress(cx, "ctrl-s");
+    assert_eq!(store.display_appearance().unwrap().revision(), before.revision());
+    choose(cx, "Editor", "Always light");
+    assert!(has(cx, "Palette · Harbor · day."));
+    keypress(cx, "ctrl-s");
+    let after = store.display_appearance().unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert_eq!(after.app_theme(Application::Editor).unwrap().theme_id, "harbor-day");
+}
