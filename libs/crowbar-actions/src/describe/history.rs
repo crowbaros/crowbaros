@@ -24,6 +24,7 @@ fn fields() -> Value {
         json!("reduced-motion"),
         json!("high-contrast"),
     ];
+    fields.extend(crowbar_theme::applications::Application::ALL.map(|app| json!(app)));
     fields.extend(crowbar_theme::style::StyleField::ALL.map(|field| json!(field)));
     json!({
         "type": "array",
@@ -107,6 +108,7 @@ fn choices() -> Value {
             "typography": super::typography::stored(),
             "icons": super::icons::stored(),
             "cursor": super::cursor::stored(),
+            "apps": settings::app_edits(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -239,13 +241,12 @@ fn outcome(statuses: &[&str]) -> Value {
     props["fields"] = fields();
     props["conflicts"] = fields();
     props["accent_changes"] = accent_changes();
-    props["accent_conflicts"] = accent_changes();
     props["font_changes"] = font_changes();
-    props["font_conflicts"] = font_changes();
     props["icon_changes"] = icon_changes();
-    props["icon_conflicts"] = icon_changes();
     props["cursor_changes"] = cursor_changes();
-    props["cursor_conflicts"] = cursor_changes();
+    for field in ["accent", "font", "icon", "cursor"] {
+        props[format!("{field}_conflicts")] = json!({"$ref": format!("#/properties/{field}_changes")});
+    }
     props["accent_conflicts"]["description"] = json!(
         "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
     );
@@ -305,7 +306,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the saved theme, wallpaper, style, density, effects, Studio Mode, high contrast and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, app choices, wallpaper, style, density, effects, Studio Mode, high contrast and reduced motion. Restore that theme's accent, font, icon and cursor choices and the saved cross-theme locks. Keep other themes' adjustments. Matching settings stay unchanged. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

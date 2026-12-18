@@ -154,7 +154,7 @@ impl PersonalDesign {
         }
         theme.root_dir = Some(target.clone());
         if let Some((expected, background)) = selection {
-            let (current, before) = revision::read_locked(paths, &lock);
+            let (current, _) = revision::read_locked(paths, &lock);
             if apply_at.is_some() {
                 let saved = current.choice();
                 let mut edits = saved.personalization().draft();
@@ -177,7 +177,7 @@ impl PersonalDesign {
             move_folder(staging, &source, &target, || {
                 choice.commit_locked(paths, &current, &mut lock)
             })?;
-            return Ok((theme, Some(finish(paths, lock, &before))));
+            return Ok((theme, Some(finish(paths, lock))));
         }
         move_folder(staging, &source, &target, || Ok(()))?;
         Ok((theme, None))
@@ -272,7 +272,7 @@ pub fn delete_reviewed_theme(paths: &AppearancePaths, removal: ThemeRemoval) -> 
     let store = paths.theme_store();
     let folder = store.user_themes_dir().join(id);
     let mut lock = revision::lock(paths)?;
-    let (current, before) = revision::read_locked(paths, &lock);
+    let (current, _) = revision::read_locked(paths, &lock);
     if store.get_theme(id).as_ref() != Some(&target)
         || selected(&current, id) != replacement.is_some()
         || personal_artwork(&folder, &target).as_ref().ok() != Some(&artwork)
@@ -288,7 +288,7 @@ pub fn delete_reviewed_theme(paths: &AppearancePaths, removal: ThemeRemoval) -> 
         let ((), removed) = move_folder(staging, &folder, &pending, || {
             replacement.commit_locked(paths, &current, &mut lock)
         })?;
-        let applied = applied(finish(paths, lock, &before));
+        let applied = applied(finish(paths, lock));
         if let Err(error) = removed.close() {
             let status = applied
                 .err()

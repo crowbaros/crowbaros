@@ -170,10 +170,12 @@ as authored until the person picks a paired alternative or creates one.
 
 ### Applications and profiles
 
-CrowbarOS apps follow the desktop by default. Offer **Follow desktop**,
-**Always dark**, **Always light**, **Specific theme** and **Leave unchanged**
-where supported. An existing personal config starts untouched. Explain
-which changes work live, which need a restart and which are unavailable.
+Open [**Customize → Apps…**](../../apps/studio-settings/README.md#application-colors)
+to choose colors for Editor, Foot and Ghostty. All three start with
+**Follow desktop**. Choose **Always dark**, **Always light** or
+**Specific theme**. Settings explains missing variants and shows
+which programs update live or need a new window. A terminal can also
+**Leave unchanged**. Existing personal files stay in the person's control.
 
 A profile saves a named combination. For example, Work uses compact Nord,
 Evening uses Warm Paper with a dim photo and Presentation uses larger type.

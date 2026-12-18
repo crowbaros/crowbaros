@@ -117,6 +117,11 @@ frame. Every view uses the same subscription through `watch_user_theme`,
 `watch_user_palette` or `watch_component_theme`. A view that opens later
 starts from the current snapshot.
 
+[Editor](../../apps/editor/README.md) uses `with_app_theme` with
+`Application::Editor`. It watches the committed appearance.
+Follow desktop joins live desktop trials. An explicit palette stays
+in place through a trial, a catalog update or a theme removal.
+
 `watch_user_wallpaper` uses the same store subscription. It reports the
 saved revision and picture origin independently of palette changes,
 including while another theme is on trial. `wallpaper_label` gives

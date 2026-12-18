@@ -4,6 +4,7 @@
 mod about;
 mod accents;
 mod accessibility;
+mod applications;
 mod bluetooth;
 mod choices;
 mod compact;
@@ -506,13 +507,12 @@ pub(crate) mod tests {
         paths: &AppearancePaths,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
     ) {
-        use crowbar_actions::appearance;
         cx.update(|_, cx| {
             view.update(cx, |settings, cx| {
                 settings
                     .pages
                     .appearance
-                    .observe(snapshot, appearance::theme_catalog(paths), cx);
+                    .observe(snapshot, crowbar_actions::appearance::theme_catalog(paths), cx);
                 cx.notify();
             });
         });
@@ -927,6 +927,7 @@ pub(crate) mod tests {
         let report = assert_window_tree(cx);
         let top = |name| report.find(Role::Button, name).unwrap().bounds.unwrap().y0;
         assert_eq!(top("Style…"), top("Icons & cursors…"));
+        assert_eq!(top("Style…"), top("Apps…"));
         assert_eq!(top("Typography…"), top("Icons & cursors…"));
         assert_eq!(top("Reset theme"), top("Theme Studio"));
         assert_eq!(scroll.max_offset().y, px(0.));

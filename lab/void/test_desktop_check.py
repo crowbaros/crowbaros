@@ -238,14 +238,17 @@ class StudioSettingsNavigation(unittest.TestCase):
             for down in (True, False)])
         self.session.key.assert_not_called()
 
-    def test_appearance_alone_visits_six_states_by_keyboard(self):
+    def test_appearance_alone_visits_eight_states_by_keyboard(self):
         programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
         built = {name: f'digest-{name}' for name in programs}
         self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
         opened = {'address': 'first', 'class': 'com.crowbaros.StudioSettings'}
         reopened = dict(opened, address='second')
         saved = {'theme': 'light'}
-        self.session.preferences.side_effect = [None, saved, saved, saved, saved]
+        changed = dict(saved, theme_id='nullkeel-light', apps={
+            'editor': {'choice': 'always-dark', 'theme_id': 'nullkeel-dark', 'available': True},
+        })
+        self.session.preferences.side_effect = [None, saved, saved, saved, saved, saved, changed]
         self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
         windows = iter([opened, reopened])
 
@@ -258,7 +261,7 @@ class StudioSettingsNavigation(unittest.TestCase):
 
         def frame(session, window, stage, pane, bar, *, preview=None):
             self.assertEqual(preview, '02-preview-light' if stage == '03-saved-light' else None)
-            self.assertEqual(window, reopened if stage == '06-reopened' else opened)
+            self.assertEqual(window, reopened if stage >= '06-reopened' else opened)
             self.actions.append((stage, pane, bar))
             return stage
 
@@ -273,6 +276,8 @@ class StudioSettingsNavigation(unittest.TestCase):
             'tap right', ('04-preview-warm-paper', 'warm-paper', 'light'),
             'ctrl+z', ('05-undo', 'light', 'light'),
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
+            'ctrl+shift+a', 'ret', 'down', 'ret', ('07-editor-dark-draft', 'light', 'light'),
+            'ctrl+s', ('08-editor-dark-saved', 'light', 'light'),
         ])
 
     def test_program_checks_reject_a_partial_digest_match(self):

@@ -273,6 +273,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::AppearanceSet => {
             let mut map = Map::new();
+            let mut apps = Map::new();
             let mut visuals = Map::new();
             let mut typography = Map::new();
             let mut icons = Map::new();
@@ -301,6 +302,15 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                         let val = take_val(&mut i)?;
                         let wp = Wallpaper::from_str(&val)?;
                         map.insert("wallpaper".to_string(), Value::from(wp.slug()));
+                    }
+                    "--app" => {
+                        let value = take_val(&mut i)?;
+                        let (app, choice) = value.split_once('=').ok_or_else(|| {
+                            ActionError::invalid_input("Use --app with a name and choice, such as editor=always-dark.")
+                        })?;
+                        if apps.insert(app.to_owned(), Value::from(choice)).is_some() {
+                            return Err(ActionError::invalid_input("Supply each app only once."));
+                        }
                     }
                     "--accent" => {
                         map.insert("accent".into(), Value::from(take_val(&mut i)?));
@@ -394,6 +404,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !apps.is_empty() {
+                map.insert("apps".into(), Value::Object(apps));
             }
             if !cursor.is_empty() {
                 map.insert("cursor".into(), Value::Object(cursor));

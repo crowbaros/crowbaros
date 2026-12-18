@@ -2,7 +2,10 @@
 
 use super::{AppearanceState, Theme, Wallpaper};
 use crowbar_actions::appearance;
-use crowbar_theme::Theme as Design;
+use crowbar_theme::{
+    Theme as Design,
+    applications::{AppChoice, AppDesign, Application},
+};
 
 #[derive(Clone)]
 pub(super) struct Draft {
@@ -54,6 +57,41 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    pub(super) fn app_edited(&self, app: Application) -> bool {
+        self.selection
+            .personalization
+            .as_ref()
+            .is_some_and(|draft| draft.edited_apps().any(|edited| edited == app))
+    }
+
+    pub(super) fn app_edition_changed(&self, app: Application) -> bool {
+        let Some(prefs) = self.personalization() else {
+            return false;
+        };
+        let choice = prefs.app(app);
+        if matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+            && !self.app_edited(app)
+            && self
+                .chosen_design()
+                .zip(self.latest_revision())
+                .is_some_and(|(design, saved)| !saved.choice().matches_theme(design))
+        {
+            return false;
+        }
+        !prefs.app_matches(app, self.app_design(choice))
+    }
+
+    pub(super) fn app_palette(&self, app: Application) -> Option<Design> {
+        let prefs = self.personalization()?;
+        if self.app_edition_changed(app) {
+            return prefs.app_palette(app);
+        }
+        match self.app_design(prefs.app(app)) {
+            AppDesign::Selected(theme) => Some(theme.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {
         let revision = self.latest_revision()?;
         let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());
@@ -91,6 +129,7 @@ impl AppearanceState {
         if self
             .catalog
             .iter()
+            .chain(&self.shadowed)
             .any(|entry| entry.name == design.name && entry != design)
         {
             format!("{} ({} · {})", design.name, origin(design), design.id)
@@ -227,6 +266,7 @@ impl AppearanceState {
         } else {
             self.stage_design(theme, background, None);
         }
+        self.update_edited_tones();
         self.mark_changed();
         true
     }

@@ -10,9 +10,15 @@ use crate::{
 };
 use crowbar_theme::preferences::Theme as Preset;
 
-/// All designs available to a local editor, including personal overrides.
-pub fn theme_catalog(paths: &AppearancePaths) -> Vec<Theme> {
-    paths.theme_store().list_themes()
+/// Catalog entries for the desktop and installed designs still selectable by origin for individual apps.
+pub struct ThemeCatalog {
+    pub themes: Vec<Theme>,
+    pub shadowed: Vec<Theme>,
+}
+
+pub fn theme_catalog(paths: &AppearancePaths) -> ThemeCatalog {
+    let (themes, shadowed) = paths.theme_store().themes_with_overrides();
+    ThemeCatalog { themes, shadowed }
 }
 
 fn explicit_preset(theme: &Theme) -> bool {
@@ -101,7 +107,7 @@ pub fn save_catalog_checked(
         return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
     }
     let mut lock = revision::lock_at(paths, edit.expected_revision)?;
-    let (current, before) = revision::read_locked(paths, &lock);
+    let (current, _) = revision::read_locked(paths, &lock);
     let mut fields = vec![AppearanceField::Theme, AppearanceField::Wallpaper];
     if edit.studio.is_some() {
         fields.push(AppearanceField::Studio);
@@ -128,7 +134,7 @@ pub fn save_catalog_checked(
         with_motion(motion, saved.skip_transitions(), || {
             lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
         })?;
-        return Ok(finish(paths, lock, &before));
+        return Ok(finish(paths, lock));
     }
     prepared.verify(paths, &current)?;
     if let Some(bg) = &prepared.background
@@ -139,7 +145,7 @@ pub fn save_catalog_checked(
     {
         lock.commit_background(&bg.name, &bg.pixels)
             .map_err(revision::store_error)?;
-        return Ok(finish(paths, lock, &before));
+        return Ok(finish(paths, lock));
     }
     let (active, mut saved) = prepared.selection_for(paths, edit.studio)?;
     saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
@@ -147,5 +153,5 @@ pub fn save_catalog_checked(
     with_motion(motion, saved.skip_transitions(), || {
         lock.commit(&saved, Some(active), prepared.picture())
     })?;
-    Ok(finish(paths, lock, &before))
+    Ok(finish(paths, lock))
 }

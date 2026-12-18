@@ -48,19 +48,19 @@ pub use revision::{
 pub use store::{SaveResult, get, load_active_theme, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
-    CatalogEdit, ThemeRemoval, ThemeTrial, applied_release, apply_listed_theme, apply_theme, apply_theme_result,
-    cycle_background, cycle_background_result, delete_custom_theme, delete_reviewed_theme, follow_theme_wallpaper,
-    list_themes, load_identity, preview_background, preview_wallpaper, review_theme_removal, save_catalog_checked,
-    save_custom_theme, set_background, set_background_for, theme_catalog,
+    CatalogEdit, ThemeCatalog, ThemeRemoval, ThemeTrial, applied_release, apply_listed_theme, apply_theme,
+    apply_theme_result, cycle_background, cycle_background_result, delete_custom_theme, delete_reviewed_theme,
+    follow_theme_wallpaper, list_themes, load_identity, preview_background, preview_wallpaper, review_theme_removal,
+    save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
 pub use trials::{
     ConnectedTrial, DraftConnection, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme,
     apply_saved_draft, cancel_trial, connect_draft_trial, connected_trial, current_trial, preview_theme,
 };
 pub use types::{
-    APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,
-    AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, DraftApplyArgs, DraftPreviewArgs,
-    FontChoice, FontChoices, IconChoices, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
-    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
-    WallpaperPinArgs, WallpaperSetArgs,
+    APPEARANCE_SCHEMA_VERSION, AccentEdit, AppAppearance, Appearance, AppearanceEdits, AppearanceGetArgs,
+    AppearancePaths, AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, DraftApplyArgs,
+    DraftPreviewArgs, FontChoice, FontChoices, IconChoices, Motion, NoAnimations, Theme, ThemeApplyArgs,
+    ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs,
+    WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };

@@ -24,7 +24,7 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, style, font, icon, cursor, wallpaper, accent, accent lock, Studio Mode, high contrast or reduced motion setting.",
+            "Choose an app appearance, theme, style, font, icon, cursor, wallpaper, accent, accent lock, Studio Mode, high contrast or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
@@ -39,13 +39,7 @@ pub fn set_with_motion(
         let base = lock.current().clone();
         lock.stage_personalization(&base, draft).map_err(store_error)?;
     }
-    commit_preferences(
-        paths,
-        lock,
-        args,
-        edits.as_ref().is_some_and(PersonalizationDraft::edits_accents),
-        motion,
-    )
+    commit_preferences(paths, lock, args, edits.as_ref(), motion)
 }
 
 impl AppearanceSetArgs {
@@ -62,6 +56,7 @@ impl AppearanceSetArgs {
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
         if self.accent.is_none()
             && self.lock_accent.is_none()
+            && self.apps.is_empty()
             && self.visuals.is_empty()
             && self.typography.is_empty()
             && self.icons.is_empty()
@@ -74,6 +69,7 @@ impl AppearanceSetArgs {
             .or_else(|| self.wallpaper.map(|_| base.preferences().theme))
             .map(super::Theme::builtin);
         let mut draft = base.personalization().draft();
+        draft.apply_apps(&self.apps);
         draft.apply_style(self.visuals);
         draft.apply_fonts(base, selected.as_ref(), self.typography);
         draft.apply_icons(base, selected.as_ref(), self.icons);
@@ -201,20 +197,14 @@ fn save_changes(
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, personalization)?;
-    Ok(commit_preferences(
-        paths,
-        lock,
-        &changes,
-        personalization.is_some_and(PersonalizationDraft::edits_accents),
-        motion,
-    )?)
+    Ok(commit_preferences(paths, lock, &changes, personalization, motion)?)
 }
 
 fn commit_preferences(
     paths: &AppearancePaths,
     mut lock: AppearanceLock,
     changes: &AppearanceSetArgs,
-    accent_edit: bool,
+    edits: Option<&PersonalizationDraft>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     let current = lock.current().preferences();
@@ -233,11 +223,16 @@ fn commit_preferences(
     } else {
         WallpaperEdit::Keep
     };
+    let first_desktop = lock.current().revision() == 0
+        && (changes.studio.is_some()
+            || changes.reduced_motion.is_some()
+            || changes.high_contrast.is_some()
+            || !edits.is_some_and(PersonalizationDraft::only_apps));
     let sync_apps = selected
-        || accent_edit
         || changes.studio.is_some()
         || changes.high_contrast.is_some()
-        || lock.current().revision() == 0;
+        || edits.is_some_and(PersonalizationDraft::edits_accents)
+        || first_desktop;
     with_motion(motion, draft.skip_transitions(), || {
         if selected {
             lock.commit_builtin(&draft, picture)
@@ -245,5 +240,11 @@ fn commit_preferences(
             lock.commit(&draft, None, picture)
         }
     })?;
-    Ok(saved(paths, lock, sync_apps.then_some(false)))
+    let sync_apps = sync_apps || lock.current().changed_app_choices();
+    let projection = if selected || first_desktop {
+        super::projection::Projection::All
+    } else {
+        super::projection::Projection::Changes
+    };
+    Ok(saved(paths, lock, sync_apps.then_some(projection)))
 }

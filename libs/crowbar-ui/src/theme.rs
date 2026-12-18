@@ -12,6 +12,7 @@ pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeColors, ThemeStore,
     accessibility::{ContrastMode, DisplayColors},
+    applications::Application,
     contrast_ratio, mix,
     preferences::AppearancePreferences,
     store::WatchHandle,
@@ -207,32 +208,48 @@ struct UserTheme {
 impl gpui::Global for UserTheme {}
 
 impl UserTheme {
-    fn prepare(watcher: Result<ThemeWatcher, String>) -> (Self, async_channel::Receiver<ActiveTheme>) {
+    fn prepare(
+        watcher: Result<ThemeWatcher, String>,
+        app: Option<Application>,
+    ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let socket = crowbar_protocol::launcher::trial_socket(|| {
             watcher.as_ref().is_ok_and(|w| w.store().uses_account_config())
         });
-        Self::prepare_with_socket(watcher, socket)
+        Self::prepare_with_socket(watcher, socket, app)
     }
 
     fn prepare_with_socket(
         watcher: Result<ThemeWatcher, String>,
         socket: Option<std::path::PathBuf>,
+        app: Option<Application>,
     ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let (tx, rx) = async_channel::bounded(1);
         let (changes, wallpapers) = async_channel::bounded(1);
         let (active, watch, trials) = match watcher {
             Ok(watcher) => {
-                let initial = watcher.current();
+                let store = watcher.store().clone();
+                let saved = trials::Saved::resolve(&store, watcher.saved(), app);
+                let initial = saved.active.clone();
                 let _ = changes.force_send(watcher.wallpaper_status());
-                let shared = trials::Shared::new(watcher.revision(), initial.clone(), tx);
-                let trials = socket.and_then(|path| shared.clone().follow(watcher.store().clone(), path).ok());
-                let watch = watcher.spawn_with_wallpaper(move |(status, active)| {
-                    let _ = changes.force_send(status);
-                    shared.saved(status.map(|saved| saved.revision), active)
+                let shared = trials::Shared::new(app, saved, tx);
+                let trials = socket.and_then(|path| shared.clone().follow(store.clone(), path).ok());
+                let watch = watcher.spawn_with_choice(move |saved| {
+                    let _ = changes.force_send(
+                        saved
+                            .as_ref()
+                            .map(crowbar_theme::store::SavedAppearance::wallpaper_status),
+                    );
+                    shared.saved(trials::Saved::resolve(&store, saved.as_ref(), app))
                 });
                 (initial, watch.map_err(|error| error.to_string()), trials)
             }
-            Err(error) => (load_user_active_theme(), Err(error), None),
+            Err(error) => {
+                let active = ThemeStore::for_user().map_or_else(
+                    |_| ActiveTheme::fallback(),
+                    |store| trials::Saved::resolve(&store, store.display_appearance().ok().as_ref(), app).active,
+                );
+                (active, Err(error), None)
+            }
         };
         if let Err(error) = &watch {
             eprintln!("Could not watch the saved appearance: {error}");
@@ -269,7 +286,20 @@ impl UserTheme {
 
 /// Prepare the initial theme before GPUI runs and share one subscription across the app's views.
 pub fn with_user_theme(start: impl FnOnce(&mut gpui::App) + 'static) -> impl FnOnce(&mut gpui::App) {
-    let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
+    start_with_theme(None, start)
+}
+
+/// Share one app-specific palette across all views, following desktop trials only when requested.
+pub fn with_app_theme(app: Application, start: impl FnOnce(&mut gpui::App) + 'static) -> impl FnOnce(&mut gpui::App) {
+    start_with_theme(Some(app), start)
+}
+
+fn start_with_theme(
+    app: Option<Application>,
+    start: impl FnOnce(&mut gpui::App) + 'static,
+) -> impl FnOnce(&mut gpui::App) {
+    let watcher = ThemeWatcher::for_user();
+    let (theme, changes) = UserTheme::prepare(watcher, app);
     move |cx| {
         theme.install(changes, cx);
         start(cx);
@@ -287,7 +317,7 @@ where
 
 fn ensure_theme(cx: &mut gpui::App) {
     if !cx.has_global::<UserTheme>() {
-        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
+        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user(), None);
         theme.install(changes, cx);
     }
 }

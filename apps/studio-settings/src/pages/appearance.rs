@@ -2,6 +2,7 @@
 //! Appearance page for theme, wallpaper, personalization and access preferences.
 
 mod accents;
+mod applications;
 mod catalog;
 mod desktop;
 mod editor;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
     accessibility::ContrastMode,
+    applications::{AppChoice, AppDesign, Application},
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
@@ -145,6 +147,7 @@ pub(crate) struct AppearanceState {
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
     catalog: Vec<crowbar_theme::Theme>,
+    shadowed: Vec<Design>,
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     trial: Option<appearance::TrialWatch>,
@@ -283,6 +286,7 @@ impl AppearanceState {
             selection: AppearanceEdits::default(),
             live_theme,
             catalog: Vec::new(),
+            shadowed: Vec::new(),
             results: None,
             catalog_draft: None,
             trial: None,
@@ -303,7 +307,9 @@ impl AppearanceState {
         };
         let live_theme = theme::LiveTheme::from_active(active);
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
-        state.catalog = catalog::ordered(appearance::theme_catalog(&state.paths));
+        let appearance::ThemeCatalog { themes, shadowed } = appearance::theme_catalog(&state.paths);
+        state.catalog = catalog::ordered(themes);
+        state.shadowed = shadowed;
         match revision {
             Ok(revision) => state.adopt(revision),
             Err(error) => {
@@ -381,6 +387,54 @@ impl AppearanceState {
         }
         let latest = self.latest_revision()?;
         self.catalog.iter().find(|entry| latest.choice().matches_theme(entry))
+    }
+
+    fn choose_app(&mut self, app: Application, choice: AppChoice) {
+        let selected = match self.app_design(&choice) {
+            AppDesign::Selected(theme) => Some(theme.clone()),
+            _ => None,
+        };
+        self.edit_component(|draft, _, _| draft.select_app(app, choice, selected.as_ref()));
+    }
+
+    fn update_edited_tones(&mut self) {
+        let Some(mut draft) = self.selection.personalization.take() else {
+            return;
+        };
+        for app in Application::ALL {
+            let choice = draft.values.app(app);
+            if !matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+                || !draft.edited_apps().any(|edited| edited == app)
+            {
+                continue;
+            }
+            let palette = match self.app_design(choice) {
+                AppDesign::Selected(theme) => Some(theme),
+                _ => None,
+            };
+            draft.select_app(app, choice.clone(), palette);
+        }
+        self.selection.personalization = draft.changed().then_some(draft);
+    }
+
+    fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
+        self.catalog
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let extra_preset =
+                    index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
+                (!extra_preset).then_some(entry)
+            })
+            .chain(&self.shadowed)
+    }
+
+    fn app_design(&self, choice: &AppChoice) -> AppDesign<'_> {
+        self.latest_revision().map_or(AppDesign::Unavailable, |revision| {
+            revision
+                .choice()
+                .app_design(choice, self.chosen_design(), self.app_catalog())
+        })
     }
 
     fn personalization(&self) -> Option<&Personalization> {
@@ -583,6 +637,7 @@ impl AppearanceState {
                 .revision
                 .as_ref()
                 .is_some_and(|base| !base.uses_builtin_theme() || base.preferences().theme != theme);
+        self.update_edited_tones();
         self.mark_changed();
         true
     }
@@ -852,12 +907,19 @@ impl AppearanceState {
         }
         self.load_error = false;
         if keep_draft {
+            let before = self.chosen_design().cloned();
+            let saved_changed = self
+                .latest_revision()
+                .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
             let resolved = self.selection.personalization.take_if(|draft| {
                 draft.follow(latest.choice().personalization());
                 !draft.changed()
             });
             self.external = Some(latest);
-            if resolved.is_some() && !self.busy {
+            if before.as_ref() != self.chosen_design() || (before.is_none() && saved_changed) {
+                self.update_edited_tones();
+            }
+            if (resolved.is_some() || !self.has_unsaved_edits()) && !self.busy {
                 self.mark_changed();
             }
         } else {
@@ -1176,11 +1238,12 @@ impl AppearancePage {
     pub(crate) fn observe(
         &mut self,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
-        catalog: Vec<crowbar_theme::Theme>,
+        appearance::ThemeCatalog { themes, shadowed }: appearance::ThemeCatalog,
         cx: &mut Context<Settings>,
     ) {
         let previous = self.revision_number();
-        self.state.catalog = catalog::ordered(catalog);
+        self.state.catalog = catalog::ordered(themes);
+        self.state.shadowed = shadowed;
         self.state.results = None;
         self.pictures.invalidate();
         if self.state.read == ReadState::Ready
@@ -1294,6 +1357,7 @@ impl SettingsPage for AppearancePage {
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
+        self.inspector.prepare_applications(&self.state, window, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -2016,6 +2080,12 @@ mod tests {
         store.apply_theme(&personal.id, None, None).unwrap();
         let mut state = AppearanceState::load(fx.paths.clone());
         assert_eq!(state.active_palette().canvas, personal.colors.canvas);
+        let origins: std::collections::BTreeSet<_> = state
+            .app_catalog()
+            .filter(|t| t.id == personal.id)
+            .map(|t| t.builtin)
+            .collect();
+        assert_eq!(origins, [false, true].into());
         assert!(!state.theme_selected(Theme::Dark));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         assert_eq!(state.active_palette().canvas, Theme::Dark.builtin().colors.canvas);
@@ -2112,6 +2182,85 @@ mod tests {
         assert_eq!(restored.background, active.background);
         assert!(!restored.studio);
         assert!(!state.draft.reduced_motion);
+    }
+
+    #[test]
+    fn returning_to_a_saved_preset_and_app_choice_follows_the_next_external_edit() {
+        let fx = TempAppearance::new("app-return");
+        let editor = Application::Editor;
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                apps: [(editor, AppChoice::AlwaysLight)].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        state.choose_app(editor, AppChoice::AlwaysDark);
+        state.choose_app(editor, AppChoice::AlwaysLight);
+        state.mark_changed();
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.previewing);
+        let current = appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.revision.as_ref().unwrap().choice().revision(), current.revision);
+        assert!(state.toggle(AppearanceToggle::Studio));
+        save_and_reload(&mut state);
+        assert!(!appearance::get(&fx.paths).unwrap().studio);
+    }
+
+    #[test]
+    fn wallpaper_edits_follow_the_effective_desktop_when_an_external_theme_switches_back_to_a_preset() {
+        let fx = TempAppearance::new("app-picture");
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        state.choose_app(Application::Editor, AppChoice::AlwaysLight);
+        state.mark_changed();
+        appearance::apply_theme(&fx.paths, "nord", None).unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.chosen_design().unwrap().id, "nullkeel-dark");
+        assert_eq!(state.app_palette(Application::Editor).unwrap().id, "nullkeel-light");
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::WarmPaper),
+                wallpaper: Some(Wallpaper::SignalFeather),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reconcile(appearance::load_for_edit(&fx.paths));
+        assert_eq!(state.chosen_design().unwrap().id, "warm-paper");
+        assert!(!state.app_edition_changed(Application::Editor));
+        assert!(state.app_palette(Application::Editor).is_none());
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        let result = appearance::get(&fx.paths).unwrap();
+        assert_eq!(
+            result.apps[&Application::Editor].theme_id.as_deref(),
+            Some("warm-paper")
+        );
+        assert_eq!(result.wallpaper, Wallpaper::Nightwatch);
     }
 
     fn catalog_index(state: &AppearanceState, id: &str) -> usize {

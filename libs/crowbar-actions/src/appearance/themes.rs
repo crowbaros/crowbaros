@@ -6,14 +6,16 @@ mod trial;
 
 pub use trial::ThemeTrial;
 
-pub use editor::{CatalogEdit, preview_background, preview_wallpaper, save_catalog_checked, theme_catalog};
+pub use editor::{
+    CatalogEdit, ThemeCatalog, preview_background, preview_wallpaper, save_catalog_checked, theme_catalog,
+};
 
 pub(super) use catalog::PersonalDesign;
 pub use catalog::{ThemeRemoval, delete_custom_theme, delete_reviewed_theme, review_theme_removal, save_custom_theme};
 
 use super::{
-    Appearance, AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult,
-    ThemeEntry, ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
+    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult, ThemeEntry,
+    ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
 use crowbar_theme::store::{AppearanceLock, WallpaperEdit, releases::ReleaseRef};
@@ -30,7 +32,7 @@ pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<Them
     let mut themes = Vec::new();
     let mut bytes = 0;
     let mut next_offset = None;
-    let catalog = theme_catalog(paths);
+    let catalog = theme_catalog(paths).themes;
     let hints = super::ThemeHints::read(paths);
     for (index, theme) in catalog.into_iter().enumerate().skip(args.offset) {
         let entry = ThemeEntry {
@@ -344,9 +346,9 @@ impl PreparedTheme {
     }
 
     fn publish(&self, paths: &AppearancePaths, mut lock: AppearanceLock) -> Result<SaveResult, AppearanceError> {
-        let (current, before) = revision::read_locked(paths, &lock);
+        let (current, _) = revision::read_locked(paths, &lock);
         self.commit_locked(paths, &current, &mut lock)?;
-        Ok(finish(paths, lock, &before))
+        Ok(finish(paths, lock))
     }
 
     fn commit_locked(
@@ -417,16 +419,11 @@ impl PreparedTheme {
     }
 }
 
-fn finish(paths: &AppearancePaths, lock: AppearanceLock, before: &ActiveTheme) -> SaveResult {
-    let store = paths.theme_store();
-    let (revision, active_theme) = revision::read_locked(paths, &lock);
-    let appearance = Appearance::from_saved(revision.choice(), &store);
-    let report = super::projection::project(paths, lock, before.colors != active_theme.colors);
-    SaveResult {
-        appearance,
-        revision,
-        active_theme,
-        theme_sync_warning: report.warning().map(|message| format!("Theme applied. {message}")),
-        applications: Some(report),
-    }
+fn finish(paths: &AppearancePaths, lock: AppearanceLock) -> SaveResult {
+    let mut result = super::store::saved(paths, lock, Some(super::projection::Projection::All));
+    result.theme_sync_warning = result
+        .applications
+        .and_then(super::AppReport::warning)
+        .map(|message| format!("Theme applied. {message}"));
+    result
 }

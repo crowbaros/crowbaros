@@ -11,6 +11,7 @@ use super::{MAX_JSON_BYTES, ThemeStore};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
     accessibility::DisplayColors,
+    applications::Application,
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     style::StyleField,
@@ -20,6 +21,7 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{ChangeSource, HistoryEntry, HistoryMatches, HistoryPlan, HistoryValues};
+use personalization::StagedPersonalization;
 pub use personalization::{
     AccentChange, CursorChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft,
 };
@@ -52,6 +54,8 @@ pub enum AppearanceField {
     HighContrast,
     #[serde(untagged)]
     Visual(StyleField),
+    #[serde(untagged)]
+    App(Application),
 }
 
 impl AppearanceField {
@@ -71,6 +75,7 @@ impl AppearanceField {
             Self::ReducedMotion => "reduced motion",
             Self::HighContrast => "high contrast",
             Self::Visual(field) => field.label(),
+            Self::App(app) => app.label(),
         }
     }
 }
@@ -301,6 +306,10 @@ impl SavedAppearance {
             cursor: self.cursor(),
             generation: self.generation,
         }
+    }
+
+    pub(crate) fn tone(&self) -> Appearance {
+        self.design.appearance
     }
 
     pub fn theme_id(&self) -> &str {
@@ -568,7 +577,7 @@ pub struct AppearanceLock {
     _lock: fs::File,
     from_agent: bool,
     current: SavedAppearance,
-    staged: Option<Personalization>,
+    staged: Option<StagedPersonalization>,
 }
 
 /// How an edit affects the displayed wallpaper.
@@ -608,12 +617,13 @@ impl AppearanceLock {
     pub(super) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         let current = read_choice(&store.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
-        let next = SavedAppearance {
+        let mut next = SavedAppearance {
             reduced_motion: current.reduced_motion,
             high_contrast: current.high_contrast,
             generation: current.generation.saturating_add(1),
             ..SavedAppearance::default()
         };
+        next.personalization.keep_opt_outs(&current.personalization);
         let mut writer = Self {
             store: store.clone(),
             _lock: lock,
@@ -654,10 +664,17 @@ impl AppearanceLock {
         self.verify_choice(Head::load)
     }
 
-    fn next_personalization(&mut self) -> Personalization {
-        self.staged
-            .take()
-            .unwrap_or_else(|| self.current.personalization.clone())
+    fn next_personalization(&mut self) -> StagedPersonalization {
+        self.staged.take().unwrap_or_else(|| StagedPersonalization {
+            values: self.current.personalization.clone(),
+            requested: Default::default(),
+        })
+    }
+
+    fn apply_personalization(&self, next: &mut SavedAppearance, staged: StagedPersonalization) -> io::Result<()> {
+        let switched = !next.same_design(&self.current);
+        next.personalization = staged.values;
+        next.resolve_apps(&self.store, &staged.requested, |_| switched)
     }
 
     fn verify_choice(&self, load: fn(&Head, &Path) -> io::Result<SavedAppearance>) -> io::Result<Option<Head>> {
@@ -734,7 +751,7 @@ impl AppearanceLock {
         theme: Option<&crate::Theme>,
         name: &str,
         pixels: &[u8],
-        personalization: Personalization,
+        personalization: StagedPersonalization,
     ) -> io::Result<()> {
         let (info, _) = wallpaper::decode(pixels).map_err(invalid)?;
         if info.origin != wallpaper::Origin::Bundled
@@ -745,7 +762,7 @@ impl AppearanceLock {
                 "The selected background is no longer available.",
             ));
         }
-        next.personalization = personalization;
+        self.apply_personalization(&mut next, personalization)?;
         next.generation = self.current.generation.saturating_add(1);
         next.background = CatalogBackground {
             filename: Some(name.to_owned()),
@@ -802,7 +819,7 @@ impl AppearanceLock {
         selection: Option<SavedAppearance>,
         wallpaper: WallpaperEdit<'_>,
         source: ChangeSource,
-        personalization: Personalization,
+        personalization: StagedPersonalization,
     ) -> io::Result<()> {
         if prefs.schema_version != SCHEMA_VERSION {
             return Err(invalid("Unsupported appearance selection version."));
@@ -819,10 +836,10 @@ impl AppearanceLock {
             next.high_contrast = prefs.high_contrast;
             next
         };
-        if personalization != self.current.personalization {
+        self.apply_personalization(&mut next, personalization)?;
+        if next.personalization != self.current.personalization {
             next.generation = self.current.generation.saturating_add(1);
         }
-        next.personalization = personalization;
         next.artwork.wallpaper = prefs.wallpaper;
         let replacement = match wallpaper {
             WallpaperEdit::Keep => {

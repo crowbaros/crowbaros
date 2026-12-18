@@ -5,7 +5,11 @@ use crowbar_ipc::{
     peer::{current_euid, peer_uid},
 };
 use crowbar_protocol::launcher::{MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
-use crowbar_theme::{ActiveTheme, ThemeStore};
+use crowbar_theme::{
+    ActiveTheme, ThemeStore,
+    applications::{AppChoice, Application},
+    store::SavedAppearance,
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::{
@@ -16,7 +20,36 @@ use std::{
     time::Duration,
 };
 
+pub(super) struct Saved {
+    pub(super) active: ActiveTheme,
+    pub(super) revision: Option<u64>,
+    pub(super) follows_desktop: bool,
+}
+
+impl Saved {
+    pub(super) fn resolve(store: &ThemeStore, saved: Option<&SavedAppearance>, app: Option<Application>) -> Self {
+        let revision = saved.map(SavedAppearance::revision);
+        if let (Some(saved), Some(app)) = (saved, app)
+            && *saved.personalization().app(app) != AppChoice::FollowDesktop
+            && let Some(active) = saved.app_theme(app)
+        {
+            return Self {
+                active,
+                revision,
+                follows_desktop: false,
+            };
+        }
+        Self {
+            active: saved.map_or_else(ActiveTheme::fallback, |saved| saved.active(store)),
+            revision,
+            follows_desktop: true,
+        }
+    }
+}
+
 struct Palette {
+    app: Option<Application>,
+    follows_desktop: bool,
     revision: u64,
     saved: ActiveTheme,
     trial: Option<ActiveTheme>,
@@ -25,17 +58,23 @@ struct Palette {
 }
 
 impl Palette {
-    fn observe(&mut self, revision: Option<u64>, active: ActiveTheme) {
-        let Some(number) = revision else { return };
+    fn observe(&mut self, saved: Saved) {
+        let Some(number) = saved.revision else { return };
         if number != 0 && number < self.revision {
             return;
         }
         self.revision = number;
-        self.saved = active;
+        self.follows_desktop = saved.follows_desktop;
+        self.saved = saved.active;
     }
 
     fn publish(&mut self) -> bool {
-        let mut next = self.trial.as_ref().unwrap_or(&self.saved).clone();
+        let mut next = self
+            .trial
+            .as_ref()
+            .filter(|_| self.follows_desktop)
+            .unwrap_or(&self.saved)
+            .clone();
         next.follow_saved(&self.saved);
         if next == self.displayed {
             return !self.tx.is_closed();
@@ -49,19 +88,21 @@ impl Palette {
 pub(super) struct Shared(Arc<Mutex<Palette>>);
 
 impl Shared {
-    pub(super) fn new(revision: Option<u64>, saved: ActiveTheme, tx: async_channel::Sender<ActiveTheme>) -> Self {
+    pub(super) fn new(app: Option<Application>, saved: Saved, tx: async_channel::Sender<ActiveTheme>) -> Self {
         Self(Arc::new(Mutex::new(Palette {
-            revision: revision.unwrap_or_default(),
-            displayed: saved.clone(),
-            saved,
+            app,
+            follows_desktop: saved.follows_desktop,
+            revision: saved.revision.unwrap_or_default(),
+            displayed: saved.active.clone(),
+            saved: saved.active,
             trial: None,
             tx,
         })))
     }
 
-    pub(super) fn saved(&self, revision: Option<u64>, active: ActiveTheme) -> bool {
+    pub(super) fn saved(&self, saved: Saved) -> bool {
         let mut palette = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        palette.observe(revision, active);
+        palette.observe(saved);
         palette.publish()
     }
 
@@ -72,7 +113,8 @@ impl Shared {
         }
         palette.trial = active;
         if let Ok(saved) = store.display_appearance() {
-            palette.observe(Some(saved.revision()), saved.active(store));
+            let app = palette.app;
+            palette.observe(Saved::resolve(store, Some(&saved), app));
         }
         palette.publish()
     }

@@ -1055,6 +1055,7 @@ These fields identify the saved choice even under Studio Mode.
 | `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
 | `icons` | Displayed [treatment and folder color](#icons), underlying choices, sources and local adjustments. |
 | `cursor` | [Cursor family and size](#cursors), sources and local adjustments. |
+| `apps` | [Application colors](#application-colors), availability and integration support for Editor, Foot and Ghostty. |
 | `studio`, `reduced_motion`, `high_contrast` | Saved Studio Mode, reduced motion and high contrast switches. |
 | `contrast_adjusted` | The displayed palette needed a readability repair. This stays false in Studio Mode and high contrast. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
@@ -1302,6 +1303,34 @@ active reference or record needs [store repair](../crowbar-theme/README.md#recov
 A failed app update appears in `applications` and `warnings` alongside
 the saved revision.
 
+### Application colors
+
+```sh
+crowbar appearance set --theme light --app editor=always-dark
+crowbar appearance set --app foot=installed:nord --app ghostty=leave-unchanged
+crowbar appearance get --json
+crowbar appearance set --app editor=follow-desktop
+```
+
+Use one `--app` per program or supply an `apps` object such as
+`{"apps":{"editor":"always-light","foot":"personal:harbor"}}` in JSON.
+Only named choices change. The supported keys are `editor`, `foot` and
+`ghostty`. Choose `follow-desktop`, `always-dark`, `always-light`, or
+a specific design from `crowbar theme list` using `installed:ID` (including
+built-ins) or `personal:ID`. Both origins remain selectable when a personal
+theme shares an ID with an installed one. Terminals also accept `leave-unchanged`.
+
+Each result gives the saved `choice`, resolved `theme_id` (null for
+opt-out), and `dark_available` and `light_available` for the desktop
+theme. A new selection needs a matching design. If a saved edition
+changes or disappears, `available` becomes false and `retained: true`
+means the app keeps its saved colors. Choose the theme again to adopt
+a new edition. On a desktop without the requested variant the app uses
+desktop colors. If a new variant becomes available, repeat the choice
+to adopt it. `support` reports how the app receives a palette or why a
+file will stay untouched. The separate `applications` report
+describes the writes and reloads for one commit.
+
 ### Retrying application settings
 
 ```sh
@@ -1326,6 +1355,7 @@ when they update app settings. The `warnings` field lists any problems.
 | `unchanged` | The files already match. |
 | `restart-required` | Reopen running apps to use the new colors. |
 | `not-configured` | Ghostty has no configuration. Its palette is ready. |
+| `opted-out` | Leave unchanged skipped both writes and reloads. |
 | `not-running` | Ghostty can use the colors on its next start. |
 | `reload-requested` | The running Ghostty instance accepted the reload request. |
 | `personal-config` | Check the personal entry file or GTK settings. CrowbarOS left it alone. |

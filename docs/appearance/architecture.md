@@ -153,8 +153,24 @@ two-pixel frame edge and no shadow. In Studio Mode it uses the dark
 palette with neutral accent and focus. Either access switch prevents
 transitions without changing the other switch.
 The [access tests](../../libs/crowbar-theme/tests/accessibility.rs)
-supply profile and app inputs directly to the resolver. Those editors
-belong to later stages.
+supply profile and app inputs directly to the resolver.
+
+[Application choices](../../libs/crowbar-theme/README.md#application-settings)
+select colors for Editor, Foot and Ghostty. Follow desktop inherits
+the current palette. A tone preference keeps a matching desktop design
+or selects a variant of the same installed family. The six Nullkeel
+choices pair with Nullkeel Dark and Light. Standalone personal designs
+have no inferred siblings. A specific theme keeps its catalog ID and
+origin. The appearance revision keeps each selected palette through
+catalog updates, rollback or removal. Selecting the theme again takes
+its current edition. A desktop switch resolves tone preferences again.
+Undo resolves a tone against the desktop it leaves in place. An automatic
+variant change belongs to the desktop edit in history. A missing variant
+falls back to the desktop without discarding the preference. Resolve the
+selected palette with its accent adjustment,
+the global lock, Studio Mode and accessibility. Keep the desktop's fonts
+and other settings. Editor follows desktop trials only in Follow desktop.
+A terminal opt-out survives recovery and prevents writes and reloads.
 
 The [Settings portal](../../base/portal/README.md) reads color scheme and
 contrast from one saved revision and signals only the keys that changed.

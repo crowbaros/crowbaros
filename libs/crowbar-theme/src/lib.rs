@@ -5,6 +5,7 @@
 //! `crowbar-ui`, `apps/shell`, `apps/studio-settings`, `apps/files`, CLI tools, and tests.
 
 pub mod accessibility;
+pub mod applications;
 pub mod artwork;
 pub mod builtin;
 pub mod color;

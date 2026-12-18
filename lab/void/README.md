@@ -15,7 +15,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Six `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
@@ -131,7 +131,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the six PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -145,6 +145,8 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
 | Right, then Ctrl+Z | 04 → 05 | Warm Paper stays local. Undo restores Light and clears the draft without moving focus out of Settings. |
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
+| Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
+| Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant

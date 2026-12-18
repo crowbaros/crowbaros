@@ -475,6 +475,15 @@ interrupted saves, writer races, missing and damaged files and retention.
 
 ## Application settings
 
+[App choices](src/applications.rs) live in the same private revision
+as the desktop. An absent choice means Follow desktop. Each program
+has its own history field. A specific choice includes the catalog ID
+and the installed or personal origin. The revision retains the selected
+palette so changing catalog files cannot change app colors. A desktop
+switch resolves dark and light variants for the new design.
+Older records need no conversion.
+Upgrade readers together because older readers can reject app fields.
+
 After publication, `AppearanceLock::project_app_files` verifies the current
 revision and renders its effective palette, including personal accents
 and Studio Mode. The lock orders file updates with later saves. Each
@@ -494,7 +503,19 @@ the write. A retry merges the preference with the latest settings. A
 linked, oversized or unreadable personal file is left alone.
 Ghostty can include
 `../crowbaros/ghostty.conf` from `config` or `config.ghostty`. A personal
-configuration without the include receives no reload request.
+configuration without the include receives no palette update or reload
+request. The same rule protects a personal `foot.ini` without its palette
+include. A private SHA-256 receipt identifies the last generated file.
+The store recognizes palettes from earlier releases by comparing their
+bytes with known generated output. An edit to a managed palette blocks
+replacement. To resume updates, move the edited palette to a safe
+place, check the include in the entry file and run `crowbar appearance sync`.
+Retry checks the latest files again.
+
+**Leave unchanged** skips writes and reloads even during recovery or
+sync. Choosing another mode resumes updates for that terminal when
+the files are still managed. App-only edits skip unrelated projections.
+GTK and the Settings portal continue to follow the desktop.
 
 ## Theme bundles
 

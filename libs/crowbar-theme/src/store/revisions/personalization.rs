@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod apps;
 mod cursor;
 mod fonts;
 mod scoped;
@@ -12,10 +13,11 @@ pub use icons::IconChange;
 pub(super) use icons::IconChanges;
 use icons::StoredIcons;
 
-use super::{AppearanceField, AppearanceLock, SavedAppearance, invalid};
+use super::{AppearanceField, AppearanceLock, Design, SavedAppearance, invalid};
 use crate::typography::FontPair;
 use crate::{
     Theme,
+    applications::{AppChoice, AppChoices, AppDesign, Application},
     personalization::{Accent, Accents},
     style::{StyleEdits, StyleField, StyleSettings},
     validate_slug,
@@ -23,7 +25,10 @@ use crate::{
 pub use fonts::FontChange;
 pub(super) use fonts::FontChanges;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt, io,
+};
 
 const LIMIT: usize = 128;
 
@@ -58,10 +63,22 @@ fn valid(key: &str) -> bool {
     matches!(key.split_once(':'), Some(("personal" | "installed", id)) if validate_slug(id).is_ok())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AppSelection {
+    pub(super) choice: AppChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) palette: Option<Design>,
+}
+
+pub(super) type AppSelections = BTreeMap<Application, AppSelection>;
+
 /// The person's choices, independent of the palette and files supplied by the author.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Personalization {
+    #[serde(default, skip_serializing_if = "AppSelections::is_empty")]
+    pub(super) apps: AppSelections,
     #[serde(default, skip_serializing_if = "StyleSettings::is_default")]
     pub visuals: StyleSettings,
     #[serde(default, skip_serializing_if = "Scoped::is_empty")]
@@ -102,6 +119,8 @@ impl LockSource {
 pub struct PersonalizationDraft {
     reviewed: Personalization,
     retained: AccentChanges,
+    retained_apps: BTreeSet<Application>,
+    reviewed_apps: BTreeSet<Application>,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
     retained_cursors: CursorChanges,
@@ -116,9 +135,75 @@ pub struct PersonalizationDraft {
 }
 
 impl PersonalizationDraft {
+    /// Keep the reviewed edition with a selection so a catalog refresh cannot silently replace it.
+    pub fn select_app(&mut self, app: Application, choice: AppChoice, design: Option<&Theme>) {
+        self.reviewed_apps.insert(app);
+        self.values.set_selection(
+            app,
+            AppSelection {
+                choice,
+                palette: design.map(Design::from),
+            },
+        );
+    }
+
+    pub fn apply_apps(&mut self, edits: &AppChoices) {
+        for (&app, choice) in edits {
+            self.reviewed_apps.remove(&app);
+            self.values.set_selection(
+                app,
+                AppSelection {
+                    choice: choice.clone(),
+                    palette: None,
+                },
+            );
+            self.retained_apps.insert(app);
+        }
+    }
+
+    pub fn edited_apps(&self) -> impl Iterator<Item = Application> + '_ {
+        Application::ALL.into_iter().filter(|&app| {
+            self.retained_apps.contains(&app) || self.reviewed.apps.get(&app) != self.values.apps.get(&app)
+        })
+    }
+
+    fn app_conflicts<'a>(
+        &'a self,
+        latest: &'a Personalization,
+        reset: bool,
+    ) -> impl Iterator<Item = AppearanceField> + 'a {
+        self.edited_apps()
+            .filter(move |&app| reset || !self.reviewed.same_app(app, latest))
+            .map(AppearanceField::App)
+    }
+
+    fn follow_apps(&mut self, latest: &Personalization) {
+        let edited: BTreeSet<_> = self.edited_apps().collect();
+        self.retained_apps.clear();
+        self.reviewed_apps.retain(|app| edited.contains(app));
+        for app in Application::ALL {
+            if !edited.contains(&app) {
+                let value = latest.apps.get(&app).cloned().unwrap_or_default();
+                self.reviewed.set_selection(app, value.clone());
+                self.values.set_selection(app, value);
+            } else if !self.reviewed.same_app(app, latest) {
+                self.retained_apps.insert(app);
+            }
+        }
+    }
+
     pub fn apply_style(&mut self, edits: StyleEdits) {
         edits.apply(&mut self.values.visuals);
         self.retained_style = edits.with_defaults(self.retained_style);
+    }
+
+    pub fn only_apps(&self) -> bool {
+        self.edited_apps().next().is_some()
+            && !self.edits_accents()
+            && self.visual_edits().is_empty()
+            && self.font_edits().is_empty()
+            && self.icon_edits().is_empty()
+            && self.cursor_edits().is_empty()
     }
 
     pub fn edits_accents(&self) -> bool {
@@ -142,6 +227,7 @@ impl PersonalizationDraft {
     pub fn changed(&self) -> bool {
         self.reviewed != self.values
             || !self.retained.is_empty()
+            || !self.retained_apps.is_empty()
             || !self.retained_style.is_empty()
             || !self.retained_fonts.is_empty()
             || !self.retained_cursors.is_empty()
@@ -167,6 +253,7 @@ impl PersonalizationDraft {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
             cursors.retain_shared(&CursorChanges::between(&self.reviewed, latest.personalization()));
         }
+        fields.extend(self.app_conflicts(latest.personalization(), reset));
         fields.extend(fonts.fields());
         fields.extend(cursors.fields());
         fields.extend(self.overlapping_icons(latest.personalization(), reset).fields());
@@ -216,6 +303,17 @@ impl PersonalizationDraft {
                 )
             })
             .collect::<Vec<_>>();
+        for app in self.edited_apps() {
+            let saved = latest.personalization();
+            if !self.reviewed.same_app(app, saved) {
+                labels.push(format!(
+                    "{} · Saved {} · Draft {}",
+                    app.label(),
+                    saved.app_label(app, &self.values),
+                    self.values.app_label(app, saved)
+                ));
+            }
+        }
         labels.extend(self.font_conflicts(latest.personalization(), &selected));
         labels.extend(self.cursor_conflicts(latest.personalization(), &selected));
         labels.extend(self.icon_conflicts(latest.personalization(), &selected));
@@ -253,6 +351,7 @@ impl PersonalizationDraft {
     }
 
     pub fn follow(&mut self, latest: &Personalization) {
+        self.follow_apps(latest);
         self.follow_fonts(latest);
         self.follow_cursors(latest);
         self.follow_icons(latest);
@@ -270,10 +369,136 @@ impl PersonalizationDraft {
 }
 
 impl Personalization {
+    pub fn same_app(&self, app: Application, other: &Self) -> bool {
+        self.apps.get(&app) == other.apps.get(&app)
+    }
+
+    /// Whether the catalog still offers the edition this program uses.
+    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
+        let palette = self.apps.get(&app).and_then(|value| value.palette.as_ref());
+        match design {
+            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
+            AppDesign::Unavailable => false,
+            _ => palette.is_none(),
+        }
+    }
+
+    fn app_label(&self, app: Application, other: &Self) -> String {
+        let choice = self.app(app);
+        let Some(palette) = self.apps.get(&app).and_then(|selection| selection.palette.as_ref()) else {
+            return choice.to_string();
+        };
+        if choice == other.app(app)
+            && let Some(peer) = other.apps.get(&app).and_then(|selection| selection.palette.as_ref())
+        {
+            if palette.appearance != peer.appearance {
+                return format!("{choice} · {} · {}", palette.theme_name, palette.appearance.label());
+            }
+            if let Some(change) = crate::editing::differences(&palette.colors, &peer.colors).next() {
+                return format!(
+                    "{choice} · {} · {} #{:06x}",
+                    palette.theme_name,
+                    change.role.label(),
+                    change.a
+                );
+            }
+        }
+        format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
+    }
+
+    /// The author colors saved with an explicit app selection, without catalog paths or artwork.
+    pub fn app_palette(&self, app: Application) -> Option<Theme> {
+        let palette = self.apps.get(&app)?.palette.as_ref()?;
+        Some(Theme {
+            schema_version: crate::SCHEMA_VERSION,
+            id: palette.theme_id.clone(),
+            name: palette.theme_name.clone(),
+            author: String::new(),
+            credits: None,
+            appearance: palette.appearance,
+            colors: palette.colors.clone(),
+            backgrounds: vec![],
+            root_dir: None,
+            builtin: !palette.personal_theme,
+        })
+    }
+
+    pub fn app(&self, app: Application) -> &AppChoice {
+        self.apps
+            .get(&app)
+            .map_or(&AppChoice::FollowDesktop, |value| &value.choice)
+    }
+
+    pub fn set_app(&mut self, app: Application, choice: AppChoice) {
+        if self.app(app) != &choice {
+            self.set_selection(app, AppSelection { choice, palette: None });
+        }
+    }
+
+    pub(super) fn set_selection(&mut self, app: Application, selection: AppSelection) {
+        if selection.choice == AppChoice::FollowDesktop {
+            self.apps.remove(&app);
+        } else {
+            self.apps.insert(app, selection);
+        }
+    }
+
+    pub(super) fn app_edits_from(&self, prior: &Self) -> AppSelections {
+        Application::ALL
+            .into_iter()
+            .filter(|app| self.apps.get(app) != prior.apps.get(app))
+            .map(|app| (app, self.apps.get(&app).cloned().unwrap_or_default()))
+            .collect()
+    }
+
+    pub(super) fn validate_apps(apps: &AppSelections) -> io::Result<()> {
+        if apps
+            .get(&Application::Editor)
+            .is_some_and(|v| v.choice == AppChoice::LeaveUnchanged)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Editor has no separate configuration. Choose Follow desktop or a palette.",
+            ));
+        }
+        for AppSelection { choice, palette } in apps.values() {
+            if let Some(design) = palette {
+                design.validate()?;
+                let valid = match choice {
+                    AppChoice::Specific { id, personal } => {
+                        *id == design.theme_id && *personal == design.personal_theme
+                    }
+                    AppChoice::AlwaysDark => design.appearance.is_dark(),
+                    AppChoice::AlwaysLight => !design.appearance.is_dark(),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(invalid("Saved app palette does not match the choice."));
+                }
+            }
+            if let AppChoice::Specific { id, .. } = choice
+                && crate::validate_slug(id).is_err()
+            {
+                return Err(invalid("Invalid app theme ID."));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep_opt_outs(&mut self, prior: &Self) {
+        for (&app, selection) in &prior.apps {
+            if selection.choice == AppChoice::LeaveUnchanged {
+                self.set_app(app, AppChoice::LeaveUnchanged);
+            }
+        }
+    }
+
     pub fn draft(&self) -> PersonalizationDraft {
         PersonalizationDraft {
             reviewed: self.clone(),
             retained: AccentChanges::default(),
+            retained_apps: Default::default(),
+            reviewed_apps: Default::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
             retained_cursors: CursorChanges::default(),
@@ -289,7 +514,8 @@ impl Personalization {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.visuals.is_default()
+        self.apps.is_empty()
+            && self.visuals.is_default()
             && self.icons.is_empty()
             && self.fonts.is_empty()
             && self.cursors.is_empty()
@@ -314,6 +540,10 @@ impl Personalization {
         }
         if !self.cursors.valid() {
             return Err(invalid("Invalid saved cursor choices."));
+        }
+        Self::validate_apps(&self.apps)?;
+        if self.apps.values().any(|value| value.choice == AppChoice::FollowDesktop) {
+            return Err(invalid("Redundant app theme choice."));
         }
         self.icons.validate()?;
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
@@ -454,6 +684,17 @@ impl AccentChanges {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppRequest {
+    Resolve,
+    Reviewed,
+}
+
+pub(super) struct StagedPersonalization {
+    pub(super) values: Personalization,
+    pub(super) requested: BTreeMap<Application, AppRequest>,
+}
+
 impl AppearanceLock {
     /// Merge the reviewed adjustments into the next commit attempt under the writer lock.
     pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
@@ -465,6 +706,16 @@ impl AppearanceLock {
             ));
         }
         let mut next = self.current.personalization.clone();
+        let mut requested = BTreeMap::new();
+        for app in draft.edited_apps() {
+            next.set_selection(app, draft.values.apps.get(&app).cloned().unwrap_or_default());
+            let request = if draft.reviewed_apps.contains(&app) {
+                AppRequest::Reviewed
+            } else {
+                AppRequest::Resolve
+            };
+            requested.insert(app, request);
+        }
         draft.font_edits().apply(&mut next);
         draft.cursor_edits().apply(&mut next);
         draft.icon_edits().apply(&mut next);
@@ -472,7 +723,10 @@ impl AppearanceLock {
         draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
         next.validate()?;
-        self.staged = Some(next);
+        self.staged = Some(StagedPersonalization {
+            values: next,
+            requested,
+        });
         Ok(())
     }
 }

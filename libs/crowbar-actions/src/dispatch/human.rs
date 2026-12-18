@@ -173,6 +173,15 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("high-contrast: {}", app.high_contrast),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
+                for (program, appearance) in &app.apps {
+                    let design = appearance.theme_id.as_deref().unwrap_or("no updates");
+                    let status = appearance.status();
+                    lines.push(format!(
+                        "{}: {} · {design} · {status}",
+                        program.label(),
+                        appearance.choice
+                    ));
+                }
                 if app.high_contrast {
                     lines.push("High contrast keeps surfaces opaque and skips transitions.".into());
                 } else if app.contrast_adjusted {
