@@ -558,29 +558,43 @@ fn replacing_an_overlapping_desktop_does_not_undo_later_app_choices() {
 }
 
 #[test]
-fn differing_canvas_colors_distinguish_two_editions_in_a_draft_conflict() {
-    let fx = Fixture::new("app-canvas-conflict");
-    let store = fx.paths.theme_store();
+fn app_conflicts_distinguish_editions_with_the_same_name_and_accent() {
     let first = builtin::nullkeel_dark();
-    let theme = store
-        .save_custom_theme("Harbor", first.colors.clone(), first.appearance, &[])
-        .unwrap();
-    let (base, _) = load_for_edit(&fx.paths).unwrap();
-    let mut draft = base.choice().personalization().draft();
-    draft
-        .values
-        .select_app(Editor, AppChoice::specific(&theme), Some(&theme));
-    store.delete_custom_theme("harbor").unwrap();
-    let mut colors = first.colors;
+    let mut colors = first.colors.clone();
     colors.canvas ^= 0x20202;
-    let updated = store
-        .save_custom_theme("Harbor", colors, first.appearance, &[])
-        .unwrap();
-    set(&fx.paths, &edit([(Editor, AppChoice::specific(&updated))])).unwrap();
-    let (latest, _) = load_for_edit(&fx.paths).unwrap();
-    let labels = draft.conflicts(latest.choice(), None);
-    for color in [theme.colors.canvas, updated.colors.canvas] {
-        assert!(labels[0].contains(&format!("#{color:06x}")), "{labels:?}");
+    for (palette, appearance, expected) in [
+        (
+            colors.clone(),
+            first.appearance,
+            [
+                format!("#{:06x}", first.colors.canvas),
+                format!("#{:06x}", colors.canvas),
+            ],
+        ),
+        (
+            first.colors.clone(),
+            crowbar_theme::Appearance::Light,
+            ["Light".to_owned(), "Dark".to_owned()],
+        ),
+    ] {
+        let fx = Fixture::new("app-edition-conflict");
+        let store = fx.paths.theme_store();
+        let theme = store
+            .save_custom_theme("Harbor", first.colors.clone(), first.appearance, &[])
+            .unwrap();
+        let (base, _) = load_for_edit(&fx.paths).unwrap();
+        let mut draft = base.choice().personalization().draft();
+        draft
+            .values
+            .select_app(Editor, AppChoice::specific(&theme), Some(&theme));
+        store.delete_custom_theme("harbor").unwrap();
+        let updated = store.save_custom_theme("Harbor", palette, appearance, &[]).unwrap();
+        set(&fx.paths, &edit([(Editor, AppChoice::specific(&updated))])).unwrap();
+        let (latest, _) = load_for_edit(&fx.paths).unwrap();
+        let labels = draft.conflicts(latest.choice(), None);
+        for text in expected {
+            assert!(labels[0].contains(&text), "{labels:?}");
+        }
     }
 }
 

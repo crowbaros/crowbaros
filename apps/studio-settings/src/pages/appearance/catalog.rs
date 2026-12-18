@@ -57,26 +57,6 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
-    pub(super) fn update_edited_tones(&mut self) {
-        let Some(mut draft) = self.selection.personalization.take() else {
-            return;
-        };
-        for app in Application::ALL {
-            let choice = draft.values.app(app);
-            if !matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
-                || !draft.edited_apps().any(|edited| edited == app)
-            {
-                continue;
-            }
-            let palette = match self.app_design(choice) {
-                AppDesign::Selected(theme) => Some(theme),
-                _ => None,
-            };
-            draft.values.select_app(app, choice.clone(), palette);
-        }
-        self.selection.personalization = draft.changed().then_some(draft);
-    }
-
     pub(super) fn app_edition_changed(&self, app: Application) -> bool {
         let Some(prefs) = self.personalization() else {
             return false;
@@ -102,26 +82,6 @@ impl AppearanceState {
             AppDesign::Selected(theme) => Some(theme.clone()),
             _ => None,
         }
-    }
-
-    pub(super) fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
-        self.catalog
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let extra_preset =
-                    index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
-                (!extra_preset).then_some(entry)
-            })
-            .chain(&self.shadowed)
-    }
-
-    pub(super) fn app_design(&self, choice: &AppChoice) -> AppDesign<'_> {
-        self.latest_revision().map_or(AppDesign::Unavailable, |revision| {
-            revision
-                .choice()
-                .app_design(choice, self.chosen_design(), self.app_catalog())
-        })
     }
 
     pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {

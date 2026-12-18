@@ -375,14 +375,18 @@ impl Personalization {
         };
         if choice == other.app(app)
             && let Some(peer) = other.apps.get(&app).and_then(|selection| selection.palette.as_ref())
-            && let Some(change) = crate::editing::differences(&palette.colors, &peer.colors).next()
         {
-            return format!(
-                "{choice} · {} · {} #{:06x}",
-                palette.theme_name,
-                change.role.label(),
-                change.a
-            );
+            if palette.appearance != peer.appearance {
+                return format!("{choice} · {} · {}", palette.theme_name, palette.appearance.label());
+            }
+            if let Some(change) = crate::editing::differences(&palette.colors, &peer.colors).next() {
+                return format!(
+                    "{choice} · {} · {} #{:06x}",
+                    palette.theme_name,
+                    change.role.label(),
+                    change.a
+                );
+            }
         }
         format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
     }

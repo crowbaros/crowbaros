@@ -210,12 +210,12 @@ impl Program {
         let palette = state.app_palette(self.app);
         let theme = palette.as_ref().or_else(|| state.chosen_design());
         let name = theme.map_or_else(|| state.saved_name(), |theme| theme.name.clone());
+        let edited = state
+            .selection
+            .personalization
+            .as_ref()
+            .is_some_and(|draft| draft.edited_apps().any(|app| app == self.app));
         let message = if changed && palette.is_some() {
-            let edited = state
-                .selection
-                .personalization
-                .as_ref()
-                .is_some_and(|draft| draft.edited_apps().any(|app| app == self.app));
             if edited {
                 let next = if design == AppDesign::Unavailable {
                     "Choose another appearance before saving.".to_owned()
@@ -229,6 +229,8 @@ impl Program {
             }
         } else if changed && matches!(design, AppDesign::Selected(_)) {
             format!("Using the desktop ({name}). Select {current} again to use the new variant.")
+        } else if design == AppDesign::Unavailable && edited {
+            format!("{current} is unavailable. Choose another appearance before saving.")
         } else if design == AppDesign::Unavailable {
             format!("{current} is unavailable. Using the desktop ({name}).")
         } else {

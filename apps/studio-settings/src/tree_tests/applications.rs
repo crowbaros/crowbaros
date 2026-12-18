@@ -217,6 +217,7 @@ fn edited_tones_follow_external_desktop_changes_before_save(cx: &mut TestAppCont
         (Theme::Light, Theme::Dark, "Always light", Theme::Light),
         (Theme::Dark, Theme::Light, "Always dark", Theme::Dark),
         (Theme::Light, Theme::WarmPaper, "Always dark", Theme::Dark),
+        (Theme::Dark, Theme::WarmPaper, "Always light", Theme::WarmPaper),
     ] {
         let root = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&root);
@@ -258,4 +259,25 @@ fn edited_tones_follow_external_desktop_changes_before_save(cx: &mut TestAppCont
             Some(expected.theme_id())
         );
     }
+}
+
+#[gpui::test]
+fn an_edited_tone_that_loses_its_variant_requires_a_choice_before_save(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-a");
+    choose(cx, "Editor", "Always light");
+    appearance::apply_theme(&paths, "nord", None).unwrap();
+    let saved = appearance::get(&paths).unwrap();
+    super::tests::notify(cx, &view, &paths);
+    let tree = assert_window_tree(cx);
+    assert!(tree.controls.iter().any(|item| {
+        item.name
+            .contains("Always light is unavailable. Choose another appearance before saving.")
+    }));
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), saved);
 }

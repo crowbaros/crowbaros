@@ -31,6 +31,7 @@ use std::sync::Arc;
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
     accessibility::ContrastMode,
+    applications::{AppChoice, AppDesign, Application},
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
@@ -386,6 +387,46 @@ impl AppearanceState {
         }
         let latest = self.latest_revision()?;
         self.catalog.iter().find(|entry| latest.choice().matches_theme(entry))
+    }
+
+    fn update_edited_tones(&mut self) {
+        let Some(mut draft) = self.selection.personalization.take() else {
+            return;
+        };
+        for app in Application::ALL {
+            let choice = draft.values.app(app);
+            if !matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+                || !draft.edited_apps().any(|edited| edited == app)
+            {
+                continue;
+            }
+            let palette = match self.app_design(choice) {
+                AppDesign::Selected(theme) => Some(theme),
+                _ => None,
+            };
+            draft.values.select_app(app, choice.clone(), palette);
+        }
+        self.selection.personalization = draft.changed().then_some(draft);
+    }
+
+    fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
+        self.catalog
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let extra_preset =
+                    index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
+                (!extra_preset).then_some(entry)
+            })
+            .chain(&self.shadowed)
+    }
+
+    fn app_design(&self, choice: &AppChoice) -> AppDesign<'_> {
+        self.latest_revision().map_or(AppDesign::Unavailable, |revision| {
+            revision
+                .choice()
+                .app_design(choice, self.chosen_design(), self.app_catalog())
+        })
     }
 
     fn personalization(&self) -> Option<&Personalization> {
