@@ -12,7 +12,7 @@ Chrome file and needs none.
 - **Base:** built from `main` at `2b2dd482`. Fulcrum and the launcher had been
   replaced with builds from an unmerged branch. The portal backend, the
   `crowbar` command and the recipes were the image's. Nothing in
-  `base/portal/` has changed on `main` since.
+  `base/portal/` changed on `main` between `2b2dd482` and `54f31b4f`.
 - **Google Chrome:** `159.0.8154.112`, installed with
   `crowbar vendor-apps install google-chrome` from the shipped recipe.
 - **The portal:** Void's `xdg-desktop-portal` 1.22.1 with Base's backend,
@@ -22,12 +22,20 @@ Chrome file and needs none.
 Each case started Chrome as the person, in the apps' environment, with
 `--user-data-dir` set to a new folder under `/tmp`, and with
 `--no-first-run --password-store=basic --disable-sync`. A case that tested a
-browser setting wrote only that preference into the new profile's
-`Default/Preferences` before the first start. It was not chosen in Chrome's
-settings page. The page was a local file. Its title reported the media queries
+browser setting wrote only those preferences into the new profile's
+`Default/Preferences` before the first start:
+
+| Setting | Preference |
+| --- | --- |
+| Theme: `Classic`, `GTK`, `Qt` | `extensions.theme.system_theme`: 0, 1, 2 |
+| Mode: `Light`, `Dark` | `browser.theme.color_scheme2`: 1, 2 |
+| Custom color | `browser.theme.user_color2`: `0xFF2E7D32` as a signed 32-bit integer |
+
+No setting was chosen in Chrome's settings page. The page was a local file. Its title reported the media queries
 `prefers-color-scheme`, `prefers-contrast`, `forced-colors` and
 `prefers-reduced-motion`, and it updated on each change. The desktop was
-changed with `crowbar appearance set`. The result was read from the window
+changed with `crowbar appearance set`, and the preview was made with
+`crowbar theme preview` and ended with `crowbar theme cancel`. The result was read from the window
 title in the shell's snapshot, and from pixels in Chrome's tab strip, its
 toolbar and the page in a capture taken 3 seconds after the portal reported
 the new value.
@@ -37,10 +45,10 @@ the new value.
 | Profile | Desktop | Chrome's window | Web content |
 | --- | --- | --- | --- |
 | New, as Chrome makes it (`GTK` theme, `Device` mode) | Dark, then Light, then Dark, live | Dark, light, dark | `dark`, `light`, `dark` |
-| New, started again with Light saved | Light | Light | `light` |
+| New, first started with Light already saved | Light | Light | `light` |
 | `Qt` theme | Dark, then Light, live | Dark, then light | `dark`, then `light` |
 | `Classic` theme, `Device` mode | Dark, then Light, live | Dark, then light | `dark`, then `light` |
-| A custom color, `GTK` or `Classic` | Dark, then Light, live | Dark, then light, tinted green with `Classic` | `dark`, then `light` |
+| A custom color, `GTK` or `Classic`, `Device` mode | Dark, then Light, live | Dark, then light, tinted green with `Classic` | `dark`, then `light` |
 | `GTK`, `Light` or `Dark` mode | Dark, then Light, live, and the reverse | Follows the desktop | Follows the desktop |
 | `Classic`, `Light` mode | Dark, then Light, live | Light both times | `light` both times |
 | `Classic`, `Dark` mode | Light, then Dark, live | Dark both times | `dark` both times |
@@ -116,6 +124,7 @@ under `/tmp`, and wrote no report into the person's home.
 - An accent or reduced motion served through the portal. Base's backend
   offers neither key.
 - A theme installed from the Chrome Web Store itself.
+- Chrome's settings page. Each setting was written into a new profile.
 - Chromium, which Base ships. That is
   [issue #937](https://github.com/crowbaros/crowbaros/issues/937).
 - The windowed guest. This record is from real hardware only.
