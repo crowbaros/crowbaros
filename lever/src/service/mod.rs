@@ -579,7 +579,7 @@ impl Service {
 
     pub(super) fn recover_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<wire::Broadcast> {
         let key = HarnessKey::Thread(thread_id.to_owned());
-        if self.harnesses.holds(&key) && self.slot_has_active_work(&key) {
+        if self.slot_has_active_work(&key) {
             self.journal.keep_recorded_recovery(thread_id);
             return Vec::new();
         }
@@ -750,6 +750,10 @@ impl Service {
 
     fn defer_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
         self.peers.keep_broadcasts(broadcasts);
+    }
+
+    fn take_deferred_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        self.peers.take_broadcasts()
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

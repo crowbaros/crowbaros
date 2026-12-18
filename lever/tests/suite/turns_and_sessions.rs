@@ -673,6 +673,70 @@ fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
 }
 
 #[test]
+fn stale_recorded_turn_is_interrupted_when_harness_settings_stop_an_idle_slot() {
+    let dir = TempDir::new();
+    let script = dir.0.join("script.json");
+    std::fs::write(
+        &script,
+        serde_json::to_string(&json!({
+            "turns": [{ "steps": [{ "kind": "text", "text": "First turn." }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, Some(5000));
+    let mut peer = handshake(&lever.person);
+    write_frame(
+        &mut peer,
+        &json!({ "op": "send", "text": "First", "cwd": dir.0.to_str().unwrap() }),
+    )
+    .unwrap();
+    let sent = read_frame(&mut peer).unwrap();
+    let thread_id = sent["thread"].as_str().unwrap().to_string();
+    while read_frame(&mut peer).unwrap()["event"] != "done" {}
+    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+    assert!(
+        read_until(&mut peer, |frame| frame.get("harness_started").is_some())["harness_started"]
+            .as_bool()
+            .unwrap()
+    );
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
+        [&thread_id],
+    )
+    .unwrap();
+    drop(db);
+
+    write_frame(&mut peer, &json!({ "op": "instances" })).unwrap();
+    let instances = read_until(&mut peer, |frame| frame["reply"] == "instances");
+    let mut instance = instances["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == "opencode")
+        .unwrap()
+        .clone();
+    instance["config_dir"] = json!(dir.0.join("changed-config"));
+    write_frame(&mut peer, &json!({ "op": "update-instance", "instance": instance })).unwrap();
+    let update = read_frame(&mut peer).unwrap();
+    assert_eq!(update["reply"], "instance", "{update}");
+    let interrupted = read_frame(&mut peer).unwrap();
+    assert_eq!(interrupted["event"], "interrupted", "{interrupted}");
+    assert_eq!(interrupted["thread"], thread_id, "{interrupted}");
+    assert_eq!(interrupted["turn"], 1, "{interrupted}");
+
+    write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
+    let resumed = read_until(&mut peer, |frame| frame["reply"] == "resumed");
+    assert_eq!(resumed["turns"][0]["state"], "interrupted", "{resumed}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn harness_crash_and_lever_kill_record_interrupted_turns() {
     let dir = TempDir::new();
     let uid = my_uid();

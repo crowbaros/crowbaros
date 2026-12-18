@@ -1073,16 +1073,16 @@ impl<'a> Recorder<'a> {
             }
         }
         let mut broadcasts = ended
-            .turns
+            .subagents
             .into_iter()
-            .map(|turn| Broadcast {
+            .map(|(turn, record)| Broadcast {
                 thread_id: thread_id.to_string(),
-                message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
+                message: super::wire::subagent_event(thread_id, turn, &record),
             })
             .collect::<Vec<_>>();
-        broadcasts.extend(ended.subagents.into_iter().map(|(turn, record)| Broadcast {
+        broadcasts.extend(ended.turns.into_iter().map(|turn| Broadcast {
             thread_id: thread_id.to_string(),
-            message: super::wire::subagent_event(thread_id, turn, &record),
+            message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
         }));
         broadcasts
     }

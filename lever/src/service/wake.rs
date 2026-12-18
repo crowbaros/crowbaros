@@ -20,6 +20,7 @@ impl Service {
                 effects.push_outcome(Some(client.peer_id), outcome);
             }
         }
+        effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects
     }
 
