@@ -140,6 +140,7 @@ impl<'a> Session<'a> {
             tv_nsec: 100_000_000,
         };
         while self.server.is_active() {
+            self.shared.lock().flush_browser_progress();
             if reader.buffer().is_empty() {
                 let mut fds = [PollFd::new(stream, PollFlags::IN)];
                 match poll(&mut fds, Some(&timeout)) {

@@ -111,6 +111,41 @@ fn a_session_has_one_owner_and_status_shares_only_the_count() {
 }
 
 #[test]
+fn a_paused_upload_shows_the_last_bytes_and_disconnect_leaves_no_partial_file() {
+    let fixture = Fixture::new(local(), WAIT);
+    let mut events = BufReader::new(fixture.events());
+    let (owner, worker, reply) = start(&fixture, WAIT);
+    let (address, token) = endpoint(reply);
+    assert!(matches!(event(&mut events), Event::BrowserDropChanged { .. }));
+    let mut client = TcpStream::connect_timeout(&address, WAIT).unwrap();
+    let header = format!(
+        "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nX-Crowbar-Filename: notes.txt\r\nContent-Length: 100\r\n\r\npartial"
+    );
+    client.write_all(header.as_bytes()).unwrap();
+    assert!(matches!(
+        event(&mut events),
+        Event::BrowserProgress {
+            received: 0,
+            total: 100,
+            ..
+        }
+    ));
+    assert!(matches!(
+        event(&mut events),
+        Event::BrowserProgress {
+            received: 7,
+            total: 100,
+            ..
+        }
+    ));
+    drop(owner);
+    worker.join().unwrap();
+    assert!(fixture.status().recent.is_empty());
+    assert_eq!(fs::read_dir(fixture.dir.path().join("received")).unwrap().count(), 0);
+    assert!(TcpStream::connect(address).is_err());
+}
+
+#[test]
 fn owner_disconnect_and_idle_both_retire_the_private_link() {
     let fixture = Fixture::new(local(), WAIT);
     for idle in [WAIT, Duration::from_millis(160)] {

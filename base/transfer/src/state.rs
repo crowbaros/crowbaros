@@ -133,7 +133,7 @@ pub(super) struct State {
     recent: VecDeque<TransferRecord>,
     outgoing: VecDeque<SendRecord>,
     pub(super) browser_drop: BrowserDropStatus,
-    browser_updates: BTreeMap<String, Instant>,
+    browser_updates: BTreeMap<String, Event>,
     listeners: BTreeMap<RawFd, SyncSender<Arc<Event>>>,
     desktop: SyncSender<Notice>,
 }
@@ -237,21 +237,24 @@ impl State {
     }
 
     pub(super) fn browser_progress(&mut self, id: String, name: String, received: u64, total: u64) {
-        if received != total
-            && self
-                .browser_updates
-                .get(&id)
-                .is_some_and(|when| when.elapsed() < Duration::from_millis(80))
-        {
-            return;
-        }
-        self.browser_updates.insert(id.clone(), Instant::now());
-        self.broadcast(Event::BrowserProgress {
-            id,
+        let update = Event::BrowserProgress {
+            id: id.clone(),
             name,
             received,
             total,
-        });
+        };
+        if received == 0 || received == total {
+            self.browser_updates.remove(&id);
+            self.broadcast(update);
+        } else {
+            self.browser_updates.insert(id, update);
+        }
+    }
+
+    pub(super) fn flush_browser_progress(&mut self) {
+        for event in std::mem::take(&mut self.browser_updates).into_values() {
+            self.broadcast(event);
+        }
     }
 
     pub(super) fn browser_received(&mut self, transfer: TransferRecord) {
