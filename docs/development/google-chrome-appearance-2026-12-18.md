@@ -18,7 +18,7 @@ Chrome file and needs none.
   `crowbar vendor-apps install google-chrome` from the shipped recipe.
 - **The portal:** Void's `xdg-desktop-portal` 1.22.1 with Base's backend,
   which serves `org.freedesktop.appearance` `color-scheme` and `contrast`.
-- **The display:** one 3840 × 2160 monitor, captured with `grim`.
+- **Captures:** taken with `grim`.
 
 Each case started Chrome as the person, in the apps' environment, with
 `--user-data-dir` set to a new folder under `/tmp`, and with
