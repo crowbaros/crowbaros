@@ -1,7 +1,7 @@
 # Google Chrome and the desktop's appearance — December 18, 2026
 
-Google Chrome was started on Base, on real hardware with an RTX 5060, with
-throwaway profiles. The desktop's appearance was then changed under it
+Google Chrome was started on Base, on real hardware, with throwaway
+profiles. The desktop's appearance was then changed under it
 ([issue #1373](https://github.com/crowbaros/crowbaros/issues/1373)). Chrome
 reads the portal's `color-scheme` over the session bus for its own window and
 for web content, and follows each change while it runs. CrowbarOS writes no
