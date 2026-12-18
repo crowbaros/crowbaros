@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod activation;
+mod browser;
 mod model;
 mod session;
 mod view;
@@ -27,6 +28,7 @@ actions!(
     [
         Send,
         Compose,
+        BrowserDrop,
         Refresh,
         Pick,
         PickFolders,
@@ -66,6 +68,7 @@ fn control_id(control: &Control) -> String {
 
 struct TransferApp {
     model: TransferModel,
+    browser: Entity<browser::Panel>,
     palette: UiPalette,
     focus: FocusHandle,
     window_controls_focus: WindowControlFocus,
@@ -86,6 +89,10 @@ impl TransferApp {
         window.set_window_title("Transfer");
         let palette = watch_user_palette(cx, |this, next, cx| {
             this.palette = next;
+            this.browser.update(cx, |panel, cx| {
+                panel.palette = next;
+                cx.notify();
+            });
             for field in [&this.snippet, &this.alias, &this.download_dir] {
                 field.update(cx, |input, _| input.palette = next);
             }
@@ -118,6 +125,7 @@ impl TransferApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
+            browser: cx.new(|_| browser::Panel::new(palette)),
             model: TransferModel {
                 selected_paths: initial_paths,
                 ..TransferModel::default()
@@ -146,6 +154,9 @@ impl TransferApp {
                 self.model.page = page;
                 window.focus(&self.controls.handle(Control::Page(page), cx), cx);
                 self.scroll.set_offset(Default::default());
+                if page == Page::Browser && self.session.connected {
+                    self.browser.update(cx, browser::Panel::refresh_interfaces);
+                }
             }
             Control::Refresh => self.refresh(cx),
             Control::PickFiles => self.pick_paths(true, false, cx),
@@ -334,6 +345,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-1", Compose, Some("Transfer")),
         KeyBinding::new("ctrl-2", Recent, Some("Transfer")),
         KeyBinding::new("ctrl-3", Settings, Some("Transfer")),
+        KeyBinding::new("ctrl-4", BrowserDrop, Some("Transfer")),
         KeyBinding::new("ctrl-q", Quit, Some("Transfer")),
         KeyBinding::new("tab", Tab, Some("Transfer")),
         KeyBinding::new("shift-tab", BackTab, Some("Transfer")),

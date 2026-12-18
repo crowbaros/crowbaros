@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod browser;
 mod desktop;
 mod network;
 mod state;
@@ -124,6 +125,15 @@ impl Service {
             Request::Devices => Reply::Devices {
                 devices: self.shared.lock().devices(),
             },
+            Request::BrowserInterfaces => Reply::BrowserInterfaces {
+                interfaces: browser::interfaces()?,
+            },
+            Request::BrowserStart { .. }
+            | Request::BrowserStop
+            | Request::BrowserStage { .. }
+            | Request::BrowserUnstage { .. } => {
+                return Err(io::Error::other("Use the connection that owns Browser Drop."));
+            }
             Request::Set {
                 discoverable,
                 alias,
@@ -228,7 +238,11 @@ impl Service {
         let timeout = Some(Duration::from_secs(5));
         stream.set_read_timeout(timeout)?;
         stream.set_write_timeout(timeout)?;
-        let request = read_request(&mut BufReader::new(&stream));
+        let mut reader = BufReader::new(&stream);
+        let request = read_request(&mut reader);
+        if let Ok(Request::BrowserStart { address }) = request {
+            return browser::serve(&self.shared, reader, address);
+        }
         if matches!(request, Ok(Request::Events)) {
             let Some(events) = self.shared.lock().subscribe(&stream) else {
                 return write_reply(

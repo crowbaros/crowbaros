@@ -208,7 +208,22 @@ links none of what is here (`xtask` checks it,
   completion, cancellation and failures. The `sending` flag on
   `transfer_started` identifies outgoing jobs from the first event.
   Reconnect and refresh the snapshot after a disconnect. File contents
-  travel directly between LocalSend peers.
+  stay off the control socket.
+
+  `browser_interfaces` lists the connected interface names and addresses
+  the person can choose in Transfer. `BrowserSession::start(address)` sends
+  `browser_start` and keeps that connection open. Only its `browser_started`
+  reply carries the private HTTP URL. Keep the URL out of logs. Only this
+  connection can send `browser_stage` with an absolute path, `browser_unstage`
+  with the returned file ID, or `browser_stop`. Staged replies contain an
+  opaque ID, name and byte length. A stop, disconnection or five idle
+  minutes retires the URL and all the IDs.
+
+  The `browser_drop` field in `status` and the `browser_drop_changed` event
+  expose only `active` and `staged_count`. A `browser_progress` event carries
+  an incoming item ID, name and received and total bytes. The same ID
+  identifies its `transfer_completed` or `transfer_failed` event. Completed
+  items appear in `recent` with sender `Browser Drop`.
 
 ## Test
 

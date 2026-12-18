@@ -682,13 +682,20 @@ even with discovery off, the default. With discovery on it joins LocalSend's
 IPv4 multicast group at `224.0.0.167:53317` over UDP and serves HTTPS on
 TCP port 53317. [`crowbar transfer set`](../libs/crowbar-actions/README.md#nearby-transfers)
 opens or closes those listeners without a restart. Turning discovery off
-also clears nearby devices and cancels transfers.
+also clears nearby devices and cancels LocalSend transfers.
 When the service starts before the network is ready, it keeps the saved
 choice and retries multicast as the connection comes up. Registration
 can add a device to the nearby list without granting it trust.
 The service allows two sends at a time, independently of incoming
 transfers. Up to eight incoming offers can await review, with at most
 two from the same address. Verified trusted transfers bypass this queue.
+
+The person can also start [Browser Drop](../libs/crowbar-transfer/src/browser/)
+in Transfer. This starts an independent HTTP listener on the selected
+interface and an ephemeral port. The private link grants access to anyone
+who has it over unencrypted HTTP. Use a trusted network. The listener
+stops on request, when the owning connection closes or after five idle
+minutes. Browser Drop never starts at boot.
 
 The hostname and `~/Downloads` supply the initial name and destination.
 The service saves schema 1 settings and trusted device fingerprints in

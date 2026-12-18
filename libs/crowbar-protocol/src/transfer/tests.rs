@@ -44,6 +44,15 @@ fn every_request_survives_a_bounded_line() {
         Request::Devices,
         Request::Recent,
         Request::Events,
+        Request::BrowserInterfaces,
+        Request::BrowserStart {
+            address: IpAddr::from([192, 0, 2, 4]),
+        },
+        Request::BrowserStage {
+            path: "/tmp/photo".into(),
+        },
+        Request::BrowserUnstage { id: "opaque".into() },
+        Request::BrowserStop,
         Request::Set {
             discoverable: Some(true),
             alias: Some("Desk".into()),
@@ -95,6 +104,10 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
     let id = transfer.id.clone();
     let status = TransferStatus {
         config: config(),
+        browser_drop: BrowserDropStatus {
+            active: true,
+            staged_count: 1,
+        },
         pending: vec![transfer.clone()],
         recent: vec![transfer.clone()],
         outgoing: [
@@ -133,6 +146,24 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
             items: vec![transfer.clone()],
         },
         Reply::Subscribed,
+        Reply::BrowserInterfaces {
+            interfaces: vec![BrowserInterface {
+                name: "demo".into(),
+                address: IpAddr::from([192, 0, 2, 4]),
+            }],
+        },
+        Reply::BrowserStarted {
+            url: BrowserUrl("http://192.0.2.4:8080/example".into()),
+        },
+        Reply::BrowserStaged {
+            file: StagedFile {
+                id: id.clone(),
+                name: "photo".into(),
+                length: 4,
+            },
+        },
+        Reply::BrowserUnstaged { id: id.clone() },
+        Reply::BrowserStopped,
         Reply::Error {
             message: "Unavailable".into(),
         },
@@ -142,6 +173,15 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
         assert_eq!(read_frame::<Reply>(&mut bytes.as_slice(), MAX_FRAME).unwrap(), reply);
     }
     for event in [
+        Event::BrowserDropChanged {
+            status: BrowserDropStatus::default(),
+        },
+        Event::BrowserProgress {
+            id: id.clone(),
+            name: "photo".into(),
+            received: 1,
+            total: 4,
+        },
         Event::ConfigChanged { config: config() },
         Event::Discovered { peer: peer() },
         Event::TransferPending {

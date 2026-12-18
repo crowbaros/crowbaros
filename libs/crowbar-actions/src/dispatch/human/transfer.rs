@@ -61,6 +61,15 @@ fn records(text: &mut String, label: &str, items: &[TransferRecord]) {
 pub(super) fn status(output: &Value) -> String {
     show(output, |status: &TransferStatus| {
         let mut text = settings(&status.config);
+        if status.browser_drop.active {
+            let _ = write!(
+                text,
+                "\nBrowser Drop: active ({} staged)",
+                status.browser_drop.staged_count
+            );
+        } else {
+            text.push_str("\nBrowser Drop: off");
+        }
         let _ = write!(text, "\nActive: {}", status.active.len());
         for progress in &status.active {
             let direction = if progress.sending { "sending" } else { "receiving" };

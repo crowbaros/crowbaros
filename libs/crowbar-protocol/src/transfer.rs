@@ -5,9 +5,13 @@ use crowbar_ipc::peer_uid;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
+
+mod browser;
+pub use browser::{BrowserDropStatus, BrowserInterface, BrowserSession, BrowserUrl, StagedFile};
 
 pub const SOCKET_ENV: &str = "CROWBAR_TRANSFER_SOCKET";
 pub const SOCKET_NAME: &str = "crowbar-transfer/socket";
@@ -169,6 +173,8 @@ pub struct SendRecord {
 pub struct TransferStatus {
     pub config: TransferConfig,
     #[serde(default)]
+    pub browser_drop: BrowserDropStatus,
+    #[serde(default)]
     pub active: Vec<Progress>,
     #[serde(default)]
     pub pending: Vec<TransferRecord>,
@@ -213,6 +219,17 @@ pub enum Request {
     },
     Recent,
     Events,
+    BrowserInterfaces,
+    BrowserStart {
+        address: IpAddr,
+    },
+    BrowserStage {
+        path: String,
+    },
+    BrowserUnstage {
+        id: String,
+    },
+    BrowserStop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,12 +245,26 @@ pub enum Reply {
     Cancelled { id: String },
     Recent { items: Vec<TransferRecord> },
     Subscribed,
+    BrowserInterfaces { interfaces: Vec<BrowserInterface> },
+    BrowserStarted { url: BrowserUrl },
+    BrowserStaged { file: StagedFile },
+    BrowserUnstaged { id: String },
+    BrowserStopped,
     Error { message: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
+    BrowserDropChanged {
+        status: BrowserDropStatus,
+    },
+    BrowserProgress {
+        id: String,
+        name: String,
+        received: u64,
+        total: u64,
+    },
     ConfigChanged {
         config: TransferConfig,
     },
@@ -383,7 +414,12 @@ impl Request {
                     item.validate()?;
                 }
             }
-            Self::Accept { id, .. } | Self::Decline { id } | Self::Cancel { id } if !valid_alias(id) => {
+            Self::BrowserStage { path } if !valid_path(path) => {
+                return Err("Choose a file by its absolute path.");
+            }
+            Self::BrowserUnstage { id } | Self::Accept { id, .. } | Self::Decline { id } | Self::Cancel { id }
+                if !valid_alias(id) =>
+            {
                 return Err("Provide a valid transfer ID.");
             }
             _ => {}

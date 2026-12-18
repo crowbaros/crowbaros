@@ -283,6 +283,16 @@ directory descriptors without following symbolic links. It publishes a
 file without replacing an existing name only after checking the declared
 length and any supplied checksum.
 
+The Transfer window can start Browser Drop independently of LocalSend.
+The service opens an ephemeral HTTP port on the selected interface.
+The starting connection owns that listener and receives its private URL.
+Only that connection can stage or remove downloads. The URL carries a
+random 256-bit token. Anyone who has it can upload and get the staged
+files over plain HTTP, so Transfer asks the person to use a trusted
+network. Stop, disconnect and five idle minutes each close the listener
+and revoke the link. Only the active flag and staged count appear in
+session status.
+
 ## The trust model
 
 CrowbarOS guards three things: an act as root, what the Agent may see and use
@@ -304,16 +314,22 @@ that takes no other program's word for who is asking.
   ([`identity.rs`](../compositor/src/identity.rs)).
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
-- **A nearby device proves its key.** Transfer listens for LocalSend only
+- **A trusted LocalSend device proves its key.** Transfer listens for LocalSend only
   when the person turns on discovery. It starts off. An announcement
   supplies a name and address for discovery. An outgoing transfer checks
   the selected fingerprint against the server's TLS certificate. A name
   saved with a trusted fingerprint cannot silently select a different
   certificate. An incoming sender needs the person's approval for that
   request unless it proves possession of a trusted certificate's key.
-  A sender without that proof cannot gain lasting trust. A nearby device
+  A sender without that proof cannot gain lasting trust. A LocalSend device
   can offer items for the configured folder or send text for review.
   It cannot choose a local destination, read files or start a send.
+- **A Browser Drop link grants access for one session.** The person starts
+  this listener separately on a trusted network. Anyone who can read the
+  link, including someone who can see the HTTP traffic, can submit files
+  and text and download the files the person stages. A browser never
+  becomes a trusted LocalSend device. Ending the session revokes the link
+  and discards the list of downloads.
 - **The shell is apart from the person.** It cannot read or write the
   person's home. The launcher service runs as the person. It reads and
   saves settings for the shell, opens files in their default app, clones
@@ -1798,7 +1814,8 @@ check decides it that way.
   cannot run it. `crowbar-ipc` has it for one accessor on
   `Secret` and `crowbar-protocol` for a table of lines its readers' tests
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
-  the second. Studio Settings and Theme Studio enable `test-support` on
+  the second. Transfer uses `crowbar-protocol`'s test support to exercise
+  Browser Drop over a private socket pair. Studio Settings and Theme Studio enable `test-support` on
   their `crowbar-actions` dev-dependency. Both use `preview_fixture` to
   receive a desktop preview and check when the editor releases it.
   Theme Studio also uses `artwork_for_test` to stage a returned picture

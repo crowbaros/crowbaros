@@ -2,8 +2,8 @@
 
 use super::{TempHome, Value};
 use crowbar_protocol::transfer::{
-    MAX_ITEMS, MAX_TEXT, Peer, Progress, Reply, Request, SOCKET_ENV, SendOutcome, SendRecord, TransferConfig,
-    TransferItem, TransferRecord, TransferStatus, TrustedPeer, read_request, write_reply,
+    BrowserDropStatus, MAX_ITEMS, MAX_TEXT, Peer, Progress, Reply, Request, SOCKET_ENV, SendOutcome, SendRecord,
+    TransferConfig, TransferItem, TransferRecord, TransferStatus, TrustedPeer, read_request, write_reply,
 };
 use serde_json::json;
 use std::io::{self, BufReader, Write};
@@ -87,6 +87,10 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
     let home = TempHome::new("transfer");
     let status = TransferStatus {
         config: config(),
+        browser_drop: BrowserDropStatus {
+            active: true,
+            staged_count: 2,
+        },
         active: vec![Progress {
             id: "job".into(),
             received: 3,
@@ -118,6 +122,7 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
     );
     let value = json_output(&out);
     assert_eq!(value["config"], json!(config()));
+    assert_eq!(value["browser_drop"], json!({"active":true,"staged_count":2}));
     assert_eq!(value["active"][0]["received"], 3);
     assert_eq!(value["pending"][0]["id"], "review");
     assert_eq!(value["pending"][0]["total_bytes"], 15);
@@ -130,6 +135,7 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
     let text = String::from_utf8(out.stdout).unwrap();
     for part in [
         "Device: Desk",
+        "Browser Drop: active (2 staged)",
         "Discoverable: true",
         "sending  3 bytes of 5",
         "Pending: 1",
@@ -373,6 +379,7 @@ fn large_replies_fit_lever_and_mark_omissions_without_losing_active_or_pending_i
     };
     let status = TransferStatus {
         config: config(),
+        browser_drop: BrowserDropStatus::default(),
         active: vec![Progress {
             id: "job".into(),
             ..Progress::default()

@@ -122,10 +122,26 @@ impl TransferApp {
         match update {
             Update::Connected(snapshot) => {
                 self.session.connected = true;
+                if self.model.page == crate::Page::Browser {
+                    self.browser.update(cx, crate::browser::Panel::refresh_interfaces);
+                }
                 self.model.error = None;
                 self.apply_snapshot(snapshot, cx);
             }
             Update::Event(event) => {
+                if matches!(
+                    event,
+                    Event::BrowserProgress { .. }
+                        | Event::BrowserDropChanged { .. }
+                        | Event::TransferCompleted { .. }
+                        | Event::TransferFailed { .. }
+                        | Event::TransferCancelled { .. }
+                ) {
+                    self.browser.update(cx, |panel, cx| {
+                        panel.event(&event);
+                        cx.notify();
+                    });
+                }
                 let refresh = matches!(
                     event,
                     Event::TransferStarted { .. }
@@ -133,7 +149,7 @@ impl TransferApp {
                         | Event::TransferCancelled { .. }
                         | Event::TransferFailed { .. }
                 );
-                if !matches!(event, Event::TransferProgress { .. }) {
+                if !matches!(event, Event::TransferProgress { .. } | Event::BrowserProgress { .. }) {
                     self.session.revision += 1;
                 }
                 let previous = self.model.pending.first().map(|record| record.id.clone());
@@ -155,6 +171,10 @@ impl TransferApp {
                 self.session.generation += 1;
                 self.session.refreshing = false;
                 self.session.submitting = false;
+                self.browser.update(cx, |panel, cx| {
+                    panel.offline();
+                    cx.notify();
+                });
                 self.model.disconnect();
                 self.trust_pending = None;
             }
@@ -188,6 +208,10 @@ impl TransferApp {
 
     fn apply_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         let status = snapshot.status;
+        self.browser.update(cx, |panel, cx| {
+            panel.snapshot(status.browser_drop);
+            cx.notify();
+        });
         let previous = self.model.pending.first().map(|record| record.id.clone());
         self.model.peers = snapshot.devices;
         self.synchronize(status.config, cx);

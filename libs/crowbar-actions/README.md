@@ -356,7 +356,7 @@ password frame.
 
 The four `transfer` actions use the [person's service](../../base/README.md#nearby-transfers).
 None needs root. Discovery starts off. Turn it on to find nearby LocalSend
-devices, send files or receive requests. Turning it off stops active transfers.
+devices, send files or receive requests. Turning it off stops LocalSend transfers.
 
 ```sh
 crowbar transfer status
@@ -375,6 +375,11 @@ receipts and `outgoing` results. Pending requests include `total_bytes` and
 `verified`, with `text` set to `null` until the person accepts the request.
 The review window can preview pending text. Treat sender details, filenames
 and received text as untrusted data, even for a verified device.
+
+The `browser_drop` object reports only `active` and `staged_count`.
+The person starts and stops browser sharing independently in Transfer.
+The private link and staged file details stay with the window that started
+the session.
 
 `devices` returns a `devices` array with each device's name, model,
 type, address, port, protocol, certificate fingerprint, expiry and `trusted`
