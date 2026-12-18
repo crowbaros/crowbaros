@@ -524,12 +524,13 @@ replacements. A worker takes one fresh snapshot after a burst or a queue
 overflow. The portal signals changes to the color scheme and contrast
 independently. Views in a native app share a subscription.
 [Studio Settings](../apps/studio-settings/README.md#appearance)
-also watches the catalog. Its [local preview](appearance/architecture.md#apply-preview-and-recovery)
+also watches the catalog. Its [preview](appearance/architecture.md#apply-preview-and-recovery)
 keeps the saved design distinct from the draft even when both use the
-same name. Filtering and opening Theme Studio leave the draft intact.
-Reset theme affects only the draft and keeps global settings. Saving a
-catalog choice, wallpaper, accent edits and switches together publishes
-one revision.
+same name. The shell and participating apps show the draft while the
+editor holds a desktop preview. Opening Theme Studio releases the
+preview and keeps the draft in Settings. Reset theme affects only the
+draft and keeps global settings. Saving a catalog choice, wallpaper,
+accent edits and switches together publishes one revision.
 
 [Theme Studio](../apps/theme-studio/README.md) and the
 [theme draft actions](../libs/crowbar-actions/README.md#editable-theme-drafts)
@@ -549,8 +550,10 @@ draws previews on a worker. The appearance actions prepare static pixels
 for a trial or Apply. The shell uses the usual bounded wallpaper transfer.
 The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
 renders the shared review scenes with two palettes. Browsing the scenes
-works without a running desktop. A live preview is a separate request for a
-verified, saved draft and tone. It never acquires the appearance writer.
+works without a running desktop. Compare can request a desktop trial of
+a verified, saved draft and tone. Outside Compare, the editor previews
+unsaved colors and wallpaper studies as the person works. Neither path
+acquires the appearance writer. Saving a private draft ends the preview.
 The [suggestion action](appearance/architecture.md#warmer-suggestions)
 prepares three editable drafts from a palette without reading pictures
 or changing the desktop. [Agent artwork](appearance/architecture.md#agent-artwork)
@@ -558,7 +561,7 @@ checks one enabled harness's advertised commands without reading thread
 history. The Agent checks access in the current turn and the harness
 handles generation. The action imports a returned file as a private
 trial through the local picture decoder. The person reviews and keeps
-the draft before applying it.
+the draft before trying the artwork on the desktop or applying it.
 A catalog save leaves activation separate.
 Applying a chosen draft checks its saved design and the reviewed desktop
 revision under the same writer lock, then installs the personal theme and
@@ -593,10 +596,11 @@ prompts a new snapshot. Idle clients do no timed checks of the saved theme.
 The launcher holds [desktop previews](appearance/architecture.md#apply-preview-and-recovery)
 in memory. It identifies the owner from the socket peer and reserves a
 sequence before staging pixels. A catalog trial ID can keep only the
-reviewed choice. A private draft trial has no Keep action.
-A lock, loss of the shell connection, expiry or loss of a
-connected owner clears the overlay. The shell applies the current palette
-and saved style to [ordinary frames](#window-frames). When a
+reviewed choice. Private drafts and unsaved edits have no Keep action.
+A lock, loss of the shell connection, expiry or loss of a connected
+owner clears the overlay. A new saved revision also invalidates edits
+based on the old one. The shell applies the displayed palette and style
+to [ordinary frames](#window-frames). When a
 [protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum
 classifies the canvas as light, neutral dark or dark. Only that choice
 reaches the card. The three palettes, authority mark, text, layout and
