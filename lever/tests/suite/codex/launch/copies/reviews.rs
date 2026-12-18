@@ -653,6 +653,10 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
     let aliased = send_in_mode(&mut peer, &alias, "unrestricted", "Aliased direct copy");
     call(&mut peer, json!({"op":"instances"}));
     assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":alias}))["reply"],
+        "models"
+    );
+    assert_eq!(
         call(&mut peer, json!({"op":"models","instance":"desk","cwd":alias}))["reply"],
         "models"
     );
@@ -661,11 +665,108 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         &json!([]),
         &json!([{"folder": shelf, "allowed": ["fixture"]}]),
     );
+    assert_eq!(target_status(&mut peer, &aliased, "fixture"), "project-unavailable");
     assert_eq!(target_status(&mut peer, &aliased, "desk"), "project-unavailable");
     assert_eq!(
         call(&mut peer, review_req(&aliased, 1, "alias-rev", "desk", "Check"))["code"],
         "refused"
     );
+}
+
+#[test]
+fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir_all(&shelf).unwrap();
+    fs::create_dir(&desk).unwrap();
+    repo(&root);
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let created = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"key":"slash","branch":"edition"}),
+    );
+    let copy_root = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+
+    let trailing = PathBuf::from(format!("{}/", copy_root.display()));
+    let direct = send_in_mode(&mut peer, &trailing, "unrestricted", "Trailing slash start");
+    call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":trailing}))["reply"],
+        "models"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"desk","cwd":trailing}))["reply"],
+        "models"
+    );
+    set_limits(
+        &mut peer,
+        &json!([]),
+        &json!([{"folder": shelf, "allowed": ["fixture"]}]),
+    );
+    let followup = call(
+        &mut peer,
+        json!({"op":"send","thread":direct,"text":"Trailing slash followup"}),
+    );
+    assert_eq!(followup["reply"], "sent", "{followup}");
+    assert_eq!(followup["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &direct, 2)["state"], "done");
+    assert_eq!(target_status(&mut peer, &direct, "fixture"), "available");
+    assert_eq!(target_status(&mut peer, &direct, "desk"), "project-restricted");
+    assert_eq!(
+        call(&mut peer, review_req(&direct, 2, "slash-desk", "desk", "Check"))["code"],
+        "refused"
+    );
+
+    git(&copy_root, &["switch", "-c", "other"]);
+    assert_eq!(target_status(&mut peer, &direct, "fixture"), "project-unavailable");
+    assert_eq!(target_status(&mut peer, &direct, "desk"), "project-unavailable");
+    let blocked = call(&mut peer, json!({"op":"send","thread":direct,"text":"Wrong branch"}));
+    assert_eq!(blocked["code"], "project-error", "{blocked}");
+    assert_eq!(turn_count(&mut peer, &direct), 2);
+    git(&copy_root, &["switch", "edition"]);
+
+    let resumed = call(&mut peer, json!({"op":"send","thread":direct,"text":"Back on edition"}));
+    assert_eq!(resumed["reply"], "sent", "{resumed}");
+    assert_eq!(resumed["turn"], 3);
+    assert_eq!(turn_done(&mut peer, &direct, 3)["state"], "done");
+
+    let traversal = copy_root
+        .parent()
+        .unwrap()
+        .join("..")
+        .join("copies")
+        .join(copy_root.file_name().unwrap());
+    let traversed = send_in_mode(&mut peer, &traversal, "unrestricted", "Traversed direct copy");
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":traversal}))["reply"],
+        "models"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"desk","cwd":traversal}))["reply"],
+        "models"
+    );
+    assert_eq!(target_status(&mut peer, &traversed, "fixture"), "project-unavailable");
+    assert_eq!(target_status(&mut peer, &traversed, "desk"), "project-unavailable");
+    assert_eq!(
+        call(&mut peer, review_req(&traversed, 1, "trav-fix", "fixture", "Check"))["code"],
+        "invalid-request"
+    );
+    assert_eq!(
+        call(&mut peer, review_req(&traversed, 1, "trav-desk", "desk", "Check"))["code"],
+        "invalid-request"
+    );
+    let blocked_send = call(
+        &mut peer,
+        json!({"op":"send","thread":traversed,"text":"Followup on traversal"}),
+    );
+    assert_eq!(blocked_send["reply"], "error", "{blocked_send}");
+    assert_eq!(blocked_send["code"], "invalid-request", "{blocked_send}");
+    assert_eq!(turn_count(&mut peer, &traversed), 1);
 }
 
 #[test]

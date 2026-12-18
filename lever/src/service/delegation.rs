@@ -469,14 +469,24 @@ impl Service {
         cwd: &'a str,
         result: &'a ProjectResult,
     ) -> Result<CatalogDirectory<'a>, RequestOutcome> {
+        let copy_matches = match thread {
+            Some(id) => self
+                .recorded()
+                .copy_for_thread(id)
+                .is_ok_and(|copy| copy.as_ref() == result.checked_copy.as_ref()),
+            None => result.checked_copy.is_none(),
+        };
         let folders = match &result.destination {
             Some(Ok(folders))
-                if thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                if copy_matches
+                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
                     && self.recorded().copies_directory().is_ok_and(|copies| {
-                        std::path::Path::new(cwd).starts_with(&copies)
-                            || !folders
-                                .iter()
-                                .any(|folder| std::path::Path::new(&folder.path).parent() == Some(copies.as_path()))
+                        !folders
+                            .iter()
+                            .any(|folder| std::path::Path::new(&folder.path).parent() == Some(copies.as_path()))
+                            || folders
+                                .first()
+                                .is_some_and(|checked| std::path::Path::new(&checked.path) == std::path::Path::new(cwd))
                     })
                     && result.folder().is_none_or(|folder| {
                         folders
@@ -486,10 +496,11 @@ impl Service {
             {
                 Some(folders.as_slice())
             }
-            None if self
-                .recorded()
-                .reserved_project_folders()
-                .is_ok_and(|roots| roots.is_empty()) =>
+            None if copy_matches
+                && self
+                    .recorded()
+                    .reserved_project_folders()
+                    .is_ok_and(|roots| roots.is_empty()) =>
             {
                 None
             }
@@ -673,6 +684,12 @@ impl Service {
             let parent = self.review_parent(&source.thread)?;
             self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
         };
+        if !record
+            .copy_for_thread(child)
+            .is_ok_and(|copy| copy.as_ref() == result.checked_copy.as_ref())
+        {
+            return Err(refused(ReviewStatus::ProjectUnavailable.label()));
+        }
         let owner = if !source.independent {
             Some(source.thread.as_str())
         } else if source.task.is_some() && record.in_managed_copy(child, &session.cwd).map_err(storage)? {

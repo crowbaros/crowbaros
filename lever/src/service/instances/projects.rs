@@ -504,11 +504,14 @@ fn resolve(
     })
 }
 
+pub(in super::super) type CheckedCopy = (Box<ProjectCopy>, bool);
+
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
+    pub(in super::super) checked_copy: Option<CheckedCopy>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
@@ -998,13 +1001,13 @@ impl Service {
                         .map(Ok),
                     None => destination.map(|(path, reserved)| {
                         let checked = Folder::for_start(&path, &home, &reserved)?;
-                        if let Some((copy, exact_root)) = destination_copy {
+                        if let Some((copy, exact_root)) = destination_copy.as_ref() {
                             verify_copy_destination(
                                 &checked,
                                 &home,
                                 &reserved,
-                                &copy,
-                                exact_root,
+                                copy,
+                                *exact_root,
                                 &folders,
                                 resolved.as_mut().map(|check| check.matches.as_mut_slice()),
                             )?;
@@ -1023,10 +1026,12 @@ impl Service {
                         Some((checked, caller.matches))
                     })
                     .unwrap_or_default();
+                let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,
+                    checked_copy,
                     prepared,
                     source,
                     source_matches,

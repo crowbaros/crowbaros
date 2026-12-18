@@ -1,0 +1,785 @@
+use super::*;
+use crowbar_lever::probe::{InstanceProber, ProbeResult};
+use crowbar_lever::settings::{LeverSettings, SettingsManager};
+use crowbar_protocol::lever::{DirectoryIdentity, HarnessInstanceConfig, InstanceState};
+use std::path::Path;
+
+fn review_catalog() -> ModelCatalog {
+    let mut catalog = one_model_catalog("org/neon-8");
+    catalog.models[0].name = "Neon 8".into();
+    catalog.models[0].provider = Some(("gem".into(), "Gemini".into()));
+    catalog.modes = vec!["read-only+never".into(), "plan".into(), "ask-first".into()];
+    catalog.efforts.insert("org/neon-8".into(), effort_options("high"));
+    catalog
+}
+
+fn effort_options(id: &str) -> Vec<EffortOption> {
+    vec![EffortOption {
+        id: id.into(),
+        name: id.to_uppercase(),
+    }]
+}
+
+fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while svc.wait_poll_fds().len() > idle {
+        let wake = svc.on_wake(log);
+        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+fn delete_thread(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
+    if let Some(reply) = request(svc, log, 1, &json!({"op":"delete","thread":thread})) {
+        assert_eq!(reply["reply"], "deleted", "{reply}");
+        return;
+    }
+    handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: thread.into(),
+        result: Ok(()),
+    });
+    let replies = svc.on_harness_readable(log).replies;
+    assert!(replies.iter().any(|r| r.message["reply"] == "deleted"));
+}
+
+fn wait_for_workers(svc: &Service, idle: usize, count: usize) {
+    let fds = svc.wait_poll_fds();
+    assert_eq!(
+        fds.len(),
+        idle + count,
+        "expected {count} worker fds above {idle} idle fds, got {}",
+        fds.len()
+    );
+    let targets = &fds[idle..];
+    for &fd in targets {
+        let mut pfd = [libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(crowbar_lever::sys::poll(&mut pfd, 3000).unwrap(), 1);
+        assert_ne!(pfd[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
+    }
+}
+
+fn reply_for(svc: &mut Service, log: &mut Log, peer: u64, op: &Value) -> Value {
+    request(svc, log, peer, op).unwrap_or_else(|| project_reply(svc, log, peer))
+}
+
+fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<crowbar_lever::service::PeerReply> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut replies = svc.on_harness_readable(log).replies;
+    while replies.len() < count {
+        replies.extend(svc.on_wake(log).replies);
+        assert!(
+            Instant::now() < deadline,
+            "received {} of {count} replies",
+            replies.len()
+        );
+        std::thread::yield_now();
+    }
+    replies.sort_by_key(|r| r.peer_id);
+    assert_eq!(replies.len(), count);
+    replies
+}
+
+fn read_copy_catalog(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &Path) {
+    let idle = svc.wait_poll_fds().len();
+    assert!(request(svc, log, 1, &json!({"op":"models","cwd":cwd})).is_none());
+    finish_checks(svc, log, idle);
+    if handle
+        .take_calls()
+        .iter()
+        .any(|call| matches!(call, RecordedCall::Spawn { .. }))
+    {
+        handle.push_event(HarnessEvent::Initialized);
+        assert!(svc.on_harness_readable(log).replies.is_empty());
+        finish_checks(svc, log, idle);
+    }
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: cwd.to_str().unwrap().into(),
+        result: Ok(review_catalog()),
+    });
+    assert_eq!(project_replies(svc, log, 1)[0].message["reply"], "models");
+}
+
+struct CopyReviewEnv {
+    state: TempDir,
+    root: TempDir,
+    svc: Service,
+    handle: FakeHarnessHandle,
+    log: Log,
+    db_path: PathBuf,
+    project: String,
+    copy_id: String,
+    copy_path: PathBuf,
+    parent: String,
+}
+
+impl CopyReviewEnv {
+    fn new() -> Self {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let config = HarnessConfig {
+            kind: HarnessKind::Codex,
+            ..fake_config()
+        };
+        let (mut svc, handle, mut log, db_path) = build_with_config(&state, full_capabilities(), None, config);
+        let project = open(&mut svc, &mut log, &root).as_str().unwrap().to_owned();
+        let created = reply_for(
+            &mut svc,
+            &mut log,
+            1,
+            &json!({"op":"create-project-copy","project":project,"key":"work"}),
+        );
+        assert_eq!(created["reply"], "project-copy", "{created}");
+        let copy_id = created["copy"]["id"].as_str().unwrap().to_owned();
+        let copy_path = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+        read_copy_catalog(&mut svc, &handle, &mut log, &copy_path);
+        let launched = reply_for(
+            &mut svc,
+            &mut log,
+            1,
+            &json!({
+                "op": "launch-thread",
+                "project": project,
+                "instance": "fake",
+                "workspace": {"type": "existing_copy", "id": copy_id},
+                "message": "Work in copy",
+                "mode": "read-only+never",
+                "model": "org/neon-8",
+                "effort": "high",
+                "request_id": "parent"
+            }),
+        );
+        assert_eq!(launched["reply"], "thread-launched", "{launched}");
+        let parent = launched["thread_id"].as_str().unwrap().to_owned();
+        drive_harness_start(&mut svc, &mut log, &parent);
+        handle.set_session_mode("parent-sess", "read-only+never");
+        handle.set_session_model("parent-sess", "org/neon-8");
+        handle.set_session_effort(
+            "parent-sess",
+            EffortSelector {
+                current: "high".into(),
+                options: effort_options("high"),
+            },
+        );
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: parent.clone(),
+            session_id: "parent-sess".into(),
+            afresh: false,
+            catalog: Some(review_catalog()),
+            current_model: Some("org/neon-8".into()),
+        });
+        svc.on_harness_readable(&mut log);
+        let idle = svc.wait_poll_fds().len();
+        svc.on_wake(&mut log);
+        finish_checks(&mut svc, &mut log, idle);
+        handle.push_event(HarnessEvent::AccessChanged {
+            thread_id: parent.clone(),
+            session_id: Some("parent-sess".into()),
+            mode: "read-only+never".into(),
+            configured: "read-only".into(),
+        });
+        svc.on_harness_readable(&mut log);
+        assert!(
+            handle.take_calls().iter().any(
+                |call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 1, .. } if thread_id == &parent)
+            )
+        );
+        Self {
+            state,
+            root,
+            svc,
+            handle,
+            log,
+            db_path,
+            project,
+            copy_id,
+            copy_path,
+            parent,
+        }
+    }
+
+    fn assign_review(&mut self, key: &str, session_id: &str) -> (String, String) {
+        let assigned = reply_for(
+            &mut self.svc,
+            &mut self.log,
+            1,
+            &json!({
+                "op": "review",
+                "thread": self.parent,
+                "turn": 1,
+                "key": key,
+                "instance": "fake",
+                "model": "org/neon-8",
+                "effort": "high",
+                "brief": "Check copy."
+            }),
+        );
+        assert_eq!(assigned["reply"], "review-accepted", "{assigned}");
+        let child = assigned["child"].as_str().unwrap().to_owned();
+        let task = assigned["task"].as_str().unwrap().to_owned();
+        drive_harness_start(&mut self.svc, &mut self.log, &child);
+        self.handle.push_event(HarnessEvent::Initialized);
+        self.svc.on_harness_readable(&mut self.log);
+        self.handle.set_session_mode(session_id, "read-only+never");
+        self.handle.set_session_model(session_id, "org/neon-8");
+        self.handle.set_session_effort(
+            session_id,
+            EffortSelector {
+                current: "high".into(),
+                options: effort_options("high"),
+            },
+        );
+        self.handle.take_calls();
+        self.handle.push_event(HarnessEvent::SessionReady {
+            thread_id: child.clone(),
+            session_id: session_id.into(),
+            afresh: false,
+            catalog: Some(review_catalog()),
+            current_model: Some("org/neon-8".into()),
+        });
+        self.svc.on_harness_readable(&mut self.log);
+        (child, task)
+    }
+
+    fn start_review_prompt(&mut self, child: &str) {
+        let idle = self.svc.wait_poll_fds().len();
+        self.svc.on_wake(&mut self.log);
+        finish_checks(&mut self.svc, &mut self.log, idle);
+        let calls = self.handle.take_calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child)),
+            "expected SendPrompt for {child}, got {calls:?}, resume={}",
+            reply_for(&mut self.svc, &mut self.log, 1, &json!({"op":"resume","thread":child}))
+        );
+    }
+}
+
+fn dir_identity(path: &Path) -> DirectoryIdentity {
+    DirectoryIdentity::from(&fs::metadata(path).unwrap())
+}
+
+fn recover_req(project: &str, from: &Path, to: &Path) -> Value {
+    json!({
+        "op": "recover-project-folder",
+        "project": project,
+        "path": from,
+        "identity": dir_identity(from),
+        "action": {
+            "kind": "change",
+            "path": to,
+            "identity": dir_identity(to)
+        }
+    })
+}
+
+struct ReadyVersion(&'static str);
+
+impl InstanceProber for ReadyVersion {
+    fn quick_probe(&self, _: &HarnessInstanceConfig) -> ProbeResult {
+        ProbeResult {
+            installed: true,
+            state: InstanceState::Ready,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        ProbeResult {
+            version: Some(self.0.into()),
+            ..self.quick_probe(instance)
+        }
+    }
+}
+
+fn restart_service(state: &TempDir) -> (Service, FakeHarnessHandle, Log) {
+    let instance: HarnessInstanceConfig =
+        serde_json::from_value(json!({"id":"fake","kind":"codex","name":"Fake","program":"fake-harness"})).unwrap();
+    let settings = LeverSettings {
+        instances: vec![instance],
+        ..Default::default()
+    };
+    let handle = FakeHarnessHandle::new(full_capabilities());
+    let mut svc = Service::with_settings(
+        Store::open(&state.0.join("lever.db"), unix_now()).unwrap(),
+        SettingsManager::in_memory(settings),
+        Box::new(handle.factory()),
+        Box::new(ReadyVersion("0.118.0")),
+        crowbar_lever::keyring::MemoryKeyring::unlocked(),
+        None,
+        state.0.join("tool.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    let mut log = Log::open(state.0.join("lever.log")).unwrap();
+    super::super::catalog::settle_instances(&mut svc, &mut log);
+    (svc, handle, log)
+}
+
+#[test]
+fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_destination_and_automatic() {
+    let mut env = CopyReviewEnv::new();
+    let moved = TempDir::new();
+    let recover = recover_req(&env.project, &env.root.0, &moved.0);
+    let restore = recover_req(&env.project, &moved.0, &env.root.0);
+
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(request(&mut env.svc, &mut env.log, 10, &recover).is_none());
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            11,
+            &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 2);
+    let replies = env.svc.on_wake(&mut env.log).replies;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 10).unwrap().message["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 11).unwrap().message["targets"][0]["status"],
+        "project-unavailable"
+    );
+    assert_eq!(
+        reply_for(&mut env.svc, &mut env.log, 1, &restore)["reply"],
+        "project-saved"
+    );
+
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(request(&mut env.svc, &mut env.log, 10, &recover).is_none());
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            11,
+            &json!({
+                "op": "review",
+                "thread": env.parent,
+                "turn": 1,
+                "key": "race-assign",
+                "instance": "fake",
+                "model": "org/neon-8",
+                "effort": "high",
+                "brief": "Race assign"
+            }),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 2);
+    let replies = env.svc.on_wake(&mut env.log).replies;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 10).unwrap().message["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 11).unwrap().message["code"],
+        "refused"
+    );
+    assert_eq!(
+        reply_for(&mut env.svc, &mut env.log, 1, &restore)["reply"],
+        "project-saved"
+    );
+
+    let (steer_child, _) = env.assign_review("race-steer", "rev-steer");
+    env.start_review_prompt(&steer_child);
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(request(&mut env.svc, &mut env.log, 10, &recover).is_none());
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            11,
+            &json!({"op":"send","thread":steer_child,"text":"Steer during recovery race"}),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 2);
+    let replies = env.svc.on_wake(&mut env.log).replies;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 10).unwrap().message["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 11).unwrap().message["code"],
+        "refused"
+    );
+    assert!(
+        !env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Steer { .. }))
+    );
+    assert_eq!(
+        reply_for(&mut env.svc, &mut env.log, 1, &restore)["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        reply_for(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"stop","thread":steer_child})
+        )["reply"],
+        "ok"
+    );
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &steer_child, 1);
+    env.svc.on_wake(&mut env.log);
+
+    let (prompt_child, _) = env.assign_review("race-prompt", "rev-prompt");
+    let idle = env.svc.wait_poll_fds().len();
+    env.svc.on_wake(&mut env.log);
+    wait_for_workers(&env.svc, idle, 1);
+    {
+        let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE project_folders SET path=?1,identity=?2 WHERE project=?3",
+                rusqlite::params![moved.0.to_str().unwrap(), dir_identity(&moved.0).0, env.project],
+            )
+            .unwrap(),
+            1
+        );
+    }
+    env.svc.on_wake(&mut env.log);
+    assert!(
+        !env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &prompt_child))
+    );
+    let failed_record = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"resume","thread":prompt_child}),
+    );
+    assert_eq!(failed_record["turns"][0]["state"], "failed", "{failed_record}");
+    {
+        let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE project_folders SET path=?1,identity=?2 WHERE project=?3",
+                rusqlite::params![env.root.0.to_str().unwrap(), dir_identity(&env.root.0).0, env.project],
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &env.parent, 1);
+    env.svc.on_wake(&mut env.log);
+
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(request(&mut env.svc, &mut env.log, 10, &recover).is_none());
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            11,
+            &json!({"op":"send","thread":env.parent,"text":"Destination during recovery race"}),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 2);
+    let replies = env.svc.on_wake(&mut env.log).replies;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 10).unwrap().message["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 11).unwrap().message["code"],
+        "project-error"
+    );
+    assert_eq!(
+        reply_for(&mut env.svc, &mut env.log, 1, &restore)["reply"],
+        "project-saved"
+    );
+
+    let turn2 = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":env.parent,"text":"Person turn in copy"}),
+    );
+    assert_eq!(turn2["reply"], "sent", "{turn2}");
+    let turn2_num = turn2["turn"].as_u64().unwrap();
+    env.handle.push_event(HarnessEvent::AccessChanged {
+        thread_id: env.parent.clone(),
+        session_id: Some("parent-sess".into()),
+        mode: "read-only+never".into(),
+        configured: "read-only".into(),
+    });
+    env.svc.on_harness_readable(&mut env.log);
+    env.handle.set_decline_steer(true);
+    let queued = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":env.parent,"text":"Queued before recovery race"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let store = Store::open(&env.db_path, unix_now()).unwrap();
+    store
+        .finish_turn(&env.parent, turn2_num, &TurnState::Done, None, unix_now())
+        .unwrap();
+    drop(store);
+    let CopyReviewEnv {
+        state, root, project, ..
+    } = env;
+    let (mut svc, handle, mut log) = restart_service(&state);
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    assert_eq!(svc.wait_poll_fds().len(), idle + 1);
+    assert!(request(&mut svc, &mut log, 10, &recover_req(&project, &root.0, &moved.0)).is_none());
+    wait_for_workers(&svc, idle, 2);
+    let replies = svc.on_wake(&mut log).replies;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 10);
+    assert_eq!(replies[0].message["reply"], "project-saved");
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(svc.poll_timeout_ms(), -1);
+}
+
+#[test]
+fn steer_refuses_when_review_harness_process_cwd_leaves_the_copy() {
+    let mut env = CopyReviewEnv::new();
+    let other = TempDir::new();
+    let (child, _) = env.assign_review("proc-cwd", "rev-proc");
+    env.handle.set_review_process_cwd(&child, env.copy_path.clone());
+    env.start_review_prompt(&child);
+
+    env.handle.set_review_process_cwd(&child, other.0.clone());
+    let refused = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":child,"text":"Steer after process chdir"}),
+    );
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        !env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Steer { .. }))
+    );
+
+    env.handle.set_review_process_cwd(&child, env.copy_path.clone());
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"send","thread":child,"text":"Steer back in copy"}),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 1);
+    assert!(env.svc.on_wake(&mut env.log).replies.is_empty());
+    assert!(
+        env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Steer { thread_id, text, .. } if thread_id == &child && text == "Steer back in copy"))
+    );
+}
+
+#[test]
+fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_automatic_check() {
+    let mut env = CopyReviewEnv::new();
+    let (child, task) = env.assign_review("auto-del", "rev-auto");
+    env.start_review_prompt(&child);
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &child, 1);
+    env.svc.on_wake(&mut env.log);
+    assert_eq!(
+        reply_for(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"promote","thread":child,"task":task})
+        )["reply"],
+        "ok"
+    );
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &env.parent, 1);
+    env.svc.on_wake(&mut env.log);
+    assert_eq!(
+        reply_for(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"archive","thread":env.parent,"archived":true})
+        )["reply"],
+        "archived"
+    );
+    delete_thread(&mut env.svc, &env.handle, &mut env.log, &env.parent);
+
+    let turn2 = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":child,"text":"Active turn 2"}),
+    );
+    assert_eq!(turn2["reply"], "sent", "{turn2}");
+    env.handle.set_decline_steer(true);
+    let queued = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":child,"text":"Queued while copy deleted"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let store = Store::open(&env.db_path, unix_now()).unwrap();
+    store
+        .finish_turn(&child, 2, &TurnState::Done, None, unix_now())
+        .unwrap();
+    drop(store);
+    let CopyReviewEnv {
+        state,
+        db_path,
+        copy_id,
+        ..
+    } = env;
+    let (mut svc, handle, mut log) = restart_service(&state);
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    wait_for_workers(&svc, idle, svc.wait_poll_fds().len() - idle);
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.execute("DELETE FROM project_copies WHERE id=?1", [&copy_id])
+                .unwrap(),
+            1
+        );
+    }
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(svc.poll_timeout_ms(), -1);
+}
+
+#[test]
+fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
+    let mut env = CopyReviewEnv::new();
+    let (child, task) = env.assign_review("promoted-res", "rev-res");
+    env.start_review_prompt(&child);
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &child, 1);
+    env.svc.on_wake(&mut env.log);
+    assert_eq!(
+        reply_for(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"promote","thread":child,"task":task})
+        )["reply"],
+        "ok"
+    );
+    finish_turn(&mut env.svc, &env.handle, &mut env.log, &env.parent, 1);
+    env.svc.on_wake(&mut env.log);
+    assert_eq!(
+        reply_for(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"archive","thread":env.parent,"archived":true})
+        )["reply"],
+        "archived"
+    );
+    delete_thread(&mut env.svc, &env.handle, &mut env.log, &env.parent);
+
+    env.handle.take_calls();
+    let turn2 = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":child,"text":"Second turn in copy"}),
+    );
+    assert_eq!(turn2["reply"], "sent", "{turn2}");
+    env.handle.push_event(HarnessEvent::Initialized);
+    env.svc.on_harness_readable(&mut env.log);
+    env.handle.set_session_mode("rev-res", "read-only+never");
+    env.handle.set_session_model("rev-res", "org/neon-8");
+    env.handle.set_session_effort(
+        "rev-res",
+        EffortSelector {
+            current: "high".into(),
+            options: effort_options("high"),
+        },
+    );
+    env.handle.take_calls();
+    env.handle.push_event(HarnessEvent::SessionReady {
+        thread_id: child.clone(),
+        session_id: "rev-res".into(),
+        afresh: false,
+        catalog: Some(review_catalog()),
+        current_model: Some("org/neon-8".into()),
+    });
+    env.svc.on_harness_readable(&mut env.log);
+    env.start_review_prompt(&child);
+    {
+        let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        db.execute(
+            "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES ('other','req-1','dig-1',?1)",
+            [&env.copy_id],
+        )
+        .unwrap();
+    }
+    let refused = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"send","thread":child,"text":"Steer while copy reserved"}),
+    );
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        !env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Steer { .. }))
+    );
+    {
+        let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        db.execute("DELETE FROM launch_requests WHERE caller='other'", [])
+            .unwrap();
+    }
+    let idle = env.svc.wait_poll_fds().len();
+    assert!(
+        request(
+            &mut env.svc,
+            &mut env.log,
+            1,
+            &json!({"op":"send","thread":child,"text":"Steer after reservation cleared"}),
+        )
+        .is_none()
+    );
+    wait_for_workers(&env.svc, idle, 1);
+    assert!(env.svc.on_wake(&mut env.log).replies.is_empty());
+    assert!(
+        env.handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Steer { thread_id, text, .. } if thread_id == &child && text == "Steer after reservation cleared"))
+    );
+}

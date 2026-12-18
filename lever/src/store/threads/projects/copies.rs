@@ -363,8 +363,11 @@ impl Store {
             return Ok(None);
         };
         let mut parts = relative.components();
-        let Some(std::path::Component::Normal(name)) = parts.next() else {
+        let Some(first) = parts.next() else {
             return Ok(None);
+        };
+        let std::path::Component::Normal(name) = first else {
+            return Err(invalid("The thread no longer matches its copy. Check its location."));
         };
         let mut exact_root = true;
         for part in parts {
@@ -384,7 +387,7 @@ impl Store {
             .conn
             .query_row("SELECT project FROM project_copies WHERE id=?1", [id], |row| row.get(0))
             .optional()?
-            .ok_or_else(|| invalid("Choose a managed copy listed for this project."))?;
+            .ok_or_else(|| invalid("The thread no longer matches its copy. Check its location."))?;
         self.managed_copy(&project, id)
     }
 
@@ -424,7 +427,7 @@ impl Store {
             return Err(invalid("The thread no longer matches its copy. Check its location."));
         };
         let matches_copy = if exact_root {
-            copy.id == id && copy.working.path == cwd && folder_id == copy.working.identity
+            copy.id == id && Path::new(&copy.working.path) == Path::new(&cwd) && folder_id == copy.working.identity
         } else {
             copy.id == id && Path::new(&cwd).starts_with(&copy.working.path)
         };
@@ -458,7 +461,7 @@ impl Store {
         };
         let copy = self.copy_by_id(&id)?;
         let matches_copy = if exact_root {
-            copy.working.path == cwd
+            Path::new(&copy.working.path) == Path::new(&cwd)
         } else {
             Path::new(&cwd).starts_with(&copy.working.path)
         };
@@ -496,18 +499,17 @@ impl Store {
             return Ok(Some(owned));
         }
         if let Some(review) = self.review_copy_with_owner(thread)? {
-            let working_ok = folders
-                .first()
-                .is_some_and(|folder| folder.path == review.cwd && folder.identity == review.folder_id)
-                && if review.exact_root {
-                    folders.first().is_some_and(|folder| {
-                        folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
-                    })
-                } else {
-                    folders.iter().any(|folder| {
-                        folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
-                    })
-                };
+            let working_ok = folders.first().is_some_and(|folder| {
+                Path::new(&folder.path) == Path::new(&review.cwd) && folder.identity == review.folder_id
+            }) && if review.exact_root {
+                folders.first().is_some_and(|folder| {
+                    folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
+                })
+            } else {
+                folders.iter().any(|folder| {
+                    folder.path == review.copy.working.path && folder.identity == review.copy.working.identity
+                })
+            };
             let owner_ok =
                 if let Some(owned) = self.owned_copy_folder_matches(&review.parent, Some(&review.copy.id), folders)? {
                     self.check_direct_folder(folders.iter().skip(1))?;
