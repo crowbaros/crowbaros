@@ -141,15 +141,27 @@ fn is_thematic_break(line: &str) -> bool {
 fn parse_fence_run(line: &str) -> Option<(usize, u8, usize, &str)> {
     let indent = leading_ws_len(line);
     let rest = &line[indent..];
-    let first = *rest.as_bytes().first()?;
+    if let Some((ch, len, trailing)) = fence_prefix(rest) {
+        return Some((display_cols(&line[..indent]), ch, len, trailing));
+    }
+    if let Some(list) = parse_list_line(line)
+        && let Some((ch, len, trailing)) = fence_prefix(&line[list.content_start..])
+    {
+        return Some((list.content_indent_cols(line), ch, len, trailing));
+    }
+    None
+}
+
+fn fence_prefix(s: &str) -> Option<(u8, usize, &str)> {
+    let first = *s.as_bytes().first()?;
     if first != b'`' && first != b'~' {
         return None;
     }
-    let len = rest.bytes().take_while(|&b| b == first).count();
+    let len = s.bytes().take_while(|&b| b == first).count();
     if len < 3 {
         return None;
     }
-    Some((indent, first, len, &rest[len..]))
+    Some((first, len, &s[len..]))
 }
 
 pub(super) fn scan_fenced_blocks(text: &str) -> (Vec<FenceState>, Vec<Range<usize>>) {
@@ -162,10 +174,9 @@ pub(super) fn scan_fenced_blocks(text: &str) -> (Vec<FenceState>, Vec<Range<usiz
         let line = &text[span.start..span.end];
         match open {
             None => {
-                if let Some((indent, ch, len, trailing)) = parse_fence_run(line)
+                if let Some((open_cols, ch, len, trailing)) = parse_fence_run(line)
                     && (ch != b'`' || !trailing.contains('`'))
                 {
-                    let open_cols = display_cols(&line[..indent]);
                     open = Some((idx, ch, len, open_cols));
                     states.push(FenceState::OpenFence {
                         open_indent_cols: open_cols,
@@ -175,7 +186,8 @@ pub(super) fn scan_fenced_blocks(text: &str) -> (Vec<FenceState>, Vec<Range<usiz
                 }
             }
             Some((start_line, open_char, open_len, open_cols)) => {
-                if let Some((_, ch, len, trailing)) = parse_fence_run(line)
+                let indent = leading_ws_len(line);
+                if let Some((ch, len, trailing)) = fence_prefix(&line[indent..])
                     && ch == open_char
                     && len >= open_len
                     && trailing.trim().is_empty()
@@ -512,7 +524,7 @@ struct ActiveLevel {
     next_number: u64,
 }
 
-fn renumber_list_block(lines: &mut [String], block: Range<usize>, restart_if_first: &[usize]) {
+fn renumber_list_block(lines: &mut [String], block: Range<usize>, rewrite_from: usize, restart_if_first: &[usize]) {
     let full = lines.join("\n");
     let (fence_states, _) = scan_fenced_blocks(&full);
 
@@ -525,7 +537,7 @@ fn renumber_list_block(lines: &mut [String], block: Range<usize>, restart_if_fir
             if open_cols == 0 {
                 stack.clear();
                 pending_shifts.clear();
-            } else {
+            } else if idx >= rewrite_from {
                 let delta: isize = pending_shifts
                     .iter()
                     .filter(|&&(parent_indent, _)| open_cols > parent_indent)
@@ -546,9 +558,11 @@ fn renumber_list_block(lines: &mut [String], block: Range<usize>, restart_if_fir
 
         let orig_indent = display_cols(&lines[idx][..leading_ws_len(&lines[idx])]);
         pending_shifts.retain(|&(parent_indent, _)| orig_indent > parent_indent);
-        let inherited_delta: isize = pending_shifts.iter().map(|&(_, d)| d).sum();
-        if inherited_delta != 0 {
-            lines[idx] = shift_line_indent(&lines[idx], inherited_delta);
+        if idx >= rewrite_from {
+            let inherited_delta: isize = pending_shifts.iter().map(|&(_, d)| d).sum();
+            if inherited_delta != 0 {
+                lines[idx] = shift_line_indent(&lines[idx], inherited_delta);
+            }
         }
 
         let cur_indent = display_cols(&lines[idx][..leading_ws_len(&lines[idx])]);
@@ -579,32 +593,45 @@ fn renumber_list_block(lines: &mut [String], block: Range<usize>, restart_if_fir
                 }
             }
             ListKind::Ordered { number, delimiter, .. } => {
-                let expected = if let Some(top) = stack.last_mut().filter(|lvl| lvl.indent_cols == cur_indent) {
-                    if top.delimiter == Some(delimiter) {
-                        let num = top.next_number;
-                        top.next_number = num.saturating_add(1);
-                        num
-                    } else {
-                        let start = if restart_if_first.contains(&idx) { 1 } else { number };
+                if idx < rewrite_from {
+                    if let Some(top) = stack.last_mut().filter(|lvl| lvl.indent_cols == cur_indent) {
                         top.delimiter = Some(delimiter);
-                        top.next_number = start.saturating_add(1);
-                        start
+                        top.next_number = number.saturating_add(1);
+                    } else {
+                        stack.push(ActiveLevel {
+                            indent_cols: cur_indent,
+                            delimiter: Some(delimiter),
+                            next_number: number.saturating_add(1),
+                        });
                     }
                 } else {
-                    let start = if restart_if_first.contains(&idx) { 1 } else { number };
-                    stack.push(ActiveLevel {
-                        indent_cols: cur_indent,
-                        delimiter: Some(delimiter),
-                        next_number: start.saturating_add(1),
-                    });
-                    start
-                };
+                    let expected = if let Some(top) = stack.last_mut().filter(|lvl| lvl.indent_cols == cur_indent) {
+                        if top.delimiter == Some(delimiter) {
+                            let num = top.next_number;
+                            top.next_number = num.saturating_add(1);
+                            num
+                        } else {
+                            let start = if restart_if_first.contains(&idx) { 1 } else { number };
+                            top.delimiter = Some(delimiter);
+                            top.next_number = start.saturating_add(1);
+                            start
+                        }
+                    } else {
+                        let start = if restart_if_first.contains(&idx) { 1 } else { number };
+                        stack.push(ActiveLevel {
+                            indent_cols: cur_indent,
+                            delimiter: Some(delimiter),
+                            next_number: start.saturating_add(1),
+                        });
+                        start
+                    };
 
-                if expected != number {
-                    let (updated, width_delta) = replace_ordered_number(&lines[idx], parsed, expected);
-                    lines[idx] = updated;
-                    if width_delta != 0 {
-                        pending_shifts.push((orig_indent, width_delta));
+                    if expected != number {
+                        let (updated, width_delta) = replace_ordered_number(&lines[idx], parsed, expected);
+                        lines[idx] = updated;
+                        if width_delta != 0 {
+                            pending_shifts.push((orig_indent, width_delta));
+                        }
                     }
                 }
             }
@@ -698,7 +725,24 @@ pub(super) fn shift_enter_edit(text: &str, selection: Range<usize>) -> Option<Te
     let col = cursor - span.start;
 
     match fence_states[line_idx] {
-        FenceState::OpenFence { .. } | FenceState::Inside { .. } => {
+        FenceState::OpenFence { open_indent_cols } => {
+            let ws_len = leading_ws_len(line).min(col);
+            let indent = if ws_len > 0 {
+                line[..ws_len].to_string()
+            } else if open_indent_cols > 0 && col >= line.len() {
+                " ".repeat(open_indent_cols)
+            } else {
+                return None;
+            };
+            let replacement = format!("\n{indent}");
+            let next_cursor = cursor + replacement.len();
+            return Some(TextEdit {
+                range: cursor..cursor,
+                replacement,
+                selection_after: next_cursor..next_cursor,
+            });
+        }
+        FenceState::Inside { .. } => {
             let ws_len = leading_ws_len(line).min(col);
             if ws_len == 0 {
                 return None;
@@ -734,13 +778,27 @@ pub(super) fn shift_enter_edit(text: &str, selection: Range<usize>) -> Option<Te
             lines[line_idx] = format!("{parent_indent}{}", parent.marker_prefix(next_num));
 
             let mut restarts = Vec::new();
-            if line_idx + 1 < block.end
-                && let Some(next_list) = parse_list_line(&lines[line_idx + 1])
-                && next_list.indent_cols > parent.indent_cols
+            let following_end = nested_subtree_end(&lines, &fence_states, line_idx, parent.indent_cols);
+            if following_end > line_idx
+                && let Some(new_parsed) = parse_list_line(&lines[line_idx])
             {
-                restarts.push(line_idx + 1);
+                let needed_cols = new_parsed.content_indent_cols(&lines[line_idx]);
+                if let Some(first_child) = (line_idx + 1..=following_end).find(|&i| !is_blank(&lines[i])) {
+                    let child_cols = display_cols(&lines[first_child][..leading_ws_len(&lines[first_child])]);
+                    if child_cols < needed_cols {
+                        let widen = (needed_cols - child_cols) as isize;
+                        for child in &mut lines[line_idx + 1..=following_end] {
+                            *child = shift_line_indent(child, widen);
+                        }
+                    }
+                }
+                if let Some(next_list) = parse_list_line(&lines[line_idx + 1])
+                    && next_list.indent_cols > parent.indent_cols
+                {
+                    restarts.push(line_idx + 1);
+                }
             }
-            renumber_list_block(&mut lines, block.clone(), &restarts);
+            renumber_list_block(&mut lines, block.clone(), line_idx, &restarts);
             let final_col = parse_list_line(&lines[line_idx]).map_or(lines[line_idx].len(), |p| p.content_start);
             return Some(build_block_edit(
                 &spans, &lines, block, line_idx, final_col, line_idx, final_col,
@@ -749,7 +807,7 @@ pub(super) fn shift_enter_edit(text: &str, selection: Range<usize>) -> Option<Te
 
         lines[line_idx] = String::new();
         if parsed.ordered_delimiter().is_some() {
-            renumber_list_block(&mut lines, block.clone(), &[]);
+            renumber_list_block(&mut lines, block.clone(), line_idx + 1, &[]);
         }
         return Some(build_block_edit(&spans, &lines, block, line_idx, 0, line_idx, 0));
     }
@@ -786,7 +844,7 @@ pub(super) fn shift_enter_edit(text: &str, selection: Range<usize>) -> Option<Te
 
     let new_block = block_before.start..block_before.end + 1;
     if parsed.ordered_delimiter().is_some() {
-        renumber_list_block(&mut lines, new_block.clone(), &[]);
+        renumber_list_block(&mut lines, new_block.clone(), insert_at, &[]);
     }
 
     let byte_start = spans[block_before.start].start;
@@ -852,7 +910,13 @@ pub(super) fn list_indent_edit(text: &str, selection: Range<usize>, outdent: boo
         -((orig_indent - target) as isize)
     } else {
         let (prev_idx, prev) = find_preceding_sibling(&orig_lines, &fence_states, start_line, orig_indent)?;
-        let target = prev.content_indent_cols(&orig_lines[prev_idx]);
+        let existing_sublist_indent = (prev_idx + 1..start_line)
+            .filter(|&i| !fence_states[i].is_fenced())
+            .filter_map(|i| parse_list_line(&orig_lines[i]))
+            .filter(|l| l.indent_cols > orig_indent)
+            .map(|l| l.indent_cols)
+            .min();
+        let target = existing_sublist_indent.unwrap_or_else(|| prev.content_indent_cols(&orig_lines[prev_idx]));
         if target <= orig_indent {
             return None;
         }
@@ -873,18 +937,19 @@ pub(super) fn list_indent_edit(text: &str, selection: Range<usize>, outdent: boo
         *line = shift_line_indent(line, delta);
     }
 
-    let mut restarts: Vec<usize> = (start_line..=subtree_end)
-        .filter(|&idx| parse_list_line(&lines[idx]).is_some())
+    let moved_top_indent = display_cols(&lines[start_line][..leading_ws_len(&lines[start_line])]);
+    let mut restarts: Vec<usize> = (start_line..=end_line)
+        .filter(|&idx| parse_list_line(&lines[idx]).is_some_and(|l| l.indent_cols == moved_top_indent))
         .collect();
     if outdent
         && subtree_end + 1 < block.end
         && let Some(after) = parse_list_line(&lines[subtree_end + 1])
-        && after.indent_cols > display_cols(&lines[start_line][..leading_ws_len(&lines[start_line])])
+        && after.indent_cols > moved_top_indent
     {
         restarts.push(subtree_end + 1);
     }
 
-    renumber_list_block(&mut lines, block.clone(), &restarts);
+    renumber_list_block(&mut lines, block.clone(), start_line, &restarts);
 
     let start_col = if start_line < end_line && start_off == spans[start_line].start {
         0

@@ -253,6 +253,39 @@ fn tab_and_shift_tab_respect_fenced_boundaries_blank_lines_inside_nested_fences_
     let edit = list_indent_edit(tab_after_marker, cursor_at(tab_after_marker, "2.\tchild"), false).unwrap();
     let (out, _) = apply(tab_after_marker, &edit);
     assert_eq!(out, "1.\tparent\n      1.\tchild");
+
+    let list_opened_fence = "- ```md\n1. inside\n```";
+    assert_eq!(
+        shift_enter_edit(list_opened_fence, cursor_at(list_opened_fence, "1. inside")),
+        None
+    );
+
+    let widen_on_empty_exit = "9. a\n   - \n   - child\n10. b";
+    let pos = "9. a\n   - ".len();
+    let edit = shift_enter_edit(widen_on_empty_exit, pos..pos).unwrap();
+    let (out, sel) = apply(widen_on_empty_exit, &edit);
+    assert_eq!(out, "9. a\n10. \n    - child\n11. b");
+    assert_eq!(sel, "9. a\n10. ".len().."9. a\n10. ".len());
+
+    let preserve_earlier = "1. old\n1. same\n3. next";
+    let edit = shift_enter_edit(preserve_earlier, cursor_at(preserve_earlier, "3. next")).unwrap();
+    let (out, _) = apply(preserve_earlier, &edit);
+    assert_eq!(out, "1. old\n1. same\n3. next\n4. ");
+
+    let existing_four_space_sublist = "1. parent\n    1. child\n2. next";
+    let edit = list_indent_edit(
+        existing_four_space_sublist,
+        cursor_at(existing_four_space_sublist, "2. next"),
+        false,
+    )
+    .unwrap();
+    let (out, _) = apply(existing_four_space_sublist, &edit);
+    assert_eq!(out, "1. parent\n    1. child\n    2. next");
+
+    let custom_nested_start = "1. a\n2. b\n   7. existing";
+    let edit = list_indent_edit(custom_nested_start, cursor_at(custom_nested_start, "2. b"), false).unwrap();
+    let (out, _) = apply(custom_nested_start, &edit);
+    assert_eq!(out, "1. a\n   1. b\n      7. existing");
 }
 
 #[test]

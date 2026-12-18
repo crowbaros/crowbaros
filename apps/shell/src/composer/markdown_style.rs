@@ -493,7 +493,38 @@ pub(super) fn build_styled_composer(
         for (idx, span) in spans.iter().enumerate() {
             let line = &text[span.start..span.end];
             match fence_states[idx] {
-                FenceState::OpenFence { .. } | FenceState::CloseFence { .. } => {
+                FenceState::OpenFence { .. } => {
+                    if let Some(list) = parse_list_line(line) {
+                        push_segment(
+                            &mut segments,
+                            list.content_start,
+                            RunStyle {
+                                muted: true,
+                                ..RunStyle::PLAIN
+                            },
+                        );
+                        push_segment(
+                            &mut segments,
+                            line.len() - list.content_start,
+                            RunStyle {
+                                mono: true,
+                                muted: true,
+                                ..RunStyle::PLAIN
+                            },
+                        );
+                    } else {
+                        push_segment(
+                            &mut segments,
+                            line.len(),
+                            RunStyle {
+                                mono: true,
+                                muted: true,
+                                ..RunStyle::PLAIN
+                            },
+                        );
+                    }
+                }
+                FenceState::CloseFence { .. } => {
                     push_segment(
                         &mut segments,
                         line.len(),
