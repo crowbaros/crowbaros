@@ -403,6 +403,7 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.finish_tasks(log));
+        let had_reviewer_drains = !reviewer_drains.is_empty();
         for (thread_id, queued_id, person_retry, folders, result) in reviewer_drains {
             self.drain_queue(
                 &thread_id,
@@ -416,7 +417,9 @@ impl Service {
                 log,
             );
         }
-        effects.broadcasts.extend(self.drain_queues(&starts, log));
+        effects
+            .broadcasts
+            .extend(self.drain_queues_after(&starts, had_reviewer_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects
             .broadcasts

@@ -546,8 +546,7 @@ pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str
     let target = queued
         .reviewer
         .as_ref()
-        .map(|reviewer| format!(" [reviewer: {}]", plain(&reviewer.label())))
-        .unwrap_or_default();
+        .map_or_default(|reviewer| format!(" [reviewer: {}]", plain(&reviewer.label())));
     let line = match &queued.state {
         QueuedState::Queued => format!(
             "[waiting] {}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",

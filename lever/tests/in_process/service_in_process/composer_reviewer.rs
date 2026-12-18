@@ -214,6 +214,26 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
         .reply
         .unwrap();
     assert_eq!(threadless["reply"], "review-targets", "{threadless}");
+
+    let default_folder_targets = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "review-targets",
+                "parent_instance": "fake",
+                "parent_mode": "full-access"
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(
+        default_folder_targets["reply"], "review-targets",
+        "{default_folder_targets}"
+    );
+    assert_eq!(default_folder_targets["thread"], "");
     assert_eq!(threadless["targets"][0]["status"], "available", "{threadless}");
 
     let turns_before = turn_count(&db, &thread);
@@ -1144,5 +1164,115 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(turn_count(&db, &thread), 3);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn retryable_reviewer_drain_defers_with_backoff_instead_of_spinning() {
+    let dir = TempDir::new();
+    let other_dir = TempDir::new();
+    let other_cwd = other_dir.0.to_str().unwrap().to_owned();
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+
+    let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
+    let set_rule = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"set-project-delegation","expected":[],"projects":unrelated_rule}),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    assert_eq!(set_rule["reply"], "ok", "{set_rule}");
+
+    handle.take_calls();
+    let busy_turn = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Busy turn"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(busy_turn["reply"], "sent", "{busy_turn}");
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2);
+
+    let wait_peer = |svc: &mut Service, log: &mut Log, peer_id: u64| -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = svc.on_wake(log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
+                return reply.message;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing reply for peer {peer_id}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "text": "Retryable queued review",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    db.execute_batch(
+        "CREATE TRIGGER deny_turn_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .unwrap();
+    let baseline_fds = svc.wait_poll_fds().len();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    assert_eq!(
+        svc.wait_poll_fds().len(),
+        baseline_fds + 1,
+        "DrainReviewer project check should be in flight"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "DrainReviewer never completed");
+        let _ = svc.on_wake(&mut log);
+        if svc.wait_poll_fds().len() == baseline_fds {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        svc.wait_poll_fds().len(),
+        baseline_fds,
+        "retryable Drain::Reviewer must not immediately spawn another DrainReviewer"
+    );
+    let timeout = svc.poll_timeout_ms();
+    assert!(
+        (1..=250).contains(&timeout),
+        "expected UNSAVED_RETRY backoff timeout, got {timeout}"
+    );
+    assert_eq!(turn_count(&db, &thread), 2);
+
+    db.execute_batch("DROP TRIGGER deny_turn_insert;").unwrap();
+    let _ = svc.on_wake(&mut log);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while turn_count(&db, &thread) < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "queued review did not drain after trigger cleared"
+        );
+        let _ = svc.on_wake(&mut log);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     svc.shutdown(&mut log).unwrap();
 }

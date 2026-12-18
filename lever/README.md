@@ -2473,8 +2473,9 @@ review choices. Both client sockets take the same request. Omit `instance`
 to see all configured harnesses. An unknown or removed instance gives
 `no-instance`. When `thread` is given, Lever uses the parent thread's
 recorded folder and mode. A client composing a first message before a thread
-exists may omit `thread` and pass `cwd` (with optional `parent_instance` and
-`parent_mode`) to list the exact choices for that folder.
+exists may omit `thread` and pass optional `cwd` (defaulting to Lever's home
+folder), `parent_instance` and `parent_mode` to list the exact choices for that
+folder.
 
 ```json
 {"op":"review-targets","thread":"t-01a2b3c4d5e6"}

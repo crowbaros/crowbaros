@@ -559,12 +559,21 @@ impl Service {
     /// person sent another message, once nothing of the thread holds it. One
     /// Lever cannot begin now is tried again at the next pass.
     pub(super) fn drain_queues(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
+        self.drain_queues_after(checked, false, log)
+    }
+
+    pub(super) fn drain_queues_after(
+        &mut self,
+        checked: &CheckedStarts,
+        reviewer_drains_ran: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self
             .turns
             .threads_wanting_drain()
             .filter(|(tid, delay)| {
-                checked.is_empty()
+                (checked.is_empty() && !reviewer_drains_ran)
                     || delay.is_zero() && !self.turns.is_drain_stuck(tid)
                     || checked
                         .iter()
@@ -759,6 +768,13 @@ impl Service {
         }
     }
 
+    fn retry_reviewer_drain(&mut self, thread_id: &str, person_retry: bool) {
+        if person_retry {
+            self.turns.want_drain(thread_id.to_owned());
+        }
+        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+    }
+
     pub(super) fn drain_queue(
         &mut self,
         thread_id: &str,
@@ -849,16 +865,16 @@ impl Service {
                     ..
                 } if queued_id == queued.id => {
                     if self.delegation_settings().is_some() && !self.review_settings_current(folders.revision) {
-                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        self.retry_reviewer_drain(thread_id, person_retry);
                         return;
                     }
                     let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
-                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        self.retry_reviewer_drain(thread_id, person_retry);
                         return;
                     };
                     let folder = if person_retry {
                         if matches!(result.destination, Some(Err(ProjectError::Storage(_)))) {
-                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            self.retry_reviewer_drain(thread_id, person_retry);
                             return;
                         }
                         let checked_folders = result
@@ -873,14 +889,14 @@ impl Service {
                         checked_folders.map(FolderFingerprint::checked)
                     } else {
                         let Ok(expected) = self.recorded().queued_folder(&queued.id) else {
-                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            self.retry_reviewer_drain(thread_id, person_retry);
                             return;
                         };
                         if expected.is_none() && meta.cwd == default_cwd() {
                             None
                         } else if result.destination.is_some() {
                             let Some(instance) = self.resolve_thread_instance(&meta) else {
-                                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                self.retry_reviewer_drain(thread_id, person_retry);
                                 return;
                             };
                             match self.checked_automatic_folder(
@@ -893,7 +909,7 @@ impl Service {
                             ) {
                                 StartFolder::Ready(folder) => folder,
                                 StartFolder::Retry => {
-                                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                    self.retry_reviewer_drain(thread_id, person_retry);
                                     return;
                                 }
                                 StartFolder::Changed | StartFolder::Checking => {
@@ -920,7 +936,7 @@ impl Service {
                             if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code)
                                 == Some(&ErrorCode::StorageError)
                             {
-                                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                self.retry_reviewer_drain(thread_id, person_retry);
                                 return;
                             }
                             let reason = outcome
@@ -939,7 +955,7 @@ impl Service {
                         Ok(Some(QueuedFolder::Checked(_))) => true,
                         Ok(_) => false,
                         Err(_) => {
-                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            self.retry_reviewer_drain(thread_id, person_retry);
                             return;
                         }
                     };
@@ -954,7 +970,7 @@ impl Service {
                             },
                         );
                         if outcome.reply.is_some() {
-                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            self.retry_reviewer_drain(thread_id, person_retry);
                         }
                         return;
                     }
@@ -977,7 +993,7 @@ impl Service {
                 Ok(resolved) => (folder, Some(resolved)),
                 Err(outcome) => {
                     if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) {
-                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        self.retry_reviewer_drain(thread_id, person_retry);
                         return;
                     }
                     let reason = outcome
@@ -1858,7 +1874,7 @@ impl Service {
                 let request = SendRequest {
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
-                    retry_folders: None,
+                    retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
                     draft_key,
                     expected_start: expected_start.or_else(|| {
                         (client.caller == SendCaller::Person && project.is_some()).then(|| Box::new(project_start))

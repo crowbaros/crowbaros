@@ -804,9 +804,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 "parent_mode",
                 "Expected parent_mode to be a non-empty string or null.",
             )?;
-            if thread.is_none() && cwd.is_none() {
-                return refused("Expected a non-empty string thread or absolute cwd field.");
-            }
             if thread.is_none()
                 && let Some(mode) = parent_mode.as_deref()
                 && !crate::harness::is_mode(mode)
