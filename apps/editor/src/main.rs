@@ -4,6 +4,7 @@ mod document;
 mod files;
 mod spelling;
 use crowbar_fs::FileTarget;
+use crowbar_ui::crowbar_theme::applications::Application;
 use crowbar_ui::{
     UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar, watch_user_palette, window_controls,
 };
@@ -570,7 +571,7 @@ fn main() {
     let paths = document::cli_paths(std::env::args_os().skip(1));
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(crowbar_ui::with_user_theme(move |cx| {
+        .run(crowbar_ui::with_app_theme(Application::Editor, move |cx| {
             init(cx);
             spelling::install(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);

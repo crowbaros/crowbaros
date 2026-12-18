@@ -19,6 +19,7 @@ pub(crate) enum Section {
     Typography,
     Icons,
     Cursor,
+    Applications,
 }
 
 pub(super) struct Inspector {
@@ -26,9 +27,11 @@ pub(super) struct Inspector {
     pub(super) styles: super::styles::Controls,
     pub(super) typography: super::typography::Controls,
     pub(super) icons: super::icons::Controls,
+    applications: super::applications::Controls,
     pub(super) choices: Choices,
     fonts: FocusHandle,
     symbols: FocusHandle,
+    programs: FocusHandle,
     details: FocusHandle,
     reading: FocusHandle,
     reset: FocusHandle,
@@ -56,6 +59,18 @@ impl Inspector {
             Section::Style => &self.change_view,
             Section::Typography => &self.fonts,
             Section::Icons | Section::Cursor => &self.symbols,
+            Section::Applications => &self.programs,
+        }
+    }
+
+    pub(super) fn prepare_applications(
+        &mut self,
+        state: &AppearanceState,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
+        if self.view == View::Editing(Section::Applications) {
+            self.applications.prepare(state, &mut self.choices, window, cx);
         }
     }
 
@@ -80,6 +95,7 @@ impl Inspector {
             || self.styles.focused(window)
             || self.typography.focused(window)
             || self.icons.focused(window)
+            || self.applications.focused(window)
             || [
                 &self.details,
                 &self.reset,
@@ -88,6 +104,7 @@ impl Inspector {
                 &self.change_view,
                 &self.fonts,
                 &self.symbols,
+                &self.programs,
             ]
             .iter()
             .any(|focus| focus.is_focused(window))
@@ -99,9 +116,11 @@ impl Inspector {
             styles: super::styles::Controls::new(cx),
             typography: super::typography::Controls::new(cx),
             icons: super::icons::Controls::new(cx),
+            applications: super::applications::Controls::new(cx),
             choices: Choices::default(),
             fonts: tab_focus(cx),
             symbols: tab_focus(cx),
+            programs: tab_focus(cx),
             details: tab_focus(cx),
             reading: cx.focus_handle(),
             reset: tab_focus(cx),
@@ -289,6 +308,7 @@ impl AppearancePage {
         match section {
             Section::Style => self.inspector.styles.focus(window, cx),
             Section::Typography => self.inspector.typography.focus(window, cx),
+            Section::Applications => self.inspector.applications.focus(window, cx),
             Section::Icons | Section::Cursor => {
                 self.inspector
                     .icons
@@ -301,6 +321,7 @@ impl AppearancePage {
     pub(crate) fn keep_focus_on_save(&self, window: &Window) -> bool {
         match self.inspector.view {
             View::Editing(Section::Style) => self.inspector.styles.focused(window),
+            View::Editing(Section::Applications) => self.inspector.applications.focused(window),
             View::Editing(Section::Typography) => self.inspector.typography.focused(window),
             View::Editing(Section::Icons | Section::Cursor) => self.inspector.icons.focused(window),
             _ => false,
@@ -396,7 +417,7 @@ impl AppearancePage {
                         }
                     }))
                     .aria_description(
-                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. Ctrl Shift O goes to Icons. Ctrl Shift P goes to Cursors. \
+                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. Ctrl Shift O goes to Icons. Ctrl Shift P goes to Cursors. Ctrl Shift A goes to Applications. \
                         When open, hold Shift with Page Down or Page Up to scroll.",
                     ),
             )
@@ -482,6 +503,12 @@ impl AppearancePage {
                     "show-icons",
                     "Icons & cursors…",
                     "Choose icons and folder color with Ctrl Shift O or cursor family and size with Ctrl Shift P.",
+                ),
+                (
+                    Section::Applications,
+                    "show-applications",
+                    "Apps…",
+                    "Choose colors for Editor, Foot or Ghostty. Ctrl Shift A",
                 ),
             ]
             .into_iter()
@@ -727,6 +754,7 @@ impl AppearancePage {
                     };
                     match section {
                         Section::Style => self.inspector.styles.render(&editor, image),
+                        Section::Applications => self.inspector.applications.render(&editor),
                         Section::Typography => self.inspector.typography.render(&editor),
                         Section::Icons | Section::Cursor => self.inspector.icons.render(&editor),
                     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::super::trials::Saved;
 use super::*;
 use crowbar_ipc::line::{read_request_line, write_json_line};
 use crowbar_protocol::launcher::{MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
@@ -53,7 +54,15 @@ fn a_palette_trial_follows_saved_style_changes_even_if_its_snapshot_has_an_older
     let listener = UnixListener::bind(&socket).unwrap();
     let (tx, rx) = async_channel::bounded(1);
     let mut saved = fx.store.load_active();
-    let pair = super::super::trials::Shared::new(Some(0), saved.clone(), tx);
+    let pair = super::super::trials::Shared::new(
+        None,
+        Saved {
+            revision: Some(0),
+            active: saved.clone(),
+            follows_desktop: true,
+        },
+        tx,
+    );
     let _worker = pair.clone().follow(fx.store.clone(), socket).unwrap();
     let mut stream = connect(&listener);
     let mut trial = make_active(builtin::nullkeel_light(), false);
@@ -62,7 +71,11 @@ fn a_palette_trial_follows_saved_style_changes_even_if_its_snapshot_has_an_older
     trial.visuals = saved.visuals;
     assert_eq!(next(&rx), trial);
     saved.visuals.style = Style::Minimal;
-    assert!(pair.saved(Some(1), saved.clone()));
+    assert!(pair.saved(Saved {
+        revision: Some(1),
+        active: saved.clone(),
+        follows_desktop: true
+    }));
     trial.visuals = saved.visuals;
     assert_eq!(next(&rx), trial);
 }
@@ -72,7 +85,8 @@ fn native_trials_follow_the_saved_studio_switch_and_cancel_to_the_latest_choice(
     let fx = TempStore::new("native-preview");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 7, Some(preview.clone()));
@@ -102,7 +116,8 @@ fn a_new_subscription_after_disconnect_resets_its_sequence_and_refuses_invalid_t
     let fx = TempStore::new("trial-restart");
     let path = fx.root.join("launcher");
     let listener = UnixListener::bind(&path).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path), None);
     let committed = fx.store.load_active();
     let mut stream = connect(&listener);
     let preview = make_active(builtin::warm_paper(), false);
@@ -133,7 +148,8 @@ fn a_stale_reference_during_cancel_cannot_roll_back_the_most_recent_saved_palett
     let stale = fs::read(&head).unwrap();
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 1, Some(preview.clone()));
@@ -155,7 +171,7 @@ fn an_unreadable_reference_keeps_the_verified_studio_palette_during_a_trial_and_
     let before = fs::read(&head).unwrap();
     let watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
     let (tx, rx) = async_channel::bounded(1);
-    let pair = super::super::trials::Shared::new(watcher.revision(), watcher.current(), tx);
+    let pair = super::super::trials::Shared::new(None, Saved::resolve(&fx.store, watcher.saved(), None), tx);
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
     let _worker = pair.clone().follow(fx.store.clone(), socket).unwrap();
@@ -166,7 +182,7 @@ fn an_unreadable_reference_keeps_the_verified_studio_palette_during_a_trial_and_
     assert!(masked.studio);
     assert_eq!(masked.colors, ThemeColors::studio_neutral());
     assert_ne!(masked.theme_id, saved.theme_id);
-    assert!(pair.saved(None, ActiveTheme::fallback()));
+    assert!(pair.saved(Saved::resolve(&fx.store, None, None)));
     assert!(rx.try_recv().is_err());
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), saved);
@@ -189,7 +205,8 @@ fn wallpaper_changes_reach_the_same_subscription_under_a_trial_and_a_studio_mask
     fx.store.apply_theme("warm-paper", None, Some(true)).unwrap();
     let path = fx.root.join("launcher");
     let listener = UnixListener::bind(&path).unwrap();
-    let (theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path));
+    let (theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path), None);
     let mut stream = connect(&listener);
     event(&mut stream, 1, Some(make_active(builtin::nullkeel_light(), false)));
     assert!(next(&rx).studio);
@@ -294,7 +311,8 @@ fn a_font_and_icon_trial_follows_live_locks_but_keeps_the_reviewed_design_until_
     let fx = TempStore::new("trial-fonts");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let mut trial = make_active(builtin::nullkeel_light(), false);
     trial.typography.adjustment.pair(Pairing::Modern);
@@ -343,7 +361,8 @@ fn a_live_trial_keeps_the_saved_accessibility_policy_through_studio_and_cancel()
     let fx = TempStore::new("trial-contrast");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 1, Some(preview.clone()));
@@ -383,7 +402,8 @@ fn trial_publishers_cannot_supply_the_persons_accessibility_switch() {
     let fx = TempStore::new("trial-switch");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let mut preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 1, Some(preview.clone()));
@@ -398,7 +418,8 @@ fn an_unreadable_trial_cannot_replace_the_verified_app_palette() {
     let fx = TempStore::new("trial-unreadable");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let (_theme, rx) =
+        UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket), None);
     let mut stream = connect(&listener);
     let mut preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 1, Some(preview.clone()));
@@ -407,4 +428,74 @@ fn an_unreadable_trial_cannot_replace_the_verified_app_palette() {
     event(&mut stream, 2, Some(preview));
     let safe = next(&rx);
     assert_eq!(safe, fx.store.load_active());
+}
+
+#[test]
+fn editor_switches_between_its_palette_and_the_desktop_during_a_trial() {
+    use crowbar_theme::{
+        applications::{AppChoice, Application},
+        store::WallpaperEdit,
+    };
+    let fx = TempStore::new("editor");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
+    let change = |choice: AppChoice| {
+        let mut lock = fx.store.lock_appearance().unwrap();
+        let saved = lock.current().clone();
+        let mut draft = saved.personalization().draft();
+        draft.values.set_app(Application::Editor, choice);
+        lock.stage_personalization(&saved, &draft).unwrap();
+        lock.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
+    };
+    change(AppChoice::AlwaysDark);
+    let (theme, rx) = UserTheme::prepare_with_socket(
+        Ok(ThemeWatcher::with_catalog(fx.store.clone()).unwrap()),
+        Some(socket),
+        Some(Application::Editor),
+    );
+    assert_eq!(theme.active.theme_id, "nullkeel-dark");
+    let mut stream = connect(&listener);
+    let preview = make_active(builtin::warm_paper(), false);
+    event(&mut stream, 1, Some(preview.clone()));
+    change(AppChoice::specific(&builtin::nord()));
+    assert_eq!(next(&rx).theme_id, "nord");
+    change(AppChoice::FollowDesktop);
+    assert_eq!(next(&rx), preview);
+    event(&mut stream, 2, None);
+    assert_eq!(next(&rx), fx.store.load_active());
+    assert_eq!(fx.store.load_active().theme_id, "nullkeel-light");
+}
+
+#[test]
+fn removing_and_reinstating_an_editor_theme_refreshes_it_without_a_desktop_save() {
+    use crowbar_theme::{
+        applications::{AppChoice, Application},
+        store::WallpaperEdit,
+    };
+    let fx = TempStore::new("editor-catalog");
+    let design = fx
+        .store
+        .save_custom_theme("Ink", builtin::nord().colors, Appearance::Dark, &[])
+        .unwrap();
+    let mut lock = fx.store.lock_appearance().unwrap();
+    let base = lock.current().clone();
+    let mut draft = base.personalization().draft();
+    draft.values.set_app(Application::Editor, AppChoice::specific(&design));
+    lock.stage_personalization(&base, &draft).unwrap();
+    lock.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    drop(lock);
+    let (theme, rx) = UserTheme::prepare_with_socket(
+        Ok(ThemeWatcher::with_catalog(fx.store.clone()).unwrap()),
+        None,
+        Some(Application::Editor),
+    );
+    assert_eq!(theme.active.theme_id, design.id);
+    let manifest = fx.store.user_themes_dir().join(&design.id).join("theme.json");
+    let hidden = fx.root.join("outside.json");
+    fs::rename(&manifest, &hidden).unwrap();
+    assert_eq!(next(&rx).theme_id, "nullkeel-dark");
+    fs::rename(&hidden, &manifest).unwrap();
+    assert_eq!(next(&rx).theme_id, design.id);
+    assert_eq!(fx.store.display_appearance().unwrap().revision(), 1);
 }

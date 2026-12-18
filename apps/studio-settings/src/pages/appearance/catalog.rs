@@ -2,7 +2,10 @@
 
 use super::{AppearanceState, Theme, Wallpaper};
 use crowbar_actions::appearance;
-use crowbar_theme::Theme as Design;
+use crowbar_theme::{
+    Theme as Design,
+    applications::{AppChoice, AppDesign},
+};
 
 #[derive(Clone)]
 pub(super) struct Draft {
@@ -54,6 +57,22 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    pub(super) fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
+        self.catalog.iter().enumerate().filter_map(|(index, entry)| {
+            let extra_preset =
+                index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
+            (!extra_preset).then_some(entry)
+        })
+    }
+
+    pub(super) fn app_design(&self, choice: &AppChoice) -> AppDesign<'_> {
+        self.latest_revision().map_or(AppDesign::Unavailable, |revision| {
+            revision
+                .choice()
+                .app_design(choice, self.chosen_design(), self.app_catalog())
+        })
+    }
+
     pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {
         let revision = self.latest_revision()?;
         let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());

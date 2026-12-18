@@ -106,6 +106,7 @@ fn shared_style(page: &Comparison) -> bool {
         && !page.current.entry.after.visuals.is_default()
 }
 
+#[derive(Clone, Copy)]
 enum Column {
     Current,
     Selected,
@@ -141,7 +142,7 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         IconChoices::default(),
     ];
     let index = usize::from(matches!(side, Column::Selected));
-    let line = |label: &str, text: String| {
+    let line = move |label: &str, text: String| {
         let key = label.to_ascii_lowercase();
         let (id, name) = match side {
             Column::Current => ("current", "Current"),
@@ -179,6 +180,15 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
     ]
     .into_iter()
     .flatten()
+    .chain(
+        crowbar_theme::applications::Application::ALL
+            .into_iter()
+            .filter_map(move |app| {
+                let choices = [current.after.apps.get(&app), selected.after.apps.get(&app), None];
+                side.shows(choices, single)
+                    .then(|| line(app.label(), choices[index].cloned().unwrap_or_default().to_string()))
+            }),
+    )
 }
 
 fn card(

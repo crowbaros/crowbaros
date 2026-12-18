@@ -2,6 +2,7 @@
 //! Appearance page for theme, wallpaper, personalization and access preferences.
 
 mod accents;
+mod applications;
 mod catalog;
 mod desktop;
 mod editor;
@@ -1294,6 +1295,7 @@ impl SettingsPage for AppearancePage {
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
+        self.inspector.prepare_applications(&self.state, window, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {

@@ -4,6 +4,7 @@
 mod about;
 mod accents;
 mod accessibility;
+mod applications;
 mod bluetooth;
 mod choices;
 mod compact;
@@ -927,6 +928,7 @@ pub(crate) mod tests {
         let report = assert_window_tree(cx);
         let top = |name| report.find(Role::Button, name).unwrap().bounds.unwrap().y0;
         assert_eq!(top("Style…"), top("Icons & cursors…"));
+        assert_eq!(top("Style…"), top("Apps…"));
         assert_eq!(top("Typography…"), top("Icons & cursors…"));
         assert_eq!(top("Reset theme"), top("Theme Studio"));
         assert_eq!(scroll.max_offset().y, px(0.));

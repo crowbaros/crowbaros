@@ -751,6 +751,21 @@ def appearance_drafts(session, settings, *, review=False):
     settings = launch_settings(session, 'Light', shortcut=review)
     capture('06-reopened', 'light', 'light')
     session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
+    if review:
+        session.key('ctrl', 'shift', 'a')
+        session.key('ret')
+        session.key('down')
+        settings_key(session, 'preview theme=Light ', 'ret')
+        capture('07-editor-dark-draft', 'light', 'light')
+        session.check('Choosing Always dark for Editor leaves the saved appearance alone',
+                      session.preferences() == saved)
+        settings_key(session, 'saved theme=Light ', 'ctrl', 's')
+        capture('08-editor-dark-saved', 'light', 'light')
+        saved = session.preferences()
+        editor = saved['apps']['editor']
+        session.check('Editor uses Nullkeel Dark and the desktop keeps Nullkeel Light',
+                      saved['theme_id'] == 'nullkeel-light' and editor['choice'] == 'always-dark'
+                      and editor['available'] and editor['theme_id'] == 'nullkeel-dark')
     return settings, saved
 
 

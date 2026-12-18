@@ -114,7 +114,7 @@ unreadable files and a newer selection leave the saved choice alone.
 
 **Customize** shows the theme variant and source, the wallpaper choice,
 the personal accent and links to [Style](#desktop-style-and-density),
-[Typography](#typography) and [Icons & cursors](#icons).
+[Typography](#typography), [Icons & cursors](#icons) and [Apps](#application-colors).
 The accessible label for **Variant** includes the theme ID. Press
 **Ctrl+I** to open the details and focus **Customize**. While focus is
 in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
@@ -345,6 +345,29 @@ The lock screen and protected prompts keep their own pointer.
 The [command line](../../libs/crowbar-actions/README.md#cursors) offers
 the same controls. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 clears all cursor choices and both locks.
+
+### Application colors
+
+Open **Customize → Apps…** or press **Ctrl+Shift+A**. Choose a palette
+for Editor, Foot or Ghostty. The sample shows what the app will receive
+after **Save changes**. **Undo** discards the draft.
+
+- **Follow desktop** uses the desktop palette.
+- **Always dark** and **Always light** use a matching variant of the
+  desktop theme. If a variant is missing, Settings explains why.
+- **Specific theme** opens a second list. Pick a built-in, installed
+  or personal design. If the design or a preferred variant later goes
+  missing, the app uses desktop colors until it returns.
+- **Leave unchanged** stops CrowbarOS from writing a terminal's palette
+  or requesting a reload. It keeps the files as they are. Editor has
+  no separate color settings.
+
+Editor updates live. Open a new Foot window for its colors. Ghostty
+can reload when its configuration includes the CrowbarOS palette.
+Settings flags an existing personal configuration or an edited palette
+that CrowbarOS leaves alone. See [application settings](../../libs/crowbar-theme/README.md#application-settings)
+for how the files work. The choices leave the desktop, other apps,
+fonts and global locks alone. Studio Mode and high contrast still apply.
 
 ### Personal accents
 
@@ -797,6 +820,7 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+Shift+T | Edit [typography](#typography) |
 | Ctrl+Shift+O | Edit [icons](#icons) |
 | Ctrl+Shift+P | Edit the [cursor](#cursors) |
+| Ctrl+Shift+A | Choose [application colors](#application-colors) |
 | Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |

@@ -480,6 +480,11 @@ accent. A cross-theme lock takes priority. Studio Mode and contrast
 requirements preserve the underlying choices. The catalog fingerprint
 continues to describe the author's design.
 
+[App preferences](appearance/architecture.md#which-value-wins) share
+that resolver and revision. Editor subscribes to its resolved palette.
+Foot and Ghostty receive managed files after commit unless the person
+opts out. Personal configuration and edited palettes stay untouched.
+
 [Display color resolution](../libs/crowbar-theme/src/accessibility.rs)
 checks the ink on ordinary and selected surfaces. It can repair a role or
 use the embedded palette for the same tone. High contrast supplies its
