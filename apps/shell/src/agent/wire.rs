@@ -4,16 +4,16 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActState as WireActState, ActWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
+    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
     RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState, ShareRequestWire,
-    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, TurnOrigin,
-    TurnState as WireTurnState, TurnWire,
+    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, ThoughtWire, TurnOrigin,
+    TurnState as WireTurnState, TurnText, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread, ShareRequest,
-    StatusInfo, Steer, Subagent, SubagentState, Turn, TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread,
+    ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -197,9 +197,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
-        WireReply::Text(slice) if slice.text == crowbar_protocol::lever::TurnText::Answer => {
-            Some(AgentEvent::AnswerSlice(slice))
-        }
+        WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
+        WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
@@ -464,11 +463,40 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             wait,
         }),
         WireEvent::ThreadMoved { thread, moved } => Some(AgentEvent::ThreadMoved { thread, moved }),
-        WireEvent::ActOutput { .. }
-        | WireEvent::Thought { .. }
-        | WireEvent::Compaction { .. }
-        | WireEvent::Closed { .. }
-        | WireEvent::Unknown => None,
+        WireEvent::ActOutput {
+            thread,
+            turn,
+            act,
+            text,
+        } => Some(AgentEvent::ActOutput {
+            thread,
+            turn,
+            act,
+            text,
+        }),
+        WireEvent::Thought {
+            thread,
+            turn,
+            thought,
+            text,
+            at,
+        } => Some(AgentEvent::Thought {
+            thread,
+            turn,
+            thought,
+            text,
+            at: at.and_then(|v| usize::try_from(v).ok()),
+        }),
+        WireEvent::Compaction {
+            thread,
+            turn,
+            compaction,
+        } => Some(AgentEvent::Compaction {
+            thread,
+            turn,
+            compaction: compaction_from_wire(compaction),
+        }),
+        WireEvent::Closed { .. } | WireEvent::Unknown => None,
     }
 }
 
@@ -518,6 +546,25 @@ fn act_from_wire(a: ActWire) -> Act {
 
 fn note_from_wire(n: NoteWire) -> Note {
     Note { id: n.id, text: n.text }
+}
+
+fn thought_from_wire(t: ThoughtWire, cut_bytes: Option<u64>) -> Thought {
+    Thought {
+        id: t.id,
+        text: t.text,
+        at: t.at.and_then(|at| usize::try_from(at).ok()),
+        cut_bytes,
+    }
+}
+
+fn compaction_from_wire(c: CompactionWire) -> Compaction {
+    Compaction {
+        id: c.id,
+        state: c.state,
+        started: c.started,
+        ended: c.ended,
+        at: c.at.and_then(|at| usize::try_from(at).ok()),
+    }
 }
 
 fn request_from_wire(r: RequestWire) -> Request {
@@ -597,11 +644,13 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
 }
 
 fn turn_from_wire(mut t: TurnWire) -> Turn {
-    let cut_answer = t
+    let cut_answer = t.cut.iter().find(|c| c.text == TurnText::Answer).map(|c| c.bytes);
+    let cut_thoughts: std::collections::HashMap<String, u64> = t
         .cut
         .iter()
-        .find(|c| c.text == crowbar_protocol::lever::TurnText::Answer)
-        .map(|c| c.bytes);
+        .filter(|c| c.text == TurnText::Thought)
+        .filter_map(|c| c.thought.clone().map(|id| (id, c.bytes)))
+        .collect();
     for cut in std::mem::take(&mut t.cut) {
         if let Some(text) = t.text_mut(cut.name()) {
             text.push('…');
@@ -624,6 +673,15 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         images: t.images,
         documents: t.documents,
         acts: t.acts.into_iter().map(act_from_wire).collect(),
+        thoughts: t
+            .thoughts
+            .into_iter()
+            .map(|thought| {
+                let cut_bytes = cut_thoughts.get(&thought.id).copied();
+                thought_from_wire(thought, cut_bytes)
+            })
+            .collect(),
+        compactions: t.compactions.into_iter().map(compaction_from_wire).collect(),
         notes: t.notes.into_iter().map(note_from_wire).collect(),
         requests: t.requests.into_iter().map(request_from_wire).collect(),
         share_requests: t.share_requests.into_iter().map(share_request_from_wire).collect(),

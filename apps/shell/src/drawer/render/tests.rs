@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
-    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title, work_shown,
+    View, WaitTone, act_outcomes, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
+    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -105,6 +105,8 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
             detail: None,
             at: None,
         }],
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: vec![
             request("r1", Some("a1"), RequestState::Answered),
@@ -221,6 +223,8 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -529,49 +533,6 @@ fn a_requests_title_shows_only_where_it_says_more_than_the_path() {
 }
 
 #[test]
-fn a_long_run_of_acts_folds_but_for_the_newest() {
-    assert_eq!(acts_folded(3, false), 0);
-    assert_eq!(acts_folded(8, false), 0);
-    assert_eq!(acts_folded(9, false), 3);
-    assert_eq!(acts_folded(14, false), 8);
-    assert_eq!(acts_folded(14, true), 0);
-}
-
-#[test]
-fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
-    let act = |id: &str| Act {
-        id: id.into(),
-        kind: "read".into(),
-        title: id.into(),
-        state: ActState::Done,
-        detail: None,
-        at: None,
-    };
-    let acts = [act("a"), act("b"), act("c")];
-    let steer = crate::agent::types::Steer {
-        text: "Also the docs".into(),
-        at: 0,
-        shares: Vec::new(),
-        images: Vec::new(),
-        documents: Vec::new(),
-    };
-    let work = [
-        agent::WorkPart::Said("First."),
-        agent::WorkPart::Act(&acts[0]),
-        agent::WorkPart::Steered(&steer),
-        agent::WorkPart::Act(&acts[1]),
-        agent::WorkPart::Said("Third."),
-        agent::WorkPart::Act(&acts[2]),
-    ];
-    let places = |folded: usize| -> Vec<usize> { work_shown(&work, folded).into_iter().map(|(ix, _)| ix).collect() };
-    assert_eq!(places(0), vec![0, 1, 2, 3, 4, 5], "with none folded, all of it shows");
-    assert_eq!(places(1), vec![2, 3, 4, 5]);
-    assert_eq!(places(2), vec![2, 4, 5]);
-    assert_eq!(places(3), vec![2]);
-    assert_eq!(work_shown(&work, 2)[1], (4, agent::WorkPart::Said("Third.")));
-}
-
-#[test]
 fn a_table_shows_its_cells_and_not_the_row_of_dashes() {
     let rows: Vec<String> = ["| Step | Result |", "| --- | :---: |", "| cargo fmt | passed |"]
         .map(String::from)
@@ -716,6 +677,8 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: vec![ShareRequest {
@@ -2595,30 +2558,6 @@ fn the_words_beside_a_link_name_its_host_and_say_when_there_is_more() {
     assert_eq!(link_place("mailto:ana@example.org"), "mailto:ana@example.org");
 }
 
-#[test]
-fn a_turn_that_has_ended_says_how_it_ended_on_its_status_line() {
-    use super::settled_status;
-
-    let failed = TurnState::Failed("The Model stopped answering.".into());
-    assert_eq!(
-        settled_status(&failed, Some("30s"), Some("1 act")),
-        "Failed after 30s  ·  1 act"
-    );
-    assert_eq!(settled_status(&failed, Some("30s"), None), "Failed after 30s");
-    assert_eq!(settled_status(&failed, None, None), "Failed");
-    assert_eq!(
-        settled_status(&TurnState::Done, Some("23s"), Some("3 acts")),
-        "Worked for 23s  ·  3 acts"
-    );
-    assert_eq!(settled_status(&TurnState::Done, Some("19s"), None), "Answered in 19s");
-    assert_eq!(settled_status(&TurnState::Done, None, Some("3 acts")), "3 acts");
-    assert_eq!(
-        settled_status(&TurnState::Stopped, Some("1h 01m"), Some("14 acts")),
-        "Stopped after 1h 01m  ·  14 acts"
-    );
-    assert_eq!(settled_status(&TurnState::Stopped, None, None), "Stopped");
-}
-
 fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::{
         agent::{AgentController, AgentViewSnapshot},
@@ -2797,82 +2736,39 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
 }
 
 #[test]
-fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
-    use super::reviews::ReviewGroup;
+fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
+    use super::reviews::task_preview;
     use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadSummary};
     use serde_json::json;
-    let mut tasks: Vec<TaskSummary> = (0..3)
-        .map(|i| {
-            serde_json::from_value(json!({
-                "id":format!("task-{i}"),"group":"check","group_purpose":"Reviewing the change",
-                "purpose":format!("Check {i}"),"turn":7,"position":i,"state":"working",
-                "instance":"work","model":"example","started":10+i,"child":{"thread":format!("child-{i}"),"turn":1}
-            }))
-            .unwrap()
-        })
-        .collect();
-    let waiting: ThreadSummary =
-        serde_json::from_value(json!({"thread":"child-2","turns":1,"working":true,"waiting":true})).unwrap();
-    let live = ReviewGroup::new(&tasks, &[], true, None, 25);
-    assert_eq!(live.purpose, "Reviewing the change");
-    assert_eq!(live.progress, "3 working");
-    assert!(live.incomplete.is_none());
-    assert_eq!(live.elapsed, "15s");
-    assert!(live.open && !live.attention);
-    assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 25).open);
-    tasks[1].state = TaskState::Done;
-    tasks[1].ended = Some(28);
-    let urgent = ReviewGroup::new(&tasks, std::slice::from_ref(&waiting), true, Some(false), 30);
-    assert!(urgent.open && urgent.attention);
-    assert_eq!(urgent.progress, "1 waiting for you · 1 working · 1 done");
-    let mut promoted = tasks.clone();
-    promoted[2].independent = true;
-    let separate = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 30);
-    assert!(!separate.attention);
-    assert_eq!(separate.progress, "1 working · 1 independent · 1 done");
-    let offline = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), false, None, 30);
-    assert_eq!(offline.progress, "2 offline · 1 done");
-    promoted[2].state = TaskState::Done;
-    promoted[2].ended = Some(31);
-    let later = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 35);
-    assert!(!later.attention);
-    assert_eq!(later.progress, "1 working · 2 done");
+    let mut task: TaskSummary = serde_json::from_value(json!({
+        "id": "task-1", "group": "check", "purpose": "Council review",
+        "turn": 1, "position": 0, "state": "working",
+        "instance": "work", "model": "example", "started": 10,
+        "activity": "Running cargo test",
+        "child": { "thread": "child-1", "turn": 1 }
+    }))
+    .unwrap();
+    assert_eq!(task_preview(&task, None, true).as_deref(), Some("Running cargo test"));
+    task.activity = None;
+    let child: ThreadSummary = serde_json::from_value(json!({
+        "thread": "child-1", "turns": 1, "working": true,
+        "parent": { "thread": "parent", "turn": 1, "group": "check", "task": "task-1", "kind": "research", "activity": "waiting-for-research" }
+    }))
+    .unwrap();
     assert_eq!(
-        ReviewGroup::new(&tasks, &[], false, None, 30).progress,
-        "2 offline · 1 done"
+        task_preview(&task, Some(&child), true).as_deref(),
+        Some("Parent waiting for research")
     );
-    for (i, end) in [(2, 33), (0, 36)] {
-        tasks[i].state = TaskState::Done;
-        tasks[i].ended = Some(end);
-    }
-    let done = ReviewGroup::new(&tasks, &[], true, None, 70);
-    assert!(!done.open);
-    assert_eq!(done.progress, "3 done");
-    assert_eq!(done.elapsed, "26s");
-    assert!(ReviewGroup::new(&tasks, &[], true, Some(true), 70).open);
-    let later = ThreadSummary { turns: 2, ..waiting };
-    let follow = ReviewGroup::new(&tasks, &[later], true, Some(false), 70);
-    assert!(follow.open && follow.attention);
-    assert_eq!(follow.progress, "1 waiting for you · 2 done");
-    assert_eq!(follow.elapsed, "26s");
-    tasks[1].state = TaskState::Stopped;
-    let stopped = ReviewGroup::new(&tasks, &[], true, None, 70);
-    assert!(stopped.open && !stopped.attention);
-    assert_eq!(stopped.incomplete.as_deref(), Some("2 of 3 results available"));
-    assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 70).open);
-    for state in [TaskState::Failed, TaskState::Interrupted, TaskState::Refused] {
-        tasks[1].state = state;
-        let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
-        assert!(problem.open && problem.attention, "{}", problem.progress);
-        assert_eq!(problem.incomplete.as_deref(), Some("2 of 3 results available"));
-        let saved = tasks[0].child.take();
-        let removed = ReviewGroup::new(&tasks, &[], true, None, 70);
-        assert_eq!(removed.incomplete.as_deref(), Some("1 of 3 results available"));
-        tasks[0].child = saved;
-    }
-    tasks[1].state = TaskState::Done;
-    tasks[1].child = None;
-    assert!(ReviewGroup::new(&tasks, &[], true, None, 70).attention);
+    task.state = TaskState::Done;
+    task.ended = Some(25);
+    task.excerpt = Some("Score: 9/10. All checks pass.".into());
+    assert_eq!(
+        task_preview(&task, None, true).as_deref(),
+        Some("Score: 9/10. All checks pass.")
+    );
+    task.state = TaskState::Failed;
+    task.error = Some("Connection closed.".into());
+    assert_eq!(task_preview(&task, None, true).as_deref(), Some("Connection closed."));
 }
 
 fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
@@ -3005,7 +2901,7 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
 
 #[gpui::test]
 fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
-    use super::reviews::ReviewGroup;
+    use super::reviews::task_preview;
     use crate::agent::wire::parse_agent_event;
     use crowbar_protocol::lever::TaskKind;
     use gpui::{px, size};
@@ -3023,10 +2919,10 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
             .unwrap(),
         );
         for (activity, expected) in [
-            (Some("working"), "1 working · Parent working"),
-            (Some("waiting-for-person"), "1 working · Parent waiting for you"),
-            (Some("waiting-for-research"), "1 working · Parent waiting for research"),
-            (None, "1 working"),
+            (Some("working"), Some("Parent working")),
+            (Some("waiting-for-person"), Some("Parent waiting for you")),
+            (Some("waiting-for-research"), Some("Parent waiting for research")),
+            (None, None),
         ] {
             let mut parent_link = link.clone();
             if let Some(status) = activity {
@@ -3041,10 +2937,8 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
             );
             let parent = ctrl.state();
             let tasks = &parent.turns()[0].tasks;
-            let group = ReviewGroup::new(tasks, parent.threads(), true, None, 13);
-            assert_eq!(group.purpose, "Research for turn 1");
-            assert_eq!(group.progress, expected);
-            assert!(group.open);
+            let child = parent.threads().iter().find(|t| t.thread == "child");
+            assert_eq!(task_preview(&tasks[0], child, true).as_deref(), expected);
         }
     });
     let surface = model.clone();
@@ -3096,7 +2990,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         node.role() == gpui::Role::Button
             && node
                 .label()
-                .is_some_and(|v| v.contains("Research for turn 1") && v.contains("Parent waiting for you"))
+                .is_some_and(|v| v.contains("Research") && v.contains("Parent waiting for you"))
     }));
     model.update(win, |m, _| {
         let ctrl = &mut m.agent;
@@ -3127,7 +3021,6 @@ fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
     win.simulate_resize(size(px(440.), px(950.)));
     win.run_until_parked();
-    click_drawer_control(&view, win, "reviews:check");
     win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.picker_open));
@@ -3176,13 +3069,7 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
         win.run_until_parked();
     };
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    assert!(control(win, "task:test").is_none());
-    click(win, "reviews:check");
-    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     assert!(control(win, "task:test").is_some());
-    click(win, "reviews:check");
-    assert!(control(win, "task:test").is_none());
-    click(win, "reviews:check");
     click(win, "task:test");
     assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
     model.update(win, |m, _| {
@@ -3256,7 +3143,7 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
 fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_latest_task(
     cx: &mut gpui::TestAppContext,
 ) {
-    use super::reviews::ReviewGroup;
+    use super::reviews::task_status;
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
@@ -3287,13 +3174,11 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             ctrl.handle_event(list(true));
             let state = ctrl.state();
             let tasks = &state.turns()[0].tasks;
-            assert_eq!(
-                ReviewGroup::new(&tasks[..1], state.threads(), true, None, 4).progress,
-                "1 done"
-            );
-            assert_eq!(
-                ReviewGroup::new(&tasks[1..], state.threads(), true, None, 4).progress,
-                "1 waiting for you"
+            assert_eq!(task_status(&tasks[0], false, true), "Done");
+            assert!(
+                state.threads().iter().any(|t| t.thread == "child"
+                    && t.waiting
+                    && t.parent.as_deref().is_some_and(|p| p.task == "later"))
             );
             ctrl.handle_event(list(false));
         });
@@ -3302,20 +3187,19 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
         win.simulate_resize(size(px(440.), px(950.)));
         win.run_until_parked();
-        for id in [format!("reviews:{chosen}"), format!("task:{chosen}")] {
-            let center = view.read_with(win, |v, _| {
-                v.frame
-                    .borrow()
-                    .controls
-                    .iter()
-                    .find(|(name, _, _)| name == &id)
-                    .unwrap_or_else(|| panic!("missing {id}"))
-                    .1
-                    .center()
-            });
-            win.simulate_click(center, Default::default());
-            win.run_until_parked();
-        }
+        let id = format!("task:{chosen}");
+        let center = view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == &id)
+                .unwrap_or_else(|| panic!("missing {id}"))
+                .1
+                .center()
+        });
+        win.simulate_click(center, Default::default());
+        win.run_until_parked();
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.state().thread(), Some("child"));
             assert_eq!(m.agent.render_snapshot().place.unwrap().turn, expected);
@@ -4803,11 +4687,7 @@ fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(
 
 #[gpui::test]
 fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gpui::TestAppContext) {
-    use crate::agent::{AgentIntent, ThreadAction};
     let model = review_with_answer(cx, "Check the limits.");
-    model.update(cx, |m, _| {
-        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
-    });
     let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
     win.run_until_parked();
     let tree = win.activate_a11y().unwrap();
@@ -5058,6 +4938,219 @@ fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::
                 .all(|(_, n)| n.label() != Some("installation"))
         );
     }
+}
+
+#[gpui::test]
+fn interleaved_timeline_renders_prose_work_bursts_thoughts_compaction_and_paging(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEffect, AgentIntent, ThreadAction, types::AgentCommand, wire::parse_agent_event};
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let intro = "Checking the retry worker first.";
+    let ending = "Everything is updated and verified.";
+    let answer = format!("{intro}\n\n{ending}");
+    let mid_at = intro.len() + 2;
+
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Retry timeline",
+                "turns": [
+                    {
+                        "turn": 1,
+                        "message": "Fix retry backoff",
+                        "state": "done",
+                        "started": 100,
+                        "ended": 130,
+                        "answer": answer,
+                        "compactions": [{"compaction": "c1", "state": "completed", "started": 100, "ended": 101, "at": 0}],
+                        "thoughts": [
+                            {"thought": "th-solo", "text": "Inspecting retry bounds", "at": 0},
+                            {"thought": "th-burst", "text": "Checking failing test output", "at": mid_at}
+                        ],
+                        "cut": [{"text": "thought", "thought": "th-solo", "bytes": 48}],
+                        "acts": [
+                            {"act": "a-edit", "kind": "edit", "title": "src/worker.rs", "state": "done", "at": mid_at},
+                            {"act": "a-fail", "kind": "command", "title": "cargo test", "state": "failed", "detail": "assertion failed", "at": mid_at},
+                            {"act": "a-clip", "kind": "other", "title": "read_clipboard", "state": "done", "detail": "RAW_CLIPBOARD_SECRET", "at": mid_at},
+                            {"act": "a-legacy-cmp", "kind": "other", "title": "Compact context", "state": "done", "at": mid_at}
+                        ]
+                    },
+                    {
+                        "turn": 2,
+                        "origin": "harness",
+                        "message": "/compact",
+                        "state": "done",
+                        "compactions": [{"compaction": "c2", "state": "completed", "at": 0}]
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(950.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels.contains(&"Inspecting retry bounds…"),
+        "expected standalone thought headline in {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Changed 1 file, ran 1 command, and read clipboard"),
+        "expected natural-language work burst summary in {labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l.contains("Worked for") || l.contains("Background compaction") || l.contains("Compact context")),
+        "old fold/headings should not appear: {labels:?}"
+    );
+
+    click_drawer_control(&view, win, "thought:th-solo");
+    assert!(
+        view.read_with(win, |v, _| v
+            .frame
+            .borrow()
+            .controls
+            .iter()
+            .any(|(id, _, _)| id == "read-thought:1:th-solo")),
+        "expected Read more control on truncated thought"
+    );
+    let effects = model.update(win, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::ReadThought {
+            thread: "parent".into(),
+            turn: 1,
+            thought: "th-solo".into(),
+        }))
+    });
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendLeverCommand(AgentCommand::ReadThought { thread, turn: 1, thought, offset: 23 })
+            if thread == "parent" && thought == "th-solo"
+    )));
+
+    assert!(view.read_with(win, |v, _| {
+        !v.frame.borrow().controls.iter().any(|(id, _, _)| id == "act:a-fail")
+    }));
+    click_drawer_control(&view, win, "burst:a-edit");
+    assert!(view.read_with(win, |v, _| {
+        let f = v.frame.borrow();
+        f.controls.iter().any(|(id, _, _)| id == "act:a-fail")
+            && f.controls.iter().any(|(id, _, _)| id == "thought:th-burst")
+    }));
+    assert!(
+        !view.read_with(win, |v, _| v
+            .frame
+            .borrow()
+            .controls
+            .iter()
+            .any(|(id, _, _)| id == "act:a-clip")),
+        "raw non-ShareAudit clipboard detail must not be expandable"
+    );
+}
+
+#[gpui::test]
+fn clicking_a_native_subagent_opens_the_right_side_pane_on_wide_and_narrow_viewports(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Subagent workspace",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit the lock screen",
+                    "state": "working",
+                    "answer": "Delegating two checks.",
+                    "subagents": [
+                        {
+                            "subagent": "sub-1",
+                            "title": "Compositor lock audit",
+                            "state": "working",
+                            "started": 100,
+                            "messages": [
+                                {"role": "prompt", "text": "Inspect lock focus"},
+                                {"role": "answer", "text": "Lock layer grabs focus first."}
+                            ],
+                            "acts": [
+                                {"act": "sa-1", "kind": "read", "title": "compositor/src/lock.rs", "state": "done", "detail": "ok"}
+                            ]
+                        },
+                        {
+                            "subagent": "sub-2",
+                            "title": "Shell password audit",
+                            "state": "working",
+                            "started": 100
+                        }
+                    ],
+                    "requests": [{
+                        "request": "req-sub",
+                        "subagent": "sub-2",
+                        "kind": "permission",
+                        "title": "Run check",
+                        "state": "waiting",
+                        "answers": [{"answer": "once", "name": "Allow once"}]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1000., false, cx));
+    win.simulate_resize(size(px(1000.), px(800.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.role() == gpui::Role::Button
+            && n.label()
+                .is_some_and(|l| l.contains("Shell password audit") && l.contains("Waiting for you"))
+    }));
+    assert!(view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()));
+
+    click_drawer_control(&view, win, "subagent:sub-1");
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let thread_area = frame.thread_area.expect("parent thread visible on left");
+        let sub_area = frame.subagent_area.expect("subagent pane visible on right");
+        assert!(
+            sub_area.left() >= thread_area.right() - px(2.),
+            "subagent pane ({sub_area:?}) should sit right of parent ({thread_area:?})"
+        );
+        assert!(frame.controls.iter().any(|(id, _, _)| id == "act:sa-1"));
+        assert!(frame.controls.iter().any(|(id, _, _)| id == "subagent-close"));
+    });
+
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()));
+
+    win.simulate_resize(size(px(440.), px(800.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "subagent:sub-1");
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        assert!(frame.subagent_area.is_some());
+        assert!(frame.controls.iter().any(|(id, _, _)| id == "subagent-close"));
+    });
+    click_drawer_control(&view, win, "subagent-close");
+    assert!(view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()));
 }
 
 mod projects;

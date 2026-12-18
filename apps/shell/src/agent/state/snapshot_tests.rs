@@ -160,6 +160,8 @@ fn full_turn() -> Turn {
             act("a-4", ActState::Failed),
             bare_act(),
         ],
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: vec![Note {
             id: "n-1".into(),
             text: "A note.".into(),
@@ -260,6 +262,8 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),

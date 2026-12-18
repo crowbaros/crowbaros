@@ -22,6 +22,8 @@ pub(super) struct ScrollState {
     pub(super) beside: Reading,
     pub(super) changes: ScrollHandle,
     pub(super) change_turn: Option<u64>,
+    pub(super) subagent: ScrollHandle,
+    pub(super) subagent_id: Option<String>,
     pub(super) composer_focused: bool,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,

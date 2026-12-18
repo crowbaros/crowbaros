@@ -486,6 +486,9 @@ impl AgentController {
                 | AgentEvent::Steered { .. }
                 | AgentEvent::Queued { .. }
                 | AgentEvent::Act { .. }
+                | AgentEvent::ActOutput { .. }
+                | AgentEvent::Thought { .. }
+                | AgentEvent::Compaction { .. }
                 | AgentEvent::Note { .. }
                 | AgentEvent::Request { .. }
                 | AgentEvent::ShareRequest { .. }
@@ -969,6 +972,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.unfolded.changes.is_some() {
                     self.apply_action(ThreadAction::ChangeView, &mut effects);
+                } else if self.unfolded.open_subagent.is_some() {
+                    self.apply_action(ThreadAction::CloseSubagent, &mut effects);
                 } else if self.suggestion().is_some() {
                     self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);

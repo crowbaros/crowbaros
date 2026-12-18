@@ -296,18 +296,6 @@ fn closes_fence(line: &str, mark: &str) -> bool {
     fence(line).is_some_and(|(close, rest)| close.starts_with(mark) && rest.is_empty())
 }
 
-pub(crate) fn skip_part(source: &str, continuation: &mut Option<String>) {
-    for line in source.lines() {
-        if let Some((mark, _)) = continuation.as_deref().and_then(fence) {
-            if closes_fence(line, mark) {
-                *continuation = None;
-            }
-        } else if fence(line).is_some() {
-            *continuation = Some(line.to_owned());
-        }
-    }
-}
-
 /// A list item's line: how far in it is, its marker, and what it says.
 fn list_item(line: &str) -> Option<(usize, String, &str)> {
     let indent = line.len() - line.trim_start().len();

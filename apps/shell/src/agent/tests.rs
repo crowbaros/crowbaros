@@ -675,6 +675,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -701,6 +703,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -1694,6 +1698,8 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
@@ -1886,6 +1892,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
@@ -2424,6 +2432,8 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     images: Vec::new(),
                     documents: Vec::new(),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     notes: Vec::new(),
                     requests: vec![sample_request("r-1", RequestState::Waiting)],
                     share_requests: Vec::new(),
@@ -3634,6 +3644,8 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         images: Vec::new(),
         documents: Vec::new(),
         acts: Vec::new(),
+        thoughts: Vec::new(),
+        compactions: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
         share_requests: Vec::new(),
@@ -7945,4 +7957,344 @@ fn a_restored_draft_skips_both_thread_fallbacks_and_only_asks_for_its_receipt() 
     });
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn work_burst_summary_orders_clauses_by_first_appearance_and_picks_representative_icons() {
+    use super::types::{Thought, WorkBurstIcon, WorkEntry, format_work_burst_summary};
+
+    let make = |id: &str, kind: &str, title: &str, state: ActState| Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: None,
+        at: Some(0),
+    };
+    let thought = Thought {
+        id: "th-1".into(),
+        text: "Checking the retry cap".into(),
+        at: Some(0),
+        cut_bytes: None,
+    };
+
+    let cmd1 = make("a1", "command", "cargo test", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&cmd1)]),
+        (WorkBurstIcon::Terminal, "Ran 1 command".into())
+    );
+
+    let edit1 = make("a2", "edit", "src/worker.rs", ActState::Done);
+    let cmd_fail = make("a3", "command", "cargo test", ActState::Failed);
+    let cmd2 = make("a4", "command", "cargo test", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[
+            WorkEntry::Thought(&thought),
+            WorkEntry::Act(&edit1),
+            WorkEntry::Act(&cmd1),
+            WorkEntry::Act(&cmd_fail),
+            WorkEntry::Act(&cmd2),
+        ]),
+        (WorkBurstIcon::Wrench, "Changed 1 file and ran 3 commands".into())
+    );
+
+    let edit2 = make("a5", "edit", "src/lib.rs", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[
+            WorkEntry::Act(&cmd1),
+            WorkEntry::Act(&cmd2),
+            WorkEntry::Act(&edit1),
+            WorkEntry::Act(&edit2),
+        ]),
+        (WorkBurstIcon::Wrench, "Ran 2 commands and changed 2 files".into())
+    );
+
+    let read1 = make("r1", "read", "a.rs", ActState::Done);
+    let read2 = make("r2", "read", "b.rs", ActState::Done);
+    let search1 = make("s1", "search", "retry", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[
+            WorkEntry::Act(&read1),
+            WorkEntry::Act(&read2),
+            WorkEntry::Act(&search1),
+            WorkEntry::Act(&cmd1),
+        ]),
+        (
+            WorkBurstIcon::Wrench,
+            "Read 2 files, searched 1 time, and ran 1 command".into()
+        )
+    );
+
+    let clip = make("c1", "other", "read_clipboard", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&clip)]),
+        (WorkBurstIcon::Clipboard, "Read clipboard".into())
+    );
+
+    let win = make("w1", "other", "capture_window", ActState::Done);
+    let ctx = make("d1", "other", "desktop_context", ActState::Done);
+    assert_eq!(
+        format_work_burst_summary(&[WorkEntry::Act(&win), WorkEntry::Act(&ctx)]),
+        (
+            WorkBurstIcon::Display,
+            "Captured 1 window and checked desktop context".into()
+        )
+    );
+}
+
+#[test]
+fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
+    use super::types::{Compaction, Steer, Thought, TimelineItem, WorkEntry};
+    use crowbar_protocol::lever::CompactionState;
+
+    let p1 = "First note.";
+    let p2 = "Second note.";
+    let p3 = "Final answer.";
+    let answer = format!("{p1}\n\n{p2}\n\n{p3}");
+    let at_p2 = p1.len() + 2;
+    let at_p3 = at_p2 + p2.len() + 2;
+
+    let act = |id: &str, kind: &str, title: &str, at: Option<usize>| Act {
+        id: id.into(),
+        kind: kind.into(),
+        title: title.into(),
+        state: ActState::Done,
+        detail: None,
+        at,
+    };
+
+    let mut turn = Turn {
+        tasks: Vec::new(),
+        turn: 1,
+        message: "Do the work".into(),
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        acts: vec![
+            act("a1", "edit", "a.rs", Some(at_p2)),
+            act("a2", "command", "cargo test", Some(at_p2)),
+            act("legacy-cmp", "other", "Compact context", Some(at_p2)),
+            act("a3", "read", "b.rs", Some(at_p3)),
+        ],
+        thoughts: vec![
+            Thought {
+                id: "t-standalone".into(),
+                text: "**Inspecting collaboration agents**\nDetails".into(),
+                at: Some(0),
+                cut_bytes: None,
+            },
+            Thought {
+                id: "t-mid".into(),
+                text: "Running tests after edit".into(),
+                at: Some(at_p2),
+                cut_bytes: None,
+            },
+        ],
+        compactions: vec![Compaction {
+            id: "c1".into(),
+            state: CompactionState::Completed,
+            started: Some(10),
+            ended: Some(11),
+            at: Some(0),
+        }],
+        notes: Vec::new(),
+        requests: Vec::new(),
+        share_requests: Vec::new(),
+        subagents: Vec::new(),
+        mode: None,
+        answer,
+        changes: None,
+        cut_answer: None,
+        state: TurnState::Done,
+        started: Some(10),
+        ended: Some(20),
+        from_harness: false,
+        from_wait: false,
+        from_task: false,
+        assignment: None,
+        steered: vec![Steer {
+            text: "Also check b.rs".into(),
+            at: at_p2,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        }],
+        queued: Vec::new(),
+    };
+
+    let timeline = turn.timeline();
+    assert_eq!(timeline.len(), 8);
+    assert!(matches!(timeline[0], TimelineItem::Compaction(c) if c.id == "c1"));
+    assert_eq!(timeline[1], TimelineItem::Thought(&turn.thoughts[0]));
+    assert_eq!(turn.thoughts[0].headline(), "Inspecting collaboration agents");
+    assert_eq!(timeline[2], TimelineItem::Prose("First note."));
+    match &timeline[3] {
+        TimelineItem::WorkBurst { key, entries } => {
+            assert_eq!(key, "burst:a1");
+            assert_eq!(
+                entries,
+                &vec![
+                    WorkEntry::Thought(&turn.thoughts[1]),
+                    WorkEntry::Act(&turn.acts[0]),
+                    WorkEntry::Act(&turn.acts[1]),
+                ]
+            );
+        }
+        other => panic!("expected work burst, got {other:?}"),
+    }
+    assert!(matches!(timeline[4], TimelineItem::Steer(s) if s.text == "Also check b.rs"));
+    assert_eq!(timeline[5], TimelineItem::Prose("Second note."));
+    assert!(matches!(
+        &timeline[6],
+        TimelineItem::WorkBurst { key, entries } if key == "burst:a3" && entries.len() == 1
+    ));
+    assert_eq!(timeline[7], TimelineItem::Prose("Final answer."));
+
+    turn.compactions.clear();
+    let with_legacy = turn.timeline();
+    assert!(
+        with_legacy
+            .iter()
+            .any(|item| matches!(item, TimelineItem::LegacyCompaction(a) if a.id == "legacy-cmp"))
+    );
+}
+
+#[test]
+fn wire_and_state_apply_thoughts_act_output_compactions_and_thought_paging() {
+    use super::wire::parse_agent_event;
+    use crowbar_protocol::lever::CompactionState;
+    use serde_json::json;
+
+    let mut state = connected_state(true);
+    state.apply(
+        parse_agent_event(&json!({
+            "reply": "resumed",
+            "thread": "t-1",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Check it",
+                "state": "working",
+                "acts": [{"act": "a-live", "kind": "command", "title": "tail -f log", "state": "working"}],
+                "thoughts": [{"thought": "th-cut", "text": "Part one", "at": 0}],
+                "compactions": [{"compaction": "c-1", "state": "in-progress", "started": 10, "at": 0}],
+                "cut": [{"text": "thought", "thought": "th-cut", "bytes": 16}]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+
+    let turn = &state.turns()[0];
+    assert_eq!(turn.thoughts[0].text, "Part one…");
+    assert_eq!(turn.thoughts[0].next_offset(), Some(8));
+    assert_eq!(turn.compactions[0].state, CompactionState::InProgress);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "reply": "text",
+                "thread": "t-1",
+                "turn": 1,
+                "text": "thought",
+                "thought": "th-cut",
+                "offset": 8,
+                "bytes": 16,
+                "slice": "Part two"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].thoughts[0].text, "Part onePart two");
+    assert_eq!(state.turns()[0].thoughts[0].next_offset(), None);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "text": "line 1\n"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("line 1\n"));
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "compaction",
+                "thread": "t-1",
+                "turn": 1,
+                "compaction": "c-1",
+                "state": "completed",
+                "ended": 12
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].compactions[0].state, CompactionState::Completed);
+
+    assert!(
+        state.apply(
+            parse_agent_event(&json!({
+                "event": "act",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "kind": "command",
+                "title": "tail -f log",
+                "state": "done",
+                "detail": "final"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert!(
+        !state.apply(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "t-1",
+                "turn": 1,
+                "act": "a-live",
+                "text": "late"
+            }))
+            .unwrap(),
+            true,
+        )
+    );
+    assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("final"));
+}
+
+#[test]
+fn share_audit_acts_inside_work_bursts_never_leak_raw_clipboard_or_selection_text() {
+    let audit = Act {
+        id: "clip-1".into(),
+        kind: "other".into(),
+        title: "read_clipboard".into(),
+        state: ActState::Done,
+        detail: Some(r#"{"kind":"clipboard","mime":"text/plain","bytes":18,"truncated":false,"timestamp":1}"#.into()),
+        at: Some(0),
+    };
+    assert_eq!(audit.display_title(), "Read clipboard");
+    assert_eq!(
+        audit.formatted_detail().as_deref(),
+        Some("Clipboard · text/plain · 18 B")
+    );
+
+    let raw_secret = Act {
+        id: "clip-2".into(),
+        kind: "other".into(),
+        title: "read_clipboard".into(),
+        state: ActState::Done,
+        detail: Some("TOP_SECRET_PASSWORD_12345".into()),
+        at: Some(0),
+    };
+    assert_eq!(raw_secret.formatted_detail(), None);
 }

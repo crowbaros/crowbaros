@@ -135,6 +135,7 @@ pub(crate) struct ControlFrame {
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
+    pub(crate) subagent_area: Option<Bounds<Pixels>>,
 }
 
 /// An empty element over its parent that records the parent's bounds under
@@ -168,6 +169,12 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
                 .parent_area
                 .as_ref()
                 .filter(|area| b.left() < area.right())
+                .or_else(|| {
+                    frame
+                        .subagent_area
+                        .as_ref()
+                        .filter(|area| b.left() >= area.left() && b.right() <= area.right() + px(1.))
+                })
                 .or(frame.thread_area.as_ref());
             !in_thread || area.is_some_and(|area| inside(b, area))
         })

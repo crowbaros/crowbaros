@@ -55,13 +55,13 @@ impl AgentSurface {
                     .line_height(px(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                        body = body.child(surface.review_group(&controller, group, p, now, cx));
+                        body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
                     }
                 }
                 for turn in &parent.turns()[range] {
                     let mut record = div().w_full().flex().flex_col().gap(px(12.));
                     let origin = if turn.from_harness {
-                        Some(super::turn::harness_heading(&turn.message).into())
+                        super::turn::harness_heading(&turn.message).map(str::to_owned)
                     } else if turn.from_wait {
                         Some(wait_came_line(&turn.message))
                     } else {
@@ -109,6 +109,15 @@ impl AgentSurface {
                     if let Some((label, tone)) = activity {
                         record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
                     }
+                    for compaction in &turn.compactions {
+                        record = record.child(super::turn::compaction_row(&compaction.state, p));
+                    }
+                    if turn.is_background_compaction() && turn.compactions.is_empty() {
+                        record = record.child(super::turn::compaction_row(
+                            &agent::compaction_state_for_turn(&turn.state),
+                            p,
+                        ));
+                    }
                     let mut fence = None;
                     for (index, part) in turn.answer_parts().into_iter().enumerate() {
                         record = record.child(match part {
@@ -123,7 +132,7 @@ impl AgentSurface {
                         });
                     }
                     for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                        record = record.child(surface.review_group(&controller, group, p, now, cx));
+                        record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
                     }
                     body = body.child(reading.track(turn.turn, record));
                 }

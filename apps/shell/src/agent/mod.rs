@@ -30,9 +30,10 @@ pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
     Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DetailLine,
     DocumentAttachmentWire, ImageAttachmentWire, MAX_SEND_IMAGES, Mark, PendingMoveWire, Provider, Request,
-    RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, ThreadMoveWire, Turn, TurnState,
-    WorkPart, act_display_status, action_request, format_act_detail, format_elapsed, format_share_audit_line,
-    format_shares_summary, fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view,
-    share_request_view, unix_now,
+    RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, Thought, ThreadMoveWire, TimelineItem,
+    Turn, TurnState, WorkEntry, WorkPart, act_display_status, action_request, compaction_state_for_legacy_act,
+    compaction_state_for_turn, compaction_state_label, format_act_detail, format_elapsed, format_finished_time,
+    format_share_audit_line, format_shares_summary, format_work_burst_summary, fullscreen_mark_overlay_output,
+    mode_name, providers, request_detail_lines, request_view, share_request_view, single_line_excerpt, unix_now,
 };
 pub(crate) use view::AgentViewSnapshot;

@@ -421,6 +421,14 @@ impl AgentState {
             .any(|t| t.subagents.iter().any(|s| s.state.is_working()))
     }
 
+    /// Finds a native subagent by ID in the open thread along with its owning turn.
+    pub(crate) fn find_subagent(&self, id: &str) -> Option<(&Turn, &Subagent)> {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.subagents.iter().find(|sub| sub.id == id).map(|sub| (turn, sub)))
+    }
+
     fn subagent_mut(&mut self, thread: &str, turn: u64, subagent: &str) -> Option<&mut Subagent> {
         if self.thread.as_deref() != Some(thread) {
             return None;

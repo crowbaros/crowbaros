@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use super::requests::{Request, ShareRequest};
-use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
+use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
     LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare, ShareAudit, ThreadMoveWire,
@@ -120,6 +120,7 @@ pub(crate) enum AgentEvent {
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
     },
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
+    ThoughtSlice(crowbar_protocol::lever::TextSliceWire),
     ReviewParent {
         thread: String,
         parent: Option<Box<ResumedThread>>,
@@ -200,6 +201,24 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         act: Act,
+    },
+    ActOutput {
+        thread: String,
+        turn: u64,
+        act: String,
+        text: String,
+    },
+    Thought {
+        thread: String,
+        turn: u64,
+        thought: String,
+        text: String,
+        at: Option<usize>,
+    },
+    Compaction {
+        thread: String,
+        turn: u64,
+        compaction: Compaction,
     },
     Note {
         thread: String,
@@ -399,6 +418,12 @@ pub(crate) enum AgentCommand {
         turn: u64,
         offset: u64,
     },
+    ReadThought {
+        thread: String,
+        turn: u64,
+        thought: String,
+        offset: u64,
+    },
     ReviewParent {
         thread: String,
     },
@@ -591,6 +616,9 @@ impl AgentEvent {
             | Self::TurnChanges { thread, .. }
             | Self::Text { thread, .. }
             | Self::Act { thread, .. }
+            | Self::ActOutput { thread, .. }
+            | Self::Thought { thread, .. }
+            | Self::Compaction { thread, .. }
             | Self::Note { thread, .. }
             | Self::Request { thread, .. }
             | Self::ShareRequest { thread, .. }

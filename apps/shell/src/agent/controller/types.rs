@@ -268,19 +268,27 @@ pub(crate) enum ThreadAction {
     Act(String),
     /// Show all of what an act gave, or its first lines again.
     ActWhole(String),
+    /// Expand or collapse one grouped work-burst summary row.
+    WorkBurst(String),
+    /// Expand or collapse one settled reasoning trace row.
+    Thought(String),
+    /// Load the next page of a truncated reasoning trace from Lever.
+    ReadThought {
+        thread: String,
+        turn: u64,
+        thought: String,
+    },
     Context(u64),
-    /// Open or fold the acts of a turn.
-    Acts(u64),
     ChangeView,
     Changes {
         thread: String,
         turn: u64,
         file: Option<u32>,
     },
-    /// Open or fold a subagent in its turn.
+    /// Open or close a native subagent in the right-side pane.
     Subagent(String),
-    /// Fold or show again the list of a turn's subagents.
-    Subagents(u64),
+    /// Close the right-side native subagent pane.
+    CloseSubagent,
     EarlierTurns,
     ReviewDetails(String),
     AskPromotion(String),
@@ -297,10 +305,6 @@ pub(crate) enum ThreadAction {
     ReadAnswer {
         thread: String,
         turn: u64,
-    },
-    ReviewGroup {
-        group: String,
-        open: bool,
     },
     /// Fold or show again what the thread waits for, over the message box.
     Waits,

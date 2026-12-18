@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD,
-    TOOL_READ_SELECTION, TOOL_ZOOM, TaskSummary, names_tool,
+    CompactionState, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_ZOOM, TaskSummary, names_tool,
 };
 use serde::Serialize;
 
-use super::formatting::format_context_summary;
+use super::formatting::{format_context_summary, single_line_excerpt};
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
 use super::{DesktopContext, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage};
 
@@ -111,6 +111,12 @@ impl Act {
     /// Whether this act is a clipboard, selection, or visual share pull.
     pub(crate) fn is_share_read(&self) -> bool {
         self.is_read_clipboard() || self.is_read_selection() || self.is_capture()
+    }
+
+    /// Whether this act is a legacy raw Codex `"Compact context"` act from before
+    /// Lever emitted structured compaction rows.
+    pub(crate) fn is_legacy_compaction(&self) -> bool {
+        self.kind == "other" && self.title.trim().eq_ignore_ascii_case("compact context")
     }
 
     fn matches_crowbar_tool(&self, tool: &str) -> bool {
@@ -226,6 +232,86 @@ pub(crate) struct Note {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Thought {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_bytes: Option<u64>,
+}
+
+impl Thought {
+    /// Single-line headline extracted from the reasoning text.
+    pub(crate) fn headline(&self) -> String {
+        single_line_excerpt(&self.text, 120).unwrap_or_else(|| "Thought".to_string())
+    }
+
+    pub(crate) fn next_offset(&self) -> Option<u64> {
+        let bytes = self.cut_bytes?;
+        let offset = self.text.strip_suffix('…')?.len() as u64;
+        (offset < bytes).then_some(offset)
+    }
+
+    pub(crate) fn append_slice(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        if self.cut_bytes != Some(part.bytes)
+            || self.next_offset() != Some(part.offset)
+            || part.slice.is_empty()
+            || part.slice.len() as u64 > part.bytes.saturating_sub(part.offset)
+        {
+            return false;
+        }
+        self.text.pop();
+        self.text.push_str(&part.slice);
+        if self.text.len() as u64 == part.bytes {
+            self.cut_bytes = None;
+        } else {
+            self.text.push('…');
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Compaction {
+    pub(crate) id: String,
+    pub(crate) state: CompactionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) started: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ended: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<usize>,
+}
+
+pub(crate) fn compaction_state_label(state: &CompactionState) -> &'static str {
+    match state {
+        CompactionState::Completed => "Context compacted",
+        CompactionState::Failed => "Compaction failed",
+        CompactionState::Cancelled => "Compaction cancelled",
+        CompactionState::InProgress => "Compacting…",
+        CompactionState::Other(_) => "Context compaction",
+    }
+}
+
+pub(crate) fn compaction_state_for_turn(state: &TurnState) -> CompactionState {
+    match state {
+        TurnState::Working => CompactionState::InProgress,
+        TurnState::Done => CompactionState::Completed,
+        TurnState::Failed(_) => CompactionState::Failed,
+        TurnState::Stopped | TurnState::Interrupted => CompactionState::Cancelled,
+    }
+}
+
+pub(crate) fn compaction_state_for_legacy_act(turn_state: &TurnState, act: &Act) -> CompactionState {
+    match act.state {
+        ActState::Done => CompactionState::Completed,
+        ActState::Failed => CompactionState::Failed,
+        ActState::Pending | ActState::Working => compaction_state_for_turn(turn_state),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub(crate) enum SubagentState {
     Working,
@@ -276,7 +362,7 @@ pub(crate) struct Subagent {
 }
 
 impl Subagent {
-    fn answered(&self) -> impl Iterator<Item = &str> {
+    fn answered(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.messages
             .iter()
             .filter(|message| message.role != "prompt")
@@ -286,6 +372,36 @@ impl Subagent {
     /// How many bytes the subagent has answered: where its next act falls.
     pub(crate) fn answered_len(&self) -> usize {
         self.answered().map(str::len).sum()
+    }
+
+    /// Concise single-line activity or settled excerpt for inline subagent rows.
+    pub(crate) fn preview(&self) -> Option<String> {
+        if self.state.is_working() {
+            if let Some(act) = self
+                .acts
+                .iter()
+                .rev()
+                .find(|a| matches!(a.state, ActState::Working | ActState::Pending))
+                .or_else(|| self.acts.last())
+            {
+                return single_line_excerpt(&act.display_title(), 160);
+            }
+            if let Some(text) = self.answered().rev().find_map(|t| single_line_excerpt(t, 160)) {
+                return Some(text);
+            }
+            return None;
+        }
+        if let SubagentState::Failed(err) = &self.state {
+            return single_line_excerpt(err, 160);
+        }
+        if let Some(text) = self.answered().rev().find_map(|t| single_line_excerpt(t, 160)) {
+            return Some(text);
+        }
+        if !self.acts.is_empty() {
+            let entries: Vec<WorkEntry<'_>> = self.acts.iter().map(WorkEntry::Act).collect();
+            return Some(format_work_burst_summary(&entries).1);
+        }
+        None
     }
 
     /// The subagent's work and its answer, as a turn's are told apart
@@ -372,6 +488,10 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) documents: Vec<DocumentAttachmentWire>,
     pub(crate) acts: Vec<Act>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) thoughts: Vec<Thought>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) compactions: Vec<Compaction>,
     pub(crate) notes: Vec<Note>,
     pub(crate) requests: Vec<Request>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -445,6 +565,244 @@ pub(crate) struct Steer {
     pub(crate) documents: Vec<DocumentAttachmentWire>,
 }
 
+/// One item inside a grouped work burst, in chronological order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkEntry<'a> {
+    Thought(&'a Thought),
+    Act(&'a Act),
+}
+
+/// Representative icon asset for a collapsed work-burst summary row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkBurstIcon {
+    Terminal,
+    Pencil,
+    File,
+    Search,
+    Clipboard,
+    Display,
+    Wrench,
+}
+
+impl WorkBurstIcon {
+    pub(crate) fn asset(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Pencil => "pencil",
+            Self::File => "file",
+            Self::Search => "search",
+            Self::Clipboard => "clipboard",
+            Self::Display => "display",
+            Self::Wrench => "wrench",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BurstCategory {
+    Command,
+    Edit,
+    Read,
+    Search,
+    Fetch,
+    DesktopContext,
+    ReadClipboard,
+    ReadSelection,
+    CaptureWindow,
+    CaptureDisplay,
+    Input,
+    Other,
+}
+
+impl BurstCategory {
+    fn of(act: &Act) -> Self {
+        if act.is_desktop_context() {
+            Self::DesktopContext
+        } else if act.is_read_clipboard() {
+            Self::ReadClipboard
+        } else if act.is_read_selection() {
+            Self::ReadSelection
+        } else if act.is_capture_window() {
+            Self::CaptureWindow
+        } else if act.is_capture_display() {
+            Self::CaptureDisplay
+        } else {
+            match act.kind.as_str() {
+                "command" => Self::Command,
+                "edit" | "delete" | "move" => Self::Edit,
+                "read" => Self::Read,
+                "search" => Self::Search,
+                "fetch" => Self::Fetch,
+                "input" => Self::Input,
+                _ => Self::Other,
+            }
+        }
+    }
+
+    fn icon(self) -> WorkBurstIcon {
+        match self {
+            Self::Command => WorkBurstIcon::Terminal,
+            Self::Edit => WorkBurstIcon::Pencil,
+            Self::Read => WorkBurstIcon::File,
+            Self::Search => WorkBurstIcon::Search,
+            Self::ReadClipboard | Self::ReadSelection => WorkBurstIcon::Clipboard,
+            Self::DesktopContext | Self::CaptureWindow | Self::CaptureDisplay => WorkBurstIcon::Display,
+            Self::Fetch | Self::Input | Self::Other => WorkBurstIcon::Wrench,
+        }
+    }
+
+    fn phrase(self, count: usize, multi_category: bool) -> String {
+        match self {
+            Self::Command => {
+                if count == 1 {
+                    "ran 1 command".into()
+                } else {
+                    format!("ran {count} commands")
+                }
+            }
+            Self::Edit => {
+                if count == 1 {
+                    "changed 1 file".into()
+                } else {
+                    format!("changed {count} files")
+                }
+            }
+            Self::Read => {
+                if count == 1 {
+                    "read 1 file".into()
+                } else {
+                    format!("read {count} files")
+                }
+            }
+            Self::Search => {
+                if count == 1 {
+                    "searched 1 time".into()
+                } else {
+                    format!("searched {count} times")
+                }
+            }
+            Self::Fetch => {
+                if count == 1 {
+                    "fetched 1 page".into()
+                } else {
+                    format!("fetched {count} pages")
+                }
+            }
+            Self::DesktopContext => {
+                if count == 1 {
+                    "checked desktop context".into()
+                } else {
+                    format!("checked desktop context {count} times")
+                }
+            }
+            Self::ReadClipboard => {
+                if count == 1 {
+                    "read clipboard".into()
+                } else {
+                    format!("read clipboard {count} times")
+                }
+            }
+            Self::ReadSelection => {
+                if count == 1 {
+                    "read selection".into()
+                } else {
+                    format!("read selection {count} times")
+                }
+            }
+            Self::CaptureWindow => {
+                if count == 1 {
+                    "captured 1 window".into()
+                } else {
+                    format!("captured {count} windows")
+                }
+            }
+            Self::CaptureDisplay => {
+                if count == 1 {
+                    "captured 1 display".into()
+                } else {
+                    format!("captured {count} displays")
+                }
+            }
+            Self::Input => {
+                if count == 1 {
+                    "performed 1 desktop action".into()
+                } else {
+                    format!("performed {count} desktop actions")
+                }
+            }
+            Self::Other => match (count, multi_category) {
+                (1, true) => "performed 1 other action".into(),
+                (n, true) => format!("performed {n} other actions"),
+                (1, false) => "performed 1 action".into(),
+                (n, false) => format!("performed {n} actions"),
+            },
+        }
+    }
+}
+
+/// Formats a consecutive work burst into a representative icon and a
+/// natural-language one-line summary ordered by first appearance.
+pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>]) -> (WorkBurstIcon, String) {
+    let mut counts: Vec<(BurstCategory, usize)> = Vec::new();
+    for entry in entries {
+        let WorkEntry::Act(act) = entry else { continue };
+        let category = BurstCategory::of(act);
+        if let Some((_, count)) = counts.iter_mut().find(|(c, _)| *c == category) {
+            *count += 1;
+        } else {
+            counts.push((category, 1));
+        }
+    }
+    if counts.is_empty() {
+        return (WorkBurstIcon::Wrench, "Worked".into());
+    }
+    let icon = if counts.len() == 1 {
+        counts[0].0.icon()
+    } else if counts
+        .iter()
+        .all(|(c, _)| matches!(c, BurstCategory::ReadClipboard | BurstCategory::ReadSelection))
+    {
+        WorkBurstIcon::Clipboard
+    } else if counts.iter().all(|(c, _)| {
+        matches!(
+            c,
+            BurstCategory::DesktopContext | BurstCategory::CaptureWindow | BurstCategory::CaptureDisplay
+        )
+    }) {
+        WorkBurstIcon::Display
+    } else {
+        WorkBurstIcon::Wrench
+    };
+    let multi = counts.len() > 1;
+    let phrases: Vec<String> = counts
+        .into_iter()
+        .map(|(cat, count)| cat.phrase(count, multi))
+        .collect();
+    let joined = match phrases.as_slice() {
+        [only] => only.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+        [] => "worked".into(),
+    };
+    let mut chars = joined.chars();
+    let summary = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Worked".into(),
+    };
+    (icon, summary)
+}
+
+/// One chronological element in a turn's permanently interleaved timeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TimelineItem<'a> {
+    Compaction(&'a Compaction),
+    LegacyCompaction(&'a Act),
+    Thought(&'a Thought),
+    WorkBurst { key: String, entries: Vec<WorkEntry<'a>> },
+    Prose(&'a str),
+    Steer(&'a Steer),
+}
+
 /// A piece of a turn's answer as it shows: the answer's own words, or a
 /// message the harness took into the turn there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,7 +844,162 @@ pub(super) fn words(text: &str) -> Option<&str> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+fn flush_work_entries<'a>(pending: &mut Vec<WorkEntry<'a>>, out: &mut Vec<TimelineItem<'a>>) {
+    if pending.is_empty() {
+        return;
+    }
+    let first_key = pending.iter().find_map(|entry| match entry {
+        WorkEntry::Act(act) => Some(format!("burst:{}", act.id)),
+        WorkEntry::Thought(_) => None,
+    });
+    if let Some(key) = first_key {
+        let entries = std::mem::take(pending);
+        out.push(TimelineItem::WorkBurst { key, entries });
+    } else {
+        for entry in pending.drain(..) {
+            if let WorkEntry::Thought(thought) = entry {
+                out.push(TimelineItem::Thought(thought));
+            }
+        }
+    }
+}
+
 impl Turn {
+    pub(crate) fn is_background_compaction(&self) -> bool {
+        self.from_harness && self.message.trim() == "/compact"
+    }
+
+    pub(crate) fn append_thought_slice(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        let Some(thought_id) = part.thought.as_deref() else {
+            return false;
+        };
+        self.thoughts
+            .iter_mut()
+            .find(|t| t.id == thought_id)
+            .is_some_and(|t| t.append_slice(part))
+    }
+
+    /// Chronologically interleaved timeline of compactions, standalone reasoning,
+    /// grouped work bursts, assistant prose, and user steers across the turn.
+    pub(crate) fn timeline(&self) -> Vec<TimelineItem<'_>> {
+        let has_structured_compaction = !self.compactions.is_empty();
+
+        let placeless = self.acts.iter().all(|a| a.at.is_none())
+            && self.thoughts.iter().all(|t| t.at.is_none())
+            && self.compactions.iter().all(|c| c.at.is_none());
+
+        let mut items = Vec::new();
+        let mut pending: Vec<WorkEntry<'_>> = Vec::new();
+
+        if placeless {
+            for compaction in &self.compactions {
+                items.push(TimelineItem::Compaction(compaction));
+            }
+            for act in &self.acts {
+                if act.is_legacy_compaction() && !has_structured_compaction {
+                    items.push(TimelineItem::LegacyCompaction(act));
+                }
+            }
+            for thought in &self.thoughts {
+                pending.push(WorkEntry::Thought(thought));
+            }
+            for act in &self.acts {
+                if !act.is_legacy_compaction() {
+                    pending.push(WorkEntry::Act(act));
+                }
+            }
+            flush_work_entries(&mut pending, &mut items);
+            for part in self.answer_parts() {
+                match part {
+                    AnswerPart::Text(text) => {
+                        if let Some(prose) = words(text) {
+                            items.push(TimelineItem::Prose(prose));
+                        }
+                    }
+                    AnswerPart::Steered(steer) => items.push(TimelineItem::Steer(steer)),
+                }
+            }
+            return items;
+        }
+
+        enum Positioned<'a> {
+            Compaction(&'a Compaction),
+            LegacyCompaction(&'a Act),
+            Thought(&'a Thought),
+            Act(&'a Act),
+            Steer(&'a Steer),
+        }
+
+        let mut events: Vec<(usize, u8, usize, Positioned<'_>)> = Vec::new();
+        let mut prev = 0usize;
+        for (idx, c) in self.compactions.iter().enumerate() {
+            let at = c.at.map_or(prev, |pos| self.display_offset(0, pos));
+            prev = prev.max(at);
+            events.push((prev, 0, idx, Positioned::Compaction(c)));
+        }
+        prev = 0;
+        for (idx, t) in self.thoughts.iter().enumerate() {
+            let at = t.at.map_or(prev, |pos| self.display_offset(0, pos));
+            prev = prev.max(at);
+            events.push((prev, 1, idx, Positioned::Thought(t)));
+        }
+        prev = 0;
+        for (idx, a) in self.acts.iter().enumerate() {
+            let at = a.at.map_or(prev, |pos| self.display_offset(0, pos));
+            prev = prev.max(at);
+            if a.is_legacy_compaction() {
+                if !has_structured_compaction {
+                    events.push((prev, 0, idx, Positioned::LegacyCompaction(a)));
+                }
+            } else {
+                events.push((prev, 2, idx, Positioned::Act(a)));
+            }
+        }
+        prev = 0;
+        for (idx, s) in self.steered.iter().enumerate() {
+            let at = self.display_offset(0, s.at);
+            prev = prev.max(at);
+            events.push((prev, 3, idx, Positioned::Steer(s)));
+        }
+        events.sort_by_key(|(at, rank, idx, _)| (*at, *rank, *idx));
+
+        let whole = self.answer.as_str();
+        let mut from = 0usize;
+        for (at, _, _, event) in events {
+            let at = at.max(from).min(whole.len());
+            if at > from
+                && let Some(prose) = words(&whole[from..at])
+            {
+                flush_work_entries(&mut pending, &mut items);
+                items.push(TimelineItem::Prose(prose));
+            }
+            from = at;
+            match event {
+                Positioned::Compaction(c) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Compaction(c));
+                }
+                Positioned::LegacyCompaction(a) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::LegacyCompaction(a));
+                }
+                Positioned::Thought(t) => pending.push(WorkEntry::Thought(t)),
+                Positioned::Act(a) => pending.push(WorkEntry::Act(a)),
+                Positioned::Steer(s) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Steer(s));
+                }
+            }
+        }
+        flush_work_entries(&mut pending, &mut items);
+        if from < whole.len()
+            && let Some(prose) = words(&whole[from..])
+        {
+            items.push(TimelineItem::Prose(prose));
+        }
+        items
+    }
+
     pub(crate) fn answer_bytes(&self) -> usize {
         self.cut_answer
             .and_then(|size| usize::try_from(size).ok())

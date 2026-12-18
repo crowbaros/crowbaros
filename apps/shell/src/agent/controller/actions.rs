@@ -11,13 +11,14 @@ impl AgentController {
             action,
             ThreadAction::Act(_)
                 | ThreadAction::ActWhole(_)
+                | ThreadAction::WorkBurst(_)
+                | ThreadAction::Thought(_)
+                | ThreadAction::ReadThought { .. }
                 | ThreadAction::Context(_)
-                | ThreadAction::Acts(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
-                | ThreadAction::Subagents(_)
-                | ThreadAction::ReviewGroup { .. }
+                | ThreadAction::CloseSubagent
                 | ThreadAction::Waits
                 | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
@@ -165,6 +166,7 @@ impl AgentController {
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
+                self.unfolded.open_subagent = None;
                 self.composer.put_away_blank(&self.state);
                 self.asks.put_away(&mut self.composer.drafts);
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
@@ -670,8 +672,38 @@ impl AgentController {
             }
             ThreadAction::Act(id) => self.unfolded.toggle_act(id),
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
+            ThreadAction::WorkBurst(key) => {
+                let turn_opened = self
+                    .state
+                    .turns()
+                    .iter()
+                    .find(|t| t.acts.iter().any(|a| format!("burst:{}", a.id) == key))
+                    .is_some_and(|t| self.unfolded.opened_turns.contains(&t.turn));
+                self.unfolded.toggle_burst(key, turn_opened);
+            }
+            ThreadAction::Thought(id) => self.unfolded.toggle_thought(id),
+            ThreadAction::ReadThought { thread, turn, thought } => {
+                if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
+                    return false;
+                }
+                let Some(offset) = self
+                    .state
+                    .turns()
+                    .iter()
+                    .find(|t| t.turn == turn)
+                    .and_then(|t| t.thoughts.iter().find(|th| th.id == thought))
+                    .and_then(crate::agent::Thought::next_offset)
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadThought {
+                    thread,
+                    turn,
+                    thought,
+                    offset,
+                }));
+            }
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
-            ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::ChangeView => {
                 if self.unfolded.changes.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -686,6 +718,7 @@ impl AgentController {
                         .unfolded
                         .toggle_changes(&self.state, thread.to_owned(), turn.turn, None)
                 {
+                    self.unfolded.open_subagent = None;
                     effects.push(AgentEffect::SendLeverCommand(command));
                 }
             }
@@ -695,11 +728,27 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(command));
                 }
                 if opening && self.unfolded.changes.is_some() {
+                    self.unfolded.open_subagent = None;
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 }
             }
-            ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
-            ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
+            ThreadAction::Subagent(id) => {
+                if self.state.find_subagent(&id).is_none() {
+                    return false;
+                }
+                self.unfolded.toggle_subagent(id);
+                effects.push(AgentEffect::Focus(if self.unfolded.open_subagent.is_some() {
+                    FocusTarget::Surface
+                } else {
+                    FocusTarget::Composer
+                }));
+            }
+            ThreadAction::CloseSubagent => {
+                if !self.unfolded.close_subagent() {
+                    return false;
+                }
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
             ThreadAction::AskPromotion(thread) => {
                 if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
                     return false;
@@ -878,9 +927,6 @@ impl AgentController {
                     turn,
                     offset,
                 }));
-            }
-            ThreadAction::ReviewGroup { group, open } => {
-                self.unfolded.review_groups.insert(group, open);
             }
             ThreadAction::EarlierTurns => {
                 let (Some(thread), Some(before)) = (self.state.thread(), self.state.earlier_before()) else {

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
     AgentEvent, DISCONNECTED, ErrorCode, LastPick, Mark, QueuedState, RequestState, SubagentMessage, SubagentState,
-    Turn, TurnState, calm_turn_error, unix_now,
+    Thought, Turn, TurnState, calm_turn_error, unix_now,
 };
 use super::AgentState;
-use crowbar_protocol::lever::{InstanceState, ThreadSummary, TurnOrigin};
+use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
 use std::sync::Arc;
+
+const MAX_LIVE_ACT_OUTPUT_BYTES: usize = 64 * 1024;
 
 impl AgentState {
     pub(crate) fn sign_in_launched(&self) -> bool {
@@ -151,6 +153,14 @@ impl AgentState {
                         .find(|t| t.turn == part.turn)
                         .is_some_and(|turn| turn.append_answer(part))
             }
+            AgentEvent::ThoughtSlice(part) => {
+                self.thread() == Some(&part.thread)
+                    && self
+                        .turns
+                        .iter_mut()
+                        .find(|t| t.turn == part.turn)
+                        .is_some_and(|turn| turn.append_thought_slice(part))
+            }
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -219,6 +229,12 @@ impl AgentState {
                                 if sub.state.is_working() {
                                     sub.state = SubagentState::Interrupted;
                                     gone.push(sub.id.clone());
+                                    changed = true;
+                                }
+                            }
+                            for compaction in &mut turn.compactions {
+                                if compaction.state == CompactionState::InProgress {
+                                    compaction.state = CompactionState::Cancelled;
                                     changed = true;
                                 }
                             }
@@ -431,6 +447,8 @@ impl AgentState {
                         images,
                         documents,
                         acts: Vec::new(),
+                        thoughts: Vec::new(),
+                        compactions: Vec::new(),
                         notes: Vec::new(),
                         requests: Vec::new(),
                         share_requests: Vec::new(),
@@ -548,6 +566,14 @@ impl AgentState {
                     // Anchor placeless acts at the current answer offset on first sight so updates stay put.
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
                         act.at = act.at.or(existing_act.at);
+                        if act.detail.is_none()
+                            && matches!(
+                                act.state,
+                                crate::agent::types::ActState::Working | crate::agent::types::ActState::Pending
+                            )
+                        {
+                            act.detail = existing_act.detail.take();
+                        }
                         *existing_act = act;
                     } else {
                         act.at = act.at.or(Some(existing_turn.answer_bytes()));
@@ -556,6 +582,89 @@ impl AgentState {
                     return true;
                 }
                 false
+            }
+            AgentEvent::ActOutput {
+                thread,
+                turn,
+                act,
+                text,
+            } => {
+                if self.thread.as_deref() != Some(thread.as_str()) || text.is_empty() {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act) else {
+                    return false;
+                };
+                if !matches!(
+                    existing_act.state,
+                    crate::agent::types::ActState::Working | crate::agent::types::ActState::Pending
+                ) {
+                    return false;
+                }
+                let buf = existing_act.detail.get_or_insert_with(String::new);
+                buf.push_str(&text);
+                if buf.len() > MAX_LIVE_ACT_OUTPUT_BYTES {
+                    let mut cut = buf.len() - MAX_LIVE_ACT_OUTPUT_BYTES;
+                    while cut < buf.len() && !buf.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    buf.drain(..cut);
+                }
+                true
+            }
+            AgentEvent::Thought {
+                thread,
+                turn,
+                thought,
+                text,
+                at,
+            } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                if let Some(existing) = existing_turn.thoughts.iter_mut().find(|t| t.id == thought) {
+                    if let Some(bytes) = &mut existing.cut_bytes {
+                        *bytes = bytes.saturating_add(text.len() as u64);
+                    } else {
+                        existing.text.push_str(&text);
+                    }
+                } else {
+                    let pos = at.or_else(|| Some(existing_turn.answer_bytes()));
+                    existing_turn.thoughts.push(Thought {
+                        id: thought,
+                        text,
+                        at: pos,
+                        cut_bytes: None,
+                    });
+                }
+                true
+            }
+            AgentEvent::Compaction {
+                thread,
+                turn,
+                mut compaction,
+            } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                if let Some(existing) = existing_turn.compactions.iter_mut().find(|c| c.id == compaction.id) {
+                    compaction.at = compaction.at.or(existing.at);
+                    compaction.started = compaction.started.or(existing.started);
+                    *existing = compaction;
+                } else {
+                    compaction.at = compaction.at.or_else(|| Some(existing_turn.answer_bytes()));
+                    existing_turn.compactions.push(compaction);
+                }
+                true
             }
             AgentEvent::Note { thread, turn, note } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {

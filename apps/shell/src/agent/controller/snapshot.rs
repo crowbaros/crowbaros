@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::*;
 use crate::agent::types::ListSnapshot;
@@ -52,12 +52,13 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) project_form_open: bool,
     pub(crate) expanded_acts: HashSet<String>,
     pub(crate) whole_acts: HashSet<String>,
+    pub(crate) expanded_bursts: HashSet<String>,
+    pub(crate) collapsed_bursts: HashSet<String>,
+    pub(crate) expanded_thoughts: HashSet<String>,
     pub(crate) expanded_context: HashSet<u64>,
     pub(crate) opened_turns: HashSet<u64>,
     pub(crate) changes: Option<OpenChanges>,
-    pub(crate) expanded_subagents: HashSet<String>,
-    pub(crate) folded_subagent_groups: HashSet<u64>,
-    pub(crate) review_groups: HashMap<String, bool>,
+    pub(crate) open_subagent: Option<String>,
     pub(crate) side_choices: Option<usize>,
     pub(crate) waits_folded: bool,
     pub(crate) header_menu: bool,
@@ -166,12 +167,13 @@ impl AgentController {
             project_form_open: self.project_form_open(),
             expanded_acts: self.unfolded.expanded_acts.clone(),
             whole_acts: self.unfolded.whole_acts.clone(),
+            expanded_bursts: self.unfolded.expanded_bursts.clone(),
+            collapsed_bursts: self.unfolded.collapsed_bursts.clone(),
+            expanded_thoughts: self.unfolded.expanded_thoughts.clone(),
             expanded_context: self.unfolded.expanded_context.clone(),
             opened_turns: self.unfolded.opened_turns.clone(),
             changes: self.unfolded.changes.clone(),
-            expanded_subagents: self.unfolded.expanded_subagents.clone(),
-            folded_subagent_groups: self.unfolded.folded_subagent_groups.clone(),
-            review_groups: self.unfolded.review_groups.clone(),
+            open_subagent: self.unfolded.open_subagent.clone(),
             side_choices: self.unfolded.side_choices,
             waits_folded: self.unfolded.waits_folded,
             header_menu: self.unfolded.header_menu,

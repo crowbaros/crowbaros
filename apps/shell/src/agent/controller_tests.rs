@@ -506,15 +506,15 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
     assert!(effects.contains(&AgentEffect::ScrollToBottom));
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
-    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
-    assert!(ctrl.render_snapshot().opened_turns.contains(&1));
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::WorkBurst("burst:a1".into())));
+    assert!(ctrl.render_snapshot().expanded_bursts.contains("burst:a1"));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskDelete));
     assert!(ctrl.confirm_delete());
 
     let effects = ctrl.handle_intent(AgentIntent::DrawerClosed);
     assert!(!ctrl.drawer_up());
     assert!(effects.contains(&AgentEffect::AgentKeyboard(false)));
-    assert!(ctrl.render_snapshot().opened_turns.is_empty());
+    assert!(ctrl.render_snapshot().expanded_bursts.is_empty());
     assert!(!ctrl.confirm_delete());
     assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
 
@@ -650,6 +650,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: vec![Request {
                 id: "req-1".into(),
@@ -1437,6 +1439,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: vec![ShareRequest {
@@ -2041,6 +2045,8 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: vec![
@@ -2198,6 +2204,8 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: vec![
@@ -2494,6 +2502,8 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: vec![ShareRequest {
@@ -3427,6 +3437,8 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             images: Vec::new(),
             documents: Vec::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
@@ -5070,6 +5082,8 @@ fn answering_structured_question_emits_answer_question_command() {
             documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
@@ -5179,6 +5193,8 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
@@ -5389,6 +5405,8 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
@@ -5622,6 +5640,8 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 documents: Vec::new(),
                 answer: String::new(),
                 acts: Vec::new(),
+                thoughts: Vec::new(),
+                compactions: Vec::new(),
                 notes: Vec::new(),
                 requests: Vec::new(),
                 share_requests: Vec::new(),
@@ -5816,6 +5836,8 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             notes: Vec::new(),
             requests: vec![q_req.clone()],
             share_requests: Vec::new(),
@@ -8386,16 +8408,6 @@ fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone(
         &effects,
         |cmd| matches!(cmd,AgentCommand::EarlierTurns{thread,before} if thread=="parent" && *before==9)
     ));
-    let toggle = |open| {
-        AgentIntent::Action(ThreadAction::ReviewGroup {
-            group: "group".into(),
-            open,
-        })
-    };
-    ctrl.handle_intent(toggle(true));
-    let snapshot = ctrl.render_snapshot();
-    assert_eq!(snapshot.review_groups.get("group"), Some(&true));
-    assert_eq!(snapshot.draft, "Check the tests too");
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
     ctrl.handle_event(
         parse_agent_event(&json!({"reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check"}]})).unwrap(),
@@ -8403,10 +8415,7 @@ fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone(
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
     ctrl.handle_event(resumed());
     let snapshot = ctrl.render_snapshot();
-    assert_eq!(snapshot.review_groups.get("group"), Some(&true));
     assert_eq!(snapshot.draft, "Check the tests too");
-    ctrl.handle_intent(toggle(false));
-    assert_eq!(ctrl.render_snapshot().review_groups.get("group"), Some(&false));
 }
 
 fn waiting_review(thread: &str) -> AgentEvent {

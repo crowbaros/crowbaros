@@ -132,15 +132,17 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
+        ThreadAction::WorkBurst(key) => key.clone(),
+        ThreadAction::Thought(id) => format!("thought:{id}"),
+        ThreadAction::ReadThought { turn, thought, .. } => format!("read-thought:{turn}:{thought}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
-        ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
         ThreadAction::Changes {
             turn, file: Some(file), ..
         } => format!("change-file:{turn}:{file}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
-        ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
+        ThreadAction::CloseSubagent => "subagent-close".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),
         ThreadAction::AskPromotion(_) => "ask-promotion".into(),
@@ -156,7 +158,6 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             agent::ReviewTarget::Answer => "review-answer".into(),
         },
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
-        ThreadAction::ReviewGroup { group, .. } => format!("reviews:{group}"),
         ThreadAction::Waits => "waits".into(),
         ThreadAction::HeaderMenu => "thread-more".into(),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
@@ -248,6 +249,18 @@ pub(super) struct ToggleSpec {
 impl AgentSurface {
     pub(super) fn control(&self, id: String, in_thread: bool) -> impl IntoElement {
         tracked(&self.frame, id, in_thread)
+    }
+
+    pub(super) fn subagent_area_tracker(&self) -> impl IntoElement {
+        let frame = self.frame.clone();
+        canvas(
+            move |bounds, _, _| frame.borrow_mut().subagent_area = Some(bounds),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     pub(super) fn control_anchor(&self, id: &str) -> Option<Point<Pixels>> {

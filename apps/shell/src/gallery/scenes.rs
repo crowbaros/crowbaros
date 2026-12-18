@@ -42,6 +42,50 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::HeaderMenu)],
         },
+        "timeline" | "timeline-expanded" => {
+            let thread = timeline_thread();
+            let mut wait_child = on(
+                summary("child-wait", "Check test coverage", HOME, "waiting", 10, 0),
+                "codex",
+                "Codex",
+                "gpt-5.4",
+            );
+            wait_child.working = true;
+            wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                thread: "t-timeline".into(),
+                turn: 1,
+                group: "retry-council".into(),
+                task: "rev-wait".into(),
+                kind: crowbar_protocol::lever::TaskKind::Review,
+                independent: false,
+                activity: None,
+            }));
+            let events = vec![
+                connected(Some(thread)),
+                home(),
+                instances(),
+                AgentEvent::Threads {
+                    threads: vec![
+                        summary("t-timeline", "Retry policy timeline", HOME, "done", 45, 1),
+                        wait_child,
+                    ],
+                    finished: false,
+                },
+                offer(),
+                efforts(),
+                commands("t-timeline"),
+            ];
+            let then = if name == "timeline-expanded" {
+                vec![
+                    action(ThreadAction::Thought("th-standalone".into())),
+                    action(ThreadAction::WorkBurst("burst:a-edit".into())),
+                    action(ThreadAction::Subagent("sub-audit".into())),
+                ]
+            } else {
+                Vec::new()
+            };
+            Scene { events, then }
+        }
         "request" => Scene {
             events: with(request_thread()),
             then: Vec::new(),
@@ -302,7 +346,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     displays: vec!["Virtual-1".into()],
                 }),
                 Then::Intent(AgentIntent::SharesChanged(allowances)),
-                action(ThreadAction::Acts(1)),
+                action(ThreadAction::WorkBurst("burst:clip-1".into())),
             ];
             if name == "share-menu" {
                 then.push(action(ThreadAction::ToggleVisualShareMenu));
@@ -437,7 +481,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     displays: vec!["Virtual-1".into()],
                 }),
                 Then::Intent(AgentIntent::SharesChanged(allowances)),
-                action(ThreadAction::Acts(1)),
+                action(ThreadAction::WorkBurst("burst:use-1".into())),
                 action(ThreadAction::Act("use-2".into())),
             ];
             if name == "share-use-menu" {
@@ -1584,7 +1628,7 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         _ => Scene {
             events: with(long_thread()),
-            then: vec![action(ThreadAction::Acts(1))],
+            then: vec![action(ThreadAction::WorkBurst("burst:a1".into()))],
         },
     }
 }
@@ -1690,8 +1734,14 @@ fn reviews(name: &str) -> Scene {
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
-            activity: None,
-            excerpt: None,
+            activity: row.working.then(|| {
+                if row.waiting {
+                    "Waiting on scope clarification".into()
+                } else {
+                    "Reading worker/retry.rs".into()
+                }
+            }),
+            excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),
         });
         if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
             let mut work = turn(

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{
-    PROMOTION_EXPLANATION, SideContext, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary,
-};
+use crowbar_protocol::lever::{PROMOTION_EXPLANATION, SideContext, TaskState, TaskSummary, ThreadState, ThreadSummary};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,13 +44,6 @@ impl Activity {
             TaskState::Interrupted => Self::Interrupted,
             _ => Self::Failed,
         }
-    }
-
-    fn attention(self) -> bool {
-        !matches!(
-            self,
-            Self::Done | Self::Working | Self::Offline | Self::Stopped | Self::Independent
-        )
     }
 
     fn symbol(self, p: Palette) -> Div {
@@ -106,122 +97,7 @@ fn has_result(task: &TaskSummary) -> bool {
     task.state == TaskState::Done && task.child.is_some()
 }
 
-fn duration(elapsed: String, p: Palette) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
-        .text_color(rgb(p.muted))
-        .child(elapsed)
-}
-
-pub(super) struct ReviewGroup {
-    pub(super) purpose: String,
-    pub(super) progress: String,
-    pub(super) elapsed: String,
-    pub(super) attention: bool,
-    pub(super) incomplete: Option<String>,
-    pub(super) open: bool,
-    accents: Vec<(std::ops::Range<usize>, Activity)>,
-}
-
-impl ReviewGroup {
-    pub(super) fn new(
-        tasks: &[TaskSummary],
-        threads: &[ThreadSummary],
-        online: bool,
-        choice: Option<bool>,
-        now: i64,
-    ) -> Self {
-        let first = &tasks[0];
-        let purpose = first.group_purpose.clone().unwrap_or_else(|| {
-            if tasks.len() == 1 {
-                first
-                    .purpose
-                    .clone()
-                    .unwrap_or_else(|| format!("{} for turn {}", first.kind.label(), first.turn))
-            } else {
-                format!("Reviews for turn {}", first.turn)
-            }
-        });
-        let states: Vec<_> = tasks
-            .iter()
-            .map(|t| Activity::of(t, linked(t, threads), online))
-            .collect();
-        let began = tasks.iter().map(|task| task.started).min().unwrap_or(now);
-        let last = tasks.iter().map(|task| task.ended.unwrap_or(now)).max().unwrap_or(now);
-        let elapsed = agent::format_elapsed(last.saturating_sub(began));
-        let attention = states.iter().any(|s| s.attention())
-            || tasks
-                .iter()
-                .any(|t| !t.state.is_active() && !matches!(t.state, TaskState::Done | TaskState::Stopped));
-        let open = attention || choice.unwrap_or_else(|| states.iter().any(|s| *s != Activity::Done));
-        let mut accents = Vec::new();
-        let mut progress = String::new();
-        for (state, word) in [
-            (Activity::Waiting, "waiting for you"),
-            (Activity::Working, "working"),
-            (Activity::Independent, "independent"),
-            (Activity::Offline, "offline"),
-            (Activity::Failed, "failed"),
-            (Activity::Refused, "refused"),
-            (Activity::Interrupted, "interrupted"),
-            (Activity::Stopped, "stopped"),
-            (Activity::Unavailable, "unavailable"),
-            (Activity::Done, "done"),
-        ] {
-            let count = states.iter().filter(|s| **s == state).count();
-            if count > 0 {
-                if !progress.is_empty() {
-                    progress.push_str(" · ");
-                }
-                let start = progress.len();
-                let _ = write!(progress, "{count} {word}");
-                if state.attention() || !open || count == states.len() && state == Activity::Done {
-                    accents.push((start..progress.len(), state));
-                }
-            }
-        }
-        if online
-            && first.kind == TaskKind::Research
-            && !first.independent
-            && first.state.is_active()
-            && let Some(parent) = linked(first, threads).and_then(|child| child.parent.as_deref())
-            && parent.task == first.id
-            && let Some(activity) = &parent.activity
-        {
-            progress.push_str(" · ");
-            progress.push_str(activity.label());
-        }
-        let incomplete = (tasks.len() > 1
-            && first.kind.is_review()
-            && !tasks.iter().any(|t| t.state.is_active())
-            && tasks.iter().any(|t| {
-                matches!(
-                    t.state,
-                    TaskState::Failed | TaskState::Refused | TaskState::Interrupted | TaskState::Stopped
-                )
-            }))
-        .then(|| {
-            let available = tasks.iter().filter(|t| has_result(t)).count();
-            if available == 0 {
-                "No results available".to_owned()
-            } else {
-                format!("{available} of {} results available", tasks.len())
-            }
-        });
-        Self {
-            incomplete,
-            purpose,
-            progress,
-            elapsed,
-            attention,
-            open,
-            accents,
-        }
-    }
-}
-
+/// Computes the inline summary status label for a delegated task row.
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
@@ -235,6 +111,40 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
         TaskState::Interrupted => "Interrupted",
         TaskState::Stopped => "Stopped",
         TaskState::Other(_) => "Unknown",
+    }
+}
+
+/// Single-line preview text shown inline on a delegated task row.
+pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
+    let activity = Activity::of(task, child, online);
+    match activity {
+        Activity::Working | Activity::Independent => task
+            .activity
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 160))
+            .or_else(|| {
+                (!task.independent)
+                    .then_some(child)
+                    .flatten()
+                    .and_then(|c| c.parent.as_deref())
+                    .filter(|p| p.task == task.id)
+                    .and_then(|p| p.activity.as_ref())
+                    .map(|a| a.label().to_string())
+            })
+            .or_else(|| (!task.state.is_active()).then(|| "Follow-up working".to_string())),
+        Activity::Waiting => task
+            .activity
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 120)),
+        Activity::Done => task.excerpt.as_deref().and_then(|s| agent::single_line_excerpt(s, 160)),
+        Activity::Failed | Activity::Refused | Activity::Interrupted => task
+            .error
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 160))
+            .or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string())),
+        Activity::Stopped | Activity::Offline | Activity::Unavailable => {
+            task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160))
+        }
     }
 }
 
@@ -570,15 +480,16 @@ impl AgentSurface {
             .focus(move |s| s.border_color(rgb(p.focus)))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pr(px(12.))
+            .gap(px(6.))
+            .pr(px(6.))
+            .rounded(px(style::RADIUS_S))
             .when(selected, |row| {
                 row.bg(rgb(style::mix(p.canvas, p.focus, 0.09))).child(
                     div()
                         .absolute()
-                        .left(px(3.))
-                        .top(px(6.))
-                        .bottom(px(6.))
+                        .left(px(2.))
+                        .top(px(4.))
+                        .bottom(px(4.))
                         .w(px(3.))
                         .rounded_full()
                         .bg(rgb(p.focus)),
@@ -586,17 +497,9 @@ impl AgentSurface {
             })
             .when(enabled, |row| row.cursor_pointer().hover(move |s| s.bg(rgb(hover))))
             .child(body.flex_1().min_w_0())
-            .when(enabled, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .when(matches!(link, ReviewLink::Task(_)), |arrow| {
-                            arrow.self_start().pt(px(10.))
-                        })
-                        .child(icon("chevron-right", p.muted, 14.)),
-                )
+            .when(enabled && !matches!(link, ReviewLink::Task(_)), |row| {
+                row.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
             })
-            .when(selected, |row| row.child(div().flex_none().w(px(14.))))
             .child(self.control(id, scrolls))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -663,7 +566,7 @@ impl AgentSurface {
         links
     }
 
-    pub(super) fn review_group(
+    pub(super) fn inline_task_group(
         &self,
         controller: &AgentRenderSnapshot,
         tasks: &[TaskSummary],
@@ -672,174 +575,68 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let id = &tasks[0].group;
-        let choice = controller.review_groups.get(id).copied().or_else(|| {
-            (state.task_parent().is_some_and(|link| link.group == *id)
-                || tasks.iter().any(|task| {
-                    !task.independent
-                        && linked(task, state.threads()).is_some_and(|c| controller.draft_threads.contains(&c.thread))
-                }))
-            .then_some(true)
-        });
-        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
-        let accents = summary
-            .accents
-            .into_iter()
-            .map(|(range, state)| (range, HighlightStyle::color(rgb(state.colour(p)).into())));
-        let mut group = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .bg(rgb(style::block_fill(p)))
-            .rounded(px(style::RADIUS_M))
-            .overflow_hidden();
-        let action = ThreadAction::ReviewGroup {
-            group: id.clone(),
-            open: !summary.open,
-        };
-        let control = controls::control_id(&action);
-        let title = format!("{} · {} · {}", summary.purpose, summary.progress, summary.elapsed);
-        let header = div()
-            .relative()
-            .w_full()
-            .px(px(11.))
-            .py(px(9.))
-            .bg(rgb(style::block_fill(p)))
-            .rounded_t(px(style::RADIUS_M))
-            .when(!summary.open, |head| head.rounded_b(px(style::RADIUS_M)))
-            .border_1()
-            .border_color(transparent_black())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(style::BODY))
-                            .line_height(px(19.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(summary.purpose),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(px(10.))
-                            .text_size(px(style::SMALL))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.muted))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(StyledText::new(summary.progress).with_highlights(accents)),
-                            )
-                            .when(!summary.attention, |line| {
-                                line.child(
-                                    div()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .text_color(rgb(evidence::link_ink(p)))
-                                        .child(disclosure_icon(summary.open, evidence::link_ink(p)))
-                                        .child(if summary.open { "Hide details" } else { "Show details" }),
-                                )
-                            }),
-                    ),
-            )
-            .child(duration(summary.elapsed, p).self_start())
-            .when(summary.open, |head| head.child(div().flex_none().w(px(14.))));
-        group = if summary.attention {
-            group.child(header)
-        } else {
-            let click = action.clone();
-            group.child(
-                header
-                    .id(SharedString::from(control.clone()))
-                    .role(Role::Button)
-                    .aria_label(title)
-                    .aria_expanded(summary.open)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .focus(move |s| s.border_color(rgb(p.focus)))
-                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    .child(self.thread_control(control))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        this.action(action.clone(), w, cx);
-                    })),
-            )
-        };
-        if summary.open {
-            for (index, task) in tasks.iter().enumerate() {
-                group = group.child(self.task_row(
-                    controller,
-                    task,
-                    index + 1 == tasks.len() && summary.incomplete.is_none(),
-                    p,
-                    now,
-                    cx,
-                ));
-            }
-            if let Some(note) = summary.incomplete {
-                let footer = div()
-                    .pl(px(12.))
-                    .py(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(icon("alert", p.warning(), 14.))
-                    .child(div().flex_1().min_w_0().child(note));
-                let mut finished = tasks.iter().filter(|t| has_result(t));
-                let fill = style::mix(style::block_fill(p), p.text, 0.035);
-                group = if let Some(task) = finished.next()
-                    && let Some(child) = &task.child
-                    && finished.next().is_none()
-                    && state.connected()
-                    && state.thread() != Some(&child.thread)
-                {
-                    let body = footer.child(
-                        div()
-                            .text_color(rgb(style::accent_ink(p)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Read partial result"),
-                    );
-                    group.child(
-                        self.task_link(ReviewLink::Result(task), &child.thread, state, body, p, cx)
-                            .rounded_b(px(style::RADIUS_M))
-                            .bg(rgb(fill))
-                            .aria_label(format!(
-                                "Read partial result · {}",
-                                task.purpose.as_deref().unwrap_or("Completed review")
-                            )),
-                    )
-                } else {
-                    group.child(footer.pr(px(12.)).bg(rgb(fill)).rounded_b(px(style::RADIUS_M)))
-                };
+        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.));
+        for task in tasks {
+            col = col.child(self.inline_task_row(controller, task, p, now, cx));
+        }
+        let first = &tasks[0];
+        let incomplete = tasks.len() > 1
+            && first.kind.is_review()
+            && !tasks.iter().any(|t| t.state.is_active())
+            && tasks.iter().any(|t| {
+                matches!(
+                    t.state,
+                    TaskState::Failed | TaskState::Refused | TaskState::Interrupted | TaskState::Stopped
+                )
+            });
+        if incomplete {
+            let available = tasks.iter().filter(|t| has_result(t)).count();
+            let note = if available == 0 {
+                "No results available".to_owned()
+            } else {
+                format!("{available} of {} results available", tasks.len())
+            };
+            let footer = div()
+                .pl(px(6.))
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(icon("alert", p.warning(), 13.))
+                .child(div().min_w_0().child(note));
+            let mut finished = tasks.iter().filter(|t| has_result(t));
+            if let Some(task) = finished.next()
+                && let Some(child) = &task.child
+                && finished.next().is_none()
+                && state.connected()
+                && state.thread() != Some(&child.thread)
+            {
+                let body = footer.child(
+                    div()
+                        .text_color(rgb(style::accent_ink(p)))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Read partial result"),
+                );
+                col = col.child(
+                    self.task_link(ReviewLink::Result(task), &child.thread, state, body, p, cx)
+                        .aria_label(format!(
+                            "Read partial result · {}",
+                            task.purpose.as_deref().unwrap_or("Completed review")
+                        )),
+                );
+            } else {
+                col = col.child(footer);
             }
         }
-        group
+        col
     }
 
-    fn task_row(
+    pub(super) fn inline_task_row(
         &self,
         controller: &AgentRenderSnapshot,
         task: &TaskSummary,
-        last: bool,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
@@ -847,19 +644,7 @@ impl AgentSurface {
         let state = &controller.state;
         let mark = harness(task, state);
         let model = state.model_label_for(Some(&task.instance), &task.model);
-        let mut identity = model.clone();
-        if let Some(effort) = &task.effort {
-            identity.push_str(" · ");
-            identity.push_str(&state.effort_label(Some(&task.model), effort));
-        }
         let child = linked(task, state.threads());
-        if let Some(access) = child
-            .and_then(|c| c.mode.as_deref())
-            .and_then(crowbar_protocol::lever::access_label)
-        {
-            identity.push_str(" · ");
-            identity.push_str(access);
-        }
         let activity = Activity::of(task, child, state.connected());
         let status = task_status(
             task,
@@ -867,27 +652,11 @@ impl AgentSurface {
             state.connected(),
         );
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
-        let mut info = vec![status.to_owned()];
-        if task.independent {
-            info.push("Independent".into());
-        }
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
             .review_evidence
             .as_ref()
             .is_some_and(|e| e.task == task.id && evidence::stale(e));
-        if !task.state.is_active() {
-            let follow = match activity {
-                Activity::Waiting => Some("Waiting for you"),
-                Activity::Working => Some("Follow-up working"),
-                Activity::Offline => Some("Offline"),
-                Activity::Failed if task.state == TaskState::Done => Some("Follow-up failed"),
-                _ => None,
-            };
-            if let Some(label) = follow {
-                info.insert(0, label.into());
-            }
-        }
         let title = task.purpose.clone().unwrap_or_else(|| {
             if task.kind.is_review() {
                 format!("Review {}", task.position + 1)
@@ -895,133 +664,126 @@ impl AgentSurface {
                 task.kind.label().to_owned()
             }
         });
-        let info = info.join(" · ");
+        let preview = task_preview(task, child, state.connected());
+        let right_text = match activity {
+            Activity::Working | Activity::Waiting | Activity::Independent => elapsed.clone(),
+            Activity::Done => task
+                .ended
+                .and_then(agent::format_finished_time)
+                .unwrap_or_else(|| "Done".into()),
+            Activity::Failed if task.state == TaskState::Done => "Follow-up failed".into(),
+            _ => status.to_owned(),
+        };
+        let right_color = match activity {
+            Activity::Failed | Activity::Refused | Activity::Interrupted => p.danger(),
+            _ => p.muted,
+        };
+        let is_active = matches!(activity, Activity::Working | Activity::Waiting | Activity::Independent);
         let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
-        let mut label = format!("{title} · {info} · {elapsed} · {} · {identity}", mark.name);
+        let details = turn.as_ref().map_or_else(
+            || format!("{} · {model}", mark.name),
+            |turn| format!("{} · {model} · {turn}", mark.name),
+        );
+        let mut label = format!("{title} · {status}");
+        if let Some(ref excerpt) = preview {
+            let _ = write!(label, " · {excerpt}");
+        }
+        let _ = write!(label, " · {right_text} · {} · {model}", mark.name);
         if has_draft {
             label.push_str(" · Draft");
         }
         if stale {
             label.push_str(" · May be stale");
         }
-        if let Some(turn) = &turn {
-            label.push_str(" · ");
-            label.push_str(turn);
-        }
-        let details = turn.as_ref().map_or_else(
-            || format!("{} · {model}", mark.name),
-            |turn| format!("{} · {model} · {turn}", mark.name),
-        );
-        let info = if activity == Activity::Waiting {
-            info.replacen("Waiting for you", "Waiting", 1)
-        } else {
-            info
-        };
-        let identity = picker::short_model_name(&identity).to_owned();
-        let failed = matches!(activity, Activity::Failed | Activity::Interrupted) && task.child.is_some();
+
         let body = div()
+            .w_full()
             .flex()
-            .items_start()
-            .pl(px(11.))
-            .py(px(7.))
-            .gap(px(9.))
+            .items_center()
+            .pl(px(4.))
+            .py(px(4.))
+            .gap(px(8.))
             .text_size(px(style::SMALL))
-            .line_height(px(16.))
+            .line_height(px(18.))
             .child(
                 div()
                     .id(SharedString::from(format!("review-harness:{}", task.id)))
                     .flex_none()
-                    .pt(px(1.))
-                    .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
+                    .flex()
+                    .items_center()
+                    .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
             )
             .child(
                 div()
+                    .flex_shrink(0.)
+                    .max_w(px(240.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(title),
+            )
+            .when(activity == Activity::Waiting, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::mix(
+                            p.canvas,
+                            p.warning(),
+                            if p.is_dark() { 0.18 } else { 0.12 },
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.warning()))
+                        .child(icon("clock", p.warning(), 11.))
+                        .child("Waiting for you"),
+                )
+            })
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(rgb(p.muted))
+                    .children(preview),
+            )
+            .when(has_draft, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(evidence::link_ink(p)))
+                        .child("Draft"),
+                )
+            })
+            .when(stale, |row| row.child(evidence::stale_note(p)))
+            .child(
+                div()
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(style::UI))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .when(has_draft, |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(rgb(evidence::link_ink(p)))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Draft"),
-                                )
-                            })
-                            .child(duration(elapsed, p)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(12.))
-                            .gap_y(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(4.))
-                                    .min_w(px(66.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(activity.colour(p)))
-                                    .child(activity.symbol(p))
-                                    .child(div().min_w_0().child(info)),
-                            )
-                            .child(div().text_color(rgb(p.muted)).child(identity))
-                            .when(stale, |row| row.child(evidence::stale_note(p)))
-                            .when_some(turn.filter(|_| child.is_none_or(|t| t.turns > 1)), |row, turn| {
-                                row.child(div().text_color(rgb(p.muted)).child(turn))
-                            }),
-                    )
-                    .when_some(task.error.as_ref().filter(|s| !s.is_empty()), |row, error| {
-                        row.child(div().pt(px(5.)).text_color(rgb(p.text)).child(error.clone()))
-                    })
-                    .when(
-                        failed
-                            && state.connected()
-                            && task.child.as_ref().is_some_and(|c| state.thread() != Some(&c.thread)),
-                        |row| {
-                            row.child(
-                                div()
-                                    .pt(px(3.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(style::accent_ink(p)))
-                                    .child(if task.kind.is_review() {
-                                        "Open review to follow up"
-                                    } else {
-                                        "Open task to follow up"
-                                    }),
-                            )
-                        },
-                    ),
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(right_color))
+                    .child(right_text)
+                    .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
             );
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
-                .when(failed, |row| row.mt(px(4.)))
-                .when(last, |row| row.rounded_b(px(style::RADIUS_M)))
                 .aria_label(label)
                 .into_any_element()
         } else {
-            body.pr(px(12.)).into_any_element()
+            body.pr(px(6.)).into_any_element()
         }
     }
 }

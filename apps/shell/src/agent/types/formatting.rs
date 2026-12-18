@@ -42,6 +42,36 @@ pub(crate) fn format_elapsed(seconds: i64) -> String {
     }
 }
 
+/// Formats a settled completion timestamp as `Finished 7:46 PM` in local time.
+pub(crate) fn format_finished_time(ended: i64) -> Option<String> {
+    use chrono::TimeZone;
+    let at = chrono::Local.timestamp_opt(ended, 0).single()?;
+    Some(format!("Finished {}", at.format("%-I:%M %p")))
+}
+
+/// Formats a single-line preview by stripping common Markdown markers and
+/// collapsing whitespace to at most `max_chars` characters.
+pub(crate) fn single_line_excerpt(raw: &str, max_chars: usize) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let stripped = line
+        .trim_start_matches(['#', '>', '-', '*', '+'])
+        .trim()
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= max_chars {
+        Some(collapsed)
+    } else {
+        let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        Some(out)
+    }
+}
+
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
