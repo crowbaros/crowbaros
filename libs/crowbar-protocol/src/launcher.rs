@@ -481,6 +481,12 @@ pub enum Request {
         #[serde(deserialize_with = "object")]
         folder: FolderLaunch,
     },
+    /// Read the person's Transfer discoverability state through the launcher.
+    /// Replies with [`TransferStatus`].
+    TransferStatus {},
+    /// Set the person's Transfer discoverability state through the launcher.
+    /// Replies with [`TransferStatus`].
+    SetTransferDiscoverable { discoverable: bool },
 }
 
 /// One request on the person's socket. `op` names it, and a field it does
@@ -1083,13 +1089,24 @@ pub struct BluetoothReply {
     pub bluetooth: BluetoothStatus,
 }
 
+/// The Transfer state exposed to the shell's Quick Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferStatus {
+    /// Whether the person's transfer service answered the request.
+    #[serde(default)]
+    pub available: bool,
+    /// Whether nearby devices may discover this machine.
+    #[serde(default)]
+    pub discoverable: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 42;
+    const REQUEST_VARIANTS: usize = 44;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1135,6 +1152,8 @@ mod tests {
             Request::CloneRepository { .. } => 40,
             Request::OpenTerminal {} => 0,
             Request::OpenFolder { .. } => 41,
+            Request::TransferStatus {} => 42,
+            Request::SetTransferDiscoverable { .. } => 43,
         }
     }
 
@@ -1371,6 +1390,11 @@ mod tests {
             (
                 Request::Power { action: PowerAct::Off },
                 json!({"op": "power", "action": "poweroff"}),
+            ),
+            (Request::TransferStatus {}, json!({"op": "transfer_status"})),
+            (
+                Request::SetTransferDiscoverable { discoverable: true },
+                json!({"op": "set_transfer_discoverable", "discoverable": true}),
             ),
         ]
     }

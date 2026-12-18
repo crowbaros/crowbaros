@@ -40,6 +40,7 @@ fn every_request_survives_a_bounded_line() {
     let id = "session".to_owned();
     for request in [
         Request::Status,
+        Request::Discoverability,
         Request::Devices,
         Request::Recent,
         Request::Events,
@@ -121,6 +122,7 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
     };
     for reply in [
         Reply::Status { status },
+        Reply::Discoverability { discoverable: true },
         Reply::Config { config: config() },
         Reply::Devices { devices: vec![peer()] },
         Reply::Sent { id: id.clone() },
@@ -145,7 +147,10 @@ fn every_reply_and_event_round_trips_including_escaped_text_and_progress() {
         Event::TransferPending {
             transfer: transfer.clone(),
         },
-        Event::TransferStarted { id: id.clone() },
+        Event::TransferStarted {
+            id: id.clone(),
+            sending: true,
+        },
         Event::TransferProgress {
             id: id.clone(),
             received: 7,
@@ -177,7 +182,13 @@ fn new_fields_are_ignored_and_required_fields_and_known_operations_remain_requir
     let reply: Reply = serde_json::from_str(r#"{"op":"sent","id":"one","extra":true}"#).unwrap();
     assert_eq!(reply, Reply::Sent { id: "one".into() });
     let event: Event = serde_json::from_str(r#"{"kind":"transfer_started","id":"one","future":1}"#).unwrap();
-    assert_eq!(event, Event::TransferStarted { id: "one".into() });
+    assert_eq!(
+        event,
+        Event::TransferStarted {
+            id: "one".into(),
+            sending: false
+        }
+    );
     assert!(serde_json::from_str::<Request>(r#"{"op":"decline"}"#).is_err());
     assert!(serde_json::from_str::<Request>(r#"{"op":"future"}"#).is_err());
 }

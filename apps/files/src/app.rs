@@ -4,8 +4,8 @@ use crate::{
     CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyItem, CreateTheme, CutItem, DeletePermanent,
     DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, FollowThemeWallpaper, GoBack, GoForward,
     GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected, OpenTerminal, PasteItem,
-    PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast, SwitchPane, ToggleHelp,
-    ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem, ViewColumns, ViewGrid, ViewList,
+    PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast, SendToDevice, SwitchPane,
+    ToggleHelp, ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem, ViewColumns, ViewGrid, ViewList,
     cache::PaneLoadQueue,
     controller::{
         self, FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
@@ -690,6 +690,15 @@ impl FilesApp {
             app.controller.status = None;
             app.controller.error = Some(error);
         });
+    }
+
+    pub(crate) fn send_to_device(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.controller.start_transfer(self.picker.is_some()) else {
+            cx.notify();
+            return;
+        };
+        self.dismiss_overlay(cx);
+        self.spawn_launch(job, cx);
     }
 
     pub(crate) fn open_terminal_here(&mut self, cx: &mut Context<Self>) {
@@ -1460,6 +1469,7 @@ impl FilesApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal_here(cx)))
+            .on_action(cx.listener(|this, _: &SendToDevice, _, cx| this.send_to_device(cx)))
             .on_action(cx.listener(|this, _: &crate::AskAgent, _, cx| this.ask_agent(cx)))
             .on_action(cx.listener(|this, _: &OpenContextMenu, _, cx| {
                 if let Some(entry) = this.controller.pane().selected_entry().cloned() {

@@ -10,6 +10,7 @@ members = [
     "apps/software",
     "apps/studio-settings",
     "apps/theme-studio",
+    "apps/transfer",
     "apps/viewer",
     "base/helpers",
     "base/launcher",

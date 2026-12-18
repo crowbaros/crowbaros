@@ -318,7 +318,7 @@ jobs:
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
-      INTERFACE_PACKAGES_ALL: "crowbar-ui crowbaros-calc crowbaros-editor crowbaros-files crowbaros-lever-settings crowbaros-monitor crowbaros-shell crowbaros-software crowbaros-studio-settings crowbaros-theme-studio crowbaros-viewer"
+      INTERFACE_PACKAGES_ALL: "crowbar-ui crowbaros-calc crowbaros-editor crowbaros-files crowbaros-lever-settings crowbaros-monitor crowbaros-shell crowbaros-software crowbaros-studio-settings crowbaros-theme-studio crowbaros-transfer crowbaros-viewer"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

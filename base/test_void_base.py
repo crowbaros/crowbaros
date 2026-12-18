@@ -685,7 +685,7 @@ class Desktop(BuildFixture):
         self.assertEqual(args[1::2], [
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
-            'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
+            'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
             'crowbar-notify', 'crowbar', 'crowbar-transfer'])
         self.assertEqual(args[1::2], image.workspace_programs())
@@ -882,6 +882,13 @@ class Desktop(BuildFixture):
     def test_files_is_built_with_the_desktop(self):
         self.assertIn('crowbaros-files', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-files'], 'apps/files')
+
+    def test_transfer_is_installed_and_accepts_all_the_paths_selected_in_files(self):
+        self.assertIn('crowbaros-transfer', image.workspace_programs())
+        self.assertEqual(image.PROGRAMS['crowbaros-transfer'], 'apps/transfer')
+        entry = 'apps/transfer/packaging/com.crowbaros.Transfer.desktop'
+        self.assertIn('Exec=crowbaros-transfer -- %F', (rootfs.ROOT / entry).read_text().splitlines())
+        self.assertIn(entry, (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_viewer_is_built_with_pdf_tools_and_installed_mime_handlers(self):
         self.assertIn('crowbaros-viewer', image.workspace_programs())

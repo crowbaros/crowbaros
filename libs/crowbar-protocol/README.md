@@ -54,8 +54,13 @@ links none of what is here (`xtask` checks it,
   `TrialPalette`, `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
-  `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
+  `BrightnessReply`, `WifiReply`, `BluetoothReply` and `TransferStatus`. Each `Request` names
   the type of its reply.
+
+  On the shell's socket, `transfer_status` and `set_transfer_discoverable`
+  return [`Reply<TransferStatus>`](../../base/launcher/README.md#transfer-in-quick-settings).
+  Its two flags, `available` and `discoverable`, keep device identities and
+  transfer contents private to the person's account.
 
   Only the shell's socket accepts [`clone_repository`](../../base/launcher/README.md#cloning-a-repository).
   Its `GitCloneArgs` carry the reviewed remote and destination in one
@@ -179,8 +184,10 @@ links none of what is here (`xtask` checks it,
   ignore additional fields and reject unknown operations and incomplete lines.
 
   `exchange(&Request)` validates the request before connecting and returns
-  one `Reply`. The `op` field names `status`, `devices`, `set`, `send`, `recent`,
-  `accept`, `decline` or `cancel`. Settings include discoverability, the local
+  one `Reply`. The `op` field names `status`, `discoverability`, `devices`, `set`,
+  `send`, `recent`, `accept`, `decline` or `cancel`. The launcher reads
+  `discoverability` for Quick Settings. Its reply contains only the
+  `discoverable` flag alongside `op`. Settings include discoverability, the local
   alias, the download folder and trusted certificate fingerprints. An
   `accept` names a pending transfer by ID. Its optional `trust` flag asks
   the service to remember a verified sender. A `send` names a fingerprint
@@ -198,8 +205,10 @@ links none of what is here (`xtask` checks it,
   `subscribe()` sends `events`, reads `subscribed` and returns an iterator
   over `Event` lines tagged by `kind`. Subscribe before reading `status` to
   follow changes to settings, discovery, requests awaiting review, progress,
-  completion, cancellation and failures. Reconnect and refresh the snapshot
-  after a disconnect. File contents travel directly between LocalSend peers.
+  completion, cancellation and failures. The `sending` flag on
+  `transfer_started` identifies outgoing jobs from the first event.
+  Reconnect and refresh the snapshot after a disconnect. File contents
+  travel directly between LocalSend peers.
 
 ## Test
 

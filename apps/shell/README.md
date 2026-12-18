@@ -1,5 +1,9 @@
 # CrowbarOS desktop shell
 
+Quick Settings includes a live **Transfer** discoverability switch. It reads
+and changes the person's `crowbar-transfer` setting through the launcher
+service. Incoming transfer approval stays in the Transfer app.
+
 The Rust/GPUI desktop slice: workspace bar, dock, installed-application search,
 Signal Feather wallpaper, and the Agent's surface. The interface and its assets carry forward to
 Void; Fedora packaging and session hooks are

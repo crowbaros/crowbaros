@@ -182,6 +182,7 @@ pub struct TransferStatus {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    Discoverability,
     Set {
         #[serde(default)]
         discoverable: Option<bool>,
@@ -218,6 +219,7 @@ pub enum Request {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Reply {
     Status { status: TransferStatus },
+    Discoverability { discoverable: bool },
     Config { config: TransferConfig },
     Devices { devices: Vec<Peer> },
     Sent { id: String },
@@ -243,6 +245,8 @@ pub enum Event {
     },
     TransferStarted {
         id: String,
+        #[serde(default)]
+        sending: bool,
     },
     TransferProgress {
         id: String,
@@ -434,7 +438,11 @@ fn connect(request: &Request) -> io::Result<BufReader<UnixStream>> {
     let uid = crowbar_ipc::current_euid();
     let mut stream = UnixStream::connect(socket_for_caller(uid))?;
     verify_person_peer(&stream, uid)?;
-    let timeout = Some(Duration::from_secs(10));
+    let timeout = Some(if matches!(request, Request::Discoverability) {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(10)
+    });
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     stream.write_all(&bytes)?;

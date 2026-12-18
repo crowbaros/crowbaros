@@ -701,9 +701,11 @@ For an incoming request, only a TLS client that proves possession of a
 trusted certificate's key can skip review. The service sends a plain
 completion notification through `crowbar-notify` on the person's bus.
 Other requests wait up to two minutes for approval. The service asks the
-launcher for `com.crowbaros.Transfer.desktop`. When the review app is absent,
-the request stays available to a local client until it expires or the sender
-disconnects. No transfer app is bundled with this service.
+launcher for [Transfer](../apps/transfer/README.md), which brings an open
+window forward or starts one to review the request. The person can accept,
+decline or trust a verified sender when accepting. The app and Quick
+Settings share the discovery setting. Only availability and discoverability
+cross the launcher socket to the shell.
 
 The [LocalSend engine](../libs/crowbar-transfer/) checks each relative path
 and refuses symbolic links. It streams each file to a private `.partial`

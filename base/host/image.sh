@@ -178,6 +178,7 @@ install -m 644 "$REPO_ROOT/apps/software/packaging/com.crowbaros.Software.deskto
 install -m 644 "$REPO_ROOT/apps/theme-studio/packaging/com.crowbaros.ThemeStudio.desktop" "$R/usr/share/applications/"
 install -m 644 "$REPO_ROOT/apps/calc/packaging/com.crowbaros.Calc.desktop" "$R/usr/share/applications/"
 install -m 644 "$REPO_ROOT/apps/files/packaging/com.crowbaros.Files.desktop" "$R/usr/share/applications/"
+install -m 644 "$REPO_ROOT/apps/transfer/packaging/com.crowbaros.Transfer.desktop" "$R/usr/share/applications/"
 install -m 644 "$DESKTOP/com.crowbaros.AgentSignIn.desktop" "$R/usr/share/applications/"
 install -d "$R/usr/share/icons/hicolor/scalable/apps"
 install -m 644 "$DESKTOP"/icons/*.svg "$R/usr/share/icons/hicolor/scalable/apps/"

@@ -43,6 +43,7 @@ enum Control {
     Microphone,
     Wifi,
     Bluetooth,
+    Transfer,
     Settings,
     Lock,
     Power,
@@ -114,6 +115,9 @@ impl QuickSettingsPopover {
         if status.bluetooth.available {
             order.push(Control::Bluetooth);
         }
+        if status.transfer.available {
+            order.push(Control::Transfer);
+        }
         order.extend([Control::Settings, Control::Lock, Control::Power]);
         order
     }
@@ -128,7 +132,9 @@ impl QuickSettingsPopover {
             Control::Level(_) => busy.is_some_and(|request| {
                 !matches!(request, Change::Mute | Change::Microphone) && request.control() != id
             }),
-            Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth => busy.is_some(),
+            Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth | Control::Transfer => {
+                busy.is_some()
+            }
             _ => false,
         }
     }
@@ -162,17 +168,20 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         move |w, cx| {
             let focus = cx.focus_handle();
             w.focus(&focus, cx);
-            cx.new(|_| QuickSettingsPopover {
-                model: model2,
-                focus,
-                power: false,
-                controls: FocusPool::new(),
-                drag: None,
-                devices: DeviceRead::Checking,
-                error: None,
-                scroll: scroll::ControlList::default(),
-                reveal: false,
-                viewport: Size::default(),
+            cx.new(|cx| {
+                input::watch_transfer(cx);
+                QuickSettingsPopover {
+                    model: model2,
+                    focus,
+                    power: false,
+                    controls: FocusPool::new(),
+                    drag: None,
+                    devices: DeviceRead::Checking,
+                    error: None,
+                    scroll: scroll::ControlList::default(),
+                    reveal: false,
+                    viewport: Size::default(),
+                }
             })
         },
     );

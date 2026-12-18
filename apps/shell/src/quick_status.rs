@@ -20,11 +20,13 @@ pub(crate) enum Change {
     Microphone,
     Wifi(bool),
     Bluetooth(bool),
+    Transfer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeviceRequest {
     Read,
+    ReadTransfer,
     Set(Change),
     Step(Level, i32),
 }
@@ -35,6 +37,9 @@ pub(crate) struct DeviceRequests(std::collections::VecDeque<DeviceRequest>);
 impl DeviceRequests {
     pub(crate) fn enqueue(&mut self, request: DeviceRequest) -> bool {
         let idle = self.0.is_empty();
+        if !idle && request == DeviceRequest::ReadTransfer {
+            return false;
+        }
         if self.0.len() > 1 {
             match (self.0.back_mut(), request) {
                 (
@@ -124,6 +129,12 @@ pub(crate) struct BluetoothQuickState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TransferQuickState {
+    pub(crate) available: bool,
+    pub(crate) discoverable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BrightnessState {
     pub(crate) available: bool,
     pub(crate) percent: u32,
@@ -134,6 +145,7 @@ pub(crate) struct QuickStatus {
     pub(crate) audio: AudioQuickState,
     pub(crate) wifi: WifiQuickState,
     pub(crate) bluetooth: BluetoothQuickState,
+    pub(crate) transfer: TransferQuickState,
     pub(crate) brightness: BrightnessState,
 }
 
@@ -159,6 +171,13 @@ impl OsdKind {
             Self::Microphone => "microphone",
             Self::Brightness => "brightness",
         }
+    }
+}
+
+impl QuickStatus {
+    pub(crate) fn with_transfer(mut self, transfer: TransferQuickState) -> Self {
+        self.transfer = transfer;
+        self
     }
 }
 
@@ -270,6 +289,7 @@ pub(crate) fn parse_quick_status(reply: &wire::QuickStatus) -> QuickStatus {
         audio: parse_audio(&reply.audio),
         wifi: parse_wifi(&reply.wifi),
         bluetooth: parse_bluetooth(&reply.bluetooth),
+        transfer: TransferQuickState::default(),
         brightness: parse_brightness(&reply.brightness),
     }
 }

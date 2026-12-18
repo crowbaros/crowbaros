@@ -20,7 +20,7 @@ font is required.
 | Shell controls and app silhouettes | `application`, `apps`, `arrow-left`, `arrow-right`, `bluetooth`, `brightness`, `browser`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `clock`, `close`, `copy`, `crop`, `cut`, `display`, `ellipse`, `file`, `highlight`, `image`, `line`, `lock`, `microphone`, `more`, `muted`, `number`, `palette`, `pencil`, `plus`, `pointer`, `power`, `reboot`, `rectangle`, `redact`, `redo`, `sample`, `search`, `settings`, `spotlight`, `suspend`, `terminal`, `text`, `undo`, `volume`, `wifi` |
 | Files controls, file types and folders | `archive`, `audio`, `columns`, `drive`, `file-code`, `file-text`, `folder`, `folder-plus`, `help`, `list`, `open-external`, `panel-right`, `pin`, `sort`, `split`, `trash`, `video` |
 | Files folder with an inset symbol for the contents | `documents`, `downloads`, `music`, `pictures`, `videos` |
-| New status, action, settings and app drawings | `arrow-down`, `arrow-up`, `bluetooth-off`, `calculator`, `favorite`, `info`, `keyboard`, `microphone-off`, `minus`, `monitor`, `package`, `pause`, `refresh`, `wifi-off` |
+| New status, action, settings and app drawings | `arrow-down`, `arrow-up`, `bluetooth-off`, `calculator`, `favorite`, `info`, `keyboard`, `microphone-off`, `minus`, `monitor`, `package`, `pause`, `refresh`, `transfer`, `wifi-off` |
 
 The approved [CrowbarOS marks](../../../../apps/shell/assets/README.md)
 and [harness marks](../harness-marks/README.md) stay separate.
@@ -35,7 +35,7 @@ It draws the Outline symbol on a dark tile for each [scalable desktop icon](../.
 and produces the [title bar masks](../../../../compositor/assets/README.md)
 for all three treatments. The files share the source drawings' MIT license.
 Base installs the scalable icons for Calc, Editor, Files, Monitor, Software,
-Studio Settings, Theme Studio and Viewer. These are fallback images for
+Studio Settings, Theme Studio, Transfer and Viewer. These are fallback images for
 menus that do not follow a CrowbarOS appearance. Each tile has a single
 SVG viewport so readers with SVG Tiny support can draw the symbol.
 

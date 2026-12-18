@@ -4,7 +4,9 @@ use crate::{
     events::Event,
     launcher_client::LauncherClient,
     model::{Model, Popover, activate_app},
-    quick_status::{AudioQuickState, BluetoothQuickState, BrightnessState, OsdKind, QuickStatus, WifiQuickState},
+    quick_status::{
+        AudioQuickState, BluetoothQuickState, BrightnessState, OsdKind, QuickStatus, TransferQuickState, WifiQuickState,
+    },
 };
 use crowbar_actions::power::PowerAct;
 use crowbar_protocol::launcher::power_word;
@@ -16,12 +18,18 @@ enum Update {
     Brightness(BrightnessState),
     Wifi(WifiQuickState),
     Bluetooth(BluetoothQuickState),
+    Transfer(TransferQuickState),
 }
 
 impl DeviceRequest {
     fn apply(self, launcher: &LauncherClient) -> Result<Update, String> {
         match self {
-            Self::Read => launcher.quick_status().map(Update::All),
+            Self::Read => {
+                let status = launcher.quick_status()?;
+                let transfer = launcher.transfer_status().unwrap_or_default();
+                Ok(Update::All(status.with_transfer(transfer)))
+            }
+            Self::ReadTransfer => Ok(Update::Transfer(launcher.transfer_status().unwrap_or_default())),
             Self::Set(change) => change.apply(launcher),
             Self::Step(Level::Volume, delta) => launcher
                 .step_volume(delta)
@@ -50,6 +58,7 @@ impl Change {
                 .map(|audio| Update::Audio(audio, OsdKind::Microphone)),
             Self::Wifi(on) => launcher.set_wifi_power(on).map(Update::Wifi),
             Self::Bluetooth(on) => launcher.set_bluetooth_power(on).map(Update::Bluetooth),
+            Self::Transfer(on) => launcher.set_transfer_discoverable(on).map(Update::Transfer),
         }
     }
 
@@ -60,6 +69,7 @@ impl Change {
             Self::Microphone => Control::Microphone,
             Self::Wifi(_) => Control::Wifi,
             Self::Bluetooth(_) => Control::Bluetooth,
+            Self::Transfer(_) => Control::Transfer,
         }
     }
 }
@@ -98,8 +108,27 @@ impl Update {
                 status.bluetooth = bluetooth;
                 None
             }
+            Self::Transfer(transfer) => {
+                status.transfer = transfer;
+                None
+            }
         }
     }
+}
+
+pub(super) fn watch_transfer(cx: &mut Context<QuickSettingsPopover>) {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            if this
+                .update(cx, |panel, cx| dispatch(&panel.model, DeviceRequest::ReadTransfer, cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
@@ -117,6 +146,11 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 .await;
             let next = cx.update(|cx| {
                 let failed = result.is_err();
+                if request == DeviceRequest::ReadTransfer
+                    && matches!(&result, Ok(Update::Transfer(value)) if *value == model.read(cx).quick_status.transfer)
+                {
+                    return model.update(cx, |m, _| m.quick_requests.advance());
+                }
                 let next = model.update(cx, |m, _| {
                     let next = m.quick_requests.advance();
                     if let Ok(update) = result
@@ -144,7 +178,7 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                         {
                             panel.error = Some(change);
                         }
-                        panel.reveal = true;
+                        panel.reveal |= request != DeviceRequest::ReadTransfer;
                         cx.notify();
                     });
                 }
@@ -187,6 +221,7 @@ impl QuickSettingsPopover {
             Control::Microphone => self.change(Change::Microphone, cx),
             Control::Wifi => self.change(Change::Wifi(!status.wifi.powered), cx),
             Control::Bluetooth => self.change(Change::Bluetooth(!status.bluetooth.powered), cx),
+            Control::Transfer => self.change(Change::Transfer(!status.transfer.discoverable), cx),
             Control::Settings => {
                 self.close(window, cx);
                 activate_app(&model, "com.crowbaros.StudioSettings.desktop", cx);

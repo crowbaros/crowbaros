@@ -11,6 +11,10 @@ thread in the [quote window](../shell/README.md#ask-agent). With nothing
 selected the shortcut uses the current folder. Files supplies paths only.
 This action is unavailable in Trash and when picking files for another app.
 
+Choose **Send to device…** from a normal selection or press Ctrl+Shift+S to
+open Transfer with the selected file and folder paths. The action is hidden in
+Trash and picker mode.
+
 ## Picking files
 
 The desktop portal opens Files in picker mode for requests such as Attach
@@ -193,6 +197,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Alt+Enter | Context menu |
 | Ctrl+Shift+T | Open terminal here |
 | Ctrl+Shift+A | Ask Agent about the selected paths or current folder |
+| Ctrl+Shift+S | Send the selected files or folders to Transfer |
 | ? | Shortcuts help |
 | Escape | Dismiss overlay, prompt, or search |
 | Ctrl+Q | Quit |

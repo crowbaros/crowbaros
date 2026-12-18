@@ -108,6 +108,7 @@ catalog! {
     Suspend => "suspend",
     Terminal => "terminal",
     Text => "text",
+    Transfer => "transfer",
     Trash => "trash",
     Undo => "undo",
     Video => "video",
@@ -127,6 +128,7 @@ impl Icon {
             "com.crowbaros.Monitor.desktop" => Self::Monitor,
             "com.crowbaros.Software.desktop" => Self::Package,
             "com.crowbaros.ThemeStudio.desktop" => Self::Palette,
+            "com.crowbaros.Transfer.desktop" => Self::Transfer,
             "com.crowbaros.Viewer.desktop" => Self::Image,
             _ => return None,
         })

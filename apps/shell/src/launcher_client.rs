@@ -18,7 +18,8 @@ use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
     BrightnessReply, Done, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES, MAX_APPEARANCE_REPLY_BYTES,
     MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, PickedFiles, Reply, Request,
-    SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied, WifiReply,
+    SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied, TransferStatus,
+    WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -456,6 +457,29 @@ impl LauncherClient {
         self.request::<wire::QuickStatus>(&Request::QuickStatus {})
             .map(|reply| parse_quick_status(&reply))
             .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn transfer_status(&self) -> Result<crate::quick_status::TransferQuickState, String> {
+        let reply: TransferStatus = self
+            .request(&Request::TransferStatus {})
+            .map_err(|error| error.to_string())?;
+        Ok(crate::quick_status::TransferQuickState {
+            available: reply.available,
+            discoverable: reply.discoverable,
+        })
+    }
+
+    pub(crate) fn set_transfer_discoverable(
+        &self,
+        discoverable: bool,
+    ) -> Result<crate::quick_status::TransferQuickState, String> {
+        let reply: TransferStatus = self
+            .request(&Request::SetTransferDiscoverable { discoverable })
+            .map_err(|error| error.to_string())?;
+        Ok(crate::quick_status::TransferQuickState {
+            available: reply.available,
+            discoverable: reply.discoverable,
+        })
     }
 
     pub(crate) fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
@@ -1074,6 +1098,7 @@ mod tests {
                         available: true,
                         powered: false,
                     },
+                    transfer: Default::default(),
                     brightness: BrightnessState {
                         available: true,
                         percent: 50,
@@ -1102,6 +1127,7 @@ mod tests {
                         available: true,
                         powered: false,
                     },
+                    transfer: Default::default(),
                     brightness: BrightnessState {
                         available: true,
                         percent: 50,
@@ -1138,6 +1164,7 @@ mod tests {
                         available: true,
                         powered: true,
                     },
+                    transfer: Default::default(),
                     brightness: BrightnessState {
                         available: true,
                         percent: 5,
@@ -1159,6 +1186,7 @@ mod tests {
                         ssid: Some("StudioWifi".into()),
                     },
                     bluetooth: BluetoothQuickState::default(),
+                    transfer: Default::default(),
                     brightness: BrightnessState {
                         available: true,
                         percent: 80,
@@ -1763,6 +1791,34 @@ mod tests {
         assert_eq!(
             told(LauncherClient::default().appearance()),
             Err("No launcher service".into())
+        );
+    }
+
+    #[test]
+    fn transfer_status_and_discoverability_use_the_launcher_relay() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok": true, "available": true, "discoverable": false})),
+            line(json!({"ok": true, "available": true, "discoverable": true})),
+        ]);
+        assert_eq!(
+            client.transfer_status(),
+            Ok(crate::quick_status::TransferQuickState {
+                available: true,
+                discoverable: false,
+            })
+        );
+        assert_eq!(
+            client.set_transfer_discoverable(true),
+            Ok(crate::quick_status::TransferQuickState {
+                available: true,
+                discoverable: true,
+            })
+        );
+        let requests = asked.join().unwrap();
+        assert_eq!(requests[0].0, json!({"op": "transfer_status"}));
+        assert_eq!(
+            requests[1].0,
+            json!({"op": "set_transfer_discoverable", "discoverable": true})
         );
     }
 

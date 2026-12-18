@@ -1057,6 +1057,40 @@ mod tests {
     }
 
     #[test]
+    fn a_received_item_cannot_be_attached_to_another_transfer_window() {
+        let app = "com.crowbaros.Transfer";
+        let active = Client {
+            address: "0x10".into(),
+            class: app.into(),
+            workspace: Workspace { id: 1 },
+            ..Client::default()
+        };
+        let second = Client {
+            address: "0x20".into(),
+            ..active.clone()
+        };
+        let mut snapshot = Snapshot {
+            workspace: 1,
+            active: active.clone(),
+            clients: vec![active, second],
+            connected: true,
+            ..Snapshot::default()
+        };
+        let meta = QuoteMetadata {
+            app: Some(app.into()),
+            file_path: Some("/work/received.pdf".into()),
+            ..QuoteMetadata::default()
+        };
+        let (source, _) = enrich_quote_source(&meta, &snapshot, &[]);
+        assert_eq!(source.window_id, None);
+        snapshot.clients.pop();
+        let (source, _) = enrich_quote_source(&meta, &snapshot, &[]);
+        assert!(source.is_native_document());
+        assert_eq!(source.window_id.as_deref(), Some("0x10"));
+        assert_eq!(source.file_path, meta.file_path);
+    }
+
+    #[test]
     fn falls_back_to_matching_chromium_client_when_focus_shifted() {
         let foot = Client {
             address: "0x10".into(),
