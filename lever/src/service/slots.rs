@@ -732,6 +732,7 @@ impl Service {
     pub(super) fn cancel_compaction(&mut self, key: &HarnessKey) {
         if let Some(context) = self.harnesses.context_mut(key) {
             context.take_candidate();
+            context.clear_active();
         }
     }
 

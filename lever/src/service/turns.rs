@@ -310,7 +310,9 @@ pub(super) struct TurnTracker {
     act_output_redactors: HashMap<(String, String), StreamingPngRedactor>,
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
     live_act_output: HashMap<(String, String), String>,
+    pending_act_output: HashMap<(String, String), String>,
     last_task_activity: HashMap<String, Option<String>>,
+    child_thought_chars: HashMap<String, usize>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -371,7 +373,9 @@ impl TurnTracker {
         self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
         self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
         self.live_act_output.retain(|(tid, _), _| tid != thread_id);
+        self.pending_act_output.retain(|(tid, _), _| tid != thread_id);
         self.last_task_activity.remove(thread_id);
+        self.child_thought_chars.remove(thread_id);
     }
 
     pub(super) fn thought_redactor(&mut self, thread_id: &str, key: &str) -> &mut StreamingPngRedactor {
@@ -464,12 +468,50 @@ impl TurnTracker {
             .filter(|s| !s.is_empty())
     }
 
+    pub(super) fn push_pending_act_output(&mut self, thread_id: &str, act_id: &str, chunk: &str) -> &mut String {
+        let buf = self
+            .pending_act_output
+            .entry((thread_id.to_string(), act_id.to_string()))
+            .or_default();
+        buf.push_str(chunk);
+        buf
+    }
+
+    pub(super) fn take_pending_act_output(&mut self, thread_id: &str, act_id: &str) -> Option<String> {
+        self.pending_act_output
+            .remove(&(thread_id.to_string(), act_id.to_string()))
+            .filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn child_thought_needs_activity_refresh(&mut self, child_thread: &str, added_bytes: usize) -> bool {
+        let already_full = self
+            .last_task_activity
+            .get(child_thread)
+            .and_then(|v| v.as_deref())
+            .is_some_and(|s| s.chars().count() >= 160);
+        if already_full {
+            return false;
+        }
+        let counter = self.child_thought_chars.entry(child_thread.to_string()).or_default();
+        *counter = counter.saturating_add(added_bytes);
+        if *counter >= 32 {
+            *counter = 0;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn note_child_task_activity(&mut self, child_thread: &str, activity: Option<&str>) -> bool {
         let next = activity.map(str::to_string);
+        if next.is_none() && !self.last_task_activity.contains_key(child_thread) {
+            return false;
+        }
         if self.last_task_activity.get(child_thread) == Some(&next) {
             return false;
         }
         self.last_task_activity.insert(child_thread.to_string(), next);
+        self.child_thought_chars.insert(child_thread.to_string(), 0);
         true
     }
 
@@ -504,7 +546,9 @@ impl TurnTracker {
         self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
         self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
         self.live_act_output.retain(|(tid, _), _| tid != thread_id);
+        self.pending_act_output.retain(|(tid, _), _| tid != thread_id);
         self.last_task_activity.remove(thread_id);
+        self.child_thought_chars.remove(thread_id);
         self.working_turns.remove(thread_id)
     }
 

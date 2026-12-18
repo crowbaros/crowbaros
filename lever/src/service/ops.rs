@@ -2082,7 +2082,9 @@ impl Service {
                 if matches!(
                     act.state,
                     crowbar_protocol::lever::ActState::Pending | crowbar_protocol::lever::ActState::Working
-                ) && let Some(live) = self.turns.live_act_output(thread_id, &act.id)
+                ) && !crowbar_protocol::lever::is_personal_word_action(&act.title)
+                    && crate::fulcrum::share_tool_kind(&act.title).is_none()
+                    && let Some(live) = self.turns.live_act_output(thread_id, &act.id)
                 {
                     match act.detail.as_mut() {
                         Some(existing) if !existing.is_empty() => {

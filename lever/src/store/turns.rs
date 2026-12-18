@@ -6,7 +6,9 @@ use super::Store;
 use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{
+    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnState,
+};
 use rusqlite::{OptionalExtension, params};
 
 pub use crowbar_protocol::lever::ANSWER_BREAK;
@@ -19,6 +21,7 @@ type ExistingAct = (String, u64, String, String, ActState, Option<String>, Optio
 pub(crate) struct InterruptedThreadWork {
     pub(crate) turns: Vec<u64>,
     pub(crate) subagents: Vec<(u64, SubagentRecord)>,
+    pub(crate) compactions: Vec<(u64, CompactionRecord)>,
 }
 
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
@@ -559,7 +562,27 @@ impl Store {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("could not read thread working subagent row: {e}"))?;
             drop(stmt);
-            if !turns.is_empty() || !subagents.is_empty() {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT turn_number, id, started_at, at FROM compactions \
+                     WHERE thread_id = ?1 AND state = 'in-progress' ORDER BY turn_number, seq",
+                )
+                .map_err(|e| format!("could not prepare thread compactions query: {e}"))?;
+            let compactions = stmt
+                .query_map([thread_id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
+                    ))
+                })
+                .map_err(|e| format!("could not query thread compactions: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("could not read thread compaction row: {e}"))?;
+            drop(stmt);
+            if !turns.is_empty() || !subagents.is_empty() || !compactions.is_empty() {
                 self.conn
                     .execute(
                         "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
@@ -572,6 +595,12 @@ impl Store {
                         params![now, thread_id],
                     )
                     .map_err(|e| format!("could not mark thread subagents interrupted: {e}"))?;
+                self.conn
+                    .execute(
+                        "UPDATE compactions SET state = 'cancelled', ended_at = ?1 WHERE thread_id = ?2 AND state = 'in-progress'",
+                        params![now, thread_id],
+                    )
+                    .map_err(|e| format!("could not cancel thread compactions: {e}"))?;
                 self.touch_thread(thread_id, now)?;
             }
             let subagents = subagents
@@ -592,7 +621,26 @@ impl Store {
                     )
                 })
                 .collect();
-            Ok(InterruptedThreadWork { turns, subagents })
+            let compactions = compactions
+                .into_iter()
+                .map(|(turn, id, started, at)| {
+                    (
+                        turn,
+                        CompactionRecord {
+                            id,
+                            state: CompactionState::Cancelled,
+                            started,
+                            ended: Some(now),
+                            at,
+                        },
+                    )
+                })
+                .collect();
+            Ok(InterruptedThreadWork {
+                turns,
+                subagents,
+                compactions,
+            })
         })
     }
 
@@ -686,14 +734,7 @@ impl Store {
                 },
             )
         } else {
-            let seq: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM acts WHERE thread_id = ?1",
-                    params![patch.thread_id],
-                    |r| r.get(0),
-                )
-                .map_err(|e| format!("could not compute act sequence: {e}"))?;
+            let seq = self.next_activity_seq(patch.thread_id)?;
             let id = format!("act-{}", sys::random_hex(6));
             let new_kind = patch.kind.unwrap_or("other").to_string();
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
@@ -742,6 +783,20 @@ impl Store {
 
         self.touch_thread(patch.thread_id, now)?;
         Ok((recorded_turn, record))
+    }
+
+    fn next_activity_seq(&self, thread_id: &str) -> Result<i64, String> {
+        self.conn
+            .query_row(
+                "SELECT MAX(s) + 1 FROM ( \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM acts WHERE thread_id = ?1 \
+                     UNION ALL \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM thoughts WHERE thread_id = ?1 \
+                 )",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not compute activity sequence: {e}"))
     }
 
     /// Resolves Lever's own `(act_id, title)` for the most recent act on
@@ -800,14 +855,7 @@ impl Store {
                 .map_err(|e| format!("could not append thought: {e}"))?;
             (id, at, false)
         } else {
-            let seq: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM thoughts WHERE thread_id = ?1",
-                    params![thread_id],
-                    |r| r.get(0),
-                )
-                .map_err(|e| format!("could not compute thought sequence: {e}"))?;
+            let seq = self.next_activity_seq(thread_id)?;
             let id = format!("th-{}", sys::random_hex(6));
             let at: Option<u64> = self
                 .conn

@@ -147,11 +147,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
-                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
-                          AND COALESCE(th.at, 0) > COALESCE((SELECT MAX(COALESCE(a.at, 0)) FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn), -1)
-                          ORDER BY th.seq DESC LIMIT 1),
-                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1),
-                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn ORDER BY th.seq DESC LIMIT 1)
+                        (SELECT text FROM (
+                            SELECT a.title AS text, a.seq AS seq FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn
+                            UNION ALL
+                            SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
+                        ) ORDER BY seq DESC LIMIT 1)
                     ) END,
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)

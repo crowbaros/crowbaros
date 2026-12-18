@@ -1649,6 +1649,10 @@ impl Service {
             },
             effective_fields,
         );
+        if is_share || title.is_some_and(crowbar_protocol::lever::is_personal_word_action) {
+            self.record()
+                .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
+        }
         let patch = ActPatch {
             thread_id,
             turn_number: turn,

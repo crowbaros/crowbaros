@@ -60,6 +60,10 @@ impl LiveContext {
         }
     }
 
+    pub(super) fn clear_active(&mut self) {
+        self.active.clear();
+    }
+
     pub(super) fn compacting(&self, turn: u64) -> bool {
         self.command_turn == Some(turn)
     }

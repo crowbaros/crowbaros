@@ -1086,6 +1086,10 @@ impl<'a> Recorder<'a> {
                 message: super::wire::subagent_event(thread_id, turn, &record),
             })
             .collect::<Vec<_>>();
+        broadcasts.extend(ended.compactions.into_iter().map(|(turn, record)| Broadcast {
+            thread_id: thread_id.to_string(),
+            message: compaction_event(thread_id, turn, &record),
+        }));
         broadcasts.extend(ended.turns.into_iter().map(|turn| Broadcast {
             thread_id: thread_id.to_string(),
             message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
@@ -1727,7 +1731,11 @@ impl<'a> Recorder<'a> {
             .append_thought(thread_id, turn, Some(&key), &safe_text, unix_now())
         {
             Ok((id, at, is_new)) => {
-                let notify_child = is_new || safe_text.contains('\n');
+                let notify_child = is_new
+                    || safe_text.contains('\n')
+                    || self
+                        .turns
+                        .child_thought_needs_activity_refresh(thread_id, safe_text.len());
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: thought_event(thread_id, turn, &id, safe_text, at),
@@ -1739,6 +1747,14 @@ impl<'a> Recorder<'a> {
             Err(err) => self.could_not_save(thread_id, &err, log),
         }
         broadcasts
+    }
+
+    pub(super) fn discard_live_act_output_for_call(&mut self, thread_id: &str, turn: u64, harness_call_id: &str) {
+        if let Ok(Some((act_id, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
+            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+            let _ = self.turns.take_live_act_output(thread_id, &act_id);
+        }
     }
 
     pub(super) fn take_live_act_output_for_call(
@@ -1755,13 +1771,23 @@ impl<'a> Recorder<'a> {
             .turns
             .shares()
             .act_output_blocked(thread_id, turn, harness_call_id, &title);
-        if let Some(mut redactor) = self.turns.take_act_output_redactor(thread_id, &act_id) {
-            let tail = redactor.flush();
-            if !tail.is_empty() && !blocked {
-                let stripped = crate::fulcrum::strip_share_fences(&tail);
-                if !stripped.is_empty() {
-                    self.turns.append_live_act_output(thread_id, &act_id, &stripped);
-                }
+        let pending = self.turns.take_pending_act_output(thread_id, &act_id);
+        let redactor_tail = self
+            .turns
+            .take_act_output_redactor(thread_id, &act_id)
+            .map(|mut r| r.flush())
+            .filter(|s| !s.is_empty());
+        let mut suffix = String::new();
+        if let Some(p) = pending {
+            suffix.push_str(&p);
+        }
+        if let Some(t) = redactor_tail {
+            suffix.push_str(&t);
+        }
+        if !suffix.is_empty() && !blocked {
+            let stripped = crate::fulcrum::strip_share_fences(&suffix);
+            if !stripped.is_empty() {
+                self.turns.append_live_act_output(thread_id, &act_id, &stripped);
             }
         }
         let live_tail = self.turns.take_live_act_output(thread_id, &act_id);
@@ -1790,6 +1816,7 @@ impl<'a> Recorder<'a> {
             .act_output_blocked(thread_id, turn, harness_call_id, &title)
         {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
             let _ = self.turns.take_live_act_output(thread_id, &act_id);
             return None;
         }
@@ -1797,27 +1824,54 @@ impl<'a> Recorder<'a> {
         if safe_text.is_empty() {
             return None;
         }
-        let prior_tail = self.turns.live_act_output(thread_id, &act_id);
-        if let Some(kind) = self
-            .turns
-            .shares()
-            .act_output_share_match(thread_id, &safe_text, prior_tail)
-        {
-            self.turns
-                .shares_mut()
-                .taint_act_output_share(thread_id, turn, harness_call_id, kind);
-            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
-            let _ = self.turns.take_live_act_output(thread_id, &act_id);
-            return None;
-        }
         let safe_text = crate::fulcrum::strip_share_fences(&safe_text);
         if safe_text.is_empty() {
             return None;
         }
-        self.turns.append_live_act_output(thread_id, &act_id, &safe_text);
+        let holdback = self.turns.shares().act_output_share_holdback(thread_id);
+        let emit = if holdback > 0 {
+            let pending = self
+                .turns
+                .push_pending_act_output(thread_id, &act_id, &safe_text)
+                .clone();
+            let prior_tail = self.turns.live_act_output(thread_id, &act_id);
+            if let Some(kind) = self
+                .turns
+                .shares()
+                .act_output_share_match(thread_id, &pending, prior_tail)
+            {
+                self.turns
+                    .shares_mut()
+                    .taint_act_output_share(thread_id, turn, harness_call_id, kind);
+                let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+                let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+                let _ = self.turns.take_live_act_output(thread_id, &act_id);
+                return None;
+            }
+            if pending.len() <= holdback {
+                return None;
+            }
+            let cut = pending.floor_char_boundary(pending.len() - holdback);
+            if cut == 0 {
+                return None;
+            }
+            let release = pending[..cut].to_string();
+            let rest = pending[cut..].to_string();
+            let _ = self.turns.take_pending_act_output(thread_id, &act_id);
+            if !rest.is_empty() {
+                self.turns.push_pending_act_output(thread_id, &act_id, &rest);
+            }
+            release
+        } else {
+            safe_text
+        };
+        if emit.is_empty() {
+            return None;
+        }
+        self.turns.append_live_act_output(thread_id, &act_id, &emit);
         Some(Broadcast {
             thread_id: thread_id.to_string(),
-            message: act_output_event(thread_id, turn, &act_id, safe_text),
+            message: act_output_event(thread_id, turn, &act_id, emit),
         })
     }
 

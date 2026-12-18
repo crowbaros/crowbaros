@@ -510,6 +510,7 @@ impl Protocol {
                     let key = (sid.to_string(), id.to_string());
                     if !delta.is_empty() && !self.completed.contains(&key) {
                         self.streamed.insert(key);
+                        self.streamed.insert((sid.to_string(), format!("{id}:summary")));
                         self.thought(&format!("{id}:summary"), delta);
                     }
                 }
@@ -526,7 +527,8 @@ impl Protocol {
             "item/reasoning/summaryPartAdded" => {
                 if !child && let Some(id) = params["itemId"].as_str() {
                     let key = (sid.to_string(), id.to_string());
-                    if self.streamed.contains(&key) && !self.completed.contains(&key) {
+                    let summary_key = (sid.to_string(), format!("{id}:summary"));
+                    if self.streamed.contains(&summary_key) && !self.completed.contains(&key) {
                         self.thought(&format!("{id}:summary"), "\n");
                     }
                 }

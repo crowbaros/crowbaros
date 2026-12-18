@@ -542,6 +542,18 @@ impl ShareLedger {
             && is_placeholder_act_title(title)
     }
 
+    pub(super) fn act_output_share_holdback(&self, thread_id: &str) -> usize {
+        let Some(fps) = self.turn_share_fingerprints.get(thread_id) else {
+            return 0;
+        };
+        let max_len = fps.iter().map(|(_, fp)| fp.len()).max().unwrap_or(0);
+        if max_len == 0 {
+            0
+        } else {
+            max_len.saturating_mul(2).clamp(64, 8192)
+        }
+    }
+
     pub(super) fn act_output_share_match(
         &self,
         thread_id: &str,

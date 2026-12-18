@@ -1098,4 +1098,164 @@ fn child_task_activity_does_not_flood_per_token_or_regress_to_earlier_thought() 
         .reply
         .unwrap();
     assert_eq!(tasks_reply["tasks"][0]["activity"], "cargo test");
+
+    handle.push_events([
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-2".into()),
+            text: "The".into(),
+        },
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-2".into()),
+            text: " reviewer is verifying the remaining edge cases carefully".into(),
+        },
+    ]);
+    let post_act_effects = svc.on_harness_readable(&mut log);
+    let post_act_updates: Vec<_> = post_act_effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.thread_id == "parent" && b.message["event"] == "task")
+        .map(|b| b.message.clone())
+        .collect();
+    assert_eq!(post_act_updates.len(), 2, "{post_act_updates:?}");
+    assert_eq!(post_act_updates[0]["task"]["activity"], "The");
+    assert_eq!(
+        post_act_updates[1]["task"]["activity"],
+        "The reviewer is verifying the remaining edge cases carefully"
+    );
+}
+
+#[test]
+fn act_output_holds_back_prefixed_chunk_split_share_payload_so_nothing_leaks() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let big_secret = format!("SECRET_HEAD_{}_SECRET_TAIL", "Q".repeat(4800));
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": big_secret,
+        "bytes": big_secret.len(),
+        "truncated": false
+    }));
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = svc
+        .handle_request(1, false, false, &json!({"op":"send","text":"Inspect"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    fulcrum.grant(&thread, "once");
+    assert_eq!(
+        svc.handle_request(
+            50,
+            true,
+            true,
+            &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"read_clipboard","arguments":{}}),
+            &mut log,
+        )
+        .reply
+        .unwrap()["reply"],
+        "mcp-result"
+    );
+
+    let split = 3000;
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "cat-1".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("cat out".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "cat-1".into(),
+            text: format!("$ cat out\n{}", &big_secret[..split]),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "cat-1".into(),
+            text: big_secret[split..].to_string(),
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "cat-1".into(),
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some("done".into()),
+            detail: None,
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let out_wire: String = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "act-output")
+        .map(|b| b.message.to_string())
+        .collect();
+    assert!(!out_wire.contains("SECRET_HEAD_"), "{out_wire}");
+    assert!(!out_wire.contains("SECRET_TAIL"), "{out_wire}");
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap()
+        .to_string();
+    assert!(!resumed.contains("SECRET_HEAD_"), "{resumed}");
+    assert!(!resumed.contains("SECRET_TAIL"), "{resumed}");
+}
+
+#[test]
+fn idle_reaped_harness_slot_cancels_in_progress_idle_compaction() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, fake_config());
+    let sent = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Work"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+
+    handle.push_event(HarnessEvent::Compaction {
+        status: CompactionStatus::InProgress,
+        id: Some("idle-reap-cmp".into()),
+        session_id: "s-1".into(),
+    });
+    svc.on_harness_readable(&mut log);
+
+    let mut instance = svc
+        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
+        .reply
+        .unwrap()["instances"][0]
+        .clone();
+    instance["env"] = json!({"REAP_TRIGGER": "1"});
+    let updated = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"update-instance","instance":instance}),
+        &mut log,
+    );
+    assert_eq!(updated.reply.as_ref().unwrap()["reply"], "instance");
+    let wake = svc.on_wake(&mut log);
+    let saw_cancelled = updated
+        .broadcasts
+        .iter()
+        .chain(wake.broadcasts.iter())
+        .any(|b| b.message["event"] == "compaction" && b.message["state"] == "cancelled");
+    assert!(
+        saw_cancelled,
+        "expected cancelled compaction broadcast on idle slot stop"
+    );
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["turns"][0]["compactions"][0]["state"], "cancelled");
 }
