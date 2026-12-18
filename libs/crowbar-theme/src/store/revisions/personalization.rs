@@ -17,7 +17,7 @@ use super::{AppearanceField, AppearanceLock, Design, SavedAppearance, invalid};
 use crate::typography::FontPair;
 use crate::{
     Theme,
-    applications::{AppChoice, AppChoices, Application},
+    applications::{AppChoice, AppChoices, AppDesign, Application},
     personalization::{Accent, Accents},
     style::{StyleEdits, StyleField, StyleSettings},
     validate_slug,
@@ -354,6 +354,28 @@ impl PersonalizationDraft {
 }
 
 impl Personalization {
+    pub fn same_app(&self, app: Application, other: &Self) -> bool {
+        self.apps.get(&app) == other.apps.get(&app)
+    }
+
+    /// Whether the catalog still offers the edition this program uses.
+    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
+        let palette = self.apps.get(&app).and_then(|value| value.palette.as_ref());
+        match design {
+            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
+            AppDesign::Unavailable => false,
+            _ => palette.is_none(),
+        }
+    }
+
+    pub(super) fn app_label(&self, app: Application) -> String {
+        let choice = self.app(app);
+        let Some(palette) = self.apps.get(&app).and_then(|selection| selection.palette.as_ref()) else {
+            return choice.to_string();
+        };
+        format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
+    }
+
     /// Keep the reviewed edition with a selection so a catalog refresh cannot silently replace it.
     pub fn select_app(&mut self, app: Application, choice: AppChoice, design: Option<&Theme>) {
         self.set_selection(

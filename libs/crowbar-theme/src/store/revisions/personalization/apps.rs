@@ -148,27 +148,3 @@ impl SavedAppearance {
         })
     }
 }
-
-impl super::Personalization {
-    pub fn same_app(&self, app: Application, other: &Self) -> bool {
-        self.apps.get(&app) == other.apps.get(&app)
-    }
-
-    /// Whether the catalog still offers the edition this program uses.
-    pub fn app_matches(&self, app: Application, design: AppDesign<'_>) -> bool {
-        let palette = self.apps.get(&app).and_then(|value| value.palette.as_ref());
-        match design {
-            AppDesign::Selected(theme) => palette.is_some_and(|saved| saved.matches_theme(theme)),
-            AppDesign::Unavailable => false,
-            _ => palette.is_none(),
-        }
-    }
-
-    pub(super) fn app_label(&self, app: Application) -> String {
-        let choice = self.app(app);
-        let Some(palette) = self.apps.get(&app).and_then(|selection| selection.palette.as_ref()) else {
-            return choice.to_string();
-        };
-        format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
-    }
-}
