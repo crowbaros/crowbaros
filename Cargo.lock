@@ -1928,6 +1928,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbaros-transfer"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "crowbar-actions",
+ "crowbar-ipc",
+ "crowbar-protocol",
+ "crowbar-ui",
+ "env_logger",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "crowbaros-viewer"
 version = "0.1.0"
 dependencies = [

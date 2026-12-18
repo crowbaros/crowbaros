@@ -61,6 +61,7 @@ deny = [
         "crowbaros-software",
         "crowbaros-studio-settings",
         "crowbaros-theme-studio",
+        "crowbaros-transfer",
         "crowbaros-viewer",
         "gpui-base",
         "gpui-component",

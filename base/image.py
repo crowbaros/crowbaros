@@ -28,6 +28,7 @@ PROGRAMS = {
     "crowbaros-viewer": "apps/viewer", "crowbaros-calc": "apps/calc",
     "crowbaros-software": "apps/software",
     "crowbaros-theme-studio": "apps/theme-studio",
+    "crowbaros-transfer": "apps/transfer",
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbaros-lever-settings": "apps/lever-settings",
     "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",

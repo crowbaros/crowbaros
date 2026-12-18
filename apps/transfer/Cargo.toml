@@ -1,0 +1,31 @@
+[package]
+name = "crowbaros-transfer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "CrowbarOS native device transfer"
+
+[dependencies]
+async-channel = { workspace = true }
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+crowbar-ui = { path = "../../libs/crowbar-ui" }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[bin]]
+name = "crowbaros-transfer"
+path = "src/main.rs"
+
+[lints]
+workspace = true
