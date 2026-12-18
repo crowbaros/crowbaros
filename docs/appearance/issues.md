@@ -114,6 +114,9 @@ and the portal's color preference. Evaluate Qt, Chromium, Firefox, Neovim,
 VS Code, Zed, btop, tmux and OpenCode separately. Record supported versions
 and the actual scope of each integration. Where no supported mechanism
 exists, state the limitation and leave personal files alone.
+Google Chrome follows the portal's color scheme. CrowbarOS writes no Chrome
+file, and Chrome's `Classic` theme with an explicit mode is the opt-out
+([record](../development/google-chrome-appearance-2026-12-18.md)).
 
 ## 8. Advanced experience
 

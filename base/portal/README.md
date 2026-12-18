@@ -38,6 +38,11 @@ The `contrast` key is 1 for High contrast and 0 for no preference. Correcting
 an unreadable private palette leaves this preference alone. A desktop trial
 does not change either key.
 
+Google Chrome follows `color-scheme` for its window and web content while it
+runs, and stays light without a session bus. Web content does not see
+`contrast`. The [Chrome record](../../docs/development/google-chrome-appearance-2026-12-18.md)
+covers Chrome's own themes and modes.
+
 The backend subscribes to the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)
 before reading the initial values. A worker waits for filesystem
 notifications, including the first save on an empty account. It publishes
