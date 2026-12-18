@@ -145,7 +145,7 @@ impl LiveEdit {
             PictureSource::Keep | PictureSource::Builtin => None,
             PictureSource::Personal(photo) => Some(photo.0),
             _ => {
-                if cache.as_ref().is_none_or(|cached| cached.source != picture) {
+                if cache.as_ref().is_none_or(|cached| !cached.matches(&picture)) {
                     *cache = Some(Cached::load(paths, picture)?);
                 }
                 cache.as_ref().map(|cached| cached.pixels.clone())
@@ -171,9 +171,22 @@ struct Cached {
 }
 
 impl Cached {
-    fn load(paths: &AppearancePaths, source: PictureSource) -> Result<Self, ActionError> {
-        let pixels = match &source {
-            PictureSource::Catalog(theme, name, digest) => themes::preview_pixels(paths, theme, name, *digest)?,
+    fn matches(&self, picture: &PictureSource) -> bool {
+        match (&self.source, picture) {
+            (PictureSource::Catalog(theme, name, _), PictureSource::Catalog(next, background, None)) => {
+                theme == next && name == background
+            }
+            _ => &self.source == picture,
+        }
+    }
+
+    fn load(paths: &AppearancePaths, mut source: PictureSource) -> Result<Self, ActionError> {
+        let pixels = match &mut source {
+            PictureSource::Catalog(theme, name, digest) => {
+                let (pixels, actual) = themes::preview_pixels(paths, theme, name, *digest)?;
+                *digest = Some(actual);
+                pixels
+            }
             PictureSource::Draft(ReviewedPicture(picture)) => {
                 pictures::bundled_pixels(Path::new(picture.name()), picture.verified_bytes()?)?
             }
@@ -230,6 +243,20 @@ struct State {
     sending: Option<UnixStream>,
     shown: Option<TrialWatch>,
     cache: Option<Cached>,
+}
+
+impl State {
+    fn replace(&mut self, edit: Option<LiveEdit>) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(socket) = self.sending.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        self.pending = edit;
+        if self.pending.is_none() {
+            self.shown = None;
+            self.cache = None;
+        }
+    }
 }
 
 struct Worker {
@@ -325,20 +352,14 @@ impl LivePreview {
     }
 
     pub fn update(&mut self, paths: &AppearancePaths, next: Option<LiveEdit>) {
-        if self.requested == next || paths.launcher_socket.is_none() {
+        let next = next.filter(|_| paths.launcher_socket.is_some());
+        if self.requested == next {
             return;
         }
         self.requested.clone_from(&next);
         let mut state = self.worker.lock();
-        state.generation = state.generation.wrapping_add(1);
-        if let Some(socket) = state.sending.take() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
-        state.pending = next;
-        if state.pending.is_none() {
-            state.shown = None;
-            state.cache = None;
-        } else if !state.running {
+        state.replace(next);
+        if state.pending.is_some() && !state.running {
             let paths = paths.clone();
             let worker = self.worker.clone();
             state.running = std::thread::Builder::new()
@@ -353,14 +374,7 @@ impl LivePreview {
 
     pub fn cancel(&mut self) {
         self.requested = None;
-        let mut state = self.worker.lock();
-        state.generation = state.generation.wrapping_add(1);
-        state.pending = None;
-        state.shown = None;
-        state.cache = None;
-        if let Some(socket) = state.sending.take() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+        self.worker.lock().replace(None);
     }
 }
 

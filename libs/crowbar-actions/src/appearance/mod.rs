@@ -53,7 +53,7 @@ pub use themes::{
     follow_theme_wallpaper, list_themes, load_identity, preview_background, preview_wallpaper, review_theme_removal,
     save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod preview_fixture;
 pub use trials::{
     ConnectedTrial, DraftConnection, EditorTrial, LiveEdit, LivePreview, ThemeApplied, TrialWatch, accept_trial,

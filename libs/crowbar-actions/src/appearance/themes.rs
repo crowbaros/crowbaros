@@ -233,7 +233,7 @@ pub(super) fn preview_pixels(
     theme: &Theme,
     name: &str,
     digest: Option<[u8; 32]>,
-) -> Result<Vec<u8>, ActionError> {
+) -> Result<(Vec<u8>, [u8; 32]), ActionError> {
     let store = paths.theme_store();
     if !editor::explicit_preset(theme) && store.get_theme(&theme.id).as_ref() != Some(theme) {
         return Err(ActionError::conflict("This theme changed. Review it again."));
@@ -242,7 +242,7 @@ pub(super) fn preview_pixels(
     if digest.is_some_and(|digest| background.digest != digest) {
         return Err(ActionError::conflict("This picture changed. Choose it again."));
     }
-    Ok(background.pixels)
+    Ok((background.pixels, background.digest))
 }
 
 struct Background {

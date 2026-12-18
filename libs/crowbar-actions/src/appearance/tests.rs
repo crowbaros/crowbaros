@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod applications;
+mod live;
 
 use super::*;
 use crate::dispatch::run_json;
