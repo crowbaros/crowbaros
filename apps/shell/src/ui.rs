@@ -117,6 +117,7 @@ impl AssetSource for Assets {
             "quote" => include_bytes!("../assets/quote.svg"),
             "reply" => include_bytes!("../assets/reply.svg"),
             "pencil" => include_bytes!("../assets/pencil.svg"),
+            "link" => include_bytes!("../assets/link.svg"),
             "more" => include_bytes!("../assets/more.svg"),
             "check" => include_bytes!("../assets/check.svg"),
             "wrap" => include_bytes!("../assets/wrap.svg"),

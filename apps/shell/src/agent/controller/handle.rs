@@ -95,11 +95,13 @@ impl AgentController {
         let mut effects = match event {
             AgentEvent::Forked { key, thread, origin } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
-                if self.in_hand.forks.resolved(&key, &origin, &self.state)
-                    && self.drawer_up
-                    && !self.project_form_open()
-                {
+                let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);
+                if resolved.open && self.drawer_up && !self.project_form_open() {
                     self.apply_action(ThreadAction::Open(thread), &mut effects);
+                    if let Some(draft) = resolved.edit_draft {
+                        self.set_composer_text(draft, &mut effects);
+                        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    }
                     self.composer.keep_followup(&origin.thread);
                 }
                 effects

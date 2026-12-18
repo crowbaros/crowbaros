@@ -710,6 +710,8 @@ pub(crate) struct Steer {
     pub(crate) at: usize,
     #[serde(rename = "order", skip_serializing_if = "Option::is_none")]
     pub(crate) seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) created_at: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

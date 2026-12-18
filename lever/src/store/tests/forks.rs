@@ -7,6 +7,7 @@ fn request(key: char) -> ForkThread {
         thread: "parent".into(),
         key: key.to_string().repeat(32),
         point: None,
+        before: false,
     }
 }
 
@@ -181,4 +182,141 @@ fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_cop
     assert_eq!(saved.fork.unwrap().thread, "parent");
     assert_eq!(saved.turns[0].answer, "Monday");
     assert_eq!(icons(&store)[1].1, ProjectIcon::Terminal);
+}
+
+#[test]
+fn fork_before_message_and_steer_keep_only_preceding_history_and_preserve_steer_timestamps() {
+    use crowbar_protocol::lever::{ForkMessage, ForkPoint};
+
+    let store = store_in_temp("fork-before-edit");
+    project(&store);
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET answer='Prefix one. Prefix two. Rest.' WHERE thread_id='parent' AND turn_number=1",
+            [],
+        )
+        .unwrap();
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO steers(thread_id,turn_number,text,at,seq,created_at) VALUES
+             ('parent',1,'First nudge',12,1,100),
+             ('parent',1,'Second nudge',24,2,200)",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+             VALUES ('parent',2,'Second question','Second answer','done',300,310)",
+            [],
+        )
+        .unwrap();
+
+    let saved_parent = store.get_thread("parent").unwrap().unwrap();
+    assert_eq!(saved_parent.turns[0].steered.len(), 2);
+    assert_eq!(saved_parent.turns[0].steered[0].created_at, Some(100));
+    assert_eq!(saved_parent.turns[0].steered[1].created_at, Some(200));
+
+    let before_turn_2 = ForkThread {
+        thread: "parent".into(),
+        key: "a".repeat(32),
+        point: Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Message,
+        }),
+        before: true,
+    };
+    let (fork_id, origin) = store.fork_thread(&before_turn_2, 400).unwrap();
+    assert_eq!(
+        origin.point,
+        ForkPoint {
+            turn: 1,
+            message: ForkMessage::Reply,
+        }
+    );
+    assert_eq!(store.fork_thread(&before_turn_2, 401).unwrap().0, fork_id);
+    let forked = store.get_thread(&fork_id).unwrap().unwrap();
+    assert_eq!(forked.turns.len(), 1);
+    assert_eq!(forked.turns[0].turn, 1);
+    assert_eq!(forked.turns[0].answer, "Prefix one. Prefix two. Rest.");
+    assert_eq!(forked.turns[0].steered.len(), 2);
+
+    let before_steer_0 = ForkThread {
+        thread: "parent".into(),
+        key: "b".repeat(32),
+        point: Some(ForkPoint {
+            turn: 1,
+            message: ForkMessage::Steer(0),
+        }),
+        before: true,
+    };
+    let (s0_id, s0_origin) = store.fork_thread(&before_steer_0, 402).unwrap();
+    assert_eq!(
+        s0_origin.point,
+        ForkPoint {
+            turn: 1,
+            message: ForkMessage::Message,
+        }
+    );
+    let s0 = store.get_thread(&s0_id).unwrap().unwrap();
+    assert_eq!(s0.turns.len(), 1);
+    assert_eq!(s0.turns[0].answer, "Prefix one. ");
+    assert!(s0.turns[0].steered.is_empty());
+
+    let before_steer_1 = ForkThread {
+        thread: "parent".into(),
+        key: "c".repeat(32),
+        point: Some(ForkPoint {
+            turn: 1,
+            message: ForkMessage::Steer(1),
+        }),
+        before: true,
+    };
+    let (s1_id, s1_origin) = store.fork_thread(&before_steer_1, 403).unwrap();
+    assert_eq!(
+        s1_origin.point,
+        ForkPoint {
+            turn: 1,
+            message: ForkMessage::Steer(0),
+        }
+    );
+    let s1 = store.get_thread(&s1_id).unwrap().unwrap();
+    assert_eq!(s1.turns.len(), 1);
+    assert_eq!(s1.turns[0].answer, "Prefix one. Prefix two. ");
+    assert_eq!(s1.turns[0].steered.len(), 1);
+    assert_eq!(s1.turns[0].steered[0].text, "First nudge");
+    assert_eq!(s1.turns[0].steered[0].created_at, Some(100));
+
+    for invalid in [
+        ForkThread {
+            thread: "parent".into(),
+            key: "d".repeat(32),
+            point: Some(ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            }),
+            before: true,
+        },
+        ForkThread {
+            thread: "parent".into(),
+            key: "e".repeat(32),
+            point: Some(ForkPoint {
+                turn: 1,
+                message: ForkMessage::Reply,
+            }),
+            before: true,
+        },
+        ForkThread {
+            thread: "parent".into(),
+            key: "f".repeat(32),
+            point: None,
+            before: true,
+        },
+    ] {
+        assert!(store.fork_thread(&invalid, 404).is_err());
+    }
 }

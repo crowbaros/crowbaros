@@ -217,6 +217,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             key: "example".into(),
             point: None,
+            before: false,
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {

@@ -155,9 +155,9 @@ impl AgentSurface {
                 .child(self.thread_control(id))
                 .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                     cx.stop_propagation();
-                    this.open_thread_link(keyboard.clone(), w, cx);
+                    this.open_thread_link(keyboard.clone(), None, w, cx);
                 }))
-                .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), w, cx))),
+                .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), None, w, cx))),
             );
         }
         group

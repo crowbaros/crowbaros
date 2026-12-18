@@ -376,3 +376,103 @@ fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
         AgentCommand::CreateProjectCopy(c) if c.folder.as_deref() == Some("/work/site")
     )));
 }
+
+#[test]
+fn editing_a_later_message_forks_before_it_and_prefills_the_composer() {
+    let mut ctrl = with_source();
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 2,
+                message: ForkMessage::Message,
+            },
+            text: "Check again".into(),
+        },
+    );
+    let fork = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Fork(request)) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    assert!(fork.before);
+    assert_eq!(
+        fork.point,
+        Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Message,
+        })
+    );
+    assert_eq!(
+        fork.target_point(),
+        Some(ForkPoint {
+            turn: 1,
+            message: ForkMessage::Reply,
+        })
+    );
+    let opened = receive(
+        &mut ctrl,
+        json!({
+            "reply": "forked",
+            "thread": "child",
+            "key": fork.key,
+            "origin": {
+                "thread": "source",
+                "point": fork.target_point().unwrap(),
+            }
+        }),
+    );
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.current_draft(), "Check again");
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    assert!(opened.contains(&AgentEffect::SetComposerText("Check again".into())));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+}
+
+#[test]
+fn editing_the_first_message_starts_a_new_draft_in_the_same_project_with_its_text() {
+    let mut ctrl = with_source();
+    receive(
+        &mut ctrl,
+        json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+    );
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+            text: "Which day?".into(),
+        },
+    );
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Fork(_))));
+    assert_eq!(ctrl.state().thread(), None);
+    assert_eq!(ctrl.state().draft_project().map(|p| p.id.as_str()), Some("one"));
+    assert_eq!(ctrl.current_draft(), "Which day?");
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    assert!(effects.contains(&AgentEffect::SetComposerText("Which day?".into())));
+    assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+}
+
+#[test]
+fn open_origin_on_the_current_thread_resets_scroll_and_remembers_the_target_message() {
+    let mut ctrl = with_source();
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::OpenOrigin {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(effects.contains(&AgentEffect::ResetScroll));
+    let place = ctrl.render_snapshot().place.unwrap();
+    assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Message)));
+}

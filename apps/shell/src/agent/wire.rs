@@ -530,6 +530,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
         seq: s.seq,
+        created_at: s.created_at,
         shares: s.shares,
         images: s.images,
         documents: s.documents,

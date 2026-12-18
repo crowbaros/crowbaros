@@ -52,8 +52,8 @@ fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types
     state.listed(true).filter(|_| state.connected())
 }
 
-fn can_follow_thread(state: &agent::AgentState, id: &str) -> bool {
-    !state.is_busy() && state.thread() != Some(id)
+fn can_follow_thread(state: &agent::AgentState, id: &str, anchored: bool) -> bool {
+    !state.is_busy() && (anchored || state.thread() != Some(id))
 }
 
 /// What the summon gesture, Super+L, does.
@@ -914,6 +914,7 @@ impl AgentSurface {
                 | ThreadAction::OpenRequest(_)
                 | ThreadAction::BackFromRequest
                 | ThreadAction::Fork { .. }
+                | ThreadAction::EditMessage { .. }
                 | ThreadAction::OpenOrigin { .. }
                 | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::OpenParentSubagent { .. }
@@ -1373,6 +1374,10 @@ impl AgentSurface {
         cx.notify();
     }
 
+    pub(crate) fn is_copied(&self, id: &str) -> bool {
+        self.copied_code.as_deref() == Some(id)
+    }
+
     /// Puts a block of code on the clipboard as it was written, and says so
     /// on the block for a moment.
     pub(crate) fn copy_code(&mut self, block: String, text: String, cx: &mut Context<Self>) {
@@ -1651,10 +1656,20 @@ impl AgentSurface {
         cx.notify();
     }
 
-    fn open_thread_link(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_thread_link(
+        &mut self,
+        id: String,
+        point: Option<crowbar_protocol::lever::ForkPoint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.model.read(cx).agent.state();
-        if can_follow_thread(state, &id) && link_targets(state).any(|row| row.thread == id) {
-            self.action(ThreadAction::Open(id), window, cx);
+        if can_follow_thread(state, &id, point.is_some()) && link_targets(state).any(|row| row.thread == id) {
+            let action = match point {
+                Some(point) => ThreadAction::OpenOrigin { thread: id, point },
+                None => ThreadAction::Open(id),
+            };
+            self.action(action, window, cx);
         }
     }
 
@@ -1679,7 +1694,7 @@ impl AgentSurface {
             {
                 match link {
                     selection::Link::Copy(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
-                    selection::Link::Thread { id, .. } => self.open_thread_link(id, window, cx),
+                    selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
                 }
             }
             self.quotes.selection = None;

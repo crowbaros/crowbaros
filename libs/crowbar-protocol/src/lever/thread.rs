@@ -236,6 +236,37 @@ pub struct ForkThread {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<ForkPoint>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
+}
+
+impl ForkThread {
+    /// Returns the recorded fork boundary point for this request.
+    ///
+    /// When `before` is false, this is `self.point`. When `before` is true,
+    /// the fork stops immediately before `self.point` (for editing and
+    /// resending a person message or steered follow-up).
+    pub fn target_point(&self) -> Option<ForkPoint> {
+        let point = self.point?;
+        if !self.before {
+            return Some(point);
+        }
+        match point.message {
+            ForkMessage::Message => point.turn.checked_sub(1).filter(|&t| t > 0).map(|turn| ForkPoint {
+                turn,
+                message: ForkMessage::Reply,
+            }),
+            ForkMessage::Steer(0) => Some(ForkPoint {
+                turn: point.turn,
+                message: ForkMessage::Message,
+            }),
+            ForkMessage::Steer(index) => Some(ForkPoint {
+                turn: point.turn,
+                message: ForkMessage::Steer(index - 1),
+            }),
+            ForkMessage::Reply => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -652,6 +683,8 @@ pub struct SteerWire {
     pub at: Option<u64>,
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

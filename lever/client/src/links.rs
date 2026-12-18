@@ -111,7 +111,7 @@ impl AnswerLinks {
                     && let Some(at) = self.destination.take()
                 {
                     let title = &self.pending[1..at - 2];
-                    if let LinkTarget::Thread(id) = LinkTarget::parse(&self.pending[at..])
+                    if let Some(id) = LinkTarget::parse(&self.pending[at..]).thread_id()
                         && !title.trim().is_empty()
                     {
                         let mut chars = title.trim().chars().peekable();

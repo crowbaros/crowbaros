@@ -83,6 +83,13 @@ struct PendingFork {
     request: ForkThread,
     from: Option<String>,
     listed: bool,
+    edit_draft: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct ResolvedFork {
+    pub(super) open: bool,
+    pub(super) edit_draft: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -96,23 +103,37 @@ impl Forks {
         self.pending.is_some()
     }
 
-    pub(super) fn begin(&mut self, request: ForkThread, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn begin(
+        &mut self,
+        request: ForkThread,
+        edit_draft: Option<String>,
+        state: &AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         self.pending = Some(PendingFork {
             request: request.clone(),
             from: state.thread().map(str::to_owned),
             listed: state.list_view(),
+            edit_draft,
         });
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Fork(request)));
     }
 
-    pub(super) fn resolved(&mut self, key: &str, origin: &ForkOrigin, state: &AgentState) -> bool {
+    pub(super) fn resolved(&mut self, key: &str, origin: &ForkOrigin, state: &AgentState) -> ResolvedFork {
         let Some(pending) = self.pending.take_if(|p| p.request.key == key) else {
-            return false;
+            return ResolvedFork {
+                open: false,
+                edit_draft: None,
+            };
         };
-        pending.request.thread == origin.thread
-            && pending.request.point == Some(origin.point)
+        let open = pending.request.thread == origin.thread
+            && pending.request.target_point() == Some(origin.point)
             && pending.from.as_deref() == state.thread()
-            && pending.listed == state.list_view()
+            && pending.listed == state.list_view();
+        ResolvedFork {
+            open,
+            edit_draft: open.then_some(pending.edit_draft).flatten(),
+        }
     }
 
     pub(super) fn failed(&mut self, key: &str) -> bool {

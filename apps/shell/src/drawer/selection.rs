@@ -25,7 +25,11 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Link {
     Copy(String),
-    Thread { id: String, name: String },
+    Thread {
+        id: String,
+        point: Option<crowbar_protocol::lever::ForkPoint>,
+        name: String,
+    },
 }
 
 /// Snapshot needed to render the floating selection pill.
@@ -654,8 +658,8 @@ impl<'a> SelectionRenderCtx<'a> {
             .copied()
     }
 
-    pub(crate) fn can_follow(&self, row: &ThreadSummary) -> bool {
-        super::can_follow_thread(self.state, &row.thread)
+    pub(crate) fn can_follow(&self, row: &ThreadSummary, anchored: bool) -> bool {
+        super::can_follow_thread(self.state, &row.thread, anchored)
     }
 
     pub(crate) fn next_segment(&self, scope: &str) -> usize {
@@ -741,7 +745,9 @@ impl SelectableText {
     fn thread_controls(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let mut controls = Vec::new();
         for (index, (range, target)) in self.links.iter().enumerate() {
-            let Link::Thread { id, name } = target else { continue };
+            let Link::Thread { id, point, name } = target else {
+                continue;
+            };
             let rects = selection_rects(self.text.layout(), range.clone());
             let Some(area) = rects.iter().copied().reduce(|area, rect| area.union(&rect)) else {
                 continue;
@@ -753,8 +759,9 @@ impl SelectableText {
             };
             let view = self.surface.clone();
             let thread = id.clone();
+            let point = *point;
             let open = move |w: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| this.open_thread_link(thread.clone(), w, cx));
+                let _ = view.update(cx, |this, cx| this.open_thread_link(thread.clone(), point, w, cx));
             };
             let click = open.clone();
             let (button, state) = super::focus::track_picker_focus(div().id(SharedString::from(key)), window, cx);

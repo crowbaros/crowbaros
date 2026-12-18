@@ -516,3 +516,59 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
         });
     });
 }
+
+#[gpui::test]
+fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ForkMessage;
+
+    let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
+    let text = shown(&view, win);
+    assert!(text.contains("Check the tables · turn 2\u{a0}●\u{a0}Working"), "{text}");
+    check_links(win, &["Open thread Check the tables · turn 2, Working"]);
+
+    let control = view
+        .read_with(win, |v, _| v.control_anchor("thread-link:t-abc"))
+        .unwrap();
+    win.simulate_mouse_move(control, None, gpui::Modifiers::none());
+    win.simulate_mouse_down(control, MouseButton::Left, gpui::Modifiers::none());
+    win.simulate_mouse_up(control, MouseButton::Left, gpui::Modifiers::none());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        let place = agent.render_snapshot().place.unwrap();
+        assert_eq!((place.turn, place.message), (2, Some(ForkMessage::Message)));
+    });
+
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply": "resumed",
+                    "thread": "t-abc",
+                    "turns": [
+                        {"turn": 1, "message": "Jump to crowbar-thread://t-abc#turn-2", "state": "done", "answer": "First"},
+                        {"turn": 2, "message": "Second question", "state": "done", "answer": "Second"}
+                    ]
+                }))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &["Open thread Check the tables · turn 2, Working"]);
+    let self_link = view
+        .read_with(win, |v, _| v.control_anchor("thread-link:t-abc"))
+        .unwrap();
+    win.simulate_mouse_move(self_link, None, gpui::Modifiers::none());
+    win.simulate_mouse_down(self_link, MouseButton::Left, gpui::Modifiers::none());
+    win.simulate_mouse_up(self_link, MouseButton::Left, gpui::Modifiers::none());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        let place = agent.render_snapshot().place.unwrap();
+        assert_eq!((place.turn, place.message), (2, Some(ForkMessage::Message)));
+    });
+}

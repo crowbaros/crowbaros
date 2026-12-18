@@ -158,8 +158,47 @@ impl AgentController {
                     thread,
                     key,
                     point: Some(point),
+                    before: false,
                 };
-                self.in_hand.forks.begin(request, &self.state, effects);
+                self.in_hand.forks.begin(request, None, &self.state, effects);
+            }
+            ThreadAction::EditMessage { thread, point, text } => {
+                if self.in_hand.forks.pending() || self.state.is_busy() || !self.state.connected() {
+                    return false;
+                }
+                let Some(current) = self.state.threads().iter().find(|row| {
+                    !row.archived
+                        && row.thread == thread
+                        && row.parent.is_none()
+                        && row.side.as_ref().is_none_or(|s| s.independent)
+                        && row.project_choices.is_empty()
+                }) else {
+                    return false;
+                };
+                if point.turn == 1 && point.message == crowbar_protocol::lever::ForkMessage::Message {
+                    let project = current.project.clone();
+                    let next = project.map_or(ThreadAction::New, ThreadAction::NewInProject);
+                    if !self.apply_action(next, effects) {
+                        return false;
+                    }
+                    self.set_composer_text(text, effects);
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    return true;
+                }
+                let Some(key) = self.composer.operation_key() else {
+                    self.state
+                        .show_error("Could not prepare an edit fork request. Reopen the drawer and try again.");
+                    effects.push(AgentEffect::NotifyDrawer);
+                    return false;
+                };
+                self.composer.keep_followup(&thread);
+                let request = crowbar_protocol::lever::ForkThread {
+                    thread,
+                    key,
+                    point: Some(point),
+                    before: true,
+                };
+                self.in_hand.forks.begin(request, Some(text), &self.state, effects);
             }
             ThreadAction::ForkFolder(action) => {
                 let key = (action == FolderAction::Create)
@@ -946,7 +985,12 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::OpenOrigin { thread, point } => {
-                if !self.state.listed(true).any(|row| row.thread == thread)
+                if self.state.thread() == Some(&thread) && !self.state.list_view() {
+                    if !self.state.connected() {
+                        return false;
+                    }
+                    effects.push(AgentEffect::ResetScroll);
+                } else if !self.state.listed(true).any(|row| row.thread == thread)
                     || !self.apply_action(ThreadAction::Open(thread.clone()), effects)
                 {
                     return false;

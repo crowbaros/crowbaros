@@ -51,7 +51,10 @@ fn previous(conn: &Connection, request: &ForkThread) -> Result<Option<(String, F
     let Some((id, Some(origin), latest, archived)) = saved else {
         return Ok(None);
     };
-    if request.thread != origin.thread || request.point != (!latest).then_some(origin.point) {
+    if request.thread != origin.thread
+        || (request.before && latest)
+        || request.target_point() != (!latest).then_some(origin.point)
+    {
         return Err(invalid("This key already belongs to another fork."));
     }
     if archived != Some(false) {
@@ -67,6 +70,41 @@ fn resolve(conn: &Connection, request: &ForkThread) -> Result<ForkPoint, Project
         [&request.thread],
         |row| row.get::<_,Option<i64>>(0),
     ).optional()?.ok_or_else(|| invalid("Open an available, independent conversation with a known project choice."))?;
+    if request.before {
+        let Some(point) = request.point else {
+            return Err(invalid("Choose a saved message."));
+        };
+        let Some(target) = request.target_point() else {
+            return Err(invalid("Choose a saved message after the first turn."));
+        };
+        let turn = i64::try_from(point.turn)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("Choose a saved message."))?;
+        let exists = match point.message {
+            ForkMessage::Message => {
+                let prev = i64::try_from(target.turn).map_err(|_| invalid("Choose a saved message."))?;
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
+                       AND origin IS NULL AND (message<>'' OR images IS NOT NULL OR documents IS NOT NULL))
+                     AND EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?3 AND NOT import_pending)",
+                    params![request.thread, turn, prev],
+                    |r| r.get::<_, bool>(0),
+                )?
+            }
+            ForkMessage::Steer(index) => conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending)
+                 AND EXISTS(SELECT 1 FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id LIMIT 1 OFFSET ?3)",
+                params![request.thread, turn, index],
+                |r| r.get::<_, bool>(0),
+            )?,
+            ForkMessage::Reply => false,
+        };
+        if !exists {
+            return Err(invalid("Choose a saved message."));
+        }
+        return Ok(target);
+    }
     if let Some(point) = request.point {
         let turn = i64::try_from(point.turn)
             .ok()
@@ -100,34 +138,66 @@ fn resolve(conn: &Connection, request: &ForkThread) -> Result<ForkPoint, Project
     })
 }
 
-fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), ProjectError> {
-    let point = origin.point;
+fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin, request: &ForkThread) -> Result<(), ProjectError> {
     let source = &origin.thread;
-    let turn = point.turn as i64;
-    let (steer, prefix) = match point.message {
-        ForkMessage::Message => (Some(0), Some(String::new())),
-        ForkMessage::Reply => (None, None),
-        ForkMessage::Steer(index) => {
-            let (id, at, answer) = conn
-                .query_row(
-                    "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
-                 WHERE s.thread_id=?1 AND s.turn_number=?2 ORDER BY s.id LIMIT 1 OFFSET ?3",
-                    params![source, turn, index],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, i64>(1)? as usize,
-                            r.get::<_, String>(2)?,
-                        ))
-                    },
-                )
-                .optional()?
-                .ok_or_else(|| invalid("Choose a saved message in this turn."))?;
-            let text = answer
-                .get(..at)
-                .ok_or_else(|| invalid("The saved message boundary is unavailable."))?;
-            (Some(id), Some(text.to_string()))
+    let (turn, steer, steer_inclusive, prefix) = if request.before {
+        match request.point {
+            Some(ForkPoint {
+                turn,
+                message: ForkMessage::Steer(index),
+            }) => {
+                let turn = turn as i64;
+                let (id, at, answer) = conn
+                    .query_row(
+                        "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
+                     WHERE s.thread_id=?1 AND s.turn_number=?2 ORDER BY s.id LIMIT 1 OFFSET ?3",
+                        params![source, turn, index],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)? as usize,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| invalid("Choose a saved message in this turn."))?;
+                let text = answer
+                    .get(..at)
+                    .ok_or_else(|| invalid("The saved message boundary is unavailable."))?;
+                (turn, Some(id), false, Some(text.to_string()))
+            }
+            _ => (origin.point.turn as i64, None, true, None),
         }
+    } else {
+        let point = origin.point;
+        let turn = point.turn as i64;
+        let (steer, prefix) = match point.message {
+            ForkMessage::Message => (Some(0), Some(String::new())),
+            ForkMessage::Reply => (None, None),
+            ForkMessage::Steer(index) => {
+                let (id, at, answer) = conn
+                    .query_row(
+                        "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
+                     WHERE s.thread_id=?1 AND s.turn_number=?2 ORDER BY s.id LIMIT 1 OFFSET ?3",
+                        params![source, turn, index],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)? as usize,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| invalid("Choose a saved message in this turn."))?;
+                let text = answer
+                    .get(..at)
+                    .ok_or_else(|| invalid("The saved message boundary is unavailable."))?;
+                (Some(id), Some(text.to_string()))
+            }
+        };
+        (turn, steer, true, prefix)
     };
     conn.execute(
         "INSERT INTO turns (thread_id,turn_number,message,answer,state,mode,origin,created_at,ended_at)
@@ -146,8 +216,8 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         "INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at)
          SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,seq,created_at
          FROM steers WHERE thread_id=?2 AND turn_number<=?3
-           AND (turn_number<?3 OR ?4 IS NULL OR id<=?4) ORDER BY id",
-        params![thread, source, turn, steer],
+           AND (turn_number<?3 OR ?4 IS NULL OR (?5 AND id<=?4) OR (NOT ?5 AND id<?4)) ORDER BY id",
+        params![thread, source, turn, steer, steer_inclusive],
     )?;
     Ok(())
 }
@@ -252,7 +322,7 @@ impl Store {
                  mode,model,effort,?2,?2,1,'fork' FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
-        inherit(&tx, &thread, &origin)?;
+        inherit(&tx, &thread, &origin, request)?;
         let message = serde_json::to_string(&point.message).map_err(|e| ProjectError::Storage(e.to_string()))?;
         tx.execute(
             "INSERT INTO thread_forks(thread_id,request_key,source,boundary,message,latest)

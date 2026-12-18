@@ -235,6 +235,28 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     None => at += 1,
                 }
             }
+            b'c' if rest.starts_with(crowbar_protocol::lever::THREAD_LINK_PREFIX)
+                && before.is_none_or(char::is_whitespace)
+                && look.link.is_none() =>
+            {
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+                    .unwrap_or(rest.len());
+                let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+                if matches!(
+                    LinkTarget::parse(address),
+                    LinkTarget::Thread(_) | LinkTarget::Message(_, _)
+                ) {
+                    flush!(at);
+                    let mut inner = look.clone();
+                    inner.link = Some(address.to_string());
+                    out.push(address, &inner);
+                    at += address.len();
+                    plain_from = at;
+                } else {
+                    at += 1;
+                }
+            }
             b'h' if (rest.starts_with("https://") || rest.starts_with("http://"))
                 && !before.is_some_and(char::is_alphanumeric)
                 && look.link.is_none() =>
@@ -619,6 +641,35 @@ mod tests {
         let parsed = line("[`Code`](crowbar-thread://t-abc)");
         assert_eq!(parsed.text, "Code");
         assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
+    }
+
+    #[test]
+    fn bare_thread_and_message_links_parse_only_when_standalone_and_valid() {
+        let parsed = line("See crowbar-thread://t-abc#turn-3, and crowbar-thread://t-def.");
+        let links: Vec<(&str, &str)> = parsed
+            .spans
+            .iter()
+            .filter_map(|span| Some((&parsed.text[span.range.clone()], span.look.link.as_deref()?)))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("crowbar-thread://t-abc#turn-3", "crowbar-thread://t-abc#turn-3"),
+                ("crowbar-thread://t-def", "crowbar-thread://t-def"),
+            ]
+        );
+        for literal in [
+            "crowbar-thread://t-abc#turn",
+            "crowbar-thread://t-abc#turn-0",
+            "![Image](crowbar-thread://t-abc)",
+            r"\[Literal](crowbar-thread://t-abc)",
+            "`crowbar-thread://t-abc#turn-1`",
+        ] {
+            assert!(
+                line(literal).spans.iter().all(|span| span.look.link.is_none()),
+                "{literal}"
+            );
+        }
     }
 
     #[test]

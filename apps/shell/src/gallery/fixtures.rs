@@ -510,6 +510,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         text: "It runs from cron, not as a service.".into(),
         at: 68,
         seq: None,
+        created_at: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),

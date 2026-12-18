@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: MIT
+use super::super::focus::reveal_on_focus;
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
 use super::*;
-use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint};
+use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
+
+pub(crate) fn format_message_time(at: i64, now: i64) -> Option<String> {
+    use chrono::{Datelike, TimeZone};
+    let at = chrono::Local.timestamp_opt(at, 0).single()?;
+    let now = chrono::Local.timestamp_opt(now, 0).single()?;
+    if at.date_naive() == now.date_naive() {
+        Some(at.format("%-I:%M %p").to_string())
+    } else if at.year() == now.year() {
+        Some(at.format("%b %-d, %-I:%M %p").to_string())
+    } else {
+        Some(at.format("%b %-d, %Y, %-I:%M %p").to_string())
+    }
+}
 
 /// The fill of what the person said.
 /// The amber YOLO mode and a root allowance show in: the theme's warning
@@ -241,6 +255,20 @@ pub(super) struct TurnView<'a> {
     pub(super) palette: Palette,
     pub(super) sel: &'a SelectionRenderCtx<'a>,
     pub(super) shimmer_phase: Option<f32>,
+}
+
+struct PersonMessageMeta<'a> {
+    point: ForkPoint,
+    text: &'a str,
+    timestamp: Option<i64>,
+    prefix: Option<&'static str>,
+    group_id: SharedString,
+}
+
+struct SteerRow<'a> {
+    point: Option<ForkPoint>,
+    scope: &'a str,
+    steer: &'a agent::types::Steer,
 }
 
 pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
@@ -1305,10 +1333,34 @@ impl AgentSurface {
             reading.message(point, self.branch_message(controller, point, row, view, window, cx))
         };
         let steer_row = |scope: &str, steer: &agent::types::Steer, window: &mut Window, cx: &mut Context<Self>| {
-            let row = self.steered_message_block(controller.state.thread(), scope, steer, p, sel, cx);
             let Some(index) = turn.steered.iter().position(|s| std::ptr::eq(s, steer)) else {
-                return row;
+                return self.steered_message_block(
+                    controller,
+                    SteerRow {
+                        point: None,
+                        scope,
+                        steer,
+                    },
+                    view,
+                    window,
+                    cx,
+                );
             };
+            let point = ForkPoint {
+                turn: turn.turn,
+                message: ForkMessage::Steer(index as u32),
+            };
+            let row = self.steered_message_block(
+                controller,
+                SteerRow {
+                    point: Some(point),
+                    scope,
+                    steer,
+                },
+                view,
+                window,
+                cx,
+            );
             branch(row, ForkMessage::Steer(index as u32), window, cx)
         };
         let working = matches!(turn.state, agent::TurnState::Working);
@@ -1422,8 +1474,13 @@ impl AgentSurface {
             {
                 turn_col = turn_col.child(delegate);
             }
-            if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
-                let bubble = message_bubble_with(
+            let point = ForkPoint {
+                turn: turn.turn,
+                message: ForkMessage::Message,
+            };
+            let group_id = SharedString::from(format!("person-msg-{}", turn.turn));
+            let bubble = if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
+                message_bubble_with(
                     &format!("turn-user-{}", turn.turn),
                     turn.message.clone(),
                     in_quotes,
@@ -1431,11 +1488,32 @@ impl AgentSurface {
                     p,
                     &self.quote_sources(cx),
                     sel,
-                );
-                turn_col = turn_col.child(branch(bubble, ForkMessage::Message, window, cx));
+                )
             } else {
-                turn_col = turn_col.child(branch(div(), ForkMessage::Message, window, cx));
-            }
+                div()
+            };
+            let footer = self.person_message_footer(
+                controller,
+                PersonMessageMeta {
+                    point,
+                    text: &turn.message,
+                    timestamp: turn.started,
+                    prefix: None,
+                    group_id: group_id.clone(),
+                },
+                view,
+                window,
+                cx,
+            );
+            let msg_block = div()
+                .w_full()
+                .group(group_id)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(bubble)
+                .when_some(footer, gpui::ParentElement::child);
+            turn_col = turn_col.child(branch(msg_block, ForkMessage::Message, window, cx));
         }
         let elapsed = turn.elapsed(now).map(|seconds| match seconds {
             0 if !working => "under a second".to_string(),
@@ -1880,16 +1958,226 @@ impl AgentSurface {
         turn_col
     }
 
+    fn person_message_footer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        meta: PersonMessageMeta<'_>,
+        view: &TurnView<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let PersonMessageMeta {
+            point,
+            text,
+            timestamp,
+            prefix,
+            group_id,
+        } = meta;
+        let p = view.palette;
+        let scroll = &view.reading.handle;
+        let state = &controller.state;
+        let time_label = timestamp.and_then(|at| format_message_time(at, view.now));
+        let has_text = !text.trim().is_empty();
+        let active_thread = state.threads().iter().find(|row| {
+            !row.archived
+                && Some(row.thread.as_str()) == state.thread()
+                && row.parent.is_none()
+                && row.side.as_ref().is_none_or(|s| s.independent)
+        });
+        let edit_enabled = active_thread.is_some_and(|row| {
+            state.connected() && !state.is_busy() && row.project_choices.is_empty() && !controller.forking
+        });
+        let show_edit = has_text && active_thread.is_some();
+        let link_url = state.thread().and_then(|thread| message_link(thread, point));
+        if prefix.is_none() && time_label.is_none() && !show_edit && !has_text && link_url.is_none() {
+            return None;
+        }
+        let point_key = match point.message {
+            ForkMessage::Message => format!("{}", point.turn),
+            ForkMessage::Steer(index) => format!("{}:steer-{index}", point.turn),
+            ForkMessage::Reply => format!("{}:reply", point.turn),
+        };
+        let mut row = div().w_full().flex().items_center().justify_end().gap(px(2.));
+        let meta_text = match (prefix, time_label) {
+            (Some(note), Some(time)) => Some(format!("{note} · {time}")),
+            (Some(note), None) => Some(note.to_string()),
+            (None, Some(time)) => Some(time),
+            (None, None) => None,
+        };
+        if let Some(meta) = meta_text {
+            row = row.child(
+                div()
+                    .pr(px(4.))
+                    .text_size(px(style::META))
+                    .line_height(px(16.))
+                    .text_color(rgb(p.muted))
+                    .child(meta),
+            );
+        }
+        let footer_button = |id: String,
+                             glyph: &'static str,
+                             label: &'static str,
+                             enabled: bool,
+                             pinned: bool,
+                             glyph_color: u32,
+                             group: SharedString,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+            let base = div()
+                .id(SharedString::from(id.clone()))
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_disabled(!enabled)
+                .relative()
+                .flex_none()
+                .size(px(24.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(transparent_black())
+                .when(!pinned, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                .when(enabled, |d| {
+                    reveal_on_focus(d, &[scroll], window, cx)
+                        .cursor_pointer()
+                        .focus(move |s| s.opacity(1.).border_color(rgb(p.focus)))
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                })
+                .child(icon(glyph, glyph_color, 14.))
+                .child(self.thread_control(id))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            crate::ui::hint(base, label.to_string(), p)
+        };
+        if show_edit && let Some(current) = active_thread {
+            let id = format!("message-edit:{point_key}");
+            let thread = current.thread.clone();
+            let thread_key = thread.clone();
+            let body = text.to_string();
+            let body_key = body.clone();
+            let edit = footer_button(
+                id,
+                "pencil",
+                "Edit in fork",
+                edit_enabled,
+                false,
+                p.muted,
+                group_id.clone(),
+                window,
+                cx,
+            )
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if edit_enabled {
+                    this.action(
+                        ThreadAction::EditMessage {
+                            thread: thread_key.clone(),
+                            point,
+                            text: body_key.clone(),
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if edit_enabled {
+                    cx.stop_propagation();
+                    this.action(
+                        ThreadAction::EditMessage {
+                            thread: thread.clone(),
+                            point,
+                            text: body.clone(),
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }));
+            row = row.child(edit);
+        }
+        if has_text {
+            let id = format!("message-copy:{point_key}");
+            let copied = self.is_copied(&id);
+            let glyph_color = if copied {
+                crowbar_theme::ensure_contrast(p.success(), p.canvas, 3.0)
+            } else {
+                p.muted
+            };
+            let copy_id = id.clone();
+            let copy_id_key = id.clone();
+            let body = text.to_string();
+            let body_key = body.clone();
+            let copy = footer_button(
+                id,
+                if copied { "check" } else { "copy" },
+                if copied { "Copied" } else { "Copy message" },
+                true,
+                copied,
+                glyph_color,
+                group_id.clone(),
+                window,
+                cx,
+            )
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.copy_code(copy_id_key.clone(), body_key.clone(), cx);
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.copy_code(copy_id.clone(), body.clone(), cx);
+            }));
+            row = row.child(copy);
+        }
+        if let Some(url) = link_url {
+            let id = format!("message-link:{point_key}");
+            let copied = self.is_copied(&id);
+            let glyph_color = if copied {
+                crowbar_theme::ensure_contrast(p.success(), p.canvas, 3.0)
+            } else {
+                p.muted
+            };
+            let link_id = id.clone();
+            let link_id_key = id.clone();
+            let url_key = url.clone();
+            let link = footer_button(
+                id,
+                if copied { "check" } else { "link" },
+                if copied { "Link copied" } else { "Copy link" },
+                true,
+                copied,
+                glyph_color,
+                group_id,
+                window,
+                cx,
+            )
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.copy_code(link_id_key.clone(), url_key.clone(), cx);
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.copy_code(link_id.clone(), url.clone(), cx);
+            }));
+            row = row.child(link);
+        }
+        Some(row)
+    }
+
     fn steered_message_block(
         &self,
-        thread_id: Option<&str>,
-        scope: &str,
-        steer: &agent::types::Steer,
-        p: Palette,
-        sel: &SelectionRenderCtx<'_>,
+        controller: &AgentRenderSnapshot,
+        item: SteerRow<'_>,
+        view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut col = div().w_full().flex().flex_col().gap(px(6.));
+        let SteerRow { point, scope, steer } = item;
+        let p = view.palette;
+        let sel = view.sel;
+        let thread_id = controller.state.thread();
+        let group_id = SharedString::from(format!("person-steer-{scope}"));
+        let mut col = div().w_full().group(group_id.clone()).flex().flex_col().gap(px(4.));
         if let Some(thumbs) = self.attachment_thumbnails_row(thread_id, &steer.images, p, cx) {
             col = col.child(thumbs);
         }
@@ -1905,15 +2193,34 @@ impl AgentSurface {
                 sel,
             ));
         }
-        col.child(
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .text_size(px(style::META))
-                .text_color(rgb(p.muted))
-                .child("Sent while the Agent worked"),
-        )
+        if let Some(point) = point
+            && let Some(footer) = self.person_message_footer(
+                controller,
+                PersonMessageMeta {
+                    point,
+                    text: &steer.text,
+                    timestamp: steer.created_at,
+                    prefix: Some("Sent while the Agent worked"),
+                    group_id,
+                },
+                view,
+                window,
+                cx,
+            )
+        {
+            col = col.child(footer);
+        } else {
+            col = col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Sent while the Agent worked"),
+            );
+        }
+        col
     }
 
     fn attachment_thumbnails_row(

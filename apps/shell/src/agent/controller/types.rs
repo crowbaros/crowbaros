@@ -180,6 +180,11 @@ pub(crate) enum ThreadAction {
         thread: String,
         point: crowbar_protocol::lever::ForkPoint,
     },
+    EditMessage {
+        thread: String,
+        point: crowbar_protocol::lever::ForkPoint,
+        text: String,
+    },
     ForkFolder(FolderAction),
     OpenOrigin {
         thread: String,

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
-use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, LinkTarget, THREAD_LINK_PREFIX, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -383,13 +383,19 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             && let target = LinkTarget::parse(url)
             && target != LinkTarget::Other
         {
-            let row = match target {
-                LinkTarget::Thread(id) => sel.linked_thread(id),
-                _ => None,
+            let row = target.thread_id().and_then(|id| sel.linked_thread(id));
+            let point = target.point();
+            let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
+            let title: Cow<'_, str> = match (row, point) {
+                (Some(_), Some(ForkPoint { turn, message })) => Cow::Owned(match message {
+                    ForkMessage::Message => format!("{base_title} · turn {turn}"),
+                    ForkMessage::Steer(index) => format!("{base_title} · turn {turn}, follow-up {}", index + 1),
+                    ForkMessage::Reply => format!("{base_title} · reply {turn}"),
+                }),
+                _ => Cow::Borrowed(base_title),
             };
-            let title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
-            let active = row.filter(|row| sel.can_follow(row));
+            let active = row.filter(|row| sel.can_follow(row, point.is_some()));
             let ink = if active.is_some() {
                 evidence::link_ink(p)
             } else {
@@ -403,7 +409,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
                 underline: None,
                 strikethrough: None,
             };
-            display.push_str(title);
+            display.push_str(&title);
             runs.push(chip(title.len(), FontWeight::SEMIBOLD, ink));
             let label_end = display.len();
             let mark = " ● ";
@@ -417,6 +423,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
                     range.clone(),
                     Link::Thread {
                         id: row.thread.clone(),
+                        point,
                         name: format!("Open thread {title}, {status}"),
                     },
                 ));
@@ -478,8 +485,44 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
     })
 }
 
+fn push_plain_with_thread_links(text: &mut String, spans: &mut Vec<markdown::Span>, source: &str) {
+    let mut at = 0;
+    let mut plain_from = 0;
+    while at < source.len() {
+        let rest = &source[at..];
+        let before = source[..at].chars().next_back();
+        if rest.starts_with(THREAD_LINK_PREFIX) && before.is_none_or(char::is_whitespace) {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+                .unwrap_or(rest.len());
+            let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+            if matches!(
+                LinkTarget::parse(address),
+                LinkTarget::Thread(_) | LinkTarget::Message(_, _)
+            ) {
+                text.push_str(&source[plain_from..at]);
+                let start = text.len();
+                text.push_str(address);
+                spans.push(markdown::Span {
+                    range: start..text.len(),
+                    look: markdown::Look {
+                        link: Some(address.to_string()),
+                        ..Default::default()
+                    },
+                });
+                at += address.len();
+                plain_from = at;
+                continue;
+            }
+        }
+        at += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    text.push_str(&source[plain_from..]);
+}
+
 /// A line of what the person typed, with what they put between backticks
-/// as code. Nothing else they typed is taken for markup.
+/// as code and bare local thread links preserved as links. Nothing else
+/// they typed is taken for markup.
 pub(crate) fn code_spans(source: &str) -> markdown::Line {
     let mut text = String::new();
     let mut spans = Vec::new();
@@ -489,11 +532,11 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
         match after.find('`') {
             None => break,
             Some(0) => {
-                text.push_str(&rest[..open + 2]);
+                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open + 2]);
                 rest = &after[1..];
             }
             Some(close) => {
-                text.push_str(&rest[..open]);
+                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open]);
                 let start = text.len();
                 text.push_str(&after[..close]);
                 spans.push(markdown::Span {
@@ -507,7 +550,7 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
             }
         }
     }
-    text.push_str(rest);
+    push_plain_with_thread_links(&mut text, &mut spans, rest);
     markdown::Line { text, spans }
 }
 

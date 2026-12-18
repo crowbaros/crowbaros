@@ -3010,7 +3010,7 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, shares, at, images, documents, seq FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, context, shares, at, images, documents, seq, created_at FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -3019,6 +3019,7 @@ impl Store {
                 let raw_images: Option<String> = r.get(5)?;
                 let raw_documents: Option<String> = r.get(6)?;
                 let seq: Option<i64> = r.get(7)?;
+                let created_at: Option<i64> = r.get(8)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SteerRecord {
@@ -3035,6 +3036,7 @@ impl Store {
                             .unwrap_or_default(),
                         at: r.get::<_, i64>(4)? as u64,
                         seq: seq.and_then(|n| u64::try_from(n).ok()),
+                        created_at,
                     },
                 ))
             })
