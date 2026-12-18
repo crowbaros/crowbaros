@@ -28,7 +28,7 @@ mod browse;
 mod trial;
 pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    DraftChoice, DraftReview, TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock,
+    DraftChoice, DraftReview, EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock,
     TrialPalette, TrialReview, TrialStatus,
 };
 

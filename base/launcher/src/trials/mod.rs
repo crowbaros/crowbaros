@@ -265,7 +265,7 @@ impl Session {
             }
             return Err(busy());
         }
-        if shown.choice.draft().is_some() {
+        if shown.choice.draft().is_some() || shown.choice.edit().is_some() {
             return Err(ActionError::conflict(
                 "Cancel the draft preview before applying a theme.",
             ));

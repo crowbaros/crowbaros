@@ -187,7 +187,9 @@ pub(super) fn desktop_picture<T>(
     trial: Option<Overlay>,
     send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
-    let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
+    let store = theme_store(home);
+    let saved = read_appearance(&store, uid)?;
+    let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved)) else {
         return wallpaper_data_in(
             home,
             uid,
@@ -196,13 +198,6 @@ pub(super) fn desktop_picture<T>(
             send,
         );
     };
-    if uid != crate::sys::uid() {
-        return Err("The saved appearance must belong to the person.".into());
-    }
-    let store = theme_store(home);
-    if choice.base_revision() < read_appearance(&store, uid)?.last_reset() {
-        return Err("The preview ended during recovery.".into());
-    }
     let info = choice
         .wallpaper()
         .filter(|info| info.revision == revision)
@@ -279,16 +274,25 @@ pub(super) fn recover_applications(person: &Account) {
 
 fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<Snapshot, String> {
     let saved = read_appearance(store, uid)?;
-    let trial = trial.filter(|shown| shown.choice.base_revision() >= saved.last_reset());
+    let trial = trial.filter(|shown| shown.choice.applies_to(&saved));
     let mut preferences = saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
     let mut active = if let Some(Overlay { choice, .. }) = &trial {
         let mut active = choice.active(preferences.studio);
-        active.follow_saved(&saved.active_without_path());
+        if let Some(edit) = choice.edit() {
+            preferences.reduced_motion = edit.reduced_motion;
+            preferences.high_contrast = active.contrast == crowbar_theme::accessibility::ContrastMode::High;
+        } else {
+            active.follow_saved(&saved.active_without_path());
+        }
         if !choice.keeps_photo() {
             wallpaper = choice.wallpaper().cloned();
         }
+        let wallpaper_choice = preferences.wallpaper;
         preferences = AppearancePreferences::beside(&active, Some(&preferences));
+        if choice.keeps_photo() && choice.edit().is_some() {
+            preferences.wallpaper = wallpaper_choice;
+        }
         active
     } else {
         saved.active(store)
@@ -296,7 +300,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
     active.background_path = None;
     let catalog = store.list_themes();
     let selected = catalog.iter().find(|theme| match &trial {
-        Some(shown) => shown.choice.draft().is_none() && *theme == shown.choice.design(),
+        Some(shown) => shown.choice.edit().is_none() && shown.choice.draft().is_none() && *theme == shown.choice.design(),
         None => saved.matches_theme(theme),
     });
     let shipped_backgrounds = if trial.is_some() {

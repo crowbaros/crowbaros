@@ -43,7 +43,7 @@ fn next(rx: &async_channel::Receiver<ActiveTheme>) -> ActiveTheme {
 }
 
 fn event(stream: &mut UnixStream, sequence: u64, active: Option<ActiveTheme>) {
-    write_json_line(stream, &Reply::Accepted(TrialPalette { sequence, active })).unwrap();
+    write_json_line(stream, &Reply::Accepted(TrialPalette { sequence, active, edit: None })).unwrap();
 }
 
 #[test]

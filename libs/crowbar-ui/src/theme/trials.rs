@@ -52,7 +52,7 @@ struct Palette {
     follows_desktop: bool,
     revision: u64,
     saved: ActiveTheme,
-    trial: Option<ActiveTheme>,
+    trial: Option<TrialPalette<ActiveTheme>>,
     displayed: ActiveTheme,
     tx: async_channel::Sender<ActiveTheme>,
 }
@@ -68,14 +68,24 @@ impl Palette {
         self.saved = saved.active;
     }
 
+    fn preview(&self) -> Option<&ActiveTheme> {
+        let trial = self.trial.as_ref()?;
+        if let Some(edit) = &trial.edit {
+            if edit.base_revision != self.revision {
+                return None;
+            }
+            if self.app == Some(Application::Editor) && edit.editor.is_some() {
+                return edit.editor.as_ref();
+            }
+        }
+        trial.active.as_ref().filter(|_| self.follows_desktop)
+    }
+
     fn publish(&mut self) -> bool {
-        let mut next = self
-            .trial
-            .as_ref()
-            .filter(|_| self.follows_desktop)
-            .unwrap_or(&self.saved)
-            .clone();
-        next.follow_saved(&self.saved);
+        let mut next = self.preview().unwrap_or(&self.saved).clone();
+        if self.trial.as_ref().is_some_and(|trial| trial.edit.is_none()) {
+            next.follow_saved(&self.saved);
+        }
         if next == self.displayed {
             return !self.tx.is_closed();
         }
@@ -106,13 +116,15 @@ impl Shared {
         palette.publish()
     }
 
-    fn trial(&self, store: &ThemeStore, active: Option<ActiveTheme>) -> bool {
+    fn trial(&self, store: &ThemeStore, change: Option<TrialPalette<ActiveTheme>>) -> bool {
         let mut palette = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if palette.trial == active {
+        if palette.trial == change {
             return !palette.tx.is_closed();
         }
-        palette.trial = active;
-        if let Ok(saved) = store.display_appearance() {
+        let continuing = change.as_ref().and_then(|event| event.edit.as_ref())
+            .is_some_and(|edit| edit.base_revision == palette.revision && palette.trial.is_some());
+        palette.trial = change;
+        if !continuing && let Ok(saved) = store.display_appearance() {
             let app = palette.app;
             palette.observe(Saved::resolve(store, Some(&saved), app));
         }
@@ -157,41 +169,29 @@ impl Shared {
             if sequence.is_some_and(|last| change.sequence <= last) {
                 continue;
             }
-            if let Some(active) = &change.active
-                && (change.sequence == 0 || !valid(active))
-            {
+            if !valid(&change) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            if !self.trial(store, change.active) {
+            sequence = Some(change.sequence);
+            let change = change.active.is_some().then_some(change);
+            if !self.trial(store, change) {
                 break;
             }
             *delay = Duration::from_millis(200);
-            sequence = Some(change.sequence);
         }
         Ok(())
     }
 }
 
-fn valid(active: &ActiveTheme) -> bool {
-    active.schema_version == crowbar_theme::SCHEMA_VERSION
-        && !active.studio
-        && active.contrast != crowbar_theme::accessibility::ContrastMode::High
-        && active.background_path.is_none()
-        && crowbar_theme::validate_slug(&active.theme_id).is_ok()
-        && !active.theme_name.trim().is_empty()
-        && active.theme_name.len() <= 128
-        && active
-            .background
-            .as_ref()
-            .is_none_or(|name| crowbar_theme::validate_filename(name).is_ok())
-        && active
-            .background_revision
-            .as_ref()
-            .is_none_or(|revision| crowbar_theme::wallpaper::valid_revision(revision))
-        && crowbar_theme::preferences::AppearancePreferences::default()
-            .display_colors(active.appearance, &active.colors, Default::default())
-            .colors
-            == active.colors
+fn valid(change: &TrialPalette<ActiveTheme>) -> bool {
+    let Some(active) = &change.active else { return change.edit.is_none() };
+    if change.sequence == 0 || !active.valid_preview() {
+        return false;
+    }
+    match &change.edit {
+        Some(edit) => edit.editor.as_ref().is_none_or(ActiveTheme::valid_preview),
+        None => !active.studio && active.contrast != crowbar_theme::accessibility::ContrastMode::High,
+    }
 }
 
 fn wait(stop: &UnixStream, socket: Option<&UnixStream>, delay: Option<Duration>) -> io::Result<bool> {

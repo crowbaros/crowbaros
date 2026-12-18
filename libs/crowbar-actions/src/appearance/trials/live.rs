@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ConnectedTrial, TrialWatch, connect, invalid_reply, request, unavailable, valid};
+use crate::{
+    ActionError,
+    appearance::{
+        AppearancePaths, WallpaperOrigin,
+        drafts::{Draft, Picture, WallpaperStudy},
+        pictures, revision, themes,
+    },
+};
+use crowbar_ipc::line::{read_bounded_line, write_json_line};
+use crowbar_protocol::launcher::{EditPreview, EditReady, EditSettings, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo};
+use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, artwork::Recipe, personalization::Field, wallpaper};
+use std::{
+    io::Write,
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
+
+#[derive(Clone)]
+struct ReviewedPicture(Picture);
+
+impl PartialEq for ReviewedPicture {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.preview().digest == other.0.preview().digest
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum PictureSource {
+    Keep,
+    Builtin,
+    Catalog(Box<Theme>, String, Option<[u8; 32]>),
+    Draft(ReviewedPicture),
+    Study(Recipe),
+}
+
+#[derive(Clone, PartialEq)]
+enum Palette {
+    Settings(Box<EditPreview<ActiveTheme>>),
+    Design(Appearance, Box<ThemeColors>),
+}
+
+/// A visual change in Settings or Theme Studio. Preparing it never takes the appearance writer.
+#[derive(Clone, PartialEq)]
+pub struct LiveEdit {
+    palette: Palette,
+    picture: PictureSource,
+}
+
+impl LiveEdit {
+    pub fn settings(base_revision: u64, active: ActiveTheme, editor: ActiveTheme, reduced_motion: bool) -> Self {
+        Self {
+            palette: Palette::Settings(Box::new(EditPreview {
+                active,
+                settings: EditSettings { base_revision, reduced_motion, editor: Some(editor) },
+                keep_wallpaper: true,
+                wallpaper_bytes: 0,
+            })),
+            picture: PictureSource::Keep,
+        }
+    }
+
+    pub fn builtin(mut self) -> Self {
+        self.picture = PictureSource::Builtin;
+        self
+    }
+
+    pub fn catalog(mut self, theme: &Theme, background: &str, digest: Option<[u8; 32]>) -> Self {
+        self.picture = PictureSource::Catalog(Box::new(theme.clone()), background.into(), digest);
+        self
+    }
+
+    pub fn design(draft: &Draft, study: Option<&WallpaperStudy>) -> Self {
+        let picture = match (study, draft.selected()) {
+            (Some(study), _) => PictureSource::Study(study.recipe()),
+            (None, Some(index)) => PictureSource::Draft(ReviewedPicture(draft.pictures()[index].clone())),
+            _ => PictureSource::Keep,
+        };
+        Self { palette: Palette::Design(draft.variant, Box::new(draft.colors())), picture }
+    }
+
+    fn prepare(self, paths: &AppearancePaths, cache: &mut Option<Cached>) -> Result<Prepared, ActionError> {
+        let mut picture = self.picture;
+        let mut edit = match self.palette {
+            Palette::Settings(edit) => *edit,
+            Palette::Design(tone, colors) => {
+                let saved = paths.theme_store().display_appearance().map_err(revision::store_error)?;
+                if saved.wallpaper_pinned() {
+                    picture = PictureSource::Keep;
+                }
+                let display = saved.preferences().display_colors(tone, &colors, Field {
+                    locked: saved.personalization().locked_accent,
+                    ..Default::default()
+                });
+                EditPreview {
+                    active: ActiveTheme {
+                        theme_id: "draft-preview".into(),
+                        theme_name: "Draft preview".into(),
+                        appearance: tone,
+                        colors: display.colors,
+                        contrast: display.contrast,
+                        background: (picture != PictureSource::Keep).then(|| "draft-wallpaper".into()),
+                        background_revision: None,
+                        ..saved.active_without_path()
+                    },
+                    settings: EditSettings {
+                        base_revision: saved.revision(),
+                        editor: None,
+                        reduced_motion: saved.preferences().reduced_motion,
+                    },
+                    keep_wallpaper: false,
+                    wallpaper_bytes: 0,
+                }
+            }
+        };
+        edit.keep_wallpaper = picture == PictureSource::Keep;
+        let pixels = match picture {
+            PictureSource::Keep | PictureSource::Builtin => None,
+            _ => {
+                if cache.as_ref().is_none_or(|cached| cached.source != picture) {
+                    *cache = Some(Cached::load(paths, picture)?);
+                }
+                cache.as_ref().map(|cached| cached.pixels.clone())
+            }
+        };
+        if let Some(bytes) = &pixels {
+            let (info, _) = wallpaper::decode(bytes).map_err(ActionError::invalid_input)?;
+            edit.active.background_revision = Some(info.revision);
+            edit.wallpaper_bytes = bytes.len() as u32;
+        } else if !edit.keep_wallpaper {
+            edit.active.background_revision = None;
+        }
+        Ok(Prepared { edit, pixels })
+    }
+}
+
+struct Cached {
+    source: PictureSource,
+    pixels: Arc<Vec<u8>>,
+}
+
+impl Cached {
+    fn load(paths: &AppearancePaths, source: PictureSource) -> Result<Self, ActionError> {
+        let pixels = match &source {
+            PictureSource::Catalog(theme, name, digest) => themes::preview_pixels(paths, theme, name, *digest)?,
+            PictureSource::Draft(ReviewedPicture(picture)) => {
+                pictures::bundled_pixels(Path::new(picture.name()), picture.verified_bytes()?)?
+            }
+            PictureSource::Study(recipe) => {
+                let rgba = recipe.render(1280, 720, &|| false).ok_or_else(unavailable)?;
+                pictures::encode(WallpaperOrigin::Bundled, 1280, 720, &rgba)?
+            }
+            _ => return Err(invalid_reply()),
+        };
+        Ok(Self { source, pixels: Arc::new(pixels) })
+    }
+}
+
+struct Prepared {
+    edit: EditPreview<ActiveTheme>,
+    pixels: Option<Arc<Vec<u8>>>,
+}
+
+impl Prepared {
+    fn publish(self, mut socket: UnixStream) -> Result<ConnectedTrial, ActionError> {
+        let ready: EditReady = request(&mut socket, TrialCommand::PreviewEdit {})?;
+        write_json_line(&mut socket, &self.edit).map_err(|_| invalid_reply())?;
+        if let Some(bytes) = self.pixels
+            && self.edit.active.background_revision != ready.wallpaper_revision
+        {
+            socket.write_all(&bytes).map_err(|_| invalid_reply())?;
+        }
+        let reply = read_bounded_line(&socket, MAX_REPLY_BYTES).map_err(|_| invalid_reply())?;
+        let Reply::Accepted(info) = serde_json::from_str::<Reply<TrialInfo>>(&reply).map_err(|_| invalid_reply())? else {
+            return Err(invalid_reply());
+        };
+        if !valid(&info) || info.base_revision != self.edit.settings.base_revision
+            || info.theme_id != self.edit.active.theme_id || info.draft.is_some()
+            || info.background != self.edit.active.background || info.keeps_photo != self.edit.keep_wallpaper
+        {
+            return Err(invalid_reply());
+        }
+        Ok(ConnectedTrial { info, owner: socket })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    running: bool,
+    pending: Option<LiveEdit>,
+    sending: Option<UnixStream>,
+    shown: Option<TrialWatch>,
+    cache: Option<Cached>,
+}
+
+struct Worker {
+    state: Mutex<State>,
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Worker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn run(self: Arc<Self>, paths: AppearancePaths) {
+        loop {
+            let (generation, edit, mut cache) = {
+                let mut state = self.lock();
+                let Some(edit) = state.pending.take() else {
+                    state.running = false;
+                    return;
+                };
+                (state.generation, edit, state.cache.take())
+            };
+            let result = self.send(&paths, generation, edit, &mut cache);
+            let mut state = self.lock();
+            state.sending = None;
+            if state.generation != generation {
+                if state.pending.is_some() {
+                    state.cache = cache;
+                }
+                continue;
+            }
+            state.cache = cache;
+            let weak = Arc::downgrade(&self);
+            state.shown = result.ok().and_then(|trial| trial.watch_end(move || Self::ended(weak, generation)).ok());
+            drop(state);
+            (self.changed)();
+        }
+    }
+
+    fn send(&self, paths: &AppearancePaths, generation: u64, edit: LiveEdit, cache: &mut Option<Cached>) -> Result<ConnectedTrial, ActionError> {
+        let prepared = edit.prepare(paths, cache)?;
+        let socket = connect(paths)?.ok_or_else(unavailable)?;
+        {
+            let mut state = self.lock();
+            if state.generation != generation {
+                return Err(unavailable());
+            }
+            state.sending = Some(socket.try_clone().map_err(|_| unavailable())?);
+        }
+        prepared.publish(socket)
+    }
+
+    fn ended(weak: Weak<Self>, generation: u64) {
+        if let Some(worker) = weak.upgrade() {
+            let mut state = worker.lock();
+            if state.generation == generation {
+                state.shown = None;
+                state.cache = None;
+                drop(state);
+                (worker.changed)();
+            }
+        }
+    }
+}
+
+/// Coalesce rapid edits on one worker and close a connected preview when the editor releases it.
+pub struct LivePreview {
+    worker: Arc<Worker>,
+    requested: Option<LiveEdit>,
+}
+
+impl LivePreview {
+    pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            worker: Arc::new(Worker { state: Mutex::default(), changed: Box::new(changed) }),
+            requested: None,
+        }
+    }
+
+    pub fn showing(&self) -> bool {
+        self.worker.lock().shown.is_some()
+    }
+
+    pub fn update(&mut self, paths: &AppearancePaths, next: Option<LiveEdit>) {
+        if self.requested == next || paths.launcher_socket.is_none() {
+            return;
+        }
+        self.requested.clone_from(&next);
+        let mut state = self.worker.lock();
+        state.generation = state.generation.wrapping_add(1);
+        if let Some(socket) = state.sending.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        state.pending = next;
+        if state.pending.is_none() {
+            state.shown = None;
+            state.cache = None;
+        } else if !state.running {
+            let paths = paths.clone();
+            let worker = self.worker.clone();
+            state.running = std::thread::Builder::new().name("desktop-edit".into()).spawn(move || worker.run(paths)).is_ok();
+            if !state.running {
+                state.shown = None;
+            }
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.requested = None;
+        let mut state = self.worker.lock();
+        state.generation = state.generation.wrapping_add(1);
+        state.pending = None;
+        state.shown = None;
+        state.cache = None;
+        if let Some(socket) = state.sending.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+impl Drop for LivePreview {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}

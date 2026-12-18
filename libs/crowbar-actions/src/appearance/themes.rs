@@ -200,6 +200,23 @@ fn applied(result: SaveResult) -> Result<ActiveTheme, AppearanceError> {
     }
 }
 
+pub(super) fn preview_pixels(
+    paths: &AppearancePaths,
+    theme: &Theme,
+    name: &str,
+    digest: Option<[u8; 32]>,
+) -> Result<Vec<u8>, ActionError> {
+    let store = paths.theme_store();
+    if !editor::explicit_preset(theme) && store.get_theme(&theme.id).as_ref() != Some(theme) {
+        return Err(ActionError::conflict("This theme changed. Review it again."));
+    }
+    let background = Background::stage(&store, theme, name.to_owned())?;
+    if digest.is_some_and(|digest| background.digest != digest) {
+        return Err(ActionError::conflict("This picture changed. Choose it again."));
+    }
+    Ok(background.pixels)
+}
+
 struct Background {
     name: String,
     source: PathBuf,

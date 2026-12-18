@@ -8,18 +8,18 @@ use crowbar_actions::{
 };
 use crowbar_ipc::{
     cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
-    line::write_json_line,
+    line::{read_buffered_request_line, write_json_line},
     peer_cred,
     process::peer_invocation,
 };
 use crowbar_protocol::launcher::{
-    Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialReview, TrialStatus,
+    EditPreview, EditReady, MAX_TRIAL_PALETTE_BYTES, Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialReview, TrialStatus,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use serde_json::Value;
 use std::{
-    io,
+    io::{self, BufReader, Read},
     os::unix::net::{UnixDatagram, UnixStream},
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
@@ -202,6 +202,15 @@ impl Trials {
         self.with(|s, _| s.observe_reset(revision));
     }
 
+    pub(crate) fn observe_saved(&self, saved: &crowbar_theme::store::SavedAppearance) {
+        self.with(|s, _| {
+            s.observe_reset(saved.last_reset());
+            if s.visible().is_some_and(|shown| shown.choice.edit().is_some() && shown.choice.base_revision() < saved.revision()) {
+                s.visible = None;
+            }
+        });
+    }
+
     pub(crate) fn current(&self) -> Option<person_state::Overlay> {
         self.with(|s, _| {
             s.visible().map(|v| person_state::Overlay {
@@ -226,6 +235,7 @@ impl Trials {
                 TrialPalette {
                     sequence: state.sequence,
                     active: state.session.visible().map(|shown| shown.choice.active(false)),
+                    edit: state.session.visible().and_then(|shown| shown.choice.edit().cloned()),
                 }
             };
             if sent != Some(palette.sequence) {
@@ -354,6 +364,37 @@ impl Trials {
         .to_value())
     }
 
+    fn read_edit(&self, paths: &AppearancePaths, client: &Client, stream: &UnixStream) -> Result<ThemeTrial, ActionError> {
+        let previous = self.with(|s, _| s.visible()
+            .filter(|shown| shown.ticket.owned_by(client))
+            .and_then(|shown| Some((shown.choice.wallpaper()?.revision.clone(), shown.choice.edit_pixels()?))));
+        let ready = EditReady { wallpaper_revision: previous.as_ref().map(|(revision, _)| revision.clone()) };
+        write_json_line(&mut &*stream, &Reply::Accepted(ready)).map_err(unavailable)?;
+        let mut reader = BufReader::new(stream);
+        let invalid = || ActionError::invalid_input("Invalid desktop preview.");
+        let line = read_buffered_request_line(&mut reader, MAX_TRIAL_PALETTE_BYTES).map_err(|_| invalid())?;
+        let edit: EditPreview<crowbar_theme::ActiveTheme> = serde_json::from_slice(&line).map_err(|_| invalid())?;
+        let count = edit.wallpaper_bytes as usize;
+        let pixels = if count == 0 {
+            None
+        } else if !(crowbar_theme::wallpaper::HEADER_LEN..=crowbar_theme::wallpaper::MAX_FILE_BYTES).contains(&count) {
+            return Err(invalid());
+        } else if let Some((revision, pixels)) = previous && edit.active.background_revision.as_ref() == Some(&revision) {
+            Some(pixels)
+        } else {
+            let mut data = vec![0; count];
+            reader.read_exact(&mut data).map_err(|_| invalid())?;
+            Some(Arc::new(data))
+        };
+        if !reader.buffer().is_empty() {
+            return Err(invalid());
+        }
+        ThemeTrial::stage_edit(paths, edit, pixels).map_err(|error| match error.kind {
+            ErrorKind::Conflict => stale(),
+            _ => invalid(),
+        })
+    }
+
     fn command(
         &self,
         paths: &AppearancePaths,
@@ -363,11 +404,11 @@ impl Trials {
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         if !matches!(
             command,
-            TrialCommand::Preview { .. } | TrialCommand::PreviewDraft { .. } | TrialCommand::Browse { .. }
+            TrialCommand::Preview { .. } | TrialCommand::PreviewEdit {} | TrialCommand::PreviewDraft { .. } | TrialCommand::Browse { .. }
         ) && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
             && let Ok(saved) = paths.theme_store().display_appearance()
         {
-            self.observe_reset(saved.last_reset());
+            self.observe_saved(&saved);
         }
         let response = match command {
             TrialCommand::Preview {
@@ -378,6 +419,12 @@ impl Trials {
                 return self.stage(stream, paths, client, connected, || {
                     ThemeTrial::stage(paths, &id, background.as_deref()).map_err(safe_error)
                 });
+            }
+            TrialCommand::PreviewEdit {} => {
+                if !matches!(client, Client::Person { .. }) {
+                    return Err(ActionError::permission_denied("A desktop edit needs a personal editor connection."));
+                }
+                return self.stage(stream, paths, client, true, || self.read_edit(paths, client, stream));
             }
             TrialCommand::PreviewDraft { review, connected } => {
                 if *client == Client::Shell {

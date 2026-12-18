@@ -6,13 +6,20 @@ use super::{
 };
 
 use crate::appearance::AppearanceRevision;
-use crowbar_protocol::launcher::DraftChoice;
+use crowbar_protocol::launcher::{DraftChoice, EditPreview, EditSettings};
+use crowbar_theme::store::SavedAppearance;
+use std::sync::Arc;
+
+enum Preview {
+    Saved(DraftChoice),
+    Edit(Box<EditPreview<ActiveTheme>>),
+}
 
 struct StagedDraft {
-    choice: DraftChoice,
-    expected: AppearanceRevision,
+    choice: Preview,
+    expected: SavedAppearance,
     theme: Theme,
-    pixels: Option<Vec<u8>>,
+    pixels: Option<Arc<Vec<u8>>>,
 }
 
 enum Source {
@@ -48,11 +55,77 @@ impl ThemeTrial {
         pixels: Option<Vec<u8>>,
     ) -> Result<Self, ActionError> {
         Self::new(Source::Draft(StagedDraft {
-            choice,
+            choice: Preview::Saved(choice),
+            expected: expected.choice().clone(),
+            theme,
+            pixels: pixels.map(Arc::new),
+        }))
+    }
+
+    /// Validate a path-free edit before making it visible. Edits cannot be applied through a trial.
+    pub fn stage_edit(
+        paths: &AppearancePaths,
+        edit: EditPreview<ActiveTheme>,
+        pixels: Option<Arc<Vec<u8>>>,
+    ) -> Result<Self, ActionError> {
+        let expected = paths.theme_store().display_appearance().map_err(revision::store_error)?;
+        revision::check_revision(&expected, Some(edit.settings.base_revision))?;
+        let active = &edit.active;
+        let invalid = || ActionError::invalid_input("Invalid desktop preview.");
+        if !active.valid_preview()
+            || edit.settings.editor.as_ref().is_some_and(|editor| {
+                !editor.valid_preview() || editor.studio != active.studio
+                || (editor.contrast == crowbar_theme::accessibility::ContrastMode::High)
+                    != (active.contrast == crowbar_theme::accessibility::ContrastMode::High)
+            })
+            || pixels.as_ref().map_or(0, |data| data.len()) != edit.wallpaper_bytes as usize
+            || edit.keep_wallpaper && pixels.is_some()
+        {
+            return Err(invalid());
+        }
+        if !edit.keep_wallpaper {
+            let info = pixels.as_ref().map(|data| wallpaper::decode(data).map(|(info, _)| info)).transpose().map_err(|_| invalid())?;
+            if info.as_ref().map(|i| &i.revision) != active.background_revision.as_ref() {
+                return Err(invalid());
+            }
+        }
+        let theme = Theme {
+            schema_version: active.schema_version,
+            id: active.theme_id.clone(),
+            name: active.theme_name.clone(),
+            appearance: active.appearance,
+            colors: active.colors.clone(),
+            author: String::new(),
+            credits: None,
+            backgrounds: vec![],
+            root_dir: None,
+            builtin: false,
+        };
+        Self::new(Source::Draft(StagedDraft {
+            choice: Preview::Edit(Box::new(edit)),
             expected,
             theme,
             pixels,
         }))
+    }
+
+    /// Mutable previews carry their own resolved settings until the next saved revision.
+    pub fn edit(&self) -> Option<&EditSettings<ActiveTheme>> {
+        match &self.source {
+            Source::Draft(StagedDraft { choice: Preview::Edit(edit), .. }) => Some(&edit.settings),
+            _ => None,
+        }
+    }
+
+    pub fn edit_pixels(&self) -> Option<Arc<Vec<u8>>> {
+        match &self.source {
+            Source::Draft(StagedDraft { choice: Preview::Edit(_), pixels, .. }) => pixels.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn applies_to(&self, saved: &SavedAppearance) -> bool {
+        self.base_revision() >= saved.last_reset() && self.edit().is_none_or(|edit| edit.base_revision == saved.revision())
     }
 
     fn from_prepared(prepared: PreparedTheme) -> Result<Self, AppearanceError> {
@@ -75,15 +148,15 @@ impl ThemeTrial {
         Ok(trial)
     }
 
-    fn expected(&self) -> &AppearanceRevision {
+    fn expected(&self) -> &SavedAppearance {
         match &self.source {
-            Source::Catalog(c) => &c.expected,
+            Source::Catalog(c) => c.expected.choice(),
             Source::Draft(d) => &d.expected,
         }
     }
 
     pub fn base_revision(&self) -> u64 {
-        self.expected().choice().revision()
+        self.expected().revision()
     }
 
     pub fn design(&self) -> &Theme {
@@ -95,8 +168,8 @@ impl ThemeTrial {
 
     pub fn draft(&self) -> Option<&DraftChoice> {
         match &self.source {
-            Source::Catalog(_) => None,
-            Source::Draft(d) => Some(&d.choice),
+            Source::Draft(StagedDraft { choice: Preview::Saved(draft), .. }) => Some(draft),
+            _ => None,
         }
     }
 
@@ -111,18 +184,24 @@ impl ThemeTrial {
     pub fn keeps_photo(&self) -> bool {
         match &self.source {
             Source::Catalog(c) => c.selection == Selection::KeepPhoto,
-            Source::Draft(d) => d.expected.choice().wallpaper_pinned(),
+            Source::Draft(d) => match &d.choice {
+                Preview::Saved(_) => d.expected.wallpaper_pinned(),
+                Preview::Edit(edit) => edit.keep_wallpaper,
+            },
         }
     }
 
     /// Whether the requested preview would hide a personal or unverified picture.
     pub fn replaces_pin(&self) -> bool {
-        self.expected().choice().wallpaper_pinned() && !self.keeps_photo()
+        self.expected().wallpaper_pinned() && !self.keeps_photo()
     }
 
     /// Resolve the staged design against the most recent Studio Mode setting.
     pub fn active(&self, studio: bool) -> ActiveTheme {
-        let saved = self.expected().choice();
+        if let Source::Draft(StagedDraft { choice: Preview::Edit(edit), .. }) = &self.source {
+            return edit.active.clone();
+        }
+        let saved = self.expected();
         let background = match &self.source {
             Source::Catalog(c) => c
                 .background
@@ -169,7 +248,7 @@ impl ThemeTrial {
     pub fn pixels(&self) -> Option<&[u8]> {
         match &self.source {
             Source::Catalog(c) => c.background.as_ref().map(|bg| bg.pixels.as_slice()),
-            Source::Draft(d) => d.pixels.as_deref(),
+            Source::Draft(d) => d.pixels.as_deref().map(Vec::as_slice),
         }
     }
 

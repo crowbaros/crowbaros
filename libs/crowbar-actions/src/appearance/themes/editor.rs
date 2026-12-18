@@ -21,7 +21,7 @@ pub fn theme_catalog(paths: &AppearancePaths) -> ThemeCatalog {
     ThemeCatalog { themes, shadowed }
 }
 
-fn explicit_preset(theme: &Theme) -> bool {
+pub(super) fn explicit_preset(theme: &Theme) -> bool {
     theme.builtin && theme.root_dir.is_none() && *theme == Preset::from(theme.appearance).builtin()
 }
 

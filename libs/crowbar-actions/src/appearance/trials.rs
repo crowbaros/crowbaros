@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+mod live;
+pub use live::{LiveEdit, LivePreview};
+
 use super::{
     AppReport, Appearance, AppearancePaths, ThemeApplyArgs, ThemeCancelArgs, ThemePreviewArgs, apply_theme_result,
     catalog_fingerprint, drafts,
@@ -166,7 +169,7 @@ fn connect(paths: &AppearancePaths) -> Result<Option<UnixStream>, ActionError> {
 }
 
 fn request<T: DeserializeOwned>(socket: &mut UnixStream, command: TrialCommand) -> Result<T, ActionError> {
-    let timeout = if matches!(command, TrialCommand::Current {}) {
+    let timeout = if matches!(command, TrialCommand::Current {} | TrialCommand::PreviewEdit {}) {
         Duration::from_secs(2)
     } else {
         Duration::from_secs(30)
