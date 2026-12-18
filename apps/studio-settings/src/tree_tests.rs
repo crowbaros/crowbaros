@@ -2172,12 +2172,14 @@ pub(crate) mod tests {
         assert_eq!(store.display_appearance().unwrap(), saved);
     }
 
-    fn save_harbor_and_switches(
-        paths: AppearancePaths,
-        cx: &mut TestAppContext,
-        mut saved: impl FnMut(u64),
-        switch: impl FnOnce(),
-    ) {
+    enum AppearanceStep {
+        Preview(u64),
+        Saved(u64),
+        Light,
+        Away,
+    }
+
+    fn save_harbor_and_switches(paths: AppearancePaths, cx: &mut TestAppContext, mut step: impl FnMut(AppearanceStep)) {
         use crowbar_theme::style::{Density, Effects, Size, Style, StyleSettings};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2237,6 +2239,7 @@ pub(crate) mod tests {
             if let Some(name) = toggle {
                 click_control(cx, Role::Switch, name);
             }
+            step(AppearanceStep::Preview(revision));
             cx.simulate_keystrokes("ctrl-s");
             cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_none()));
             let current = store.saved_appearance().unwrap().unwrap();
@@ -2273,12 +2276,18 @@ pub(crate) mod tests {
                     Some(Toggled::True)
                 );
             }
-            saved(revision);
+            step(AppearanceStep::Saved(revision));
         }
         click_control(cx, Role::RadioButton, "Theme: Harbor");
         cx.simulate_keystrokes("home right");
         focused_radio(cx, "Theme: Nullkeel Light");
-        switch();
+        step(AppearanceStep::Light);
+        click_control(cx, Role::Tab, "Displays");
+        step(AppearanceStep::Away);
+        click_control(cx, Role::Tab, "Appearance");
+        cx.simulate_keystrokes("ctrl-f");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Nullkeel Light");
         cx.simulate_keystrokes("ctrl-s");
         assert_retry(cx);
         focused_radio(cx, "Theme: Nullkeel Light");
@@ -2292,35 +2301,30 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = window_paths(&dir, "config");
         super::add_harbor(&paths);
-        save_harbor_and_switches(
-            paths.clone(),
-            cx,
-            |_| {},
-            || {
+        save_harbor_and_switches(paths.clone(), cx, |step| {
+            if matches!(step, AppearanceStep::Away) {
                 crowbar_actions::appearance::apply_theme(&paths, "nord", None).unwrap();
-            },
-        );
+            }
+        });
     }
 
     #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_settings(cx: &mut TestAppContext) {
         use std::io::{Read, Write};
+        cx.executor().allow_parking();
         let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
         let paths = AppearancePaths::for_user().unwrap();
-        let mut draft = driver.try_clone().unwrap();
-        save_harbor_and_switches(
-            paths,
-            cx,
-            |revision| {
-                writeln!(driver, "{revision}").unwrap();
-                driver.read_exact(&mut [0]).unwrap();
-            },
-            || {
-                writeln!(draft, "draft").unwrap();
-                draft.read_exact(&mut [0]).unwrap();
-            },
-        );
+        save_harbor_and_switches(paths, cx, |step| {
+            match step {
+                AppearanceStep::Preview(revision) => writeln!(driver, "preview {revision}"),
+                AppearanceStep::Saved(revision) => writeln!(driver, "{revision}"),
+                AppearanceStep::Light => writeln!(driver, "draft"),
+                AppearanceStep::Away => writeln!(driver, "away"),
+            }
+            .unwrap();
+            driver.read_exact(&mut [0]).unwrap();
+        });
     }
 
     #[gpui::test]

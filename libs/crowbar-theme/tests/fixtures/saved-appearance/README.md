@@ -75,10 +75,14 @@ without the driver.
    across themes and gives Harbor semibold JetBrains Mono. A writer
    holding the lock prevents Save. The draft survives. After retry,
    the person changes only reduced motion and turns Studio Mode on and
-   off. At each revision, compare Settings, the shell's transferred
+   off. Before each Save, check that the shell has the complete draft
+   and its pixels while the command still reads the saved revision.
+   At each revision, compare Settings, the shell's transferred
    pixels, the frame command sent to a test peer, a newly opened Viewer,
    the terminal query and the generated Foot and Ghostty background colors.
-3. Preview Light and verify the command's trial ID. Cancel and check the
+3. Preview Light in Settings and leave Appearance. Check that Harbor
+   returns while Settings keeps the draft. Preview Light from the command
+   line and verify the command's trial ID. Cancel and check the
    returned revision. Repeat with a connected editor killed during Preview.
    Both previews use the interface lock with Light's default monospace.
    Both paths must keep the style choices and restore Harbor before expiry.
