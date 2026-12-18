@@ -15,6 +15,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod transfer;
 mod typography;
 mod vendor_apps;
 
@@ -106,11 +107,15 @@ pub enum ActionId {
     ThemeDownload,
     ThemeUpdate,
     AppsOpenFolder,
+    TransferStatus,
+    TransferSet,
+    TransferDevices,
+    TransferSend,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 71;
+    pub const COUNT: usize = 75;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -185,6 +190,10 @@ impl ActionId {
         Self::ThemeDownload,
         Self::ThemeUpdate,
         Self::AppsOpenFolder,
+        Self::TransferStatus,
+        Self::TransferSet,
+        Self::TransferDevices,
+        Self::TransferSend,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -261,6 +270,10 @@ impl ActionId {
             Self::ThemeDownload => 68,
             Self::ThemeUpdate => 69,
             Self::AppsOpenFolder => 70,
+            Self::TransferStatus => 71,
+            Self::TransferSet => 72,
+            Self::TransferDevices => 73,
+            Self::TransferSend => 74,
         }
     }
 
@@ -322,6 +335,7 @@ impl ActionId {
             | Self::ThemeUpdate
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
+            Self::TransferStatus | Self::TransferSet | Self::TransferDevices | Self::TransferSend => "transfer",
         }
     }
 
@@ -377,6 +391,10 @@ impl ActionId {
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
+            Self::TransferStatus => "status",
+            Self::TransferSet => "set",
+            Self::TransferDevices => "devices",
+            Self::TransferSend => "send",
         }
     }
 
@@ -440,6 +458,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::AppsList => apps_windows::describe(id, apps_windows::Action::AppsList),
         ActionId::AppsStart => apps_windows::describe(id, apps_windows::Action::AppsStart),
         ActionId::AppsOpenFolder => apps_windows::describe(id, apps_windows::Action::AppsOpenFolder),
+        ActionId::TransferStatus => transfer::describe(id, transfer::Action::Status),
+        ActionId::TransferSet => transfer::describe(id, transfer::Action::Set),
+        ActionId::TransferDevices => transfer::describe(id, transfer::Action::Devices),
+        ActionId::TransferSend => transfer::describe(id, transfer::Action::Send),
         ActionId::WindowsList => apps_windows::describe(id, apps_windows::Action::WindowsList),
         ActionId::WorkspacesShow => apps_windows::describe(id, apps_windows::Action::WorkspacesShow),
         ActionId::WindowsMove => apps_windows::describe(id, apps_windows::Action::WindowsMove),

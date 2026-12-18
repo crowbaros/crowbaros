@@ -385,7 +385,7 @@ the system's root, and says so.
 
 | What | Where | Who reads it |
 | --- | --- | --- |
-| Each desktop service's output | `/var/log/crowbar-<service>/current`, and the files svlogd rotated out beside it, oldest first by name. Each line starts with its time in UTC (`svlogd -tt`). svlogd starts a new file at 4 MiB and keeps ten ([`desktop/log-run`](desktop/log-run)) | The `socklog` group, which the person is in. Lever's and PipeWire's, which may hold the person's session, the person's group alone. The root helper's, its record of every act as root, root alone |
+| Each desktop service's output | `/var/log/crowbar-<service>/current`, and the files svlogd rotated out beside it, oldest first by name. Each line starts with its time in UTC (`svlogd -tt`). svlogd starts a new file at 4 MiB and keeps ten ([`desktop/log-run`](desktop/log-run)) | The `socklog` group, which the person is in. Lever's, Transfer's and PipeWire's, which may hold the person's session, the person's group alone. The root helper's, its record of every act as root, root alone |
 | The apps' output | `/var/log/crowbar-apps/current`, rotated as each desktop service's is. The launcher service and a thread's `apps start` give each app `/run/crowbar-apps-output` for its output, which the `crowbar-apps` service ([`desktop/apps-run`](desktop/apps-run)) links to its own output, the pipe runsv keeps for svlogd, so an app keeps writing though the service restarts. An app started while the link is missing writes nowhere, and one writing while svlogd cannot keep up waits for it, as a desktop service does | The person's group |
 | The system's log and the kernel's messages | `/var/log/socklog`, as above | The `socklog` group |
 | The kernel's messages from this boot | `/var/log/dmesg.log`, which Void writes at the end of stage 1 | The `socklog` group. Void makes it root's alone, as `kernel.dmesg_restrict` is set, and Base opens it to the group that already reads the kernel's messages in `socklog/kernel` |
@@ -670,6 +670,44 @@ Ghostty leaves the titlebar to Fulcrum with `gtk-titlebar = false`.
 It runs in single-instance mode so the appearance actions can ask the
 running app to reload over the session bus. A standalone instance such as
 `ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
+
+## Nearby transfers
+
+runit starts [`crowbar-transfer`](transfer/) through
+[`desktop/transfer-run`](desktop/transfer-run). The script drops to the
+person's account and runs `crowbar-launcher as-app` to supply their home
+and session bus. The service listens on a private
+[`/run/user/<uid>/crowbar-transfer/socket`](../libs/crowbar-protocol/README.md)
+even with discovery off, the default. With discovery on it joins LocalSend's
+IPv4 multicast group at `224.0.0.167:53317` over UDP and serves HTTPS on
+TCP port 53317. [`crowbar transfer set`](../libs/crowbar-actions/README.md#nearby-transfers)
+opens or closes those listeners without a restart. Turning discovery off
+also clears nearby devices and cancels transfers.
+
+The hostname and `~/Downloads` supply the initial name and destination.
+The service saves schema 1 settings and trusted device fingerprints in
+`$XDG_CONFIG_HOME/crowbaros/transfer.json`. Its self-signed certificate and
+key live together in `$XDG_STATE_HOME/crowbaros/transfer/identity.json`.
+Both files are private to the person (mode `0600`). The default roots are
+`~/.config` and `~/.local/state`.
+
+For an incoming request, only a TLS client that proves possession of a
+trusted certificate's key can skip review. The service sends a plain
+completion notification through `crowbar-notify` on the person's bus.
+Other requests wait up to two minutes for approval. The service asks the
+launcher for `com.crowbaros.Transfer.desktop`. When the review app is absent,
+the request stays available to a local client until it expires or the sender
+disconnects. No transfer app is bundled with this service.
+
+The [LocalSend engine](../libs/crowbar-transfer/) checks each relative path
+and refuses symbolic links. It streams each file to a private `.partial`
+beside the destination. It checks the declared length and any supplied
+SHA-256 before publishing the file, choosing a free suffix on collision.
+The service keeps up to 64 recent receipts in memory, bounded by the socket
+reply size. The only workspace crates allowed to name `ureq` are this
+engine, for certificate-pinned LocalSend registration, and
+`crowbar-vendor-apps`, for installer downloads. Only the service links
+the LocalSend engine.
 
 ## Offline spelling
 

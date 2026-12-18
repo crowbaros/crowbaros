@@ -1,0 +1,27 @@
+[package]
+name = "crowbar-transfer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Pure-Rust LocalSend v2 transfer engine for CrowbarOS"
+
+[dependencies]
+crowbar-fs = { path = "../crowbar-fs" }
+crowbar-protocol = { path = "../crowbar-protocol" }
+getrandom = "0.4"
+httparse = "1"
+percent-encoding = "2"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+ureq = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

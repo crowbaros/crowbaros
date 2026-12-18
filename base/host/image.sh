@@ -104,7 +104,7 @@ if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" 
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config.ghostty" "$config/ghostty/config.ghostty"
 fi
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
-for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do
+for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer; do
   install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
   install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"

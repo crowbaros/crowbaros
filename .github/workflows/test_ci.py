@@ -696,6 +696,13 @@ class Changes(unittest.TestCase):
         self.assertEqual(selected(f'{shell} {viewer}'), [])
         self.assertEqual(selected(viewer), ['--bin', viewer])
 
+    def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
+        head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['rust_packages'].split(), ['crowbar-transfer', 'crowbar-transfer-service'])
+        self.assertEqual(needs['interface_packages'], '')
+        self.assertEqual(needs['boot'], 'true')
+
     def test_shared_libs_propagate_to_their_dependents(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
         needs = self.needs(base=self.first, head=head)

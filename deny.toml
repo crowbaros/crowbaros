@@ -69,7 +69,7 @@ deny = [
         "gpui-pre-platform",
         "gpui-pre-wgpu",
     ], reason = "UI crates are allowed only in crowbar-ui and apps/*" },
-    { crate = "ureq", wrappers = ["crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, fetches over HTTP" },
+    { crate = "ureq", wrappers = ["crowbar-transfer", "crowbar-vendor-apps"], reason = "only the LocalSend engine and the vendor-app installer use HTTP" },
     { crate = "backhand", wrappers = ["crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, reads SquashFS; the crowbar command's tests write one to install from" },
     { crate = "liblzma", wrappers = ["backhand", "crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks xz; the crowbar command's tests pack a Debian package to install from" },
     { crate = "ruzstd", wrappers = ["crowbar-cli", "crowbar-vendor-apps"], reason = "only the vendor-app installer, crowbar-vendor-apps, unpacks zstd; the crowbar command's tests pack a release to install from" },

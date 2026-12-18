@@ -21,7 +21,10 @@ fn the_whole_catalog_reads_back_as_it_was_printed() {
     let catalog = describe();
     let printed = serde_json::to_string(&catalog).unwrap();
     let bytes = printed.len() + 1;
-    assert!(bytes <= 256 * 1024, "Action discovery uses {bytes} bytes");
+    assert!(
+        bytes <= crowbar_ipc::frames::DEFAULT_MAX_FRAME,
+        "Action discovery uses {bytes} bytes"
+    );
     let read: CatalogDescription = serde_json::from_str(&printed).unwrap();
     assert_eq!(read, catalog);
     assert_eq!(serde_json::to_string(&read).unwrap(), printed);

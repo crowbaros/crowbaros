@@ -51,6 +51,7 @@ in `PROGRAMS`.
 | Apps | The launcher service, when the shell asks or `crowbar apps start` does | The person's account |
 | The notification service, `crowbar-notify`, and the portal backend, `crowbar-portal` | The session bus, the first time each one's name is asked for | The person's account |
 | Lever, `crowbar-lever` | runit, in the launcher's environment for apps and in a control group of its own (`lever-run`) | The person's account |
+| Transfer, `crowbar-transfer` | runit, in the launcher's environment for apps ([`transfer-run`](../base/desktop/transfer-run)) | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
 | The `crowbar` command | The person at a terminal, or Lever for a thread's action | The person's account |
@@ -242,8 +243,9 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status` and `commands` for one instance, with no thread ID. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
+| `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions` and review clients | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
-| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, and Lever | D-Bus |
+| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer and Lever | D-Bus |
 
 One contract is a file and no socket: Base's service report, which root
 writes at `/run/crowbar-monitor/services` and `crowbar-actions` and Lever
@@ -268,6 +270,18 @@ its open subscription. Every other request gets one reply. The shell's
 launcher writes the declared number of bytes from the verified wallpaper
 record and closes the connection. The shell can drop that transfer when
 the appearance subscription reports another change.
+
+Transfer uses one JSON line per request and reply, or an acknowledgement
+followed by a stream of events for a subscription. Each line is bounded
+at 1 MiB including the newline. Only the service opens LocalSend network
+sockets, and only while discovery is on. It pins the TLS certificate to
+the SHA-256 fingerprint selected for an outgoing session. For an incoming
+transfer the advertised name and fingerprint cannot grant trust. Automatic
+acceptance requires a TLS client signature from a device the person has
+trusted. Every other sender waits for review. The engine writes through
+directory descriptors without following symbolic links. It publishes a
+file without replacing an existing name only after checking the declared
+length and any supplied checksum.
 
 ## The trust model
 
@@ -681,6 +695,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
       │       │              │                       │
       ▼       ▼              ▼                       ▼
   Layer 2 (domain — headless, no UI crates)
+    libs/crowbar-transfer (base/transfer only)
     libs/crowbar-spelling  libs/crowbar-vendor-apps (Packages, Lever Settings, the crowbar command)
                              │
                              ▼
@@ -697,11 +712,11 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc`, `crowbar-protocol` | External crates only (`crowbar-calc` has zero dependencies). `crowbar-protocol`, the desktop's wire contracts, may also use `crowbar-ipc`, the transport they travel over | Any other workspace crate, `crowbar-ipc -> crowbar-protocol`, `fulcrum-*`, GPUI/UI crates |
-| **Domain** | `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the installer engine, may also use `crowbar-actions`, whose vendor-app and theme package ports it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
+| **Domain** | `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-transfer`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the installer engine, may also use `crowbar-actions`, whose vendor-app and theme package ports it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps` and `crowbar-actions -> crowbar-transfer`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
-| **Apps** | `apps/*` (10 workspace crates) | `libs/*` but for the `crowbar` command, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
-| **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates: it hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, desktop entries, and applying a theme | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Apps** | `apps/*` (10 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
+| **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-transfer-service`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, desktop entries, and applying a theme | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -1640,23 +1655,24 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
 - **One place decides the layers.** `xtask` owns the layering policy: which
   workspace crate may depend on which is decided by its edge rules and
   nowhere else.
-- **`deny.toml` restricts only crates from outside the workspace**
-  (`gpui-pre`, and the vendor-app installer's HTTP and archive crates `ureq`,
-  `backhand`, `liblzma`, `ruzstd`, which only `crowbar-vendor-apps` may use,
-  with the `crowbar` command's tests, which pack the releases they install
-  from, naming three of them), and each of those `wrappers` lists must name
-  exactly the root workspace crates that depend on that crate, or the test
-  fails.
-- **Only the programs that install may depend on `crowbar-vendor-apps`**: the
-  `crowbar` command, Packages, and Lever Settings. The test refuses that
-  dependency from every other app, from `crowbar-actions`, Base, and Lever, so
-  the shell, the launcher, the root helper, and Lever cannot link the
-  installer. The installer is a library alone:
-  `crowbar vendor-apps` is the one command that installs a vendor app at a
-  terminal. Over Cargo's resolved graph, the test also
-  fails when any other workspace crate reaches one of the installer's four
-  crates by any chain of dependencies. The `crowbar` command names the
-  installer's archive crates for its tests alone.
+- **`deny.toml` restricts crates from outside the workspace.** Each
+  `wrappers` list for `gpui-pre`, `ureq`, `backhand`, `liblzma` and `ruzstd`
+  must match the direct workspace dependencies on that crate. Only
+  `crowbar-vendor-apps` and `crowbar-transfer` may use `ureq`. The installer
+  fetches releases. The LocalSend engine registers with a nearby device
+  over HTTPS, pins its certificate and disables proxies and redirects.
+- **Only `crowbar-transfer-service` links `crowbar-transfer`.** The engine
+  takes Foundation crates for private files and the shared contract.
+  The actions and desktop clients use the local socket. This keeps the
+  TLS identity, transfer settings and network listeners in one process.
+- **Only the programs that install may depend on `crowbar-vendor-apps`.**
+  These are the `crowbar` command, Packages and Lever Settings. The shell,
+  launcher, root helper and Lever cannot link the installer. The installer
+  is a library. `crowbar vendor-apps` installs vendor apps at a terminal.
+  The resolved graph check restricts the installer's three archive crates
+  to programs that link it and restricts `ureq` to those programs, the
+  transfer engine and its service. The `crowbar` command names the archive
+  crates directly only in tests that pack releases to install from.
 
 ### The root helper's closure
 
@@ -1802,7 +1818,7 @@ the programs a crate starts is
 - **Settings files.** The test holds each file the person's settings are kept
   in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
   `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
-  `lever.json`, `dock.json`, `files.json`) to one crate that names it. Any
+  `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
@@ -1931,7 +1947,8 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, the quote intake socket is
-  `crowbar_protocol::quote`, and the catalog `crowbar describe`
+  `crowbar_protocol::quote`, the Transfer service and clients share
+  `crowbar_protocol::transfer`, and the catalog `crowbar describe`
   prints is `crowbar_protocol::describe`; the root helper's contract,
   with each named act's request and result, is `crowbar_ipc::root_helper`;
   Base's service report is `crowbar_protocol::service_report`; the settings

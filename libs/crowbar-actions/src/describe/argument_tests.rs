@@ -21,6 +21,7 @@ use crate::software::{
 };
 use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
+use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
     VendorAppsUpdateArgs,
@@ -58,6 +59,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
         ActionId::AppsOpenFolder => args_type::<crate::apps::OpenFolderArgs>(),
+        ActionId::TransferStatus => args_type::<TransferStatusArgs>(),
+        ActionId::TransferSet => args_type::<TransferSetArgs>(),
+        ActionId::TransferDevices => args_type::<TransferDevicesArgs>(),
+        ActionId::TransferSend => args_type::<TransferSendArgs>(),
         ActionId::GitClone => args_type::<GitCloneArgs>(),
         ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
         ActionId::SpellingSet => args_type::<SpellingSetArgs>(),

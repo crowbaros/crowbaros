@@ -111,6 +111,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("power.json", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
     ("lever.json", "libs/crowbar-protocol"),
+    ("transfer.json", "libs/crowbar-transfer"),
     ("dock.json", "base/launcher"),
     ("files.json", "apps/files"),
     (".config/crowbaros", "libs/crowbar-fs"),
