@@ -15,17 +15,14 @@ pub(super) fn wait_came_line(message: &str) -> String {
     }
 }
 
-/// The tallest the expanded waiting details tray grows before scrolling.
 const WAITS_DETAILS_MAX: f32 = 260.;
 
-/// Live timing and shimmer state for the unified `Waiting` row above the composer.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WaitingView {
     pub(super) shimmer_phase: Option<f32>,
     pub(super) now: i64,
 }
 
-/// Per-frame parameters for [`AgentSurface::composer_area`].
 #[derive(Clone, Copy)]
 pub(super) struct ComposerView {
     pub(super) column: f32,
@@ -156,7 +153,6 @@ pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate)
     (parts.join(" · "), WaitTone::Quiet)
 }
 
-/// Remaining countdown for an active, unheld timed wait.
 pub(super) fn wait_countdown(wait: &agent::types::WaitWire, now: i64) -> Option<String> {
     if wait.on != "time" || wait.held.is_some() || wait.came {
         return None;
@@ -169,8 +165,6 @@ pub(super) fn wait_countdown(wait: &agent::types::WaitWire, now: i64) -> Option<
     }
 }
 
-/// Detail line for a wait in the expanded `Waiting` panel, including the live
-/// remaining countdown for timed waits.
 pub(super) fn wait_detail_line(
     wait: &agent::types::WaitWire,
     today: chrono::NaiveDate,
@@ -183,6 +177,18 @@ pub(super) fn wait_detail_line(
         return (format!("{line} · {countdown}"), tone);
     }
     (line, tone)
+}
+
+fn wait_is_held(wait: &agent::types::WaitWire) -> bool {
+    matches!(wait.held.as_deref(), Some(reason) if reason != "passed")
+}
+
+fn wait_is_passed(wait: &agent::types::WaitWire) -> bool {
+    wait.held.as_deref() == Some("passed")
+}
+
+fn wait_is_active(wait: &agent::types::WaitWire) -> bool {
+    wait.held.is_none() && !wait.came
 }
 
 struct WaitStopSpec {
@@ -201,6 +207,38 @@ enum WaitingItem<'a> {
     },
 }
 
+fn contains_identifier_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !is_ident(bytes[abs - 1]);
+        let end = abs + needle.len();
+        let after_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn detail_named_child(detail: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(raw) = detail else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (None, None);
+    };
+    let thread = val.get("thread").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let task = val.get("task").and_then(serde_json::Value::as_str).map(str::to_owned);
+    (thread, task)
+}
+
 fn waiting_child_thread(state: &agent::AgentState, act: &agent::Act) -> Option<String> {
     if act.kind != "wait" {
         return None;
@@ -215,25 +253,23 @@ fn waiting_child_thread(state: &agent::AgentState, act: &agent::Act) -> Option<S
     if active.is_empty() {
         return None;
     }
-    let mentions = |needle: &str| {
-        !needle.is_empty() && (act.title.contains(needle) || act.detail.as_deref().is_some_and(|d| d.contains(needle)))
+    let (json_thread, json_task) = detail_named_child(act.detail.as_deref());
+    if let Some((_, thread)) = active.iter().find(|(task, thread)| {
+        json_thread.as_deref() == Some(*thread) || json_task.as_deref() == Some(task.id.as_str())
+    }) {
+        return Some((*thread).to_owned());
+    }
+    let mentions_id = |needle: &str| {
+        contains_identifier_token(&act.title, needle)
+            || act
+                .detail
+                .as_deref()
+                .is_some_and(|d| contains_identifier_token(d, needle))
     };
-    if let Some((_, thread)) = active
+    active
         .iter()
-        .find(|(task, thread)| mentions(thread) || mentions(&task.id))
-    {
-        return Some((*thread).to_owned());
-    }
-    if let Some((_, thread)) = active
-        .iter()
-        .find(|(task, _)| task.purpose.as_deref().map(str::trim).is_some_and(mentions))
-    {
-        return Some((*thread).to_owned());
-    }
-    if active.len() == 1 {
-        return Some(active[0].1.to_owned());
-    }
-    None
+        .find(|(task, thread)| mentions_id(thread) || mentions_id(&task.id))
+        .map(|(_, thread)| (*thread).to_owned())
 }
 
 /// What the drawer shows in its main part.
@@ -1454,13 +1490,16 @@ impl AgentSurface {
         let total = items.len();
         let held = items
             .iter()
-            .filter(|item| matches!(item, WaitingItem::Lever(w) if w.held.is_some()))
+            .filter(|item| matches!(item, WaitingItem::Lever(w) if wait_is_held(w)))
             .count();
         let any_active = items.iter().any(|item| match item {
-            WaitingItem::Lever(w) => w.held.is_none(),
+            WaitingItem::Lever(w) => wait_is_active(w),
             WaitingItem::Command { .. } => true,
         });
         let row_phase = any_active.then_some(view.shimmer_phase).flatten();
+        if row_phase.is_some() {
+            self.note_shimmer_rendered();
+        }
         let summary_icon = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => wait_icon(&w.on),
@@ -1492,8 +1531,12 @@ impl AgentSurface {
             match &items[0] {
                 WaitingItem::Lever(w) => {
                     let title = wait_title(w, today);
-                    if w.held.is_some() {
+                    if wait_is_held(w) {
                         format!("Waiting · {title} (held)")
+                    } else if wait_is_passed(w) {
+                        format!("Waiting · {title} (passed)")
+                    } else if w.came {
+                        format!("Waiting · {title} (came)")
                     } else if let Some(countdown) = wait_countdown(w, view.now) {
                         format!("Waiting · {title} ({countdown})")
                     } else {
@@ -1502,14 +1545,12 @@ impl AgentSurface {
                 }
                 WaitingItem::Command { act, .. } => format!("Waiting · {}", act.display_title()),
             }
-        } else if held > 0 && held == total {
-            format!("Waiting · {total} waits ({held} held)")
         } else if held > 0 {
-            format!("Waiting · {total} active ({held} held)")
+            format!("Waiting · {total} waits ({held} held)")
         } else {
-            format!("Waiting · {total} active")
+            format!("Waiting · {total} waits")
         };
-        let icon_color = if held == total {
+        let icon_color = if held > 0 && held == total {
             p.warning()
         } else {
             shimmer::shimmer_icon_color(p, row_phase)
@@ -1754,6 +1795,8 @@ impl AgentSurface {
                                         .gap(px(1.))
                                         .child(
                                             div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
                                                 .font_family("IBM Plex Mono")
                                                 .text_size(px(style::SMALL))
                                                 .line_height(px(18.))

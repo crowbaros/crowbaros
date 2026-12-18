@@ -773,9 +773,14 @@ impl AgentController {
             && !self.fork_folders_open()
     }
 
-    /// Whether a live shimmering status row is currently visible in the open drawer.
     pub(crate) fn has_live_shimmer(&self) -> bool {
-        if !self.drawer_up || !self.state.configured() || !self.state.connected() || self.in_hand.confirm_delete() {
+        if !self.drawer_up
+            || !self.state.configured()
+            || !self.state.connected()
+            || self.in_hand.confirm_delete()
+            || self.project_form_open()
+            || self.fork_folders_open()
+        {
             return false;
         }
         let changes_open = self
@@ -787,8 +792,7 @@ impl AgentController {
             && self
                 .state
                 .has_active_turn_shimmer(&self.unfolded.collapsed_live_footers);
-        let wait_shimmer =
-            !self.confirm_promotion() && !self.fork_folders_open() && self.state.has_active_wait_shimmer();
+        let wait_shimmer = !self.confirm_promotion() && self.state.has_active_wait_shimmer();
         turn_shimmer || wait_shimmer
     }
 
@@ -1151,6 +1155,7 @@ impl AgentController {
             }
             AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
+                self.unfolded.header_menu = false;
                 self.stop_turn(&mut effects);
             }
             AgentIntent::Action(action) => {

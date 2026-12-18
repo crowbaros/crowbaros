@@ -9004,21 +9004,27 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
         "wait 1234",
         "journalctl -u lever -f",
         "kubectl logs -f pod/api",
+        "kubectl get pods -w",
+        "kubectl rollout status deploy/web --watch",
         "docker logs --follow web",
         "gh run watch 9991",
         "gh pr checks --watch",
         "npm run build &",
-        "cd /tmp && sleep 5",
+        "cd /work/project && sleep 5",
         "FOO=1 tail -f output.log",
+        "bash -lc 'tail -n 20 app.log; sleep 5'",
+        "bash -c 'journalctl -u lever -f'",
     ] {
         assert!(waiting_command_matches(cmd), "expected waiting command: {cmd}");
     }
     for cmd in [
         "cargo test --workspace",
-        "tail -n 20 /var/log/build.log",
+        "tail -n 20 build.log",
         "echo a && echo b",
         "git status",
         "rg watch apps/shell/src",
+        "docker run -w /src image make",
+        "podman run -w /work image cargo test",
     ] {
         assert!(!waiting_command_matches(cmd), "expected non-waiting command: {cmd}");
     }
@@ -9118,4 +9124,47 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
             }
         }
     }
+
+    let mut stale_thought_state = AgentState::new(true);
+    stale_thought_state.set_connected_for_test(true);
+    stale_thought_state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-stale-thought",
+            "title": "Stale thought order",
+            "cwd": "/work/project",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Run checks",
+                "answer": "",
+                "state": "working",
+                "started": 1000,
+                "thoughts": [
+                    {"thought": "th-early", "text": "Early reasoning", "at": 0, "order": 1}
+                ],
+                "acts": [
+                    {"act": "a-1", "kind": "command", "title": "cargo check", "state": "done", "at": 0, "order": 2},
+                    {"act": "a-2", "kind": "command", "title": "cargo test", "state": "working", "at": 0, "order": 3}
+                ]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let stale_turn = &stale_thought_state.turns()[0];
+    let stale_footer = stale_turn.live_footer().expect("working turn has footer");
+    assert!(
+        stale_footer.thought.is_none(),
+        "earlier thought before a settled act must stay in chronological order"
+    );
+    assert_eq!(stale_footer.act.map(|a| a.id.as_str()), Some("a-2"));
+    assert!(
+        stale_turn.timeline_settled().iter().any(|item| matches!(
+            item,
+            TimelineItem::WorkBurst { entries, .. }
+                if entries.iter().any(|e| matches!(e, WorkEntry::Thought(t) if t.id == "th-early"))
+        )),
+        "settled earlier thought remains inside its chronological burst"
+    );
 }

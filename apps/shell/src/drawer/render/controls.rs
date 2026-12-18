@@ -632,17 +632,25 @@ impl AgentSurface {
     }
 
     pub(super) fn live_tail_box(&self, key: &str, text: String, p: Palette, cx: &mut Context<Self>) -> Div {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let fingerprint = hasher.finish();
         let tails = self.live_tails().clone();
         let (handle, pinned) = {
             let mut map = tails.borrow_mut();
             let entry = map.entry(key.to_string()).or_default();
             let max_y: f32 = entry.handle.max_offset().y.into();
-            if entry.last_len > 0 && max_y > 0.0 {
+            let prev_max_y = entry.last_max_y;
+            let grew_height = prev_max_y > 0.0 && max_y > prev_max_y + 1.0;
+            if entry.mounted && max_y > 0.0 && !grew_height {
                 entry.pinned = super::super::reading::update_tail_pin(entry.handle.offset().y.into(), max_y);
             }
-            let grew = text.len() != entry.last_len || (entry.last_len == 0 && !text.is_empty());
-            entry.last_len = text.len();
-            if entry.pinned && grew {
+            entry.last_max_y = max_y;
+            let changed = !entry.mounted || fingerprint != entry.last_fingerprint || grew_height;
+            entry.mounted = true;
+            entry.last_fingerprint = fingerprint;
+            if entry.pinned && changed {
                 entry.handle.scroll_to_bottom();
             }
             (entry.handle.clone(), entry.pinned)

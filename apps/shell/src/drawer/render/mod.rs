@@ -166,7 +166,8 @@ impl Render for AgentSurface {
         self.track_list_target(state.list_revision(), window, cx);
         *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
-        self.sync_shimmer_ticker(cx);
+        self.reset_shimmer_rendered();
+        self.sync_shimmer_ticker(false, cx);
         let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
@@ -1615,6 +1616,37 @@ impl Render for AgentSurface {
         if !showing_project_form && (split || state.list_view()) {
             self.focus_list_start(window, cx);
         }
+        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        if !main_mounted {
+            self.reset_shimmer_rendered();
+        } else if self.scroll.active.is_list()
+            && in_thread
+            && changes.is_none()
+            && self.scroll.active.near_bottom()
+            && shimmer_phase.is_some()
+            && state.has_active_turn_shimmer(&controller.collapsed_live_footers)
+        {
+            self.note_shimmer_rendered();
+        }
+        let mut keep_tails = std::collections::HashSet::new();
+        if main_mounted
+            && in_thread
+            && let Some(turn) = state.turns().last()
+            && let Some(footer) = turn.live_footer()
+        {
+            if let Some(act) = footer.act
+                && controller.expanded_acts.contains(&act.id)
+            {
+                keep_tails.insert(format!("live-act:{}", act.id));
+            }
+            if !controller.waits_folded {
+                for act in footer.waiting_commands {
+                    keep_tails.insert(format!("wait-act:{}", act.id));
+                }
+            }
+        }
+        self.retain_live_tails(&keep_tails);
+        self.sync_shimmer_ticker(true, cx);
         root.child({
             let surface = this.clone();
             canvas(

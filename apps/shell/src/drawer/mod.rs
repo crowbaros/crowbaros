@@ -574,20 +574,25 @@ impl AgentSurface {
         self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
-        self.sync_shimmer_ticker(cx);
+        self.sync_shimmer_ticker(false, cx);
         cx.notify();
     }
 
-    pub(super) fn sync_shimmer_ticker(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reset_shimmer_rendered(&self) {
+        self.scroll.live_motion.shimmer_rendered.set(false);
+    }
+
+    pub(super) fn note_shimmer_rendered(&self) {
+        self.scroll.live_motion.shimmer_rendered.set(true);
+    }
+
+    pub(super) fn sync_shimmer_ticker(&mut self, require_rendered: bool, cx: &mut Context<Self>) {
         let should_tick = {
             let m = self.model.read(cx);
             let reachable = m.agent.state().configured() && m.agent.state().connected();
-            render::shimmer::shimmer_should_tick(
-                m.agent.drawer_up(),
-                m.agent.has_live_shimmer(),
-                m.preferences.reduced_motion,
-                reachable,
-            )
+            let visible =
+                m.agent.has_live_shimmer() && (!require_rendered || self.scroll.live_motion.shimmer_rendered.get());
+            render::shimmer::shimmer_should_tick(m.agent.drawer_up(), visible, m.preferences.reduced_motion, reachable)
         };
         if !should_tick {
             self.scroll.live_motion.shimmer_task = None;
@@ -609,9 +614,10 @@ impl AgentSurface {
                     let should = {
                         let m = this.model.read(cx);
                         let reachable = m.agent.state().configured() && m.agent.state().connected();
+                        let visible = m.agent.has_live_shimmer() && this.scroll.live_motion.shimmer_rendered.get();
                         render::shimmer::shimmer_should_tick(
                             m.agent.drawer_up(),
-                            m.agent.has_live_shimmer(),
+                            visible,
                             m.preferences.reduced_motion,
                             reachable,
                         )
@@ -644,6 +650,14 @@ impl AgentSurface {
 
     pub(super) fn clear_live_tails(&self) {
         self.scroll.live_motion.live_tails.borrow_mut().clear();
+    }
+
+    pub(super) fn retain_live_tails(&self, keep: &std::collections::HashSet<String>) {
+        self.scroll
+            .live_motion
+            .live_tails
+            .borrow_mut()
+            .retain(|key, _| keep.contains(key));
     }
 
     #[cfg(test)]
@@ -913,7 +927,7 @@ impl AgentSurface {
                 }
             }
         }
-        self.sync_shimmer_ticker(cx);
+        self.sync_shimmer_ticker(false, cx);
         if refresh {
             cx.refresh_windows();
         }

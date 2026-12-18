@@ -8,18 +8,14 @@ use super::style;
 use crate::theme::Palette;
 
 pub(crate) const SHIMMER_CYCLE_MS: u128 = 1800;
-pub(crate) const SHIMMER_TICK_MS: u64 = 50;
+pub(crate) const SHIMMER_TICK_MS: u64 = 80;
 const WAVE_HALF_WIDTH: f32 = 0.24;
 const MAX_SHIMMER_BUCKETS: usize = 36;
 
-/// Returns `true` only when a live shimmering status row is visible in an open,
-/// reachable drawer and reduced motion is off.
 pub(crate) fn shimmer_should_tick(drawer_up: bool, has_live_row: bool, reduced_motion: bool, reachable: bool) -> bool {
     drawer_up && has_live_row && !reduced_motion && reachable
 }
 
-/// Computes the normalized shimmer phase in `[0.0, 1.0)` from elapsed animation
-/// time, returning `None` when reduced motion is active.
 pub(crate) fn shimmer_phase_for_elapsed(elapsed: Duration, reduced_motion: bool) -> Option<f32> {
     if reduced_motion {
         return None;
@@ -28,8 +24,6 @@ pub(crate) fn shimmer_phase_for_elapsed(elapsed: Duration, reduced_motion: bool)
     Some(ms as f32 / SHIMMER_CYCLE_MS as f32)
 }
 
-/// Smooth left-to-right raised-cosine brightness weight in `[0.0, 1.0]` for a
-/// normalized horizontal `position` in `[0.0, 1.0]` at wave `phase`.
 pub(crate) fn shimmer_weight(phase: f32, position: f32) -> f32 {
     let center = -WAVE_HALF_WIDTH + phase.rem_euclid(1.0) * (1.0 + 2.0 * WAVE_HALF_WIDTH);
     let dist = (position - center).abs();
@@ -40,8 +34,6 @@ pub(crate) fn shimmer_weight(phase: f32, position: f32) -> f32 {
     }
 }
 
-/// Icon color for a live shimmering row: sweeps softly from `p.muted` toward
-/// `p.text` at the left edge, or stays steady `p.muted` under reduced motion.
 pub(crate) fn shimmer_icon_color(p: Palette, phase: Option<f32>) -> u32 {
     match phase {
         Some(phase) => style::mix(p.muted, p.text, shimmer_weight(phase, 0.0) * 0.85),
@@ -49,8 +41,6 @@ pub(crate) fn shimmer_icon_color(p: Palette, phase: Option<f32>) -> u32 {
     }
 }
 
-/// Per-range brightness highlights for a live shimmering label using only the
-/// muted-to-foreground palette ramp (no accent noise).
 pub(crate) fn shimmer_highlights(text: &str, p: Palette, phase: Option<f32>) -> Vec<(Range<usize>, HighlightStyle)> {
     let Some(phase) = phase else {
         return Vec::new();
@@ -92,8 +82,6 @@ pub(crate) fn shimmer_highlights(text: &str, p: Palette, phase: Option<f32>) -> 
     runs
 }
 
-/// Renders a single-line status label with the left-to-right brightness shimmer
-/// when `phase` is `Some`, or steady muted text when `phase` is `None`.
 pub(super) fn shimmer_text(text: impl Into<String>, p: Palette, phase: Option<f32>) -> AnyElement {
     let text = text.into();
     let highlights = shimmer_highlights(&text, p, phase);

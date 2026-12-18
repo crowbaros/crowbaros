@@ -1118,10 +1118,13 @@ historical behavior evidence, not a current Fedora workflow.
   scrolled up, with **Jump to live**), schedules with live remaining countdowns
   and held or came status for durable Lever waits, and a scrollable per-wait
   list when several waits are active together. **Stop** is scoped to the entry:
-  it ends a single durable Lever wait (`end-wait:<id>`), stops a uniquely
-  identified delegated child (`stop-wait-child:<thread>`), or interrupts the
-  active turn (`stop-wait-turn`) for an in-turn harness command that cannot be
-  cancelled individually. Each thread's details in the list still show how many
+  when one wait is active, **Stop** sits inline beside **Details** and ends
+  that durable Lever wait (`end-wait:<id>`), stops the explicitly named
+  delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
+  (`stop-wait-turn`) for an in-turn harness command that cannot be cancelled
+  individually. When several waits are active together, the collapsed row omits
+  an ambiguous bulk **Stop** and expanding **Details** offers a scoped **Stop**
+  on each entry. Each thread's details in the list still show how many
   durable waits it has and how many are held. The shell asks Lever for every
   wait when it connects, and follows each change. A turn a wait started shows
   what came, with a clock, where the person's message would be, and offers no

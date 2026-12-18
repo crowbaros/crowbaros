@@ -905,7 +905,7 @@ pub(super) fn live_command_tail_thread() -> ResumedThread {
             ..act(
                 "lc-wait-1",
                 "command",
-                "tail -f /var/log/crowbar-build.log",
+                "tail -f build.log",
                 ActState::Working,
                 Some(&wait_lines),
             )

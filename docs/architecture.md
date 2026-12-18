@@ -1112,20 +1112,6 @@ today from the deliveries that establish these guarantees.
   or visible Asks on version 2 of the private Wayland manager. Use that
   set for pending root decisions. A helper connecting or an automatic
   allowance needs no answer from the person.
-- **Stream turn activity and unify waiting controls in the drawer.** Lever
-  persists and streams reasoning traces (`thought`), context compaction status
-  (`compaction`), bounded live command output (`act-output`), and child task
-  excerpts alongside acts and durable waits, ordering timeline entries with a
-  thread-wide sequence and preserving `ShareAudit` redaction across live output
-  and saved details. The shell renders each turn as an interleaved chronological
-  timeline with collapsed work bursts, inline native and delegated agent rows
-  that open into the right-side pane, a collapsible active-turn footer
-  (`Working for <elapsed>`) with left-to-right shimmering live status rows and
-  edge-pinned command output tails, and a single inline `Waiting` row above the
-  composer unifying durable Lever waits with active in-turn waiting commands
-  and scoped `Stop` dispatch (`EndWait`, child `Stop`, or active-turn `Stop`).
-  The shimmer ticker runs only while a live row is visible in an open, connected
-  drawer and falls back to steady rendering under reduced motion.
 - **A thread action needs a live caller.** Bind the bridge call to its
   process, authenticated harness, main session and turn. Require the
   same project membership as a history read and verify both folders and
@@ -1465,6 +1451,19 @@ it. Where no check does, a reviewer holds it.
     request and gives its reasoning there. A refactor or a fix that keeps both
     needs none.
     - Held by: review ([`AGENTS.md`](../AGENTS.md)).
+16. **One waiting control above the composer, scoped Stop, and visibility-gated
+    drawer animation.** Durable Lever waits and in-turn waiting commands share
+    one inline `Waiting` control above the drawer composer; `Stop` cancels the
+    narrowest individually cancellable target (`EndWait` for a Lever wait,
+    child `Stop` only when a wait explicitly identifies that child, or active
+    turn `Stop` for an in-turn harness command). Live status animations tick
+    only while a live row is rendered in an open, connected drawer and stay
+    steady under reduced motion, while `ShareAudit` redaction holds across
+    live and settled details.
+    - Example: `waiting_bar` in
+      [`apps/shell/src/drawer/render/chrome.rs`](../apps/shell/src/drawer/render/chrome.rs)
+      and [`apps/shell/src/drawer/render/shimmer.rs`](../apps/shell/src/drawer/render/shimmer.rs).
+    - Held by: unit and GPUI render tests in `apps/shell/src/drawer/render/tests.rs`.
 
 ## Trade-offs
 

@@ -18,11 +18,12 @@ pub(crate) const TAIL_PIN_THRESHOLD_PX: f32 = 16.;
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 type MessageBounds = Vec<(ForkPoint, Bounds<Pixels>)>;
 
-/// Scroll handle and edge-pinning state for an expanded live command output tail.
 pub(crate) struct LiveTailEntry {
     pub(crate) handle: ScrollHandle,
     pub(crate) pinned: bool,
-    pub(crate) last_len: usize,
+    pub(crate) last_fingerprint: u64,
+    pub(crate) last_max_y: f32,
+    pub(crate) mounted: bool,
 }
 
 impl Default for LiveTailEntry {
@@ -30,13 +31,13 @@ impl Default for LiveTailEntry {
         Self {
             handle: ScrollHandle::new(),
             pinned: true,
-            last_len: 0,
+            last_fingerprint: 0,
+            last_max_y: 0.0,
+            mounted: false,
         }
     }
 }
 
-/// Determines whether a scrollable live output tail remains pinned to its
-/// bottom live edge (`offset_y` is `<= 0`, `-max_offset_y` at bottom).
 pub(crate) fn update_tail_pin(offset_y: f32, max_offset_y: f32) -> bool {
     if max_offset_y <= 0.0 {
         return true;
@@ -48,6 +49,7 @@ pub(crate) fn update_tail_pin(offset_y: f32, max_offset_y: f32) -> bool {
 pub(super) struct LiveMotion {
     pub(super) shimmer_start: Option<Instant>,
     pub(super) shimmer_task: Option<Task<()>>,
+    pub(super) shimmer_rendered: Cell<bool>,
     pub(super) live_tails: Rc<RefCell<HashMap<String, LiveTailEntry>>>,
 }
 

@@ -530,7 +530,7 @@ impl AgentState {
         }
         let lever_wait = self
             .thread()
-            .is_some_and(|thread| self.waits_of(thread).into_iter().any(|w| w.held.is_none()));
+            .is_some_and(|thread| self.waits_of(thread).into_iter().any(|w| w.held.is_none() && !w.came));
         let command_wait = self
             .turns
             .last()
@@ -548,13 +548,15 @@ impl AgentState {
                 if turn.is_background_compaction() {
                     return true;
                 }
-                if footer_open && turn.live_footer().is_some_and(|footer| footer.has_rows()) {
+                if !turn.has_waiting_ask() && footer_open && turn.live_footer().is_some_and(|footer| footer.has_rows())
+                {
                     return true;
                 }
             }
-            let live_compaction_in_collapsed_footer =
-                !footer_open && matches!(turn.state, TurnState::Working) && !turn.is_background_compaction();
-            !live_compaction_in_collapsed_footer
+            let live_compaction_in_hidden_or_blocked_footer = matches!(turn.state, TurnState::Working)
+                && !turn.is_background_compaction()
+                && (!footer_open || turn.has_waiting_ask());
+            !live_compaction_in_hidden_or_blocked_footer
                 && turn
                     .compactions
                     .iter()

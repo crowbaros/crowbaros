@@ -6574,7 +6574,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Shimmer lifecycle",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
                 "working": true,
                 "turns": [{
                     "turn": 1,
@@ -6595,7 +6595,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
     });
 
     let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(560.), px(720.)));
     win.run_until_parked();
 
@@ -6719,11 +6719,195 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
     view.read_with(win, |v, _| {
         assert!(v.shimmer_ticking(), "active unheld Lever wait must tick shimmer");
     });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-came",
+                    "thread": "parent",
+                    "on": "file_changed",
+                    "what": "Cargo.lock changes",
+                    "repeat": false,
+                    "set": 100,
+                    "turns": 0,
+                    "came": true
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(!v.shimmer_ticking(), "wait that already came must not tick shimmer");
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-passed",
+                    "thread": "parent",
+                    "on": "time",
+                    "what": "Morning check",
+                    "repeat": false,
+                    "held": "passed",
+                    "set": 100,
+                    "turns": 0,
+                    "came": false
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(!v.shimmer_ticking(), "passed wait must not tick shimmer");
+    });
+
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply": "waits", "waits": []})).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Shimmer occlusion",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 2,
+                    "message": "Check narrow subagent",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 8,
+                    "thoughts": [{
+                        "thought": "th-occ",
+                        "text": "Working on task",
+                        "at": 0,
+                        "order": 2
+                    }],
+                    "subagents": [{
+                        "subagent": "sub-1",
+                        "title": "Helper",
+                        "state": "working",
+                        "started": crate::agent::unix_now() - 5,
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.simulate_resize(size(px(380.), px(720.)));
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(v.shimmer_ticking(), "live row visible before opening narrow subagent");
+    });
+    click_drawer_control(&view, win, "subagent:sub-1");
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.shimmer_ticking(),
+            "narrow subagent pane replacing main must stop shimmer ticking"
+        );
+    });
+    click_drawer_control(&view, win, "subagent-close");
+    view.read_with(win, |v, _| {
+        assert!(v.shimmer_ticking(), "closing narrow subagent resumes shimmer");
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Waiting ask",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 3,
+                    "message": "Run check",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 5,
+                    "thoughts": [{
+                        "thought": "th-ask",
+                        "text": "Waiting for approval",
+                        "at": 0,
+                        "order": 1
+                    }],
+                    "requests": [{
+                        "request": "req-1",
+                        "kind": "command",
+                        "title": "Run cargo test",
+                        "detail": "cargo test",
+                        "answers": [{"answer": "once", "name": "Allow once"}]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.shimmer_ticking(),
+            "active turn blocked on waiting ask must not shimmer"
+        );
+    });
+    let ask_tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let waiting_count = ask_tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Waiting for you"))
+        .count();
+    assert_eq!(
+        waiting_count, 1,
+        "Waiting for you header must render once, not duplicated at top and bottom"
+    );
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Working without rows",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 4,
+                    "message": "Start",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 3
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .any(|(id, _, _)| id == "working-footer:4"),
+            "working turn with no live rows yet still exposes collapsible working-footer control"
+        );
+    });
 }
 
 #[gpui::test]
 fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_live(cx: &mut gpui::TestAppContext) {
-    use crate::agent::controller::{AgentIntent, ThreadAction};
+    use crate::agent::controller::AgentIntent;
     use crate::agent::wire::parse_agent_event;
     use gpui::{point, px, size};
     use serde_json::json;
@@ -6742,7 +6926,7 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Live tail",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
                 "working": true,
                 "turns": [{
                     "turn": 1,
@@ -6755,7 +6939,6 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
                         "kind": "command",
                         "title": "cargo test --workspace",
                         "state": "working",
-                        "detail": initial_output,
                         "at": 0,
                         "order": 1
                     }]
@@ -6763,14 +6946,36 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
             }))
             .unwrap(),
         );
-        m.agent
-            .handle_intent(AgentIntent::Action(ThreadAction::Act("a-cmd".into())));
     });
 
     let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(560.), px(720.)));
     win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        assert!(
+            v.frame.borrow().controls.iter().any(|(id, _, _)| id == "act:a-cmd"),
+            "running command with no output yet must still be expandable"
+        );
+    });
+    click_drawer_control(&view, win, "act:a-cmd");
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.render_snapshot().expanded_acts.contains("a-cmd"));
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "parent",
+                "turn": 1,
+                "act": "a-cmd",
+                "text": initial_output
+            }))
+            .unwrap(),
+        );
+    });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
 
@@ -6856,6 +7061,85 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
             "Jump to live button hides once re-pinned"
         );
     });
+
+    let same_len_rolling = (2..=35)
+        .map(|i| format!("line {i:02}: rolling chunk output!"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let same_len_a = format!("{same_len_rolling}\nAAA");
+    let same_len_b = format!("{same_len_rolling}\nBBB");
+    assert_eq!(same_len_a.len(), same_len_b.len());
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Live tail",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Run tests",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 10,
+                    "acts": [{
+                        "act": "a-cmd",
+                        "kind": "command",
+                        "title": "cargo test --workspace",
+                        "state": "working",
+                        "detail": same_len_a,
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Live tail",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Run tests",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 10,
+                    "acts": [{
+                        "act": "a-cmd",
+                        "kind": "command",
+                        "title": "cargo test --workspace",
+                        "state": "working",
+                        "detail": same_len_b,
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let tails = v.live_tails().borrow();
+        let entry = tails.get("live-act:a-cmd").unwrap();
+        let roll_max: f32 = entry.handle.max_offset().y.into();
+        let roll_off: f32 = entry.handle.offset().y.into();
+        assert!(entry.pinned, "rolling constant-length output must remain pinned");
+        assert!(
+            (roll_off + roll_max).abs() <= 2.0,
+            "rolling constant-length output must stay scrolled to bottom: off={roll_off}, max={roll_max}"
+        );
+    });
 }
 
 #[gpui::test]
@@ -6878,7 +7162,7 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Active footer",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
                 "working": true,
                 "turns": [{
                     "turn": 1,
@@ -6918,7 +7202,7 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
     });
 
     let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(560.), px(720.)));
     win.run_until_parked();
 
@@ -6987,7 +7271,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Unified waits",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
                 "working": false,
                 "turns": [{
                     "turn": 1,
@@ -7020,7 +7304,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     });
 
     let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     for width in [360.0_f32, 380.0_f32] {
         win.simulate_resize(size(px(width), px(720.)));
         win.run_until_parked();
@@ -7090,7 +7374,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Unified waits",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
                 "working": true,
                 "turns": [{
                     "turn": 2,
@@ -7101,7 +7385,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                     "acts": [{
                         "act": "a-tail",
                         "kind": "command",
-                        "title": "tail -f /var/log/build.log",
+                        "title": "tail -f build.log",
                         "state": "working",
                         "detail": "step 1 ok\nstep 2 running",
                         "at": 0,
@@ -7142,10 +7426,115 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     model.update(win, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-passed-1",
+                    "thread": "parent",
+                    "on": "time",
+                    "what": "Missed morning check",
+                    "repeat": false,
+                    "held": "passed",
+                    "set": now - 400,
+                    "turns": 0,
+                    "came": false
+                }]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
                 "reply": "resumed",
                 "thread": "parent",
                 "title": "Unified waits",
-                "cwd": "/tmp",
+                "cwd": "/work/project",
+                "working": false,
+                "turns": [{
+                    "turn": 2,
+                    "message": "Done",
+                    "answer": "Done.",
+                    "state": "done",
+                    "started": now - 30,
+                    "ended": now - 20
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let passed_tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let passed_labels: Vec<&str> = passed_tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        passed_labels
+            .iter()
+            .any(|l| l.contains("(passed)") && !l.contains("(held)")),
+        "passed wait must render (passed) and never (held): {passed_labels:?}"
+    );
+
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply": "waits", "waits": []})).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 3,
+                    "message": "Wait for window while a review runs",
+                    "answer": "",
+                    "state": "working",
+                    "started": now - 20,
+                    "acts": [{
+                        "act": "a-window-wait",
+                        "kind": "wait",
+                        "title": "Waiting for window to open (rev-10)",
+                        "state": "working",
+                        "at": 0,
+                        "order": 1
+                    }],
+                    "tasks": [{
+                        "id": "rev-1",
+                        "group": "g-1",
+                        "kind": "review",
+                        "purpose": "Audit waiting bar",
+                        "turn": 3,
+                        "position": 0,
+                        "state": "working",
+                        "instance": "codex",
+                        "model": "gpt-5.4",
+                        "child": {"thread": "t-child-1", "turn": 1},
+                        "started": now - 20
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(
+            ids.iter().any(|id| id == "stop-wait-turn"),
+            "unrelated wait act with one active child must stop the turn, not the child: {ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
+            "rev-1 must not match rev-10 or single unrelated child: {ids:?}"
+        );
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/work/project",
                 "working": true,
                 "turns": [{
                     "turn": 3,
@@ -7156,7 +7545,8 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                     "acts": [{
                         "act": "a-child-wait",
                         "kind": "wait",
-                        "title": "Waiting on child review t-child-1",
+                        "title": "Waiting on delegated task",
+                        "detail": "{\"thread\":\"t-child-1\"}",
                         "state": "working",
                         "at": 0,
                         "order": 1
@@ -7186,7 +7576,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
         let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
         assert!(
             ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
-            "wait linked to delegated child must scope Stop to that child: {ids:?}"
+            "wait explicitly naming child thread in detail must scope Stop to that child: {ids:?}"
         );
     });
     let stop_child_effects = model.update(win, |m, _| {
@@ -7238,22 +7628,35 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     let multi_tree = crowbar_ui::capture_window_tree(win).unwrap();
     let multi_labels: Vec<&str> = multi_tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
     assert!(
-        multi_labels.contains(&"Waiting · 3 active (1 held)"),
+        multi_labels.contains(&"Waiting · 3 waits (1 held)"),
         "multiple waits show combined summary with held count: {multi_labels:?}"
     );
+    for width in [360.0_f32, 380.0_f32] {
+        win.simulate_resize(size(px(width), px(720.)));
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            for control in ["end-wait:w-a", "end-wait:w-b", "stop-wait-child:t-child-1"] {
+                let (_, bounds, _) = frame
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == control)
+                    .unwrap_or_else(|| panic!("expected per-wait Stop {control}"));
+                assert!(
+                    bounds.right() <= px(width) + px(1.),
+                    "expanded per-wait Stop {control} clipped past {width}px: {bounds:?}"
+                );
+            }
+        });
+    }
+
+    click_drawer_control(&view, win, "waits");
     view.read_with(win, |v, _| {
         let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
         assert!(
-            ids.iter().any(|id| id == "end-wait:w-a"),
-            "per-wait Stop for w-a: {ids:?}"
-        );
-        assert!(
-            ids.iter().any(|id| id == "end-wait:w-b"),
-            "per-wait Stop for w-b: {ids:?}"
-        );
-        assert!(
-            ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
-            "per-wait Stop for delegated child: {ids:?}"
+            !ids.iter()
+                .any(|id| id.starts_with("end-wait:") || id.starts_with("stop-wait-")),
+            "collapsed multi-wait header omits ambiguous bulk Stop: {ids:?}"
         );
     });
 }

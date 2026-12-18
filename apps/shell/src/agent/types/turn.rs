@@ -123,9 +123,6 @@ impl Act {
         self.kind == "other" && self.title.trim().eq_ignore_ascii_case("compact context")
     }
 
-    /// Whether this active act represents an in-turn wait or background waiting command
-    /// (such as `sleep`, `tail -f`, `watch`, `monitor`, or a background shell job)
-    /// that surfaces in the unified `Waiting` row.
     pub(crate) fn is_waiting_command(&self) -> bool {
         if !matches!(self.state, ActState::Pending | ActState::Working)
             || self.is_share_read()
@@ -142,7 +139,6 @@ impl Act {
         false
     }
 
-    /// Icon asset name for a live active-turn tool row.
     pub(crate) fn live_icon(&self) -> &'static str {
         match self.kind.as_str() {
             "edit" | "write" => "pencil",
@@ -155,7 +151,6 @@ impl Act {
         }
     }
 
-    /// Concise single-line progressive label for a live active-turn tool row.
     pub(crate) fn live_label(&self) -> String {
         let title = self.display_title();
         if self.is_share_read() || self.is_desktop_context() {
@@ -1190,6 +1185,16 @@ impl Turn {
         self.from_harness && self.message.trim() == "/compact"
     }
 
+    pub(crate) fn has_waiting_ask(&self) -> bool {
+        self.requests
+            .iter()
+            .any(|req| request_view(&self.state, req) == RequestView::Waiting)
+            || self
+                .share_requests
+                .iter()
+                .any(|req| share_request_view(&self.state, req) == RequestView::Waiting)
+    }
+
     pub(crate) fn next_local_seq(&self) -> u64 {
         let max_act = self.acts.iter().filter_map(|a| a.seq).max().unwrap_or(0);
         let max_thought = self.thoughts.iter().filter_map(|t| t.seq).max().unwrap_or(0);
@@ -1294,9 +1299,33 @@ impl Turn {
         let answer_len = self.answer_bytes();
         let last_steer_at = self.steered.iter().map(|s| s.at).max().unwrap_or(0);
         let trailing_offset = answer_len.max(last_steer_at);
-        let live_thought = self.thoughts.last().filter(|thought| match thought.at {
-            Some(at) => at >= trailing_offset,
-            None => trailing_offset == 0 && self.answer.trim().is_empty(),
+        let live_thought = self.thoughts.last().filter(|thought| {
+            let at_ok = match thought.at {
+                Some(at) => at >= trailing_offset,
+                None => trailing_offset == 0 && self.answer.trim().is_empty(),
+            };
+            if !at_ok {
+                return false;
+            }
+            let Some(thought_seq) = thought.seq else {
+                return true;
+            };
+            let thought_at = thought.at.unwrap_or(0);
+            let settled_act_after = self.acts.iter().any(|a| {
+                matches!(a.state, ActState::Done | ActState::Failed)
+                    && a.at.unwrap_or(0) >= thought_at
+                    && a.seq.is_some_and(|seq| seq > thought_seq)
+            });
+            let settled_compaction_after = self.compactions.iter().any(|c| {
+                !matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress)
+                    && c.at.unwrap_or(0) >= thought_at
+                    && c.seq.is_some_and(|seq| seq > thought_seq)
+            });
+            let subagent_after = self
+                .subagents
+                .iter()
+                .any(|s| s.at.unwrap_or(0) >= thought_at && s.seq.is_some_and(|seq| seq > thought_seq));
+            !settled_act_after && !settled_compaction_after && !subagent_after
         });
 
         Some(LiveFooter {
@@ -1853,8 +1882,6 @@ impl LiveCompaction<'_> {
     }
 }
 
-/// Live active-turn footer items rendered beneath settled timeline work on a
-/// working turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LiveFooter<'a> {
     pub(crate) compaction: Option<LiveCompaction<'a>>,
@@ -1863,39 +1890,26 @@ pub(crate) struct LiveFooter<'a> {
     pub(crate) waiting_commands: Vec<&'a Act>,
 }
 
-/// Classifies whether a command string represents an in-turn waiting or
-/// background command (`sleep`, `tail -f`, `watch`, `monitor`, `wait`,
-/// streaming log follows, or trailing background `&`).
 pub(crate) fn waiting_command_matches(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;
     }
-    let lowered = trimmed.to_ascii_lowercase();
-    let command = lowered
-        .strip_prefix("running ")
-        .or_else(|| lowered.strip_prefix("run "))
-        .unwrap_or(&lowered)
-        .trim();
-    if command.ends_with('&') && !command.ends_with("&&") && !command.ends_with(">&") {
+    let command = strip_command_prefix(trimmed);
+    let unwrapped = unwrap_shell_command(command);
+    if unwrapped.ends_with('&') && !unwrapped.ends_with("&&") && !unwrapped.ends_with(">&") {
         return true;
     }
-    for segment in command.split([';', '|', '&']) {
+    for segment in unwrapped.split([';', '|', '&']) {
         let mut tokens = segment.split_whitespace().peekable();
         while let Some(tok) = tokens.peek().copied() {
-            if matches!(tok, "env" | "nohup" | "exec") || (tok.contains('=') && !tok.starts_with('-')) {
+            let unquoted = tok.trim_matches(['"', '\'']);
+            if unquoted.eq_ignore_ascii_case("env")
+                || unquoted.eq_ignore_ascii_case("nohup")
+                || unquoted.eq_ignore_ascii_case("exec")
+                || (unquoted.contains('=') && !unquoted.starts_with('-'))
+            {
                 tokens.next();
-            } else if matches!(tok, "sh" | "bash" | "zsh") {
-                tokens.next();
-                while tokens.peek().is_some_and(|t| t.starts_with('-')) {
-                    tokens.next();
-                }
-                if let Some(first) = tokens.peek().copied() {
-                    let unquoted = first.trim_matches(['"', '\'']);
-                    if matches!(unquoted, "sleep" | "watch" | "wait" | "monitor" | "tail") {
-                        return segment_is_waiting(unquoted, tokens.skip(1));
-                    }
-                }
             } else {
                 break;
             }
@@ -1911,8 +1925,67 @@ pub(crate) fn waiting_command_matches(raw: &str) -> bool {
     false
 }
 
+fn strip_command_prefix(raw: &str) -> &str {
+    for prefix in ["running ", "run "] {
+        if raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return raw[prefix.len()..].trim();
+        }
+    }
+    raw
+}
+
+fn unwrap_shell_command(command: &str) -> &str {
+    let mut rest = command.trim();
+    loop {
+        let Some((word, after)) = split_first_word(rest) else {
+            return command;
+        };
+        if word.eq_ignore_ascii_case("env")
+            || word.eq_ignore_ascii_case("nohup")
+            || word.eq_ignore_ascii_case("exec")
+            || (word.contains('=') && !word.starts_with('-'))
+        {
+            rest = after;
+            continue;
+        }
+        let bin = word.rsplit('/').next().unwrap_or(word);
+        if bin.eq_ignore_ascii_case("sh") || bin.eq_ignore_ascii_case("bash") || bin.eq_ignore_ascii_case("zsh") {
+            let mut body = after;
+            while let Some((flag, tail)) = split_first_word(body) {
+                if flag.starts_with('-') {
+                    body = tail;
+                } else {
+                    break;
+                }
+            }
+            let body = body.trim();
+            if body.len() >= 2
+                && ((body.starts_with('\'') && body.ends_with('\'')) || (body.starts_with('"') && body.ends_with('"')))
+            {
+                return body[1..body.len() - 1].trim();
+            }
+            if !body.is_empty() {
+                return body;
+            }
+        }
+        return command;
+    }
+}
+
+fn split_first_word(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(ix) => Some((&trimmed[..ix], trimmed[ix..].trim_start())),
+        None => Some((trimmed, "")),
+    }
+}
+
 fn segment_is_waiting<'a>(bin: &str, mut rest: impl Iterator<Item = &'a str>) -> bool {
-    match bin {
+    let bin = bin.to_ascii_lowercase();
+    match bin.as_str() {
         "sleep" | "watch" | "wait" | "monitor" => true,
         "tail" => rest.any(|arg| {
             let arg = arg.trim_matches(['"', '\'']);
@@ -1926,11 +1999,15 @@ fn segment_is_waiting<'a>(bin: &str, mut rest: impl Iterator<Item = &'a str>) ->
             let arg = arg.trim_matches(['"', '\'']);
             arg == "-f" || arg == "--follow"
         }),
-        "kubectl" | "docker" | "podman" => {
+        "docker" | "podman" => {
             let args: Vec<&str> = rest.map(|a| a.trim_matches(['"', '\''])).collect();
             args.contains(&"logs") && (args.contains(&"-f") || args.contains(&"--follow"))
-                || args.contains(&"--watch")
-                || args.contains(&"-w")
+        }
+        "kubectl" => {
+            let args: Vec<&str> = rest.map(|a| a.trim_matches(['"', '\''])).collect();
+            (args.contains(&"logs") && (args.contains(&"-f") || args.contains(&"--follow")))
+                || ((args.contains(&"get") || args.contains(&"rollout"))
+                    && (args.contains(&"--watch") || args.contains(&"-w")))
         }
         "gh" => {
             let args: Vec<&str> = rest.map(|a| a.trim_matches(['"', '\''])).collect();

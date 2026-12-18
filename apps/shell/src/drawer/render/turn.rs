@@ -132,7 +132,6 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .child(div().min_w_0().text_ellipsis().child(label))
 }
 
-/// Inline single-line live shimmering row for an in-progress context compaction.
 pub(super) fn live_compaction_row(id: String, label: String, phase: Option<f32>, p: Palette) -> Stateful<Div> {
     let icon_color = shimmer::shimmer_icon_color(p, phase);
     div()
@@ -330,10 +329,14 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn: u64,
         thought: &agent::Thought,
+        phase: Option<f32>,
         view: &TurnView<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (p, sel, phase) = (view.palette, view.sel, view.shimmer_phase);
+        let (p, sel) = (view.palette, view.sel);
+        if phase.is_some() {
+            self.note_shimmer_rendered();
+        }
         let thread = controller.state.thread();
         let open = controller.expanded_thoughts.contains(&thought.id);
         let headline = thought.live_headline();
@@ -433,13 +436,18 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         turn: u64,
         act: &agent::Act,
+        phase: Option<f32>,
         view: &TurnView<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (p, sel, phase) = (view.palette, view.sel, view.shimmer_phase);
+        let (p, sel) = (view.palette, view.sel);
+        if phase.is_some() {
+            self.note_shimmer_rendered();
+        }
         let label = act.live_label();
         let detail = act.formatted_detail();
-        let expandable = detail.is_some();
+        let is_command = !act.is_share_read() && matches!(act.kind.as_str(), "command" | "execute" | "shell" | "bash");
+        let expandable = detail.is_some() || is_command;
         let open = expandable && controller.expanded_acts.contains(&act.id);
         let control = format!("act:{}", act.id);
         let action = ThreadAction::Act(act.id.clone());
@@ -494,19 +502,25 @@ impl AgentSurface {
             header = header.role(Role::Status).aria_label(label);
         }
         let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(header);
-        if let (Some(detail), true) = (detail, open) {
-            let is_command =
-                !act.is_share_read() && matches!(act.kind.as_str(), "command" | "execute" | "shell" | "bash");
+        if open {
             let can_read_more =
                 !act.is_share_read() && act.next_detail_offset().is_some() && controller.state.thread().is_some();
             if is_command {
-                let mut detail_col = div()
-                    .w_full()
-                    .pl(px(22.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(self.live_tail_box(&format!("live-act:{}", act.id), detail, p, cx));
+                let tail_el = match detail {
+                    Some(detail) => self.live_tail_box(&format!("live-act:{}", act.id), detail, p, cx),
+                    None => div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::block_fill(p)))
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(style::META))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .child("Waiting for output…"),
+                };
+                let mut detail_col = div().w_full().pl(px(22.)).flex().flex_col().gap(px(4.)).child(tail_el);
                 if can_read_more && let Some(thread) = controller.state.thread() {
                     detail_col = detail_col.child(div().flex().child(self.evidence_action(
                         ThreadAction::ReadAct {
@@ -522,7 +536,7 @@ impl AgentSurface {
                     )));
                 }
                 col = col.child(detail_col);
-            } else {
+            } else if let Some(detail) = detail {
                 let first = agent::format_act_detail(&detail);
                 let long = first != detail;
                 let whole = controller.whole_acts.contains(&act.id);
@@ -591,27 +605,25 @@ impl AgentSurface {
         asks: bool,
         view: &TurnView<'_>,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Div {
         let (now, p) = (view.now, view.palette);
         let has_rows = footer.is_some_and(agent::LiveFooter::has_rows);
         let elapsed = turn.elapsed(now).map(agent::format_elapsed);
-        let header_label = if !self.reachable {
-            "Paused".to_string()
+        let (header_label, header_color) = if !self.reachable {
+            ("Paused".to_string(), p.muted)
         } else if asks {
-            "Waiting for you".to_string()
+            ("Waiting for you".to_string(), p.warning())
         } else {
-            elapsed.map_or_else(|| "Working…".to_string(), |e| format!("Working for {e}"))
+            (
+                elapsed.map_or_else(|| "Working…".to_string(), |e| format!("Working for {e}")),
+                p.muted,
+            )
         };
-        if !has_rows {
-            if !self.reachable || asks {
-                return None;
-            }
-            return Some(turn_status(header_label, p.focus, false));
-        }
         let open = !controller.collapsed_live_footers.contains(&turn.turn);
         let control = format!("working-footer:{}", turn.turn);
         let action = ThreadAction::ToggleLiveFooter(turn.turn);
         let click = action.clone();
+        let row_phase = (!asks).then_some(view.shimmer_phase).flatten();
         let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(
             div()
                 .id(SharedString::from(control.clone()))
@@ -631,12 +643,15 @@ impl AgentSurface {
                 .gap(px(6.))
                 .text_size(px(style::SMALL))
                 .line_height(px(18.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.muted))
+                .font_weight(if asks { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(rgb(header_color))
                 .cursor_pointer()
-                .hover(move |s| s.text_color(rgb(p.text)))
+                .hover(move |s| s.text_color(rgb(if asks { header_color } else { p.text })))
+                .when(asks && self.reachable, |row| {
+                    row.child(div().flex_none().child(icon("clock", header_color, 13.)))
+                })
                 .child(div().min_w_0().text_ellipsis().child(header_label))
-                .child(disclosure_icon(open, p.muted))
+                .child(disclosure_icon(open, header_color))
                 .child(tracked(&self.frame, control, true))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -648,7 +663,10 @@ impl AgentSurface {
                     this.action(action.clone(), w, cx);
                 })),
         );
-        if open && let Some(footer) = footer {
+        if open
+            && has_rows
+            && let Some(footer) = footer
+        {
             let mut rows = div()
                 .w_full()
                 .pt(px(6.))
@@ -658,22 +676,25 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(4.));
             if let Some(comp) = footer.compaction {
+                if row_phase.is_some() {
+                    self.note_shimmer_rendered();
+                }
                 rows = rows.child(live_compaction_row(
                     format!("live-compaction:{}", turn.turn),
                     comp.label(now),
-                    view.shimmer_phase,
+                    row_phase,
                     p,
                 ));
             }
             if let Some(thought) = footer.thought {
-                rows = rows.child(self.live_thought_row(controller, turn.turn, thought, view, cx));
+                rows = rows.child(self.live_thought_row(controller, turn.turn, thought, row_phase, view, cx));
             }
             if let Some(act) = footer.act {
-                rows = rows.child(self.live_act_row(controller, turn.turn, act, view, cx));
+                rows = rows.child(self.live_act_row(controller, turn.turn, act, row_phase, view, cx));
             }
             col = col.child(rows);
         }
-        Some(col)
+        col
     }
 
     pub(super) fn has_act_outcome(&self, act: &str) -> bool {
@@ -1411,37 +1432,8 @@ impl AgentSurface {
         };
         let context_toggle = context_label
             .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
-        let asks = turn
-            .requests
-            .iter()
-            .any(|req| agent::request_view(&turn.state, req) == agent::RequestView::Waiting)
-            || turn
-                .share_requests
-                .iter()
-                .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
-        if working && !turn.is_background_compaction() {
-            if !self.reachable || asks {
-                let status = if !self.reachable {
-                    turn_status("Paused".into(), p.muted, false)
-                } else {
-                    turn_status("Waiting for you".into(), p.warning(), true)
-                };
-                turn_col = turn_col.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_x(px(12.))
-                        .gap_y(px(4.))
-                        .child(status)
-                        .when_some(context_toggle, gpui::ParentElement::child),
-                );
-            } else if let Some(ct) = context_toggle {
-                turn_col = turn_col.child(div().w_full().flex().flex_wrap().items_center().justify_end().child(ct));
-            }
-        } else if let Some(ct) = context_toggle {
+        let asks = turn.has_waiting_ask();
+        if let Some(ct) = context_toggle {
             turn_col = turn_col.child(div().w_full().flex().flex_wrap().items_center().justify_end().child(ct));
         }
         for (note_ix, note) in turn.notes.iter().enumerate() {
@@ -1501,6 +1493,9 @@ impl AgentSurface {
             })
         {
             if working {
+                if shimmer_phase.is_some() {
+                    self.note_shimmer_rendered();
+                }
                 let label = elapsed
                     .as_deref()
                     .map_or_else(|| "Compacting…".into(), |e| format!("Compacting for {e}"));
@@ -1598,6 +1593,9 @@ impl AgentSurface {
             turn_col = turn_col.child(match item {
                 agent::TimelineItem::Compaction(c) => {
                     if c.state == CompactionState::InProgress {
+                        if shimmer_phase.is_some() {
+                            self.note_shimmer_rendered();
+                        }
                         live_compaction_row(
                             format!("compaction:{}", c.id),
                             agent::LiveCompaction::Structured(c).label(now),
@@ -1612,6 +1610,9 @@ impl AgentSurface {
                 agent::TimelineItem::LegacyCompaction(a) => {
                     let comp_state = agent::compaction_state_for_legacy_act(&turn.state, a);
                     if comp_state == CompactionState::InProgress {
+                        if shimmer_phase.is_some() {
+                            self.note_shimmer_rendered();
+                        }
                         live_compaction_row(
                             format!("compaction:{}", a.id),
                             agent::LiveCompaction::Legacy(a).label(now),
@@ -1782,12 +1783,9 @@ impl AgentSurface {
                 sel,
             ));
         }
-        if working
-            && !turn.is_background_compaction()
-            && let Some(footer_el) =
-                self.live_active_turn_footer(controller, turn, live_footer.as_ref(), asks, view, cx)
-        {
-            turn_col = turn_col.child(footer_el);
+        if working && !turn.is_background_compaction() {
+            turn_col =
+                turn_col.child(self.live_active_turn_footer(controller, turn, live_footer.as_ref(), asks, view, cx));
         }
         for queued in &turn.queued {
             let waits = queued.state == crowbar_protocol::lever::QueuedState::Queued;
