@@ -79,7 +79,8 @@ apps. Choosing a theme also tries its remembered wallpaper or the first
 picture it offers. Try an accent or a different font and watch the
 windows change together. **Save changes** keeps the draft in one revision.
 **Undo** returns to the latest saved design. A preview ends when the
-editor closes, the screen locks or two minutes pass without an edit.
+editor closes, the screen locks, another app saves the appearance or
+two minutes pass without an edit.
 **Settings preview** means the draft is visible only inside Settings.
 
 Open [**Style…**](../../apps/studio-settings/README.md#desktop-style-and-density)

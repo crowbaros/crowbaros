@@ -84,7 +84,10 @@ untouched until Save. Studio Mode keeps the window neutral. If the
 desktop is unavailable or the preview ends, **Settings preview** means
 the draft is visible only in Settings. It stays available for editing.
 A desktop preview lasts up to two minutes from the last edit. Undo,
-closing the editor or locking the screen releases the preview.
+closing the editor or locking the screen releases the preview. If
+another app saves a change, the new desktop stays visible until you
+make another edit. After desktop recovery, undo or reload the old
+draft before starting a new preview.
 
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
 also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)

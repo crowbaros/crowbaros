@@ -678,6 +678,20 @@ impl AppearanceState {
         true
     }
 
+    fn pause_preview(&mut self) {
+        if (self.desktop_preview || self.trial.is_some())
+            && self.has_unsaved_edits()
+            && !self.in_flight()
+            && !self.load_error
+            && self.status.is_empty()
+        {
+            self.status = PREVIEW_ENDED.into();
+        }
+        self.trial = None;
+        self.desktop_preview = false;
+        self.preview_paused = true;
+    }
+
     fn mark_changed(&mut self) {
         self.trial = None;
         self.preview_paused = false;
@@ -919,6 +933,9 @@ impl AppearanceState {
         self.load_error = false;
         if keep_draft {
             let before = self.chosen_design().cloned();
+            let replaced = self
+                .latest_revision()
+                .is_some_and(|prior| prior.choice() != latest.choice());
             let saved_changed = self
                 .latest_revision()
                 .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
@@ -932,6 +949,9 @@ impl AppearanceState {
             }
             if (resolved.is_some() || !self.has_unsaved_edits()) && !self.busy {
                 self.mark_changed();
+            }
+            if replaced && self.has_unsaved_edits() {
+                self.pause_preview();
             }
         } else {
             self.adopt(latest);
@@ -1052,15 +1072,11 @@ impl AppearancePage {
                     .update(cx, |this, cx| {
                         let page = &mut this.pages.appearance;
                         let visible = page.live.showing();
-                        if page.state.desktop_preview
-                            && !visible
-                            && page.state.has_unsaved_edits()
-                            && !page.state.in_flight()
-                            && page.state.status.is_empty()
-                        {
-                            page.state.status = PREVIEW_ENDED.into();
+                        if page.state.desktop_preview && !visible {
+                            page.state.pause_preview();
+                        } else {
+                            page.state.desktop_preview = visible && !page.state.preview_paused;
                         }
-                        page.state.desktop_preview = visible;
                         cx.notify();
                     })
                     .is_err()
@@ -1216,11 +1232,8 @@ impl AppearancePage {
                 if end.recv().await.is_ok() {
                     let _ = this.update(cx, |this, cx| {
                         let state = &mut this.pages.appearance.state;
-                        if state.trial.take().is_some() {
-                            state.preview_paused = true;
-                            if !state.in_flight() && state.status.is_empty() && !state.load_error {
-                                state.status = PREVIEW_ENDED.into();
-                            }
+                        if state.trial.is_some() {
+                            state.pause_preview();
                             cx.notify();
                         }
                     });
@@ -1403,7 +1416,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
-        self.live.update(&self.state.paths, self.state.live_edit());
+        let edit = self.state.live_edit();
+        if edit.is_none() {
+            self.state.desktop_preview = false;
+        }
+        self.live.update(&self.state.paths, edit);
         self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
         self.inspector.prepare_applications(&self.state, window, cx);
@@ -1693,6 +1710,41 @@ mod tests {
         reload(&mut state);
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
+    }
+
+    #[test]
+    fn a_saved_change_ends_the_desktop_preview_until_the_next_edit() {
+        for reset in [false, true] {
+            let fx = TempAppearance::new("preview-revision");
+            appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+            assert!(state.live_edit().is_some());
+            state.desktop_preview = true;
+            state.reconcile(appearance::load_for_edit(&fx.paths));
+            assert!(state.live_edit().is_some());
+            if reset {
+                appearance::reset(&fx.paths).unwrap();
+            } else {
+                let expected = state.latest_revision().unwrap();
+                appearance::set_personal_wallpaper(&fx.paths, expected, 1, 1, &[42; 4]).unwrap();
+            }
+            for _ in 0..2 {
+                let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+                state.apply_external_snapshot(Ok(revision), active);
+                assert!(state.live_edit().is_none());
+                assert!(matches!(state.preview_scope(), Some(PreviewScope::Settings)));
+                assert_eq!(state.status, PREVIEW_ENDED);
+                assert_eq!(state.displayed().theme, Theme::Light);
+            }
+            assert!(state.toggle(AppearanceToggle::ReducedMotion));
+            assert_eq!(state.live_edit().is_some(), !reset);
+            assert!(state.undo());
+            assert!(state.live_edit().is_none());
+            assert_eq!(state.photo_lock(), !reset);
+            assert!(state.select_theme(Theme::WarmPaper));
+            assert!(state.live_edit().is_some());
+        }
     }
 
     #[test]

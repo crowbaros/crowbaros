@@ -69,6 +69,9 @@ impl AppearanceState {
             return None;
         }
         let saved = self.latest_revision()?.choice();
+        if saved.last_reset() != self.revision.as_ref()?.choice().last_reset() {
+            return None;
+        }
         let prefs = self.displayed();
         let design = self.chosen_design();
         let mut active = saved.active_without_path();
@@ -85,6 +88,9 @@ impl AppearanceState {
         active.typography = self.typography();
         active.cursor = self.cursor();
         active.icons = self.icons();
+        let pinned = self.photo_lock();
+        let catalog = self.catalog_draft.as_ref().filter(|_| !pinned);
+        let wallpaper = self.selection.wallpaper && !pinned;
         if let Some(photo) = self.pending_photo() {
             active.background = match photo {
                 appearance::PhotoEdit::Pin(_) => None,
@@ -92,10 +98,10 @@ impl AppearanceState {
                 appearance::PhotoEdit::FollowTheme { background, .. } => Some(background.clone()),
             };
             active.background_revision = None;
-        } else if let Some(draft) = &self.catalog_draft {
+        } else if let Some(draft) = catalog {
             active.background.clone_from(&draft.background);
             active.background_revision = None;
-        } else if self.selection.wallpaper {
+        } else if wallpaper {
             active.background = Some(prefs.wallpaper.background_filename().into());
             active.background_revision = None;
         }
@@ -121,11 +127,11 @@ impl AppearanceState {
                     digest,
                 } => edit.catalog(theme, background, Some(*digest)),
             }
-        } else if let Some(draft) = &self.catalog_draft
+        } else if let Some(draft) = catalog
             && let Some(name) = &draft.background
         {
             edit.catalog(&draft.theme, name, draft.digest)
-        } else if self.selection.wallpaper || (self.catalog_draft.is_some() && !self.photo_lock()) {
+        } else if wallpaper || catalog.is_some() {
             edit.builtin()
         } else {
             edit
@@ -271,6 +277,9 @@ impl AppearanceState {
     }
 
     pub(super) fn selected_picture(&self) -> Option<&str> {
+        if self.photo_lock() {
+            return None;
+        }
         if let Some(edit) = self.pending_photo() {
             return match edit {
                 appearance::PhotoEdit::Pin(_) => None,

@@ -32,13 +32,14 @@ impl Source {
                 appearance::PhotoEdit::FollowTheme { theme, background, .. } => Self::catalog(theme, background),
             });
         }
+        if state.photo_lock() {
+            return Some(Self::Saved(latest.choice().wallpaper_info()?.revision.clone()));
+        }
         if let Some(draft) = &state.catalog_draft {
             if let Some(name) = &draft.background {
                 return Some(Self::catalog(&draft.theme, name));
             }
-            if !state.photo_lock() {
-                return Some(Self::Builtin(latest.preferences().wallpaper));
-            }
+            return Some(Self::Builtin(latest.preferences().wallpaper));
         }
         if !state.selection.wallpaper
             && let Some(info) = latest.choice().wallpaper_info()

@@ -1145,6 +1145,47 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn a_new_picture_ends_the_live_draft_and_stays_pinned_on_the_next_edit(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::{self, preview_fixture};
+        use std::os::unix::net::UnixListener;
+        cx.executor().allow_parking();
+        cx.update(crate::bind_settings_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let socket = dir.path().join("launcher");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let paths = paths.with_launcher_socket(socket);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let peer = preview_fixture::receive(&listener);
+        keypress(cx, "right");
+        let live = |s: &Settings| {
+            matches!(
+                s.pages.appearance.state.preview_scope(),
+                Some(crate::pages::appearance::PreviewScope::Desktop)
+            )
+        };
+        cx.condition(&view, |s, _| live(s)).await;
+        let shown = peer.join().unwrap();
+        let (base, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+        notify(cx, &view, &paths);
+        notify(cx, &view, &paths);
+        shown.assert_released();
+        assert!(cx.read(|cx| !live(view.read(cx))));
+        let peer = preview_fixture::receive(&listener);
+        click_control(cx, Role::Switch, "Reduced motion preference");
+        cx.condition(&view, |s, _| live(s)).await;
+        let next = peer.join().unwrap();
+        assert_eq!(next.edit.settings.base_revision, base.choice().revision() + 1);
+        assert!(next.edit.keep_wallpaper);
+        assert!(next.pixels.is_empty());
+        keypress(cx, "ctrl-z");
+        next.assert_released();
+    }
+
+    #[gpui::test]
     async fn customize_keeps_the_reviewed_picture_and_releases_the_desktop_on_exit(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         use std::io::{BufRead, BufReader, Read, Write};
