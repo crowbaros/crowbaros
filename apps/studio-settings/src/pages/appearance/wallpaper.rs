@@ -56,8 +56,6 @@ impl Controls {
         let enabled = state.can_change_picture();
         let available = page.inspector.wallpaper_width(window);
         let compact = paged || available < 368.;
-        let required = if state.photo_lock() { 326. } else { 284. };
-        let show_reason = state.has_unsaved_edits() && available >= required + if paged { 120. } else { 0. };
         let heading = div()
             .flex()
             .items_center()
@@ -72,11 +70,7 @@ impl Controls {
                     .font_weight(p.interface.emphasis())
                     .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
             );
-        let hint = if state.has_unsaved_edits() {
-            "Save or undo your changes before choosing an image."
-        } else {
-            "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W"
-        };
+        let hint = "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W";
         heading
             .child(
                 tools
@@ -107,18 +101,6 @@ impl Controls {
                     .aria_description(hint)
                     .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
             )
-            .when(show_reason, |d| {
-                d.child(
-                    div()
-                        .id("wallpaper-prerequisite")
-                        .role(Role::Status)
-                        .aria_label("Save or undo first")
-                        .text_color(gpui::rgb(p.muted))
-                        .text_size(p.interface.px(12.))
-                        .whitespace_nowrap()
-                        .child("Save or undo first"),
-                )
-            })
             .when(state.photo_lock(), |d| {
                 d.child(
                     tools

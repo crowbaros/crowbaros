@@ -868,7 +868,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn tiled_appearance_keeps_the_title_above_its_tools_and_explains_unavailable_pins(cx: &mut TestAppContext) {
+    fn tiled_appearance_keeps_the_title_above_its_tools_and_can_stage_a_picture(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(crate::bind_settings_keys);
@@ -887,19 +887,12 @@ pub(crate) mod tests {
         assert!(!choose.disabled);
         keypress(cx, "right");
         let report = assert_window_tree(cx);
-        let disabled = report.find(Role::Button, "Choose image…").unwrap();
-        assert!(disabled.disabled);
-        let reason = report.find(Role::Status, "Save or undo first").unwrap().bounds.unwrap();
-        let button = disabled.bounds.unwrap();
-        assert!(reason.x0 > button.x1 && reason.y0 >= button.y0 && reason.y1 <= button.y1);
-        assert!(reason.width() > 68. * f64::from(cx.update(|window, _| window.scale_factor())));
-        assert_eq!(choose.bounds.unwrap().size(), disabled.bounds.unwrap().size());
+        let active = report.find(Role::Button, "Choose image…").unwrap();
+        assert!(!active.disabled);
+        assert_eq!(choose.bounds.unwrap().size(), active.bounds.unwrap().size());
         let tree = capture_window_tree(cx).unwrap();
-        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == disabled.id).unwrap();
-        assert_eq!(
-            node.description(),
-            Some("Save or undo your changes before choosing an image.")
-        );
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == active.id).unwrap();
+        assert!(node.description().unwrap().contains("Save changes to keep it"));
         let preview = report.find(Role::Status, "Unsaved changes").unwrap().bounds.unwrap();
         let saved = report
             .find(Role::Status, "Active theme: Nullkeel Dark")
@@ -1510,6 +1503,65 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn images_can_be_replaced_or_unpinned_during_a_theme_edit_and_commit_together(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let original = store.display_appearance().unwrap();
+        let picture = dir.path().join("source.png");
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        keypress(cx, "right");
+        let pin = |cx: &mut gpui::VisualTestContext, value| {
+            image::RgbaImage::from_pixel(2, 1, image::Rgba([value, 50, 33, 255]))
+                .save(&picture)
+                .unwrap();
+            cx.simulate_keystrokes("ctrl-shift-w");
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+            cx.run_until_parked();
+            assert!(
+                assert_window_tree(cx)
+                    .find(Role::Status, "Personal picture · Pinned")
+                    .is_some()
+            );
+        };
+        pin(cx, 1);
+        keypress(cx, "ctrl-alt-w");
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::RadioButton, "Wallpaper: Hoarfrost").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        pin(cx, 2);
+        pin(cx, 3);
+        assert_eq!(store.display_appearance().unwrap(), original);
+        keypress(cx, "ctrl-s");
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.theme_id(), "nullkeel-light");
+        assert_eq!(saved.revision(), original.revision() + 1);
+        assert!(saved.wallpaper_pinned());
+        assert_eq!(saved.background(), Some("hoarfrost.png"));
+        assert_eq!(
+            crowbar_theme::wallpaper::decode(&saved.wallpaper_bytes(&store).unwrap().unwrap())
+                .unwrap()
+                .1,
+            [3, 50, 33, 255].repeat(2)
+        );
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+        keypress(cx, "ctrl-s");
+        let released = store.display_appearance().unwrap();
+        assert_eq!(released.revision(), saved.revision() + 1);
+        assert_eq!(released.theme_id(), "nullkeel-dark");
+        assert!(!released.wallpaper_pinned());
+        assert_eq!(released.background(), Some("signal-feather.png"));
+    }
+
+    #[gpui::test]
     fn settings_refuses_a_stale_picture_prompt_and_keeps_a_draft_intact(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         let dir = tempfile::tempdir().unwrap();
@@ -1522,7 +1574,9 @@ pub(crate) mod tests {
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("right ctrl-shift-w");
-        assert!(!cx.did_prompt_for_paths());
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
         cx.simulate_keystrokes("ctrl-z ctrl-shift-w");
         cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));

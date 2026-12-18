@@ -4351,3 +4351,58 @@ fn an_agent_undo_review_reads_without_the_writer_and_rejects_a_stale_or_removed_
         assert_eq!(store.active_fingerprint(), head);
     }
 }
+
+#[test]
+fn pinning_over_a_draft_keeps_the_selected_catalog_background_for_follow() {
+    let fx = Fixture::new("pin-over-draft");
+    save_own_themes(&fx);
+    let base = revision(&fx);
+    let theme = fx.paths.theme_store().get_theme("fixture").unwrap();
+    let picture = fx.root.join("photo.png");
+    fs::write(&picture, ONE_ORANGE_PIXEL_PNG).unwrap();
+    let pin = PhotoEdit::Pin(PersonalPicture::read(&picture).unwrap());
+    for name in ["second.png", "first.png"] {
+        let current = revision(&fx);
+        let edit = CatalogEdit {
+            photo: Some(&pin),
+            theme: &theme,
+            background: Some(name),
+            digest: None,
+            expected_revision: Some(current.choice().revision()),
+            personalization: None,
+            studio: None,
+            reduced_motion: None,
+            high_contrast: None,
+        };
+        let result = save_catalog_checked(&fx.paths, &current, edit, &NoAnimations).unwrap();
+        assert!(result.appearance.wallpaper_pinned);
+        assert_eq!(result.appearance.background.as_deref(), Some(name));
+        let followed = follow_theme_wallpaper(&fx.paths, &result.revision).unwrap();
+        assert_eq!(followed.appearance.selected_background.as_deref(), Some(name));
+    }
+    assert_eq!(revision(&fx).choice().revision(), base.choice().revision() + 4);
+}
+
+#[test]
+fn a_new_pin_keeps_the_edited_presets_explicit_or_default_picture() {
+    for (wallpaper, name) in [(None, "hoarfrost.png"), (Some(Wallpaper::Nightwatch), "nightwatch.png")] {
+        let fx = Fixture::new("pin-preset");
+        let base = revision(&fx);
+        let file = fx.root.join("photo.png");
+        fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
+        let draft = AppearancePreferences {
+            theme: Theme::Light,
+            wallpaper: wallpaper.unwrap_or_default(),
+            ..base.preferences().clone()
+        };
+        let changes = AppearanceEdits {
+            photo: Some(PhotoEdit::Pin(PersonalPicture::read(&file).unwrap())),
+            wallpaper: wallpaper.is_some(),
+            ..Default::default()
+        };
+        let result = save_checked(&fx.paths, &draft, &base, changes, &NoAnimations).unwrap();
+        assert!(result.appearance.wallpaper_pinned);
+        assert_eq!(result.appearance.background.as_deref(), Some(name));
+        assert_eq!(result.revision.choice().revision(), base.choice().revision() + 1);
+    }
+}

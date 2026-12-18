@@ -288,7 +288,13 @@ fn commit_preferences(
         || edits.is_some_and(PersonalizationDraft::edits_accents)
         || first_desktop;
     with_motion(motion, draft.skip_transitions(), || {
-        if selected {
+        if selected && let Some(super::PhotoEdit::Pin(image)) = photo {
+            lock.commit_builtin_pinned(
+                &draft,
+                changes.wallpaper.map(|choice| choice.background_filename()),
+                &image.0,
+            )
+        } else if selected {
             lock.commit_builtin(&draft, picture)
         } else {
             lock.commit(&draft, None, picture)

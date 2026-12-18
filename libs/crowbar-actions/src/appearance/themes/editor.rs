@@ -117,9 +117,10 @@ pub fn save_catalog_checked(
     if edit.photo.is_some() && pin.is_none() && prepared.theme.backgrounds.is_empty() {
         prepared.selection = Selection::Theme;
     }
-    if edit
-        .digest
-        .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
+    if pin.is_none()
+        && edit
+            .digest
+            .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
     {
         return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
     }
@@ -137,20 +138,26 @@ pub fn save_catalog_checked(
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, edit.personalization)?;
-    if let Some(bg) = &prepared.background
-        && preset
-    {
-        if !bg.matches(&store, edit.theme) {
-            return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
-        }
+    if preset {
         let mut saved = current.preferences().clone();
         saved.theme = edit.theme.appearance.into();
         saved.studio = edit.studio.unwrap_or(saved.studio);
         saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
         saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
-        with_motion(motion, saved.skip_transitions(), || {
-            lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
-        })?;
+        if let Some(pin) = pin {
+            with_motion(motion, saved.skip_transitions(), || {
+                lock.commit_builtin_pinned(&saved, edit.background, &pin.0)
+            })?;
+        } else {
+            let bg = prepared
+                .background
+                .as_ref()
+                .filter(|bg| bg.matches(&store, edit.theme))
+                .ok_or_else(|| ActionError::conflict("This wallpaper changed. Review it and choose it again."))?;
+            with_motion(motion, saved.skip_transitions(), || {
+                lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
+            })?;
+        }
         return Ok(finish(paths, lock));
     }
     prepared.verify(paths, &current)?;
@@ -164,7 +171,13 @@ pub fn save_catalog_checked(
             .map_err(revision::store_error)?;
         return Ok(finish(paths, lock));
     }
-    let (active, mut saved) = prepared.selection_for(paths, edit.studio)?;
+    let (active, mut saved) = if pin.is_some() {
+        store
+            .prepare_selection(&edit.theme.id, edit.background, edit.studio, None)
+            .map_err(ActionError::io)?
+    } else {
+        prepared.selection_for(paths, edit.studio)?
+    };
     saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
     saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
     with_motion(motion, saved.skip_transitions(), || {

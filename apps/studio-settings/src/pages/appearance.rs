@@ -715,12 +715,18 @@ impl AppearanceState {
             return None;
         }
         let mut status = self.latest_revision()?.choice().wallpaper_status();
-        if let Some(edit) = &self.selection.photo {
+        if let Some(edit) = self.pending_photo() {
             status.origin = match edit {
                 appearance::PhotoEdit::Pin(_) => Some(appearance::WallpaperOrigin::Personal),
                 appearance::PhotoEdit::FollowBuiltin(_) => None,
                 appearance::PhotoEdit::FollowTheme { .. } => Some(appearance::WallpaperOrigin::Bundled),
             };
+        } else if self.selection.photo.is_some() {
+            status.origin = self
+                .catalog_draft
+                .as_ref()
+                .and_then(|draft| draft.background.as_ref())
+                .map(|_| appearance::WallpaperOrigin::Bundled);
         }
         Some(status)
     }
@@ -733,37 +739,7 @@ impl AppearanceState {
     }
 
     fn can_change_picture(&self) -> bool {
-        !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
-    }
-
-    fn finish_picture(&mut self, result: Option<Result<appearance::PhotoEdit, AppearanceError>>) {
-        self.busy = false;
-        self.status.clear();
-        match result {
-            Some(Ok(edit)) => {
-                if self
-                    .external
-                    .as_ref()
-                    .zip(self.revision.as_ref())
-                    .is_some_and(|(latest, base)| {
-                        latest.choice().wallpaper_status() != base.choice().wallpaper_status()
-                    })
-                {
-                    self.error = Some("The desktop changed. Review the wallpaper and try again.".into());
-                } else {
-                    self.selection.photo = Some(edit);
-                    self.mark_changed();
-                    return;
-                }
-            }
-            Some(Err(error)) => {
-                self.finish_save(Err(error));
-            }
-            None => {}
-        }
-        if let Some(current) = self.external.take() {
-            self.adopt(current);
-        }
+        !self.in_flight() && self.wallpaper_status().is_some()
     }
 
     fn finish_save(&mut self, result: Result<SavedAppearance, AppearanceError>) -> SaveOutcome {
@@ -995,7 +971,7 @@ impl AppearanceState {
                 Some("Safer colors")
             }
             "" => None,
-            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
+            HISTORY_BLOCKED => Some("Save or undo first"),
             PREVIEW_ENDED => Some("Preview ended"),
             status if status.ends_with(SAVED_REOPEN) => Some("Saved. Reopen affected apps."),
             status if self.has_unsaved_edits() => Some(status),
@@ -1020,8 +996,6 @@ impl AppearanceState {
 
 const SAVED_REOPEN: &str = "saved. Reopen affected apps to see the new colors.";
 const HISTORY_BLOCKED: &str = "Save or undo your draft before opening history.";
-const PICTURE_BLOCKED: &str = "Save or undo your draft before changing the pinned picture.";
-const UNPIN_BLOCKED: &str = "Save or undo your draft, then unpin the picture.";
 const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
 
 #[derive(Clone, Copy)]
@@ -1193,20 +1167,22 @@ impl AppearancePage {
     }
 
     pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.can_change_picture() {
-            if !self.state.in_flight() && self.state.has_unsaved_edits() {
-                self.state.status = PICTURE_BLOCKED.into();
-                cx.notify();
-            }
+        if !self.state.can_change_picture() || (follow && !self.state.photo_lock()) {
             return;
         }
         let Some(shown) = self
             .state
-            .wallpaper_status()
-            .filter(|status| !follow || status.pinned())
+            .latest_revision()
+            .map(|revision| revision.choice().wallpaper_status())
         else {
             return;
         };
+        if follow && !shown.pinned() {
+            self.state.stage_picture(None);
+            self.wallpaper.focus(window, cx);
+            cx.notify();
+            return;
+        }
         let paths = self.state.paths.clone();
         self.state.busy = true;
         self.state.status = if follow {

@@ -350,17 +350,63 @@ impl AppearanceState {
         true
     }
 
+    pub(super) fn stage_picture(&mut self, edit: Option<appearance::PhotoEdit>) {
+        self.selection.photo = edit;
+        if self.selection.theme
+            && !self.selection.wallpaper
+            && !self.photo_lock()
+            && let Some(design) = self.chosen_design()
+            && let Some(index) = self
+                .latest_revision()
+                .and_then(|saved| saved.choice().background_for(design))
+                .or_else(|| design.backgrounds.first().map(String::as_str))
+                .and_then(|name| design.backgrounds.iter().position(|image| image == name))
+        {
+            self.choose_picture(index, None);
+        }
+        self.mark_changed();
+    }
+
+    pub(super) fn finish_picture(
+        &mut self,
+        result: Option<Result<appearance::PhotoEdit, appearance::AppearanceError>>,
+    ) {
+        self.busy = false;
+        self.status.clear();
+        match result {
+            Some(Ok(edit)) => {
+                if self
+                    .external
+                    .as_ref()
+                    .zip(self.revision.as_ref())
+                    .is_some_and(|(latest, base)| {
+                        latest.choice().wallpaper_status() != base.choice().wallpaper_status()
+                    })
+                {
+                    self.error = Some("The desktop changed. Review the wallpaper and try again.".into());
+                } else {
+                    self.stage_picture(Some(edit));
+                    return;
+                }
+            }
+            Some(Err(error)) => {
+                self.finish_save(Err(error));
+            }
+            None => {}
+        }
+        if !self.has_unsaved_edits()
+            && let Some(current) = self.external.take()
+        {
+            self.adopt(current);
+        }
+    }
+
     pub(super) fn choose_picture(&mut self, index: usize, digest: Option<[u8; 32]>) -> bool {
         if self.in_flight() || self.load_error {
             return false;
         }
         if self.photo_lock() {
-            self.status = if self.has_unsaved_edits() {
-                super::UNPIN_BLOCKED
-            } else {
-                "Unpin your picture to choose a theme wallpaper."
-            }
-            .into();
+            self.status = "Unpin your picture to choose a theme wallpaper.".into();
             return false;
         }
         let Some(theme) = self.chosen_design().cloned() else {
