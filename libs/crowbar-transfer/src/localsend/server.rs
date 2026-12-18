@@ -104,16 +104,10 @@ impl Receiver {
         request: http::Request,
     ) -> Answer {
         let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
-        if request.expect_continue {
-            stream
-                .get_mut()
-                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                .map_err(|_| 400u16)?;
-            stream.get_mut().flush().map_err(|_| 400u16)?;
-        }
         match (request.method.as_str(), path) {
             ("GET", INFO) => json(&inbox.local()),
             ("POST", REGISTER) => {
+                request.begin_body(stream.get_mut()).map_err(|_| 400u16)?;
                 let data = request.body.collect(stream).map_err(|_| 400u16)?;
                 let peer: Announcement = serde_json::from_slice(&data).map_err(|_| 400u16)?;
                 peer.validate().map_err(|_| 400u16)?;
@@ -128,11 +122,12 @@ impl Receiver {
                 json(&inbox.local())
             }
             ("POST", PREPARE) => {
+                request.begin_body(stream.get_mut()).map_err(|_| 400u16)?;
                 let data = request.body.collect(stream).map_err(|_| 400u16)?;
                 let offer = serde_json::from_slice(&data).map_err(|_| 400u16)?;
                 self.prepare(inbox, sender, offer, &stream.get_ref().sock.socket)
             }
-            ("POST", UPLOAD) => self.upload(inbox, sender, query, request.body, stream),
+            ("POST", UPLOAD) => self.upload(inbox, sender, query, &request, stream),
             ("POST", CANCEL) => self.cancel(inbox, sender, &parameter(query, "sessionId")?),
             _ => Err(404),
         }
@@ -238,9 +233,10 @@ impl Receiver {
         inbox: &impl Inbox,
         sender: Sender,
         query: &str,
-        body: http::Body,
+        request: &http::Request,
         stream: &mut BufReader<Connection>,
     ) -> Answer {
+        let body = request.body;
         let id = parameter(query, "sessionId")?;
         let file_id = parameter(query, "fileId")?;
         let token = parameter(query, "token")?;
@@ -260,14 +256,14 @@ impl Receiver {
             (file, session.destination.clone(), session.cancel.clone())
         };
         let _connection = cancel.watch(&stream.get_ref().sock.socket).map_err(|_| 403u16)?;
-        stream.get_mut().sock.begin_upload().map_err(|_| 500u16)?;
-        let input = body.reader(stream).map_err(|_| 400u16)?;
-        let reader = ProgressReader {
-            input,
-            cancel: &cancel,
-            report: |delta| self.progress(inbox, &id, delta),
-        };
         let result = SafeWriter::new(destination).and_then(|writer| {
+            stream.get_mut().sock.begin_upload()?;
+            request.begin_body(stream.get_mut())?;
+            let reader = ProgressReader {
+                input: body.reader(stream)?,
+                cancel: &cancel,
+                report: |delta| self.progress(inbox, &id, delta),
+            };
             writer.write_verified(Path::new(&file.file_name), reader, file.size, file.sha256.as_deref())
         });
         let mut sessions = self.sessions.lock().map_err(|_| 500u16)?;

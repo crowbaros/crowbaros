@@ -54,7 +54,17 @@ pub(super) struct Request {
     pub method: String,
     pub target: String,
     pub body: Body,
-    pub expect_continue: bool,
+    expect_continue: bool,
+}
+
+impl Request {
+    pub(super) fn begin_body(&self, output: &mut impl Write) -> io::Result<()> {
+        if self.expect_continue {
+            output.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            output.flush()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]

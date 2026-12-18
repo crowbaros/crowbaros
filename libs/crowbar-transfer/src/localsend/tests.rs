@@ -6,7 +6,7 @@ use crowbar_protocol::transfer::{Event, Peer, TransferItem, TransferRecord};
 use rustls::{ClientConnection, StreamOwned};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -262,6 +262,41 @@ fn messages_finish_at_approval_without_creating_a_file() {
         pair.inbox.events.lock().unwrap().last(),
         Some(Event::TransferPending { .. })
     ));
+}
+
+#[test]
+fn an_upload_only_gets_continue_for_an_approved_file_with_the_right_token() {
+    let pair = Loopback::new();
+    let (status, approval) = pair.prepare(pair.offer("report"));
+    assert_eq!(status, 200);
+    let id = approval["sessionId"].as_str().unwrap();
+    let approved = approval["files"]["file 1"].as_str().unwrap();
+    for (token, expected) in [("wrong", "403 Forbidden"), (approved, "100 Continue")] {
+        let config = pair.source.pinned_client_config(&pair.inbox.local.fingerprint).unwrap();
+        let mut stream = StreamOwned::new(
+            ClientConnection::new(Arc::new(config), pair.address.ip().into()).unwrap(),
+            TcpStream::connect(pair.address).unwrap(),
+        );
+        stream.sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            stream,
+            "POST {UPLOAD}?sessionId={id}&fileId=file%201&token={token} HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n"
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, format!("HTTP/1.1 {expected}\r\n"));
+        if token == approved {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "\r\n");
+            reader.get_mut().write_all(b"abc").unwrap();
+            reader.get_mut().flush().unwrap();
+            assert_eq!(http::response(&mut reader, false).unwrap().0, 200);
+        }
+    }
 }
 
 #[test]
