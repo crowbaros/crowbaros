@@ -392,7 +392,7 @@ impl QuoteSource {
     pub(crate) fn is_document_app(app: &str) -> bool {
         matches!(
             app,
-            "com.crowbaros.Files" | "com.crowbaros.Editor" | "com.crowbaros.Viewer"
+            "com.crowbaros.Files" | "com.crowbaros.Editor" | "com.crowbaros.Transfer" | "com.crowbaros.Viewer"
         )
     }
 
