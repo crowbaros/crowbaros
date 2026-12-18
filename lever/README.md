@@ -2599,7 +2599,9 @@ YOLO mode is on. A machine-wide Stop blocks both tools. A missing or older
 Fulcrum manager also blocks them. The action transfers no shares or allowances.
 Lever admits up to 16 pending calls. Each call has 180 seconds, including
 time spent waiting for the person to approve it and for a harness to
-acknowledge a steer. If the deadline or Stop All arrives before the
+acknowledge a steer; delivery expires at 180 seconds, and final refusal
+verification after a sign-in check timeout may take up to five additional
+seconds. If the deadline or Stop All arrives before the
 acknowledgement, delivery is uncertain. A late answer cannot queue the
 message. Check the thread before retrying. Lever keeps up to 64 messages
 awaiting queue or steering delivery. A queued receipt ends the call.

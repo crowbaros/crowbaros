@@ -43,6 +43,12 @@ pub(in super::super) struct VerifiedScope {
 
 pub(in super::super) type ScopeCheck = Arc<OnceLock<Option<VerifiedScope>>>;
 
+pub(in super::super) enum ScopeStart {
+    Started(ScopeCheck),
+    Busy(RequestOutcome),
+    Failed(RequestOutcome),
+}
+
 impl ProjectScope {
     fn resolve(&self, processes: [Option<PathBuf>; 2], home: &Path, roots: &[Folder]) -> Option<VerifiedScope> {
         let mut restrictions = Vec::new();
@@ -690,12 +696,17 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn check_scope(
-        &mut self,
-        scope: &ProjectScope,
-        caller: &str,
-        target: &str,
-    ) -> Result<ScopeCheck, RequestOutcome> {
+    pub(in super::super) fn has_scope_check_room(&self) -> bool {
+        PendingProject::has_room(&self.instances.projects, None, false)
+    }
+
+    pub(in super::super) fn check_scope(&mut self, scope: &ProjectScope, caller: &str, target: &str) -> ScopeStart {
+        if !self.has_scope_check_room() {
+            return ScopeStart::Busy(error_outcome(
+                ErrorCode::Refused,
+                "Project folders are being checked. Try again shortly.",
+            ));
+        }
         let checked = ScopeCheck::default();
         let processes = [caller, target].map(|thread| {
             self.thread_harness(thread)
@@ -710,9 +721,9 @@ impl Service {
             },
         );
         if started.reply.is_some() {
-            Err(started)
+            ScopeStart::Failed(started)
         } else {
-            Ok(checked)
+            ScopeStart::Started(checked)
         }
     }
 

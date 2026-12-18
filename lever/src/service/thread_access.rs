@@ -1,6 +1,6 @@
 use super::Service;
 use super::decode::MainCaller;
-use super::instances::{ProjectScope, ScopeCheck, VerifiedScope};
+use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
@@ -8,7 +8,10 @@ use crate::wayland::AllowanceCheck;
 use crowbar_protocol::lever::ErrorCode;
 use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, InstanceState};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const SCOPE_RETRY_DELAY: Duration = Duration::from_millis(25);
+const SCOPE_RETRY_BUDGET: Duration = Duration::from_secs(10);
 
 pub(super) fn unavailable() -> RequestOutcome {
     error_outcome(
@@ -285,6 +288,8 @@ impl ThreadPermit {
 pub(super) struct PermissionCheck {
     folders: Option<ScopeCheck>,
     probe_gen: Option<(u64, u64)>,
+    retry_at: Option<Instant>,
+    retry_deadline: Option<Instant>,
     waiting_for_instances: bool,
     waited_for_instances: bool,
     allowances: Option<AllowanceCheck>,
@@ -292,7 +297,7 @@ pub(super) struct PermissionCheck {
 
 impl PermissionCheck {
     pub(super) fn started(&self) -> bool {
-        self.folders.is_some() || self.waiting_for_instances
+        self.folders.is_some() || self.waiting_for_instances || self.retry_at.is_some()
     }
 
     pub(super) fn waiting_for_instances(&self) -> bool {
@@ -315,6 +320,12 @@ impl PermissionCheck {
             Some(service.thread_allowance_wait(check))
         } else if self.waiting_for_instances {
             (!service.checking_instances()).then_some(Duration::ZERO)
+        } else if let Some(at) = self.retry_at {
+            if service.has_scope_check_room() {
+                Some(Duration::ZERO)
+            } else {
+                Some(at.saturating_duration_since(Instant::now()))
+            }
         } else if self.folders.as_ref().is_some_and(|check| check.get().is_none()) {
             None
         } else {
@@ -329,6 +340,8 @@ impl PermissionCheck {
                 self.folders = None;
                 self.allowances = None;
                 self.probe_gen = None;
+                self.retry_at = None;
+                self.retry_deadline = None;
                 self.waiting_for_instances = true;
                 self.waited_for_instances = true;
                 Poll::Pending
@@ -349,20 +362,38 @@ impl PermissionCheck {
             self.folders = None;
             self.allowances = None;
             self.probe_gen = None;
+            self.retry_at = None;
+            self.retry_deadline = None;
         }
         if self.wait(service) != Some(Duration::ZERO) {
             return Poll::Pending;
         }
         self.waiting_for_instances = false;
+        self.retry_at = None;
         if self.folders.is_none() {
-            let probe_gen = service.instance_probe_generation();
-            self.folders = Some(
-                service
-                    .check_scope(&permit.scope, &permit.owner, &permit.target)
-                    .map_err(PermissionError::Other)?,
-            );
-            self.probe_gen = Some(probe_gen);
-            return Poll::Pending;
+            let probe_gen = permit.send.then(|| service.instance_probe_generation());
+            match service.check_scope(&permit.scope, &permit.owner, &permit.target) {
+                ScopeStart::Started(check) => {
+                    self.folders = Some(check);
+                    self.probe_gen = probe_gen;
+                    self.retry_deadline = None;
+                    return Poll::Pending;
+                }
+                ScopeStart::Busy(err) => {
+                    let now = Instant::now();
+                    let deadline = *self.retry_deadline.get_or_insert(now + SCOPE_RETRY_BUDGET);
+                    if now >= deadline {
+                        self.retry_deadline = None;
+                        return Poll::Ready(Err(PermissionError::Other(err)));
+                    }
+                    self.retry_at = Some((now + SCOPE_RETRY_DELAY).min(deadline));
+                    return Poll::Pending;
+                }
+                ScopeStart::Failed(err) => {
+                    self.retry_deadline = None;
+                    return Poll::Ready(Err(PermissionError::Other(err)));
+                }
+            }
         }
         let Some(result) = self.folders.as_ref().and_then(|check| check.get()) else {
             return Poll::Pending;
@@ -404,14 +435,16 @@ impl PermissionCheck {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
         }
+        match self.check_readiness(service, permit) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
+        }
         if permit.send
             && !permit.instance.sensitive_env.is_empty()
             && service.resolve_harness_config(&permit.instance.id).is_err()
         {
             return Poll::Ready(Err(denied()));
-        }
-        if !permit.base_current(service) {
-            return Poll::Ready(Err(PermissionError::Other(stale())));
         }
         Poll::Ready(Ok(()))
     }

@@ -1,6 +1,6 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
-use super::super::instances::ScopeCheck;
+use super::super::instances::{ScopeCheck, ScopeStart};
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances, live_mode, stale,
     unavailable, within,
@@ -431,10 +431,7 @@ impl Action {
             {
                 return Poll::Ready(Err(unavailable()));
             }
-            if !self.permit.base_current(service)
-                || Target::read(service, thread).as_ref() != Some(&self.target)
-                || !service.checking_instances()
-            {
+            if !self.permit.base_current(service) || Target::read(service, thread).as_ref() != Some(&self.target) {
                 return Poll::Ready(Err(stale()));
             }
             return Poll::Ready(Err(checking_instances()));
@@ -443,7 +440,7 @@ impl Action {
             if self.waiting_for_instances(service)
                 && self.permit.base_current(service)
                 && Target::read(service, thread).as_ref() == Some(&self.target)
-                && let Ok(check) = service.check_scope(&self.permit.scope, &self.permit.owner, thread)
+                && let ScopeStart::Started(check) = service.check_scope(&self.permit.scope, &self.permit.owner, thread)
             {
                 self.stage = Stage::ExpiringCheck(check, Instant::now() + Duration::from_secs(5));
                 return Poll::Pending;
