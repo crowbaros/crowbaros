@@ -3,10 +3,11 @@
 use super::{FakeRunner, SHELL_UID, answer, person};
 use crowbar_protocol::transfer::{Reply, Request, SOCKET_ENV, TransferConfig, read_request, write_reply};
 use serde_json::json;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 #[test]
 fn quick_settings_can_only_read_and_change_discoverability() {
@@ -75,6 +76,13 @@ fn quick_settings_can_only_read_and_change_discoverability() {
             };
             write_reply(&mut stream, &reply).unwrap();
         }
+        let (mut stalled, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_request(&mut BufReader::new(&stalled)).unwrap(),
+            Request::Discoverability
+        );
+        stalled.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(stalled.read(&mut [0]).unwrap(), 0);
     });
     let reply = |discoverable: bool| json!({"ok":true,"available":true,"discoverable":discoverable});
     assert_eq!(call(status.clone()), reply(false));
@@ -82,6 +90,7 @@ fn quick_settings_can_only_read_and_change_discoverability() {
         assert_eq!(call(toggle(enabled)), reply(enabled));
         assert_eq!(call(status.clone()), reply(enabled));
     }
+    assert_eq!(call(status), json!({"ok":true,"available":false,"discoverable":false}));
     service.join().unwrap();
     assert!(runner.launched.is_empty());
     assert!(runner.outputs_ran.is_empty());

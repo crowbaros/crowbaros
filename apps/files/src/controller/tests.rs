@@ -152,6 +152,9 @@ fn transfer_paths_capture_all_selected_entries_and_reject_trash_or_picker() {
     ctrl.apply_initial_open(init.run());
     let one_idx = ctrl.pane().entries.iter().position(|entry| entry.path == one).unwrap();
     let two_idx = ctrl.pane().entries.iter().position(|entry| entry.path == two).unwrap();
+    ctrl.pane_mut().selected = None;
+    assert!(ctrl.start_transfer(false).is_none());
+    assert_eq!(ctrl.error.as_deref(), Some("Select a file or folder to send."));
     ctrl.pane_mut().select(one_idx, false, false);
     ctrl.pane_mut().select(two_idx, true, false);
     let mut selected = ctrl.transfer_paths(false).unwrap();
@@ -159,6 +162,7 @@ fn transfer_paths_capture_all_selected_entries_and_reject_trash_or_picker() {
     assert_eq!(selected, vec![one.clone(), two.clone()]);
     assert!(ctrl.start_transfer(true).is_none());
     let job = ctrl.start_transfer(false).unwrap();
+    assert!(ctrl.error.is_none());
     ctrl.pane_mut().select(one_idx, false, false);
     assert_eq!(job.run().status.as_deref(), Some("Opened Transfer"));
     let calls = launcher.calls();
@@ -172,6 +176,7 @@ fn transfer_paths_capture_all_selected_entries_and_reject_trash_or_picker() {
 
     ctrl.pane_mut().location = Location::Trash;
     assert!(ctrl.start_transfer(false).is_none());
+    assert_eq!(ctrl.error.as_deref(), Some("Send to device is unavailable here."));
 }
 
 #[test]

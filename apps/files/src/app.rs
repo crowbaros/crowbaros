@@ -694,6 +694,7 @@ impl FilesApp {
 
     pub(crate) fn send_to_device(&mut self, cx: &mut Context<Self>) {
         let Some(job) = self.controller.start_transfer(self.picker.is_some()) else {
+            cx.notify();
             return;
         };
         self.dismiss_overlay(cx);

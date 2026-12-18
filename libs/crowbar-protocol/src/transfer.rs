@@ -438,7 +438,11 @@ fn connect(request: &Request) -> io::Result<BufReader<UnixStream>> {
     let uid = crowbar_ipc::current_euid();
     let mut stream = UnixStream::connect(socket_for_caller(uid))?;
     verify_person_peer(&stream, uid)?;
-    let timeout = Some(Duration::from_secs(10));
+    let timeout = Some(if matches!(request, Request::Discoverability) {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(10)
+    });
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     stream.write_all(&bytes)?;

@@ -20,7 +20,7 @@ use gpui::{
 };
 use model::{IncomingDecision, Page, TransferModel};
 use session::{Command, Session};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 actions!(
     transfer,
@@ -286,24 +286,14 @@ impl TransferApp {
             .map(str::trim)
             .filter(|value| model::is_http_url(value))
             .map(str::to_owned);
-        let directory = record
-            .paths
-            .first()
-            .and_then(|path| Path::new(path).parent())
-            .and_then(Path::to_str)
-            .map(str::to_owned);
+        let folder = TransferModel::received_folder(record);
         let task = cx.background_executor().spawn(async move {
             if let Some(url) = url {
                 activation::open_url(&url)
-            } else if let Some(directory) = directory {
-                crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
-                    id: "com.crowbaros.Files.desktop".into(),
-                    files: vec![directory],
-                    link: None,
-                    start_for: None,
-                })
-                .map(|_| ())
-                .map_err(|error| error.message)
+            } else if let Some(folder) = folder {
+                crowbar_actions::apps::open_folder(&folder)
+                    .map(|_| ())
+                    .map_err(|error| error.message)
             } else {
                 Err("This item cannot be opened.".into())
             }

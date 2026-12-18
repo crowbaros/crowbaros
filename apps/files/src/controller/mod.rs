@@ -906,8 +906,15 @@ impl FilesController {
         Ok(paths)
     }
 
-    pub(crate) fn start_transfer(&self, picker: bool) -> Option<LaunchJob> {
-        let paths = self.transfer_paths(picker).ok()?;
+    pub(crate) fn start_transfer(&mut self, picker: bool) -> Option<LaunchJob> {
+        self.clear_notices();
+        let paths = match self.transfer_paths(picker) {
+            Ok(paths) => paths,
+            Err(message) => {
+                self.error = Some(message);
+                return None;
+            }
+        };
         Some(LaunchJob {
             launcher: Arc::clone(&self.launcher),
             kind: LaunchKind::SendToDevice(paths),

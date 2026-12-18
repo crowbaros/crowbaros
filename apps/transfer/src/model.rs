@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crowbar_actions::apps::{FolderApp, OpenFolderArgs};
 use crowbar_actions::transfer::{TransferSendArgs, item_from_path};
 use crowbar_protocol::{quote, transfer};
 use std::path::{Path, PathBuf};
@@ -209,6 +210,15 @@ impl TransferModel {
         text.filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .ok_or_else(|| "There is no received text to copy.".into())
+    }
+
+    pub(crate) fn received_folder(record: &transfer::TransferRecord) -> Option<OpenFolderArgs> {
+        let directory = Path::new(record.paths.first()?).parent()?;
+        Some(OpenFolderArgs {
+            app: FolderApp::Files,
+            path: directory.to_str()?.to_owned(),
+            start_for: None,
+        })
     }
 
     pub(crate) fn agent_quote(record: &transfer::TransferRecord) -> Result<quote::QuoteRequest, String> {
@@ -456,6 +466,21 @@ mod tests {
         assert_eq!(metadata.app.as_deref(), Some(crate::activation::APP_ID));
         assert_eq!(metadata.file_path.as_deref(), Some("/tmp/a"));
         assert_eq!(text.as_deref(), Some("/tmp/a"));
+    }
+
+    #[test]
+    fn open_in_files_uses_the_folder_action_for_the_first_received_file() {
+        let mut files = record("files", true);
+        assert!(TransferModel::received_folder(&files).is_none());
+        files.paths = vec!["/downloads/sub/one.txt".into(), "/downloads/two.txt".into()];
+        assert_eq!(
+            TransferModel::received_folder(&files),
+            Some(OpenFolderArgs {
+                app: FolderApp::Files,
+                path: "/downloads/sub".into(),
+                start_for: None,
+            })
+        );
     }
 
     #[test]
