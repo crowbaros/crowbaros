@@ -22,6 +22,7 @@ enum Reply {
     Ready,
     Warning,
     Refuse,
+    Conflict,
     RefuseSecond,
     RefuseKeep,
     Withhold,
@@ -95,6 +96,9 @@ impl Switcher {
                 let command = &request["command"];
                 let reply = match request["op"].as_str().unwrap() {
                     "browse_themes" if scenario == Reply::Unavailable => json!({"ok":false,"error":"No catalog"}),
+                    "theme_trial" if scenario == Reply::Conflict => {
+                        json!({"ok":false,"error":crowbar_actions::ActionError::conflict("Preview refused")})
+                    }
                     "theme_trial"
                         if scenario == Reply::Refuse
                             || scenario == Reply::RefuseKeep && command["action"] == "apply"
@@ -1136,6 +1140,24 @@ fn the_display_deadline_follows_the_current_request_and_stops_once_seen(cx: &mut
     assert_eq!(requests[2]["action"], "apply");
     assert_eq!(requests[2]["trial_id"], format!("{:032x}", 2));
     ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn a_preview_conflict_explains_how_to_try_again_without_dismissing_another_app(cx: &mut TestAppContext) {
+    for (sequence, reason) in [
+        (Some(71), "Finish the other desktop preview, then try again."),
+        (None, "Reopen Themes to review the latest choices."),
+    ] {
+        let mut ui = Switcher::fixture(false, Reply::Conflict, cx);
+        ui.model.update(cx, |model, _| model.trial_sequence = sequence);
+        ui.keys("right");
+        assert_eq!(ui.trials().len(), 1);
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(report.find(gpui::Role::Status, reason).is_some());
+        assert!(report.find(gpui::Role::Button, "Keep").is_none());
+        ui.keys("escape");
+        assert_eq!(ui.model.read_with(cx, |model, _| model.trial_sequence), sequence);
+    }
 }
 
 #[gpui::test]

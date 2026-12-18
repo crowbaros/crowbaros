@@ -20,7 +20,10 @@ use crate::{
     theme_catalog::{Preview, Recovery},
     ui::layer,
 };
-use crowbar_actions::appearance::{ConnectedTrial, ThemePreviewArgs};
+use crowbar_actions::{
+    ActionError, ErrorKind,
+    appearance::{ConnectedTrial, ThemePreviewArgs},
+};
 use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -494,6 +497,18 @@ impl ThemeSwitcher {
                     _ if !pending.preview.current() => {
                         this.restore_desktop(cx);
                         this.message = Some("The desktop reconnected. Choose a theme to preview it.".into());
+                    }
+                    Err(error)
+                        if error
+                            .downcast_ref::<ActionError>()
+                            .is_some_and(|e| e.kind == ErrorKind::Conflict) =>
+                    {
+                        let model = this.model.read(cx);
+                        this.message = Some(if model.trial_sequence.is_some() && !model.cancellable_preview {
+                            "Finish the other desktop preview, then try again.".into()
+                        } else {
+                            "Reopen Themes to review the latest choices.".into()
+                        });
                     }
                     _ => {
                         this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
