@@ -1174,6 +1174,11 @@ pub(crate) mod tests {
         notify(cx, &view, &paths);
         shown.assert_released();
         assert!(cx.read(|cx| !live(view.read(cx))));
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Status, "Light · Personal picture across themes")
+                .is_some()
+        );
         let peer = preview_fixture::receive(&listener);
         click_control(cx, Role::Switch, "Reduced motion preference");
         cx.condition(&view, |s, _| live(s)).await;
@@ -1626,9 +1631,10 @@ pub(crate) mod tests {
             assert!(cx.did_prompt_for_paths());
             cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
             cx.run_until_parked();
+            let tree = assert_window_tree(cx);
+            assert!(tree.find(Role::Status, "Personal picture · Pinned").is_some());
             assert!(
-                assert_window_tree(cx)
-                    .find(Role::Status, "Personal picture · Pinned")
+                tree.find(Role::Status, "Light · Personal picture across themes")
                     .is_some()
             );
         };

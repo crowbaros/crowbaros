@@ -137,7 +137,7 @@ impl Inspector {
 }
 
 fn picture_description(state: &AppearanceState) -> (String, &'static str) {
-    if state.photo_lock() && !state.selection.wallpaper {
+    if state.photo_lock() {
         let name = if state
             .wallpaper_status()
             .is_some_and(|s| s.origin == Some(super::appearance::WallpaperOrigin::Ambiguous))
@@ -574,7 +574,7 @@ impl AppearancePage {
         let changed = state.has_unsaved_edits();
         let context = if neutral {
             format!("{variant} · Studio Mode · {label}")
-        } else if state.photo_lock() && !state.selection.wallpaper && image.is_some() {
+        } else if state.photo_lock() && image.is_some() {
             format!("{variant} · {label} across themes")
         } else if changed && title.ends_with(variant) {
             label.clone()
