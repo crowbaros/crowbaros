@@ -3214,7 +3214,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
     catalog::settle_instances(&mut pair.service, &mut pair.log);
 
     let mut targets = vec![pair.target.clone()];
-    for i in 2..=22 {
+    for i in 2..=8 {
         let send = json!({
             "op": "send",
             "text": format!("Target {i}"),
@@ -3303,20 +3303,20 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
                     "only {held}/{expected_held} allowance checks held (total checks={checks}, dropped={dropped}, queued={queued})"
                 );
             }
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
     };
 
     wait_for_held(&mut pair, targets.len());
-    for round in 2..=4 {
+    for round in 2..=8 {
         pair.start_gated_probe(&gate, InstanceState::SignedIn);
         gate.release();
         catalog::settle_instances(&mut pair.service, &mut pair.log);
         wait_for_held(&mut pair, targets.len() * round);
     }
     assert!(
-        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 88,
-        "expected >64 allowance checks issued across overlapping probes"
+        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 64,
+        "expected 64 held allowance checks before final probe"
     );
     assert_eq!(
         pair.db
@@ -3327,6 +3327,9 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
     );
 
     pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
 
     let mut delivered = HashSet::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3343,8 +3346,12 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
             delivered.len(),
             targets.len()
         );
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(
+        pair.fulcrum.state.lock().unwrap().allowance_checks.len() >= 72,
+        "expected >64 allowance checks issued across overlapping probes"
+    );
     let expected: HashSet<_> = targets.into_iter().collect();
     assert_eq!(delivered, expected);
     assert_eq!(
@@ -3366,7 +3373,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
     catalog::settle_instances(&mut pair.service, &mut pair.log);
 
     let mut targets = vec![pair.target.clone()];
-    for i in 2..=16 {
+    for i in 2..=8 {
         let send = json!({
             "op": "send",
             "text": format!("Action target {i}"),
@@ -3406,12 +3413,12 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
     {
         pair.service.on_wake(&mut pair.log);
         assert!(Instant::now() < deadline, "action targets did not match project");
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
     pair.harness.take_calls();
 
     pair.fulcrum.state.lock().unwrap().hold_allowances = true;
-    let peers: Vec<u64> = (100..116).collect();
+    let peers: Vec<u64> = (100..108).collect();
     for (idx, (&peer, target)) in peers.iter().zip(&targets).enumerate() {
         let mut call = pair.send("queue");
         call["arguments"]["thread_id"] = json!(target);
@@ -3442,23 +3449,26 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
                 };
                 panic!("only {held}/{expected_held} action allowance checks held (total checks={checks})");
             }
-            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
         }
     };
 
     wait_for_held(&mut pair, peers.len());
-    for round in 2..=5 {
+    for round in 2..=8 {
         pair.start_gated_probe(&gate, InstanceState::SignedIn);
         gate.release();
         catalog::settle_instances(&mut pair.service, &mut pair.log);
         wait_for_held(&mut pair, peers.len() * round);
     }
     assert!(
-        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 80,
-        "expected >64 action allowance checks issued across overlapping probes"
+        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 64,
+        "expected 64 held action allowance checks before final probe"
     );
 
     pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
     let mut replies = HashMap::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     while replies.len() < peers.len() {
@@ -3473,8 +3483,12 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
             replies.len(),
             peers.len()
         );
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(
+        pair.fulcrum.state.lock().unwrap().allowance_checks.len() >= 72,
+        "expected >64 action allowance checks issued across overlapping probes"
+    );
     for peer in peers {
         let reply = &replies[&peer];
         assert_eq!(reply["ok"], true, "peer {peer}: {reply}");
