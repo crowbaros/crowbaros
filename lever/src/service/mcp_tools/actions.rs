@@ -110,7 +110,11 @@ impl Target {
 
 enum Stage {
     Checking(PermissionCheck),
-    ExpiringCheck(ScopeCheck, Instant),
+    ExpiringCheck {
+        folders: Option<ScopeCheck>,
+        retry_at: Option<Instant>,
+        expires: Instant,
+    },
     Catalog,
     Confirming,
     Restarting,
@@ -410,9 +414,8 @@ impl Action {
 
 impl Action {
     fn waiting_for_instances(&self, service: &Service) -> bool {
-        (matches!(&self.stage, Stage::Checking(check) if check.waiting_for_instances())
-            || matches!(self.stage, Stage::Catalog))
-            && service.checking_instances()
+        matches!(&self.stage, Stage::Checking(check) if check.waiting_for_instances())
+            || (matches!(self.stage, Stage::Catalog) && service.checking_instances())
     }
 
     fn advance(
@@ -423,8 +426,36 @@ impl Action {
         log: &mut Log,
     ) -> Poll<Result<Option<ReplyFrame>, RequestOutcome>> {
         let thread = &self.permit.target;
-        if let Stage::ExpiringCheck(check, expires) = &self.stage {
-            let Some(result) = check.get() else {
+        if let Stage::ExpiringCheck {
+            folders,
+            retry_at,
+            expires,
+        } = &mut self.stage
+        {
+            if folders.is_none() {
+                if !self.permit.base_current(service)
+                    || Target::read(service, thread).as_ref() != Some(&self.target)
+                    || Instant::now() >= *expires
+                {
+                    return Poll::Ready(Err(stale()));
+                }
+                if !service.has_scope_check_room() && retry_at.is_some_and(|at| Instant::now() < at) {
+                    return Poll::Pending;
+                }
+                match service.check_scope(&self.permit.scope, &self.permit.owner, thread) {
+                    ScopeStart::Started(check) => {
+                        *folders = Some(check);
+                        *retry_at = None;
+                        return Poll::Pending;
+                    }
+                    ScopeStart::Busy(_) => {
+                        *retry_at = Some((Instant::now() + Duration::from_millis(25)).min(*expires));
+                        return Poll::Pending;
+                    }
+                    ScopeStart::Failed(_) => return Poll::Ready(Err(stale())),
+                }
+            }
+            let Some(result) = folders.as_ref().and_then(|check| check.get()) else {
                 if !self.permit.base_current(service)
                     || Target::read(service, thread).as_ref() != Some(&self.target)
                     || Instant::now() >= *expires
@@ -457,10 +488,28 @@ impl Action {
             if self.waiting_for_instances(service)
                 && self.permit.base_current(service)
                 && Target::read(service, thread).as_ref() == Some(&self.target)
-                && let ScopeStart::Started(check) = service.check_scope(&self.permit.scope, &self.permit.owner, thread)
             {
-                self.stage = Stage::ExpiringCheck(check, Instant::now() + Duration::from_secs(5));
-                return Poll::Pending;
+                let expires = Instant::now() + Duration::from_secs(5);
+                match service.check_scope(&self.permit.scope, &self.permit.owner, thread) {
+                    ScopeStart::Started(check) => {
+                        self.stage = Stage::ExpiringCheck {
+                            folders: Some(check),
+                            retry_at: None,
+                            expires,
+                        };
+                        return Poll::Pending;
+                    }
+                    ScopeStart::Busy(_) => {
+                        let retry_at = (Instant::now() + Duration::from_millis(25)).min(expires);
+                        self.stage = Stage::ExpiringCheck {
+                            folders: None,
+                            retry_at: Some(retry_at),
+                            expires,
+                        };
+                        return Poll::Pending;
+                    }
+                    ScopeStart::Failed(_) => {}
+                }
             }
             return Poll::Ready(Err(stale()));
         }
@@ -670,11 +719,24 @@ impl Action {
         let limit = self.deadline.saturating_duration_since(Instant::now());
         let immediate = match &self.stage {
             Stage::Checking(check) => return check.wait(service).unwrap_or(limit).min(limit),
-            Stage::ExpiringCheck(check, expires) => {
-                return if check.get().is_some() {
+            Stage::ExpiringCheck {
+                folders,
+                retry_at,
+                expires,
+            } => {
+                let remaining = expires.saturating_duration_since(Instant::now());
+                return if folders.as_ref().is_some_and(|check| check.get().is_some()) {
                     Duration::ZERO
+                } else if folders.is_none() {
+                    if service.has_scope_check_room() {
+                        Duration::ZERO
+                    } else {
+                        retry_at
+                            .map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
+                            .min(remaining)
+                    }
                 } else {
-                    expires.saturating_duration_since(Instant::now())
+                    remaining
                 };
             }
             Stage::Starting(turn) => service.action_prompt_sent(&self.permit.target, *turn).is_ready(),

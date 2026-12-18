@@ -3650,3 +3650,113 @@ fn readiness_drop_without_probe_gen_change_during_allowance_check_refuses_send_t
         0
     );
 }
+
+#[test]
+fn sixteen_concurrent_expiring_actions_retry_busy_verification_and_report_checking_instances() {
+    use crowbar_protocol::lever::InstanceState;
+    use std::collections::HashMap;
+
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    let peers: Vec<u64> = (100..116).collect();
+    for (idx, &peer) in peers.iter().enumerate() {
+        let mut call = pair.send("queue");
+        call["arguments"]["message"] = json!(format!("Expiring batch {idx}"));
+        let outcome = pair
+            .service
+            .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+        assert!(
+            outcome.reply.is_none(),
+            "unexpected immediate reply: {:?}",
+            outcome.reply
+        );
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !peers
+        .iter()
+        .all(|&peer| pair.service.thread_action_waiting_for_instances_for_test(peer))
+    {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(
+            effects.replies.is_empty(),
+            "unexpected early reply: {:?}",
+            effects.replies.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+        assert!(Instant::now() < deadline, "not all 16 actions entered startup wait");
+        std::thread::yield_now();
+    }
+
+    for &peer in &peers {
+        assert!(pair.service.expire_thread_action_for_test(peer));
+    }
+
+    let mut replies = HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while replies.len() < peers.len() {
+        for reply in pair.service.on_wake(&mut pair.log).replies {
+            if peers.contains(&reply.peer_id) {
+                replies.insert(reply.peer_id, reply.message);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "received {}/{} expiring replies",
+            replies.len(),
+            peers.len()
+        );
+        std::thread::yield_now();
+    }
+
+    for &peer in &peers {
+        let reply = &replies[&peer];
+        assert_eq!(reply["ok"], false, "peer {peer}: {reply}");
+        assert_eq!(
+            reply["text"], "Lever is still checking harness sign-in. Try again shortly.",
+            "peer {peer}: {reply}"
+        );
+    }
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn probe_completing_before_timeout_processing_reports_settled_readiness_and_preserves_opacity() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "This harness is not signed in. Sign in through Lever Settings and try again."
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+
+    let moved = pair._dir.0.join("project-replaced");
+    std::fs::rename(&pair.project, &moved).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "Choose another independent thread in this project. Check the project and folder in the drawer."
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
