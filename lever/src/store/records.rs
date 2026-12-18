@@ -1,9 +1,9 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 use crowbar_protocol::lever::{
-    ActState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState, RequestQuestion,
-    RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire, SubagentState,
-    TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnOrigin, TurnState,
+    ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
+    RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
+    SubagentState, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnOrigin, TurnState,
 };
 
 #[derive(serde::Deserialize)]
@@ -609,6 +609,8 @@ pub struct TurnRecord {
     pub started: i64,
     pub ended: Option<i64>,
     pub acts: Vec<ActRecord>,
+    pub thoughts: Vec<ThoughtRecord>,
+    pub compactions: Vec<CompactionRecord>,
     pub requests: Vec<RequestRecord>,
     /// In-memory waiting inline Share requests overlaid on resume.
     pub share_requests: Vec<ShareRequestWire>,
@@ -798,6 +800,22 @@ pub struct ActPatch<'a> {
 pub struct NoteRecord {
     pub id: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThoughtRecord {
+    pub id: String,
+    pub text: String,
+    pub at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRecord {
+    pub id: String,
+    pub state: CompactionState,
+    pub started: i64,
+    pub ended: Option<i64>,
+    pub at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

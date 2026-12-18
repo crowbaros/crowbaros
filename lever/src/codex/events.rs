@@ -489,6 +489,35 @@ impl Codex {
                     }
                 }
             }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !p.completed.contains(&key) {
+                        p.streamed.insert(key);
+                        p.thought(id, delta);
+                    }
+                }
+            }
+            "item/reasoning/summaryPartAdded" => {
+                if !child && let Some(id) = params["itemId"].as_str() {
+                    let key = (sid.to_string(), id.to_string());
+                    if p.streamed.contains(&key) && !p.completed.contains(&key) {
+                        p.thought(id, "\n");
+                    }
+                }
+            }
+            "item/commandExecution/outputDelta" => {
+                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !p.completed.contains(&key) {
+                        p.events.push(Event::ActOutput {
+                            thread_id: p.thread.clone(),
+                            harness_call_id: id.into(),
+                            text: delta.into(),
+                        });
+                    }
+                }
+            }
             "item/started" | "item/completed" => p.item(sid, child, &params["item"], method == "item/completed"),
             _ => {}
         }
@@ -524,6 +553,17 @@ impl Protocol {
         });
     }
 
+    fn thought(&mut self, id: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.events.push(Event::ThoughtChunk {
+            thread_id: self.thread.clone(),
+            harness_thought_id: Some(id.into()),
+            text: text.into(),
+        });
+    }
+
     fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>) {
         if sid.is_empty() || self.session.as_deref() == Some(sid) {
             return;
@@ -556,6 +596,20 @@ impl Protocol {
                     && let Some(text) = item["text"].as_str()
                 {
                     self.text(sid, child, text);
+                }
+                return;
+            }
+            "reasoning" => {
+                if !child && done && !self.streamed.remove(&key) {
+                    let summary = join_text_parts(&item["summary"]);
+                    let text = if summary.is_empty() {
+                        join_text_parts(&item["content"])
+                    } else {
+                        summary
+                    };
+                    if !text.is_empty() {
+                        self.thought(id, &text);
+                    }
                 }
                 return;
             }
@@ -599,7 +653,34 @@ impl Protocol {
                 "Search the web".into(),
                 item["query"].as_str().map(str::to_string),
             ),
-            "contextCompaction" => ("other", "Compact context".into(), None),
+            "contextCompaction" => {
+                if !child {
+                    let failed =
+                        matches!(item["status"].as_str(), Some("failed" | "declined")) || item["success"] == false;
+                    let cancelled = matches!(item["status"].as_str(), Some("cancelled" | "interrupted"));
+                    let status = if !done {
+                        crate::harness::CompactionStatus::InProgress
+                    } else if failed {
+                        crate::harness::CompactionStatus::Failed
+                    } else if cancelled {
+                        crate::harness::CompactionStatus::Cancelled
+                    } else {
+                        crate::harness::CompactionStatus::Completed
+                    };
+                    if status == crate::harness::CompactionStatus::Completed {
+                        self.extras.clear_context();
+                    }
+                    self.events.push(Event::Compaction {
+                        status,
+                        session_id: sid.into(),
+                        id: Some(id.into()),
+                    });
+                    if status == crate::harness::CompactionStatus::Completed {
+                        self.events.push(self.extras.commands(Some(&self.thread)));
+                    }
+                }
+                return;
+            }
             "imageView" => ("read", "View image".into(), item["path"].as_str().map(str::to_string)),
             _ => return,
         };
@@ -612,15 +693,6 @@ impl Protocol {
         } else {
             "done"
         };
-        if ty == "contextCompaction" && !child && state == "done" {
-            self.extras.clear_context();
-            self.events.push(Event::Compaction {
-                status: crate::harness::CompactionStatus::Completed,
-                session_id: sid.into(),
-                id: Some(id.into()),
-            });
-            self.events.push(self.extras.commands(Some(&self.thread)));
-        }
         let thread_id = self.thread.clone();
         self.events.push(if child {
             Event::SubagentAct {
@@ -981,6 +1053,17 @@ impl Codex {
         self.call("turn/start", params, Pending::Turn(turn));
         Ok(())
     }
+}
+
+fn join_text_parts(value: &Value) -> String {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str().or_else(|| item.get("text").and_then(Value::as_str)))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

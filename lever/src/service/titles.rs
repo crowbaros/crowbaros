@@ -1038,6 +1038,8 @@ mod tests {
             started: 1,
             ended: Some(2),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
             notes: Vec::new(),

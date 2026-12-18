@@ -1666,3 +1666,75 @@ fn claude_suggestions_follow_success_in_the_same_session() {
     h.handle_message(hint("session"), &mut events);
     assert!(events.is_empty());
 }
+
+#[test]
+fn claude_streams_thinking_compacting_status_and_tool_progress_output() {
+    use super::ClaudeHarness;
+    use crate::harness::{CompactionStatus, HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t-1".into()),
+        ..Default::default()
+    };
+    let mut h = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    h.thread_to_session.insert("t-1".into(), "s-1".into());
+    h.active_turn = Some((1, "t-1".into()));
+
+    let mut events = Vec::new();
+    h.handle_message(
+        json!({"type":"stream_event","event":{"type":"message_start"}}),
+        &mut events,
+    );
+    h.handle_message(
+        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}),
+        &mut events,
+    );
+    h.handle_message(
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Inspecting "}}}),
+        &mut events,
+    );
+    h.handle_message(
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"code"}}}),
+        &mut events,
+    );
+    h.handle_message(
+        json!({"type":"assistant","message":{"content":[
+            {"type":"thinking","thinking":"Inspecting code"},
+            {"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"tail -f app.log"}}
+        ]}}),
+        &mut events,
+    );
+    let thoughts: Vec<_> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            HarnessEvent::ThoughtChunk {
+                harness_thought_id,
+                text,
+                ..
+            } => Some((harness_thought_id.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thoughts.len(), 2, "{thoughts:?}");
+    assert_eq!(thoughts[0].0, thoughts[1].0);
+    assert_eq!(format!("{}{}", thoughts[0].1, thoughts[1].1), "Inspecting code");
+
+    events.clear();
+    h.handle_message(
+        json!({"type":"system","subtype":"tool_progress","tool_use_id":"call-1","output":"ready\n"}),
+        &mut events,
+    );
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::ActOutput { harness_call_id, text, .. }] if harness_call_id == "call-1" && text == "ready\n"),
+        "{events:?}"
+    );
+
+    events.clear();
+    h.handle_message(
+        json!({"type":"system","subtype":"status","status":"compacting"}),
+        &mut events,
+    );
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::Compaction { status: CompactionStatus::InProgress, session_id, id: None }] if session_id == "s-1"),
+        "{events:?}"
+    );
+}

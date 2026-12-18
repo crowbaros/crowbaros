@@ -419,6 +419,17 @@ pub enum CompactionStatus {
     Cancelled,
 }
 
+impl From<CompactionStatus> for crowbar_protocol::lever::CompactionState {
+    fn from(status: CompactionStatus) -> Self {
+        match status {
+            CompactionStatus::InProgress => Self::InProgress,
+            CompactionStatus::Completed => Self::Completed,
+            CompactionStatus::Failed => Self::Failed,
+            CompactionStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
@@ -594,6 +605,11 @@ pub enum HarnessEvent {
         thread_id: String,
         text: String,
     },
+    ThoughtChunk {
+        thread_id: String,
+        harness_thought_id: Option<String>,
+        text: String,
+    },
     Act {
         thread_id: String,
         harness_call_id: String,
@@ -602,6 +618,11 @@ pub enum HarnessEvent {
         title: Option<String>,
         state: Option<String>,
         detail: Option<String>,
+    },
+    ActOutput {
+        thread_id: String,
+        harness_call_id: String,
+        text: String,
     },
     TitleUpdated {
         thread_id: String,

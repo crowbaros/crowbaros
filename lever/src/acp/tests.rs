@@ -1290,6 +1290,21 @@ fn compaction_and_usage_belong_to_the_live_main_session() {
             "{events:?}"
         );
     }
+    events.clear();
+    update(
+        &mut harness,
+        "main",
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Analyzing dependencies"}}),
+        &mut events,
+    );
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::ThoughtChunk { thread_id, harness_thought_id: None, text }]
+                if thread_id == "t" && text == "Analyzing dependencies"
+        ),
+        "{events:?}"
+    );
     Box::new(harness).kill_tree(&[]);
 }
 

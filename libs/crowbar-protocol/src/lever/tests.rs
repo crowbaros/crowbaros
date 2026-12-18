@@ -1962,6 +1962,7 @@ fn each_text_a_cut_names_is_found_and_none_it_does_not() {
     let name = |text, act, subagent, index| TextName {
         text,
         act,
+        thought: None,
         subagent,
         index,
     };
@@ -2094,4 +2095,74 @@ fn project_copy_choices_default_to_current_work_and_refuse_ambiguous_requests() 
         assert!(serde_json::from_value::<ClientRequest>(frame.clone()).is_err());
         frame.as_object_mut().unwrap().remove(key);
     }
+}
+
+#[test]
+fn thoughts_compactions_act_output_and_task_previews_roundtrip_and_stay_optional_on_old_records() {
+    let old_turn: TurnWire = serde_json::from_value(json!({
+        "turn": 1,
+        "message": "hello",
+        "answer": "world"
+    }))
+    .unwrap();
+    assert!(old_turn.thoughts.is_empty());
+    assert!(old_turn.compactions.is_empty());
+    let serialized = serde_json::to_value(&old_turn).unwrap();
+    assert!(serialized.get("thoughts").is_none());
+    assert!(serialized.get("compactions").is_none());
+
+    let mut turn: TurnWire = serde_json::from_value(json!({
+        "turn": 2,
+        "message": "check",
+        "answer": "done",
+        "thoughts": [{ "thought": "th-1", "text": "Inspecting module", "at": 0 }],
+        "compactions": [{ "compaction": "cmp-1", "state": "completed", "started": 10, "ended": 12, "at": 4 }],
+        "tasks": [{
+            "id": "task-1",
+            "group": "g-1",
+            "turn": 2,
+            "position": 0,
+            "state": "done",
+            "instance": "codex",
+            "model": "gpt",
+            "started": 10,
+            "ended": 20,
+            "excerpt": "Score: 9/10. Ready to merge."
+        }]
+    }))
+    .unwrap();
+    assert_eq!(turn.thoughts.len(), 1);
+    assert_eq!(turn.compactions.len(), 1);
+    assert_eq!(turn.compactions[0].state, CompactionState::Completed);
+    assert_eq!(turn.tasks[0].excerpt.as_deref(), Some("Score: 9/10. Ready to merge."));
+    assert!(turn.tasks[0].activity.is_none());
+
+    let thought_name = TextName {
+        text: TurnText::Thought,
+        act: None,
+        thought: Some("th-1"),
+        subagent: None,
+        index: None,
+    };
+    assert_eq!(turn.text(thought_name), Some("Inspecting module"));
+    turn.text_mut(thought_name).unwrap().push_str(" carefully");
+    assert_eq!(turn.thoughts[0].text, "Inspecting module carefully");
+
+    for raw in [
+        json!({"event":"thought","thread":"t-1","turn":2,"thought":"th-1","text":"Thinking","at":0}),
+        json!({"event":"act-output","thread":"t-1","turn":2,"act":"act-1","text":"line 1\n"}),
+        json!({"event":"compaction","thread":"t-1","turn":2,"compaction":"cmp-1","state":"in-progress","started":10,"at":0}),
+    ] {
+        let ev: Event = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(ev).unwrap(), raw);
+    }
+
+    let mut active_task = turn.tasks[0].clone();
+    active_task.state = TaskState::Working;
+    active_task.ended = None;
+    active_task.excerpt = None;
+    active_task.activity = Some("Running tests".into());
+    let mut updated_task = active_task.clone();
+    updated_task.activity = Some("Checking diff".into());
+    assert!(updated_task.supersedes(&active_task));
 }

@@ -144,7 +144,57 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
-                    EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)";
+                    EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
+                    CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
+                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
+                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn ORDER BY th.seq DESC LIMIT 1),
+                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1)
+                    ) END,
+                    CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
+                        (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
+                    END";
+
+const MAX_TASK_PREVIEW_CHARS: usize = 160;
+
+fn single_line_preview(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let mut out = String::new();
+    let mut chars = 0usize;
+    let mut truncated = false;
+    for word in raw.split_whitespace() {
+        let mut word_has_visible = false;
+        for ch in word.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if !word_has_visible && !out.is_empty() {
+                if chars + 1 >= MAX_TASK_PREVIEW_CHARS {
+                    truncated = true;
+                    break;
+                }
+                out.push(' ');
+                chars += 1;
+            }
+            if chars >= MAX_TASK_PREVIEW_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            chars += 1;
+            word_has_visible = true;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if truncated {
+        out.push('…');
+    }
+    Some(out)
+}
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let child = match r.get::<_, Option<String>>(9)? {
@@ -171,6 +221,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         error: r.get(13)?,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
+        activity: single_line_preview(r.get(18)?),
+        excerpt: single_line_preview(r.get(19)?),
     })
 }
 
@@ -205,6 +257,21 @@ impl Store {
                     preview: row.get(3)?,
                 })
             })
+    }
+
+    pub(crate) fn active_task_for_child(&self, child_thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id \
+                     WHERE t.child_thread=?1 AND t.ended_at IS NULL AND t.state IN ('starting','working') \
+                     ORDER BY g.seq DESC, t.position DESC LIMIT 1"
+                ),
+                [child_thread],
+                |row| Ok((row.get::<_, String>(0)?, task_summary(row)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read the active child task: {e}"))
     }
 
     pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
@@ -2722,6 +2789,8 @@ impl Store {
                     ended: r.get(9)?,
                     origin: r.get::<_, Option<String>>(10)?.map(TurnOrigin::from),
                     acts: Vec::new(),
+                    thoughts: Vec::new(),
+                    compactions: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
                     notes: Vec::new(),
@@ -2765,6 +2834,60 @@ impl Store {
             let (turn_number, act) = row.map_err(|e| format!("could not read act row: {e}"))?;
             if let Some(turn) = turns.iter_mut().find(|t| t.turn == turn_number) {
                 turn.acts.push(act);
+            }
+        }
+
+        let mut thought_stmt = self
+            .conn
+            .prepare(
+                "SELECT turn_number, id, text, at \
+                 FROM thoughts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
+            )
+            .map_err(|e| format!("could not prepare thoughts query: {e}"))?;
+        let thought_rows = thought_stmt
+            .query_map(params![thread_id, first, last], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    ThoughtRecord {
+                        id: r.get(1)?,
+                        text: r.get(2)?,
+                        at: r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
+                    },
+                ))
+            })
+            .map_err(|e| format!("could not query thoughts: {e}"))?;
+        for row in thought_rows {
+            let (turn_number, thought) = row.map_err(|e| format!("could not read thought row: {e}"))?;
+            if let Some(turn) = turns.iter_mut().find(|t| t.turn == turn_number) {
+                turn.thoughts.push(thought);
+            }
+        }
+
+        let mut compaction_stmt = self
+            .conn
+            .prepare(
+                "SELECT turn_number, id, state, started_at, ended_at, at \
+                 FROM compactions WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
+            )
+            .map_err(|e| format!("could not prepare compactions query: {e}"))?;
+        let compaction_rows = compaction_stmt
+            .query_map(params![thread_id, first, last], |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    CompactionRecord {
+                        id: r.get(1)?,
+                        state: crowbar_protocol::lever::CompactionState::from(r.get::<_, String>(2)?),
+                        started: r.get(3)?,
+                        ended: r.get(4)?,
+                        at: r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
+                    },
+                ))
+            })
+            .map_err(|e| format!("could not query compactions: {e}"))?;
+        for row in compaction_rows {
+            let (turn_number, compaction) = row.map_err(|e| format!("could not read compaction row: {e}"))?;
+            if let Some(turn) = turns.iter_mut().find(|t| t.turn == turn_number) {
+                turn.compactions.push(compaction);
             }
         }
 

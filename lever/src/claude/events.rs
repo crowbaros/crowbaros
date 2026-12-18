@@ -702,35 +702,74 @@ impl ClaudeHarness {
                     self.subagent_stream_saw_text.remove(pid);
                 } else {
                     self.main_stream_saw_text = false;
+                    self.main_stream_saw_thinking = false;
+                    self.main_active_thought_id = None;
+                }
+            }
+            "content_block_start" => {
+                if parent_id.is_none()
+                    && ev
+                        .get("content_block")
+                        .and_then(|b| b.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("thinking")
+                {
+                    self.main_thought_seq += 1;
+                    self.main_active_thought_id = Some(format!("claude-think-{}", self.main_thought_seq));
+                }
+            }
+            "content_block_stop" => {
+                if parent_id.is_none() {
+                    self.main_active_thought_id = None;
                 }
             }
             "content_block_delta" => {
                 let Some(delta) = ev.get("delta") else {
                     return;
                 };
-                if delta.get("type").and_then(Value::as_str) == Some("text_delta")
-                    && let Some(text) = delta.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    if let Some(pid) = parent_id {
-                        if let Some(task_id) = self.launcher_to_task.get(pid).cloned() {
-                            self.subagent_stream_saw_text.insert(pid.to_string(), true);
-                            let title = self.task_titles.get(&task_id).cloned();
-                            events.push(HarnessEvent::SubagentMessage {
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("text_delta") => {
+                        if let Some(text) = delta.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            if let Some(pid) = parent_id {
+                                if let Some(task_id) = self.launcher_to_task.get(pid).cloned() {
+                                    self.subagent_stream_saw_text.insert(pid.to_string(), true);
+                                    let title = self.task_titles.get(&task_id).cloned();
+                                    events.push(HarnessEvent::SubagentMessage {
+                                        thread_id,
+                                        harness_subagent_id: task_id,
+                                        title,
+                                        role: "answer".to_string(),
+                                        text: text.to_string(),
+                                    });
+                                }
+                            } else {
+                                self.main_stream_saw_text = true;
+                                events.push(HarnessEvent::TextChunk {
+                                    thread_id,
+                                    text: text.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    Some("thinking_delta") if parent_id.is_none() => {
+                        if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
+                            && !thinking.is_empty()
+                        {
+                            self.main_stream_saw_thinking = true;
+                            let id = self.main_active_thought_id.get_or_insert_with(|| {
+                                self.main_thought_seq += 1;
+                                format!("claude-think-{}", self.main_thought_seq)
+                            });
+                            events.push(HarnessEvent::ThoughtChunk {
                                 thread_id,
-                                harness_subagent_id: task_id,
-                                title,
-                                role: "answer".to_string(),
-                                text: text.to_string(),
+                                harness_thought_id: Some(id.clone()),
+                                text: thinking.to_string(),
                             });
                         }
-                    } else {
-                        self.main_stream_saw_text = true;
-                        events.push(HarnessEvent::TextChunk {
-                            thread_id,
-                            text: text.to_string(),
-                        });
                     }
+                    _ => {}
                 }
             }
             _ => {}
@@ -770,12 +809,29 @@ impl ClaudeHarness {
         } else {
             std::mem::take(&mut self.main_stream_saw_text)
         };
+        let already_streamed_thinking = if parent_id.is_none() {
+            std::mem::take(&mut self.main_stream_saw_thinking)
+        } else {
+            true
+        };
 
         for block in blocks {
             let Some(kind) = block.get("type").and_then(Value::as_str) else {
                 continue;
             };
             match kind {
+                "thinking" if parent_id.is_none() && !already_streamed_thinking => {
+                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
+                        && !thinking.is_empty()
+                    {
+                        self.main_thought_seq += 1;
+                        events.push(HarnessEvent::ThoughtChunk {
+                            thread_id: thread_id.clone(),
+                            harness_thought_id: Some(format!("claude-think-{}", self.main_thought_seq)),
+                            text: thinking.to_string(),
+                        });
+                    }
+                }
                 "text" => {
                     let Some(text) = block.get("text").and_then(Value::as_str) else {
                         continue;
@@ -995,6 +1051,15 @@ impl ClaudeHarness {
                 });
             }
             "status" => {
+                if value["parent_tool_use_id"].is_null()
+                    && value.get("status").and_then(Value::as_str) == Some("compacting")
+                {
+                    events.push(HarnessEvent::Compaction {
+                        status: crate::harness::CompactionStatus::InProgress,
+                        session_id: session_id.clone(),
+                        id: None,
+                    });
+                }
                 if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
                     && let Some(mode) = from_claude_mode(raw_mode)
                 {
@@ -1007,6 +1072,27 @@ impl ClaudeHarness {
                             current_model: None,
                             current_mode: Some(mode.to_string()),
                             effort_changed: false,
+                        });
+                    }
+                }
+            }
+            "tool_progress" if value["parent_tool_use_id"].is_null() => {
+                if let Some(call_id) = value.get("tool_use_id").and_then(Value::as_str)
+                    && self.emitted_tool_ids.contains(call_id)
+                {
+                    let raw = value
+                        .get("output")
+                        .or_else(|| value.get("content"))
+                        .or_else(|| value.get("delta"))
+                        .and_then(Value::as_str);
+                    if let Some(raw) = raw
+                        && !raw.is_empty()
+                    {
+                        let text = self.redact_for_thread(Some(&thread_id), raw);
+                        events.push(HarnessEvent::ActOutput {
+                            thread_id,
+                            harness_call_id: call_id.to_string(),
+                            text,
                         });
                     }
                 }
@@ -1278,6 +1364,8 @@ impl ClaudeHarness {
         self.caller.end();
         let was_stopped = std::mem::take(&mut self.stop_requested);
         self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
 
         let is_error = value.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("success");
@@ -1338,6 +1426,8 @@ impl ClaudeHarness {
         self.deferred_turn_finish = None;
         self.stop_requested = false;
         self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
         self.pending_steers.clear();
         self.pending_controls.clear();
         self.permissions.clear();

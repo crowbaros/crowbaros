@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 40;
+pub(super) const SCHEMA_VERSION: u32 = 41;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -182,6 +182,30 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  at INTEGER,\n\
                  UNIQUE(thread_id, turn_number, harness_call_id)\n\
              );\n\
+             CREATE TABLE IF NOT EXISTS thoughts (\n\
+                 id TEXT PRIMARY KEY,\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 turn_number INTEGER NOT NULL,\n\
+                 harness_thought_id TEXT,\n\
+                 text TEXT NOT NULL DEFAULT '',\n\
+                 seq INTEGER NOT NULL,\n\
+                 at INTEGER,\n\
+                 UNIQUE(thread_id, turn_number, harness_thought_id)\n\
+             );\n\
+             CREATE INDEX IF NOT EXISTS thoughts_by_turn ON thoughts(thread_id, turn_number);\n\
+             CREATE TABLE IF NOT EXISTS compactions (\n\
+                 id TEXT PRIMARY KEY,\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 turn_number INTEGER NOT NULL,\n\
+                 harness_compaction_id TEXT,\n\
+                 state TEXT NOT NULL,\n\
+                 started_at INTEGER NOT NULL,\n\
+                 ended_at INTEGER,\n\
+                 seq INTEGER NOT NULL,\n\
+                 at INTEGER,\n\
+                 UNIQUE(thread_id, turn_number, harness_compaction_id)\n\
+             );\n\
+             CREATE INDEX IF NOT EXISTS compactions_by_turn ON compactions(thread_id, turn_number);\n\
              CREATE TABLE IF NOT EXISTS notes (\n\
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
@@ -720,6 +744,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         params![now],
     )
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
+    conn.execute(
+        "UPDATE compactions SET state = 'cancelled', ended_at = COALESCE(ended_at, ?1) WHERE state = 'in-progress'",
+        params![now],
+    )
+    .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
     conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
     conn.execute("UPDATE queued SET state = 'uncertain' WHERE state = 'confirming'", [])

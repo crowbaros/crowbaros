@@ -9,8 +9,8 @@ use super::serde_helpers::{
 };
 use super::starts::ProjectStart;
 use super::words::{
-    ActState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState,
-    TurnOrigin, TurnState,
+    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
+    TaskState, ThreadState, TurnOrigin, TurnState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -131,6 +131,12 @@ pub struct TaskSummary {
     pub ended: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Short single-line summary of the child's current live activity while active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// Short single-line excerpt of the child's settled answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
 }
 
 pub fn task_result_heading(message: &str) -> &str {
@@ -363,6 +369,34 @@ pub struct NoteWire {
     #[serde(rename = "note")]
     pub id: String,
     pub text: String,
+}
+
+/// One reasoning trace block on the wire (inside a turn).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThoughtWire {
+    #[serde(rename = "thought")]
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    /// How many bytes of the turn's answer had come when this reasoning block
+    /// began: where in the turn it falls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+/// One context compaction entry on the wire (inside a turn or `compaction` event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionWire {
+    #[serde(rename = "compaction")]
+    pub id: String,
+    pub state: CompactionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    /// How many bytes of the turn's answer had come when compaction began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 /// One answer choice offered by a permission request.
@@ -620,6 +654,8 @@ pub enum TurnText {
     Answer,
     /// The detail of one of the turn's acts, named by `act`.
     Act,
+    /// One reasoning trace block of the turn, named by `thought`.
+    Thought,
     /// One of a subagent's messages, named by `subagent` and its `index`.
     SubagentMessage,
     /// The detail of one of a subagent's acts, named by `subagent` and `act`.
@@ -636,6 +672,8 @@ pub struct CutText {
     pub text: TurnText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,6 +751,18 @@ pub struct TurnWire {
     pub documents: Vec<DocumentAttachmentWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub thoughts: Vec<ThoughtWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub compactions: Vec<CompactionWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub requests: Vec<RequestWire>,
     #[serde(
@@ -756,6 +806,7 @@ pub struct TurnWire {
 pub struct TextName<'a> {
     pub text: TurnText,
     pub act: Option<&'a str>,
+    pub thought: Option<&'a str>,
     pub subagent: Option<&'a str>,
     pub index: Option<u64>,
 }
@@ -766,6 +817,7 @@ impl CutText {
         TextName {
             text: self.text,
             act: self.act.as_deref(),
+            thought: self.thought.as_deref(),
             subagent: self.subagent.as_deref(),
             index: self.index,
         }
@@ -785,6 +837,11 @@ impl TurnWire {
                 .find(|act| Some(act.id.as_str()) == name.act)?
                 .detail
                 .as_deref(),
+            TurnText::Thought => self
+                .thoughts
+                .iter()
+                .find(|thought| Some(thought.id.as_str()) == name.thought)
+                .map(|thought| thought.text.as_str()),
             TurnText::SubagentMessage => subagent()?
                 .messages
                 .get(usize::try_from(name.index?).ok()?)
@@ -814,6 +871,11 @@ impl TurnWire {
                 .find(|act| Some(act.id.as_str()) == name.act)?
                 .detail
                 .as_mut(),
+            TurnText::Thought => self
+                .thoughts
+                .iter_mut()
+                .find(|thought| Some(thought.id.as_str()) == name.thought)
+                .map(|thought| &mut thought.text),
             TurnText::SubagentMessage => subagent?
                 .messages
                 .get_mut(usize::try_from(name.index?).ok()?)
@@ -1030,6 +1092,8 @@ pub struct TextSliceWire {
     pub text: TurnText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

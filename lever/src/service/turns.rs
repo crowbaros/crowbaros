@@ -17,8 +17,8 @@ use crate::store::{
     SubagentRecord, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    ActState, ChangeSummary, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState,
-    SubagentState, TaskSummary, TurnOrigin, TurnState,
+    ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
+    ShareRequestState, SubagentState, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
@@ -306,6 +306,18 @@ pub(super) struct TurnTracker {
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
     text_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    /// Chunk-boundary-safe PNG redactors for live reasoning streams, keyed by
+    /// `(thread_id, thought_key)`.
+    thought_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    /// Chunk-boundary-safe PNG redactors for live command output deltas, keyed
+    /// by `(thread_id, act_id)`.
+    act_output_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    /// Active anonymous reasoning burst per `(thread_id, turn)`: `(next_seq, current_id)`.
+    active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
+    /// Bounded live stdout/stderr tail for active acts, keyed by `(thread_id, act_id)`.
+    live_act_output: HashMap<(String, String), String>,
+    /// Last live activity string broadcast on `Event::Task` for a child thread.
+    last_task_activity: HashMap<String, Option<String>>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -362,6 +374,114 @@ impl TurnTracker {
     /// Forgets the redactors of a thread's streams of text.
     pub(super) fn drop_text_redactors_of(&mut self, thread_id: &str) {
         self.text_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.thought_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
+        self.live_act_output.retain(|(tid, _), _| tid != thread_id);
+        self.last_task_activity.remove(thread_id);
+    }
+
+    pub(super) fn thought_redactor(&mut self, thread_id: &str, key: &str) -> &mut StreamingPngRedactor {
+        self.thought_redactors
+            .entry((thread_id.to_string(), key.to_string()))
+            .or_default()
+    }
+
+    pub(super) fn drain_thought_redactors(&mut self, thread_id: &str) -> Vec<(String, StreamingPngRedactor)> {
+        let mut keys: Vec<(String, String)> = self
+            .thought_redactors
+            .keys()
+            .filter(|(tid, _)| tid == thread_id)
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .filter_map(|key| {
+                let redactor = self.thought_redactors.remove(&key)?;
+                Some((key.1, redactor))
+            })
+            .collect()
+    }
+
+    pub(super) fn act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> &mut StreamingPngRedactor {
+        self.act_output_redactors
+            .entry((thread_id.to_string(), act_id.to_string()))
+            .or_default()
+    }
+
+    pub(super) fn take_act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> Option<StreamingPngRedactor> {
+        self.act_output_redactors
+            .remove(&(thread_id.to_string(), act_id.to_string()))
+    }
+
+    /// Returns the thought key for a reasoning chunk on `(thread_id, turn)`,
+    /// coalescing contiguous anonymous chunks until [`Self::break_thought`] runs.
+    pub(super) fn thought_key(&mut self, thread_id: &str, turn: u64, harness_thought_id: Option<&str>) -> String {
+        if let Some(id) = harness_thought_id.filter(|s| !s.is_empty()) {
+            return id.to_string();
+        }
+        let entry = self
+            .active_thoughts
+            .entry((thread_id.to_string(), turn))
+            .or_insert((0, None));
+        if let Some(current) = &entry.1 {
+            return current.clone();
+        }
+        entry.0 += 1;
+        let id = format!("stream-{turn}-{}", entry.0);
+        entry.1 = Some(id.clone());
+        id
+    }
+
+    /// Closes any active anonymous reasoning burst on `(thread_id, turn)` so
+    /// reasoning after intervening text, acts, or compactions starts a new block.
+    pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64) -> Option<String> {
+        self.active_thoughts
+            .get_mut(&(thread_id.to_string(), turn))
+            .and_then(|(_, current)| current.take())
+    }
+
+    pub(super) fn take_thought_redactor(&mut self, thread_id: &str, key: &str) -> Option<StreamingPngRedactor> {
+        self.thought_redactors.remove(&(thread_id.to_string(), key.to_string()))
+    }
+
+    /// Appends a live stdout/stderr chunk to the bounded tail for `(thread_id, act_id)`.
+    pub(super) fn append_live_act_output(&mut self, thread_id: &str, act_id: &str, chunk: &str) {
+        const CAP: usize = 64 * 1024;
+        if chunk.is_empty() {
+            return;
+        }
+        let buf = self
+            .live_act_output
+            .entry((thread_id.to_string(), act_id.to_string()))
+            .or_default();
+        buf.push_str(chunk);
+        if buf.len() > CAP {
+            let cut = buf.ceil_char_boundary(buf.len() - CAP);
+            buf.drain(..cut);
+        }
+    }
+
+    pub(super) fn live_act_output(&self, thread_id: &str, act_id: &str) -> Option<&str> {
+        self.live_act_output
+            .get(&(thread_id.to_string(), act_id.to_string()))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn take_live_act_output(&mut self, thread_id: &str, act_id: &str) -> Option<String> {
+        self.live_act_output
+            .remove(&(thread_id.to_string(), act_id.to_string()))
+            .filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn note_child_task_activity(&mut self, child_thread: &str, activity: Option<&str>) -> bool {
+        let next = activity.map(str::to_string);
+        if self.last_task_activity.get(child_thread) == Some(&next) {
+            return false;
+        }
+        self.last_task_activity.insert(child_thread.to_string(), next);
+        true
     }
 
     /// The turn a thread works on, if it works on one.
@@ -392,6 +512,10 @@ impl TurnTracker {
 
     /// Ends the tracking of a thread's turn, and gives the turn back.
     pub(super) fn take_working_turn(&mut self, thread_id: &str) -> Option<WorkingTurn> {
+        self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
+        self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.live_act_output.retain(|(tid, _), _| tid != thread_id);
+        self.last_task_activity.remove(thread_id);
         self.working_turns.remove(thread_id)
     }
 
@@ -1067,28 +1191,34 @@ impl Service {
     pub(super) fn compact_idle_threads(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
         self.due_compactions(now)
             .into_iter()
-            .filter_map(|(key, candidate)| self.compact_idle(&key, candidate, log))
+            .flat_map(|(key, candidate)| self.compact_idle(&key, candidate, log))
             .collect()
     }
 
-    fn compact_idle(&mut self, key: &HarnessKey, candidate: Candidate, log: &mut Log) -> Option<Broadcast> {
-        let thread = key.thread_id()?;
+    fn compact_idle(&mut self, key: &HarnessKey, candidate: Candidate, log: &mut Log) -> Vec<Broadcast> {
+        let Some(thread) = key.thread_id() else {
+            return Vec::new();
+        };
         if self.slot_has_active_work(key)
             || self.session_change_pending(thread)
             || self.turns.session_reset_pending(thread)
             || !self.is_thread_instance_runnable(thread)
             || self.review_slot(thread).is_some()
         {
-            return None;
+            return Vec::new();
         }
-        let instance = self.slot_instance_id(key)?;
-        let harness = self.thread_harness(thread)?;
+        let Some(instance) = self.slot_instance_id(key) else {
+            return Vec::new();
+        };
+        let Some(harness) = self.thread_harness(thread) else {
+            return Vec::new();
+        };
         let session = candidate.session;
         if harness.session_for_thread(thread) != Some(&session)
             || harness.session_current_model(&session) != candidate.model.as_deref()
             || self.session_disputed(&instance, &session)
         {
-            return None;
+            return Vec::new();
         }
         let record = self.recorded();
         if record.holds_work(thread)
@@ -1098,12 +1228,16 @@ impl Service {
             || record.being_deleted(thread)
             || record.archived(thread) != Ok(false)
             || record.latest_turn(thread) != Ok(Some((candidate.turn, TurnState::Done, None)))
-            || record.read_only_thread(thread).ok()?.is_some()
-            || !record.attached_children(thread, None).ok()?.is_empty()
+            || record.read_only_thread(thread).ok().flatten().is_some()
+            || record
+                .attached_children(thread, None)
+                .map_or(true, |children| !children.is_empty())
         {
-            return None;
+            return Vec::new();
         }
-        let meta = record.meta(thread).ok()??;
+        let Some(meta) = record.meta(thread).ok().flatten() else {
+            return Vec::new();
+        };
         if meta.harness_session_id.as_deref() != Some(&session)
             || meta.session_instance.as_deref() != Some(instance.as_str())
             || meta.harness_instance.as_deref() != Some(instance.as_str())
@@ -1111,14 +1245,18 @@ impl Service {
             || meta.needs_history
             || meta.has_pending_move()
         {
-            return None;
+            return Vec::new();
         }
-        let turn = self
+        let Some(turn) = self
             .record()
             .idle_compaction(thread, &session, unix_now())
             .map_err(|err| store_failed(log, &err))
-            .ok()??;
-        self.context_prompt(thread, &session, turn, COMPACT, true);
+            .ok()
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        let compacting = self.context_prompt(thread, &session, turn, COMPACT, true);
         self.clear_idle_since(key);
         let dispatch = TurnDispatch::PromptInFlight {
             session_id: session.clone(),
@@ -1133,7 +1271,7 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread) {
             harness.send_prompt(thread, turn, &session, None, Default::default(), COMPACT);
         }
-        Some(Broadcast {
+        let mut broadcasts = vec![Broadcast {
             thread_id: thread.into(),
             message: WireEvent::Message {
                 thread: thread.into(),
@@ -1144,7 +1282,15 @@ impl Service {
                 documents: Vec::new(),
             }
             .into(),
-        })
+        }];
+        if compacting
+            && let Some(event) = self
+                .record()
+                .compaction(thread, turn, None, &CompactionState::InProgress, log)
+        {
+            broadcasts.push(event);
+        }
+        broadcasts
     }
 
     /// Whether Lever is still setting a thread's session to what the thread
@@ -2138,7 +2284,7 @@ impl Service {
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
-        self.context_prompt(thread_id, &session_id, turn, &message, standalone);
+        let compacting = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -2179,6 +2325,13 @@ impl Service {
             active.share_images.clear();
         }
         let mut broadcasts = Vec::new();
+        if compacting
+            && let Some(event) = self
+                .record()
+                .compaction(thread_id, turn, None, &CompactionState::InProgress, log)
+        {
+            broadcasts.push(event);
+        }
         if !share_audits.is_empty() {
             if let Ok(encoded) = serde_json::to_string(&share_audits) {
                 self.record().turn_shares(thread_id, turn, &encoded, log);
@@ -2278,6 +2431,12 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
+        let compaction_end = match state {
+            TurnState::Done => CompactionState::Completed,
+            TurnState::Failed => CompactionState::Failed,
+            _ => CompactionState::Cancelled,
+        };
+        broadcasts.extend(self.record().settle_compactions(thread_id, turn, &compaction_end, log));
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
             let identities = self.registered_identities(log);

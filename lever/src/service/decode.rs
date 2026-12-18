@@ -345,7 +345,7 @@ fn read_text(value: &Value) -> Decoded<ClientRequest> {
         .map(|text| serde_json::from_value::<TurnText>(text.clone()))
     {
         Some(Ok(text)) if text != TurnText::Other => text,
-        _ => return refused("Expected text to be message, answer, act, subagent-message, or subagent-act."),
+        _ => return refused("Expected text to be message, answer, act, thought, subagent-message, or subagent-act."),
     };
     let offset = match value.get("offset") {
         None => 0,
@@ -359,12 +359,13 @@ fn read_text(value: &Value) -> Decoded<ClientRequest> {
     let named = match text {
         TurnText::Message | TurnText::Answer => true,
         TurnText::Act => name("act").is_some(),
+        TurnText::Thought => name("thought").is_some(),
         TurnText::SubagentMessage => name("subagent").is_some() && index.is_some(),
         TurnText::SubagentAct => name("subagent").is_some() && name("act").is_some(),
         TurnText::Other => false,
     };
     if !named {
-        return refused("Expected the act, subagent, or index that names the text.");
+        return refused("Expected the act, thought, subagent, or index that names the text.");
     }
     let names_act = matches!(text, TurnText::Act | TurnText::SubagentAct);
     let names_subagent = matches!(text, TurnText::SubagentMessage | TurnText::SubagentAct);
@@ -373,6 +374,7 @@ fn read_text(value: &Value) -> Decoded<ClientRequest> {
         turn,
         text,
         act: name("act").filter(|_| names_act),
+        thought: name("thought").filter(|_| text == TurnText::Thought),
         subagent: name("subagent").filter(|_| names_subagent),
         index: index.filter(|_| text == TurnText::SubagentMessage),
         offset,
@@ -1342,6 +1344,7 @@ mod tests {
                 turn: 3,
                 text: TurnText::SubagentMessage,
                 act: None,
+                thought: None,
                 subagent: some("sub-1"),
                 index: Some(2),
                 offset: 65536,
@@ -1351,7 +1354,18 @@ mod tests {
                 turn: 3,
                 text: TurnText::SubagentAct,
                 act: some("act-1"),
+                thought: None,
                 subagent: some("sub-1"),
+                index: None,
+                offset: 0,
+            },
+            ClientRequest::ReadText {
+                thread: thread(),
+                turn: 3,
+                text: TurnText::Thought,
+                act: None,
+                thought: some("th-1"),
+                subagent: None,
                 index: None,
                 offset: 0,
             },
@@ -1360,6 +1374,7 @@ mod tests {
                 turn: 3,
                 text: TurnText::Answer,
                 act: None,
+                thought: None,
                 subagent: None,
                 index: None,
                 offset: 0,

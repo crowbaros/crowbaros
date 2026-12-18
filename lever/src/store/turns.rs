@@ -6,7 +6,7 @@ use super::Store;
 use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 
 pub use crowbar_protocol::lever::ANSWER_BREAK;
@@ -516,6 +516,12 @@ impl Store {
                 params![now],
             )
             .map_err(|e| format!("could not mark working subagents interrupted: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE compactions SET state = 'cancelled', ended_at = COALESCE(ended_at, ?1) WHERE state = 'in-progress'",
+                params![now],
+            )
+            .map_err(|e| format!("could not cancel in-progress compactions: {e}"))?;
         Ok(interrupted)
     }
 
@@ -736,6 +742,257 @@ impl Store {
 
         self.touch_thread(patch.thread_id, now)?;
         Ok((recorded_turn, record))
+    }
+
+    /// Resolves Lever's own `(turn_number, act_id, title)` for the most recent
+    /// act matching `(thread_id, harness_call_id)`.
+    pub fn act_id_for_call(
+        &self,
+        thread_id: &str,
+        harness_call_id: &str,
+    ) -> Result<Option<(u64, String, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT turn_number, id, title FROM acts WHERE thread_id = ?1 AND harness_call_id = ?2 \
+                 ORDER BY turn_number DESC, seq DESC LIMIT 1",
+                params![thread_id, harness_call_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not look up act for output: {e}"))
+    }
+
+    /// Appends a sanitized reasoning chunk to a turn's thought block, creating
+    /// one at the current answer byte offset if needed.
+    pub fn append_thought(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        harness_thought_id: Option<&str>,
+        chunk: &str,
+        now: i64,
+    ) -> Result<(String, Option<u64>), String> {
+        let safe_chunk = super::strip_base64_png_payloads(chunk);
+        let existing: Option<(String, Option<u64>)> = if let Some(hid) = harness_thought_id {
+            self.conn
+                .query_row(
+                    "SELECT id, at FROM thoughts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_thought_id = ?3",
+                    params![thread_id, turn_number as i64, hid],
+                    |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.map(|at| at as u64))),
+                )
+                .optional()
+                .map_err(|e| format!("could not query thought: {e}"))?
+        } else {
+            None
+        };
+        let (id, at) = if let Some((id, at)) = existing {
+            self.conn
+                .execute(
+                    "UPDATE thoughts SET text = text || ?1 WHERE id = ?2",
+                    params![safe_chunk.as_ref(), id],
+                )
+                .map_err(|e| format!("could not append thought: {e}"))?;
+            (id, at)
+        } else {
+            let seq: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM thoughts WHERE thread_id = ?1",
+                    params![thread_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("could not compute thought sequence: {e}"))?;
+            let id = format!("th-{}", sys::random_hex(6));
+            let at: Option<u64> = self
+                .conn
+                .query_row(
+                    "SELECT length(CAST(answer AS BLOB)) FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                    params![thread_id, turn_number as i64],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read where the answer stands: {e}"))?
+                .map(|at| at as u64);
+            self.conn
+                .execute(
+                    "INSERT INTO thoughts (id, thread_id, turn_number, harness_thought_id, text, seq, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        id,
+                        thread_id,
+                        turn_number as i64,
+                        harness_thought_id,
+                        safe_chunk.as_ref(),
+                        seq,
+                        at.map(|at| at as i64)
+                    ],
+                )
+                .map_err(|e| format!("could not insert thought: {e}"))?;
+            (id, at)
+        };
+        self.touch_thread(thread_id, now)?;
+        Ok((id, at))
+    }
+
+    /// Inserts or updates a context compaction status record on `turn_number`.
+    pub fn upsert_compaction(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        harness_compaction_id: Option<&str>,
+        state: &CompactionState,
+        now: i64,
+    ) -> Result<CompactionRecord, String> {
+        let existing: Option<(String, i64, Option<u64>)> = if let Some(hid) = harness_compaction_id {
+            let by_id = self
+                .conn
+                .query_row(
+                    "SELECT id, started_at, at FROM compactions \
+                     WHERE thread_id = ?1 AND turn_number = ?2 AND harness_compaction_id = ?3",
+                    params![thread_id, turn_number as i64, hid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.map(|at| at as u64))),
+                )
+                .optional()
+                .map_err(|e| format!("could not query compaction: {e}"))?;
+            if by_id.is_some() {
+                by_id
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT id, started_at, at FROM compactions \
+                         WHERE thread_id = ?1 AND turn_number = ?2 AND harness_compaction_id IS NULL AND state = 'in-progress' \
+                         ORDER BY seq DESC LIMIT 1",
+                        params![thread_id, turn_number as i64],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.map(|at| at as u64))),
+                    )
+                    .optional()
+                    .map_err(|e| format!("could not query compaction: {e}"))?
+            }
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT id, started_at, at FROM compactions \
+                     WHERE thread_id = ?1 AND turn_number = ?2 AND state = 'in-progress' \
+                     ORDER BY seq DESC LIMIT 1",
+                    params![thread_id, turn_number as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.map(|at| at as u64))),
+                )
+                .optional()
+                .map_err(|e| format!("could not query compaction: {e}"))?
+        };
+        let ended = (*state != CompactionState::InProgress).then_some(now);
+        let record = if let Some((id, started, at)) = existing {
+            self.conn
+                .execute(
+                    "UPDATE compactions SET harness_compaction_id = COALESCE(harness_compaction_id, ?1), state = ?2, ended_at = ?3 WHERE id = ?4",
+                    params![harness_compaction_id, state.as_str(), ended, id],
+                )
+                .map_err(|e| format!("could not update compaction: {e}"))?;
+            CompactionRecord {
+                id,
+                state: state.clone(),
+                started,
+                ended,
+                at,
+            }
+        } else {
+            let seq: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM compactions WHERE thread_id = ?1",
+                    params![thread_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("could not compute compaction sequence: {e}"))?;
+            let id = format!("cmp-{}", sys::random_hex(6));
+            let at: Option<u64> = self
+                .conn
+                .query_row(
+                    "SELECT length(CAST(answer AS BLOB)) FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                    params![thread_id, turn_number as i64],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read where the answer stands: {e}"))?
+                .map(|at| at as u64);
+            self.conn
+                .execute(
+                    "INSERT INTO compactions (id, thread_id, turn_number, harness_compaction_id, state, started_at, ended_at, seq, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        id,
+                        thread_id,
+                        turn_number as i64,
+                        harness_compaction_id,
+                        state.as_str(),
+                        now,
+                        ended,
+                        seq,
+                        at.map(|at| at as i64)
+                    ],
+                )
+                .map_err(|e| format!("could not insert compaction: {e}"))?;
+            CompactionRecord {
+                id,
+                state: state.clone(),
+                started: now,
+                ended,
+                at,
+            }
+        };
+        self.touch_thread(thread_id, now)?;
+        Ok(record)
+    }
+
+    /// Settles any `in-progress` compactions remaining on `turn_number` when the turn ends.
+    pub fn settle_in_progress_compactions(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        state: &CompactionState,
+        now: i64,
+    ) -> Result<Vec<CompactionRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, started_at, at FROM compactions \
+                 WHERE thread_id = ?1 AND turn_number = ?2 AND state = 'in-progress' ORDER BY seq ASC",
+            )
+            .map_err(|e| format!("could not query in-progress compactions: {e}"))?;
+        let rows: Vec<(String, i64, Option<u64>)> = stmt
+            .query_map(params![thread_id, turn_number as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?.map(|at| at as u64)))
+            })
+            .map_err(|e| format!("could not read in-progress compactions: {e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("could not read in-progress compaction row: {e}"))?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.conn
+            .execute(
+                "UPDATE compactions SET state = ?1, ended_at = ?2 \
+                 WHERE thread_id = ?3 AND turn_number = ?4 AND state = 'in-progress'",
+                params![state.as_str(), now, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not settle in-progress compactions: {e}"))?;
+        self.touch_thread(thread_id, now)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, started, at)| CompactionRecord {
+                id,
+                state: state.clone(),
+                started,
+                ended: Some(now),
+                at,
+            })
+            .collect())
     }
 
     /// Keeps a message the harness took into a turn under way, at the place

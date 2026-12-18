@@ -14957,7 +14957,12 @@ fn task_events(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
         .map(|b| {
             assert_eq!(b.thread_id, "parent");
             assert_eq!(b.message["thread"], "parent");
-            assert!(!b.message.to_string().contains("Private"));
+            let wire = b.message.to_string();
+            assert!(!wire.contains("Private brief"), "{wire}");
+            assert!(!wire.contains("Private failure"), "{wire}");
+            if b.message["task"]["state"] != "done" {
+                assert!(!wire.contains("Private"), "{wire}");
+            }
             b.message["task"].clone()
         })
         .collect()
@@ -14972,10 +14977,11 @@ fn task_outcomes_reach_the_parent_once_without_the_childs_text() {
     ] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+        let answer = format!("Private answer {} Secret tail", "x".repeat(200));
         handle.push_events([
             HarnessEvent::TextChunk {
                 thread_id: thread.clone(),
-                text: "Private answer".into(),
+                text: answer,
             },
             HarnessEvent::PromptFinished {
                 thread_id: thread.clone(),
@@ -14989,6 +14995,14 @@ fn task_outcomes_reach_the_parent_once_without_the_childs_text() {
         assert_eq!(saved["state"], state, "{saved}");
         assert_eq!(saved["child"], json!({"thread":thread,"turn":1}));
         assert!(saved["ended"].is_number());
+        if state == "done" {
+            let excerpt = saved["excerpt"].as_str().expect("done task carries bounded excerpt");
+            assert!(excerpt.starts_with("Private answer "));
+            assert!(excerpt.ends_with('…'));
+            assert!(!excerpt.contains("Secret tail"));
+        } else {
+            assert!(saved.get("excerpt").is_none(), "{saved}");
+        }
         assert_eq!(events, std::slice::from_ref(&saved));
         assert!(task_events(&mut svc, &mut log).is_empty());
         if state == "failed" {

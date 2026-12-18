@@ -202,6 +202,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             turn: 1,
             text: TurnText::Answer,
             act: None,
+            thought: None,
             subagent: None,
             index: None,
             offset: 0,

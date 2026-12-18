@@ -19,7 +19,8 @@ use crate::harness::{
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch};
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState, TurnState,
+    ActState, CompactionState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState,
+    TurnState,
 };
 
 impl Service {
@@ -32,7 +33,9 @@ impl Service {
                     .collect(),
                 replies: Vec::new(),
             },
-            HarnessEvent::Compaction { session_id, id, status } => self.on_compaction(key, &session_id, id, status),
+            HarnessEvent::Compaction { session_id, id, status } => {
+                self.on_compaction(key, &session_id, id, status, log)
+            }
             HarnessEvent::ContextUsage { session_id, usage } => {
                 if let Some(thread) = key.thread_id()
                     && usage.is_some_and(ContextUsage::below_limit)
@@ -263,6 +266,11 @@ impl Service {
                 log,
             ),
             HarnessEvent::TextChunk { thread_id, text } => self.on_text_chunk(&thread_id, &text, log),
+            HarnessEvent::ThoughtChunk {
+                thread_id,
+                harness_thought_id,
+                text,
+            } => self.on_thought_chunk(&thread_id, harness_thought_id.as_deref(), &text, log),
             HarnessEvent::Act {
                 thread_id,
                 harness_call_id,
@@ -283,6 +291,11 @@ impl Service {
                 },
                 log,
             ),
+            HarnessEvent::ActOutput {
+                thread_id,
+                harness_call_id,
+                text,
+            } => self.on_act_output(&thread_id, &harness_call_id, &text, log),
             HarnessEvent::TitleUpdated { thread_id, title } => self.on_title_updated(&thread_id, &title, log),
             HarnessEvent::UnknownUpdate {
                 thread_id,
@@ -1302,18 +1315,42 @@ impl Service {
         session: &str,
         id: Option<String>,
         status: CompactionStatus,
+        log: &mut Log,
     ) -> Effects {
+        let mut effects = Effects::default();
         if let Some(thread) = key.thread_id()
             && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(session)
         {
-            if let Some(context) = self.harnesses.context_mut(key)
-                && !context.compaction(session, id, status)
-            {
-                return Effects::default();
+            let decision = match self.harnesses.context_mut(key) {
+                Some(context) => context.compaction(session, id.clone(), status),
+                None => super::compaction::CompactionDecision {
+                    accepted: true,
+                    completed: status == CompactionStatus::Completed,
+                },
+            };
+            if !decision.accepted {
+                return effects;
+            }
+            let turn = self
+                .turns
+                .working_turn_number(thread)
+                .or_else(|| self.recorded().latest_turn(thread).ok().flatten().map(|(t, _, _)| t));
+            if let Some(turn) = turn {
+                effects
+                    .broadcasts
+                    .extend(self.record().break_thought(thread, turn, log));
+                let state = CompactionState::from(status);
+                if let Some(event) = self.record().compaction(thread, turn, id.as_deref(), &state, log) {
+                    effects.broadcasts.push(event);
+                }
+            }
+            if !decision.completed {
+                return effects;
             }
             self.drop_thread_capture_sessions(thread);
         }
-        self.on_context(key, session, None)
+        effects.extend(self.on_context(key, session, None));
+        effects
     }
 
     fn on_context(&mut self, key: &HarnessKey, session: &str, usage: Option<ContextUsage>) -> Effects {
@@ -1512,6 +1549,55 @@ impl Service {
         }
     }
 
+    fn on_thought_chunk(
+        &mut self,
+        thread_id: &str,
+        harness_thought_id: Option<&str>,
+        text: &str,
+        log: &mut Log,
+    ) -> Effects {
+        if text.is_empty() {
+            return Effects::default();
+        }
+        let mut broadcasts = Vec::new();
+        let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
+            return Effects::default();
+        };
+        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(
+            self.record()
+                .thought_text(thread_id, turn, harness_thought_id, text, log),
+        );
+        Effects {
+            broadcasts,
+            replies: Vec::new(),
+        }
+    }
+
+    fn on_act_output(&mut self, thread_id: &str, harness_call_id: &str, text: &str, log: &mut Log) -> Effects {
+        if text.is_empty() {
+            return Effects::default();
+        }
+        let call_key = (thread_id.to_string(), harness_call_id.to_string());
+        if self.turns.shares().input_act_suppressed(&call_key)
+            || self
+                .turns
+                .shares()
+                .share_act_call(&(thread_id.to_string(), String::new(), harness_call_id.to_string()))
+                .is_some()
+        {
+            return Effects::default();
+        }
+        let mut broadcasts = Vec::new();
+        if let Some(event) = self.record().act_output(thread_id, harness_call_id, text, log) {
+            broadcasts.push(event);
+        }
+        Effects {
+            broadcasts,
+            replies: Vec::new(),
+        }
+    }
+
     fn on_act(
         &mut self,
         thread_id: &str,
@@ -1532,6 +1618,7 @@ impl Service {
             return Effects::default();
         };
         broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(self.record().break_thought(thread_id, turn, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.shares_mut().suppress_input_act(call_key);
@@ -1546,7 +1633,7 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
+        let (mut safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
             super::shares::ShareActTarget {
                 thread_id,
                 scope_id: "",
@@ -1556,6 +1643,15 @@ impl Service {
             },
             fields,
         );
+        let finishing = matches!(state, Some(ActState::Done | ActState::Failed));
+        if finishing {
+            let live_tail = self
+                .record()
+                .take_live_act_output_for_call(thread_id, harness_call_id, is_share);
+            if safe_detail.is_none() {
+                safe_detail = live_tail;
+            }
+        }
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
@@ -1569,6 +1665,7 @@ impl Service {
         };
         if let Some((_, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
+            broadcasts.extend(self.record().child_task_activity(thread_id, log));
         }
         Effects {
             broadcasts,

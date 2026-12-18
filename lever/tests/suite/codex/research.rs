@@ -30,7 +30,9 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
     assert_eq!(task["kind"], "research");
     assert_eq!(task["state"], "done");
     assert_eq!(task["child"], json!({"thread":child,"turn":1}));
-    assert!(!task.to_string().contains("pears"));
+    assert_eq!(task["excerpt"], "Twelve pears");
+    assert!(!task.to_string().contains("What was counted?"));
+    assert!(!task.to_string().contains("sample contains"));
     let events = turn_events(&mut drawer, parent, 2);
     let message = events
         .iter()

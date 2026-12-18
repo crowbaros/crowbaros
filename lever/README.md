@@ -660,7 +660,9 @@ ACP today:
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
   IDs and never listed as separate threads. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
-  counts and the capture baselines. Lever drops summary chunks, thoughts, plans and
+  counts and the capture baselines. `agent_thought_chunk` becomes a `thought`
+  event stored on the turn (and omitted from transcripts and handoff prompts).
+  Lever drops summary chunks, plans and
   notices to keep the thread readable. Any genuinely
   unrecognized or future update is kept as JSON in the record and shown
   plainly as a `note`.
@@ -1885,7 +1887,10 @@ has work in progress, `resumed` includes the whole group in `earlier_tasks`.
 Opening that page gives the same rows on their turn. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
-task ID. Here the child has been deleted, so the link is absent.
+task ID. While active, a summary may include a bounded single-line `activity`
+preview of the child's current act or reasoning; once `done`, it may include a
+bounded single-line `excerpt` of the child's settled answer (never the brief,
+raw failure, or full transcript). Here the child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
@@ -4315,7 +4320,7 @@ paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
 
 Reads a slice of one text of a turn, whole as the record holds it, from
 `offset` bytes in: as much as fits in 1 MiB of JSON string, escapes counted,
-ending on a character's boundary. `text`, `act`,
+ending on a character's boundary. `text`, `act`, `thought`,
 `subagent`, and `index` name the text as a `cut` entry does. The reply
 carries the same, the `offset`, the `bytes` the text is whole, and the
 `slice`. A client reads on from `offset` plus the slice's length until it has
@@ -4642,6 +4647,35 @@ which the examples below leave out:
 
   ```json
   {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19}
+  ```
+
+- **`act-output`** — a live stdout/stderr output chunk for an active act while
+  it runs (with Lever's own `act` ID and `text`). Live output is held in a
+  bounded in-memory tail while the act is running, overlaid onto `resume`
+  snapshots, and never emitted for share or personal-word tools:
+
+  ```json
+  {"event":"act-output","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","text":"line 1\n"}
+  ```
+
+- **`thought`** — a piece of the model's reasoning trace for a turn (with
+  Lever's own `thought` ID, `text`, and `at`: how many bytes of the turn's
+  `answer` had come when this reasoning block began). Reasoning is persisted in
+  SQLite on the turn, paged through `read-text` with `"text":"thought"`, and
+  excluded from Markdown transcripts and cross-harness handoff prompts:
+
+  ```json
+  {"event":"thought","thread":"t-01a2b3c4d5e6","turn":1,"thought":"th-01a2b3c4d5e6","text":"Inspecting state","at":0}
+  ```
+
+- **`compaction`** — a context compaction lifecycle update on a turn (manual
+  `/compact`, in-turn automatic compaction, or Lever's idle background
+  compaction), with Lever's `compaction` ID, `state` in `in-progress`,
+  `completed`, `failed`, or `cancelled`, `at`, `started`, and optional `ended`
+  and `error`:
+
+  ```json
+  {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"started":1764000001,"ended":1764000004}
   ```
 
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON

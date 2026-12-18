@@ -777,6 +777,8 @@ mod tests {
             started: 1000 + turn as i64,
             ended: Some(1001 + turn as i64),
             acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
             requests: Vec::new(),
             share_requests: Vec::new(),
             notes: Vec::new(),

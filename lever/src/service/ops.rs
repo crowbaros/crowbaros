@@ -2053,6 +2053,7 @@ impl Service {
                     turn,
                     text: name.text,
                     act: name.act.map(str::to_string),
+                    thought: name.thought.map(str::to_string),
                     subagent: name.subagent.map(str::to_string),
                     index: name.index,
                     offset,
@@ -2076,6 +2077,23 @@ impl Service {
         for turn in &mut record.turns {
             if deleting || self.turns.comparing_turn(thread_id, turn.turn) {
                 turn.changes = None;
+            }
+            for act in &mut turn.acts {
+                if matches!(
+                    act.state,
+                    crowbar_protocol::lever::ActState::Pending | crowbar_protocol::lever::ActState::Working
+                ) && let Some(live) = self.turns.live_act_output(thread_id, &act.id)
+                {
+                    match act.detail.as_mut() {
+                        Some(existing) if !existing.is_empty() => {
+                            if !existing.ends_with(live) {
+                                existing.push('\n');
+                                existing.push_str(live);
+                            }
+                        }
+                        _ => act.detail = Some(live.to_string()),
+                    }
+                }
             }
         }
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)

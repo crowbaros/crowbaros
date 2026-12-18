@@ -1331,10 +1331,19 @@ impl AcpHarness {
                     status,
                 });
             }
-            // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
+            Ok(SessionUpdate::AgentThoughtChunk(chunk)) => {
+                if let Some(text) = content_block_text(&chunk.content)
+                    && !text.is_empty()
+                {
+                    events.push(HarnessEvent::ThoughtChunk {
+                        thread_id,
+                        harness_thought_id: None,
+                        text,
+                    });
+                }
+            }
             Ok(
                 SessionUpdate::UserMessageChunk(_)
-                | SessionUpdate::AgentThoughtChunk(_)
                 | SessionUpdate::Plan(_)
                 | SessionUpdate::PlanUpdate(_)
                 | SessionUpdate::PlanRemoved(_)

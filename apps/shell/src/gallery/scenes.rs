@@ -1690,6 +1690,8 @@ fn reviews(name: &str) -> Scene {
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
+            activity: None,
+            excerpt: None,
         });
         if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
             let mut work = turn(

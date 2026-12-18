@@ -492,6 +492,7 @@ impl Service {
                 turn,
                 text,
                 act,
+                thought,
                 subagent,
                 index,
                 offset,
@@ -501,6 +502,7 @@ impl Service {
                 TextName {
                     text,
                     act: act.as_deref(),
+                    thought: thought.as_deref(),
                     subagent: subagent.as_deref(),
                     index,
                 },

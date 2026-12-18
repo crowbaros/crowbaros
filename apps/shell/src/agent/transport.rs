@@ -368,6 +368,7 @@ pub(super) fn start_with_stream_clone(
                     offset,
                     text: crowbar_protocol::lever::TurnText::Answer,
                     act: None,
+                    thought: None,
                     subagent: None,
                     index: None,
                 },
