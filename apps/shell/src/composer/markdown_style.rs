@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! Live Markdown `TextRun` generation and fenced-block layout metadata for the
-//! composer, keeping raw Markdown characters visible and editable while
-//! composing cleanly with spellcheck wavy underlines and IME composition marks.
 
 use std::ops::Range;
 
@@ -33,7 +30,6 @@ impl RunStyle {
     };
 }
 
-/// Styled runs and fenced code block line ranges for one frame of composer text.
 pub(super) struct StyledComposer {
     pub runs: Vec<TextRun>,
     pub fenced_blocks: Vec<Range<usize>>,
@@ -46,7 +42,7 @@ struct StyleColors {
     inline_code_bg: Hsla,
 }
 
-fn inline_code_alpha(palette: Palette) -> f32 {
+pub(super) fn inline_code_alpha(palette: Palette) -> f32 {
     match (palette.contrast == ContrastMode::High, palette.is_dark()) {
         (true, true) => 0.12,
         (true, false) => 0.09,
@@ -55,14 +51,17 @@ fn inline_code_alpha(palette: Palette) -> f32 {
     }
 }
 
-pub(super) fn fenced_block_fill(palette: Palette) -> Hsla {
-    let alpha = match (palette.contrast == ContrastMode::High, palette.is_dark()) {
+pub(super) fn fenced_block_alpha(palette: Palette) -> f32 {
+    match (palette.contrast == ContrastMode::High, palette.is_dark()) {
         (true, true) => 0.09,
         (true, false) => 0.07,
         (false, true) => 0.055,
         (false, false) => 0.045,
-    };
-    Hsla::from(rgb(palette.text)).opacity(alpha)
+    }
+}
+
+pub(super) fn fenced_block_fill(palette: Palette) -> Hsla {
+    Hsla::from(rgb(palette.text)).opacity(fenced_block_alpha(palette))
 }
 
 pub(super) fn fenced_block_border(palette: Palette) -> Hsla {
@@ -74,38 +73,18 @@ pub(super) fn fenced_block_border(palette: Palette) -> Hsla {
     Hsla::from(rgb(palette.line)).opacity(alpha)
 }
 
-pub(super) fn composer_ground(palette: Palette) -> u32 {
-    if palette.is_dark() {
-        crowbar_theme::mix(palette.canvas, palette.surface, 0.6)
-    } else {
-        palette.elevated()
-    }
-}
-
-pub(super) fn effective_code_bg_rgb(palette: Palette) -> u32 {
-    crowbar_theme::mix(
-        composer_ground(palette),
-        palette.text,
-        f64::from(inline_code_alpha(palette)),
-    )
-}
-
-#[cfg(test)]
-pub(super) fn effective_fenced_bg_rgb(palette: Palette) -> u32 {
-    let alpha = match (palette.contrast == ContrastMode::High, palette.is_dark()) {
-        (true, true) => 0.09,
-        (true, false) => 0.07,
-        (false, true) => 0.055,
-        (false, false) => 0.045,
-    };
-    crowbar_theme::mix(composer_ground(palette), palette.text, alpha)
+pub(super) fn effective_tinted_rgb(ground: u32, palette: Palette, alpha: f32) -> u32 {
+    crowbar_theme::mix(ground, palette.text, f64::from(alpha))
 }
 
 pub(super) fn syntax_muted_rgb(palette: Palette) -> u32 {
-    let ground = composer_ground(palette);
-    let code_bg = effective_code_bg_rgb(palette);
-    let first = crowbar_theme::ensure_contrast(palette.muted, ground, 4.5);
-    crowbar_theme::ensure_contrast(first, code_bg, 4.5)
+    let alpha = inline_code_alpha(palette);
+    let mut ink = palette.muted;
+    for ground in [palette.canvas, palette.surface, palette.surface_elevated] {
+        ink = crowbar_theme::ensure_contrast(ink, ground, 4.5);
+        ink = crowbar_theme::ensure_contrast(ink, effective_tinted_rgb(ground, palette, alpha), 4.5);
+    }
+    ink
 }
 
 fn style_colors(palette: Palette, text_color: Hsla) -> StyleColors {
@@ -476,8 +455,6 @@ fn overlay_underlines(
     out
 }
 
-/// Builds live Markdown `TextRun`s and fenced code block line ranges for `text`,
-/// composing cleanly with IME `marked_range` or spellcheck `spell_marks`.
 pub(super) fn build_styled_composer(
     text: &str,
     base_font: Font,

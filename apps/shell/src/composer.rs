@@ -8,9 +8,15 @@
 //! auto-growing vertical scroll, and menu/rail key propagation.
 //!
 //! Enter is not the box's: whoever holds it decides what Enter does.
-//! Shift+Enter begins a new line. While a list is open above the box
-//! (`list_open`), Up, Down, Tab, and Escape pass through to whoever holds it,
-//! and Left and Right too while the list has a rail (`rail_open`).
+//! Shift+Enter begins a new line, continuing or exiting Markdown lists and
+//! preserving indentation inside fenced code blocks. Tab and Shift+Tab indent
+//! and outdent list items when no list menu or suggestion is active, and
+//! otherwise move focus as usual. Typing a backtick wraps a selection or pairs
+//! inline code outside fenced blocks, and live Markdown styling composes with
+//! spelling waves and IME underlines while skipping drawer slash commands.
+//! While a list is open above the box (`list_open`), Up, Down, Tab, Shift+Tab,
+//! and Escape pass through to whoever holds it, and Left and Right too while
+//! the list has a rail (`rail_open`).
 
 use std::cell::RefCell;
 use std::io::Read as _;
@@ -201,6 +207,7 @@ pub(crate) struct Composer {
     /// Where Up and Down keep the caret, across rows of other lengths.
     goal_x: Option<Pixels>,
     is_selecting: bool,
+    auto_closed_backtick_at: Option<usize>,
     writing: Writing,
 }
 
@@ -221,6 +228,7 @@ impl Composer {
             manual_scroll: false,
             goal_x: None,
             is_selecting: false,
+            auto_closed_backtick_at: None,
             writing: Writing::default(),
         }
     }
@@ -257,6 +265,7 @@ impl Composer {
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.goal_x = None;
         self.manual_scroll = false;
+        self.auto_closed_backtick_at = None;
         cx.notify();
     }
 
@@ -321,6 +330,7 @@ impl Composer {
         self.state.move_to(offset);
         self.writing.moved();
         self.manual_scroll = false;
+        self.auto_closed_backtick_at = None;
         cx.notify();
     }
 
@@ -328,6 +338,7 @@ impl Composer {
         self.state.select_to(offset);
         self.writing.moved();
         self.manual_scroll = false;
+        self.auto_closed_backtick_at = None;
         cx.notify();
     }
 
@@ -354,6 +365,7 @@ impl Composer {
         }
         self.goal_x = None;
         self.manual_scroll = false;
+        self.auto_closed_backtick_at = None;
         self.state.left();
         self.writing.moved();
         cx.notify();
@@ -365,6 +377,7 @@ impl Composer {
         }
         self.goal_x = None;
         self.manual_scroll = false;
+        self.auto_closed_backtick_at = None;
         self.state.right();
         self.writing.moved();
         cx.notify();
@@ -440,7 +453,7 @@ impl Composer {
         self.move_to(self.row_ends().1, cx);
     }
 
-    fn apply_text_edit(&mut self, edit: markdown_edit::TextEdit, cx: &mut Context<Self>) -> bool {
+    fn apply_text_edit(&mut self, edit: markdown_edit::TextEdit, input: Input, cx: &mut Context<Self>) -> bool {
         if edit.range.is_empty() && edit.replacement.is_empty() {
             self.goal_x = None;
             self.move_to(edit.selection_after.start, cx);
@@ -466,15 +479,16 @@ impl Composer {
         if !edit.selection_after.is_empty() {
             self.state.select_to(edit.selection_after.end);
         }
-        self.edited(Input::Typing, cx);
+        self.edited(input, cx);
         true
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.state.is_composing()
+        if self.auto_closed_backtick_at == Some(self.state.cursor_offset())
+            && !self.state.is_composing()
             && !crate::agent::slash::is_drawer_command(self.state.text())
             && let Some(edit) = markdown_edit::backspace_pair_edit(self.state.text(), self.state.selected_range())
-            && self.apply_text_edit(edit, cx)
+            && self.apply_text_edit(edit, Input::Typing, cx)
         {
             return;
         }
@@ -493,7 +507,7 @@ impl Composer {
         if !self.state.is_composing()
             && !crate::agent::slash::is_drawer_command(self.state.text())
             && let Some(edit) = markdown_edit::shift_enter_edit(self.state.text(), self.state.selected_range())
-            && self.apply_text_edit(edit, cx)
+            && self.apply_text_edit(edit, Input::Finished, cx)
         {
             return;
         }
@@ -507,18 +521,11 @@ impl Composer {
             cx.propagate();
         } else if let Some(text) = self.offered_suggestion() {
             cx.emit(ComposerEvent::AcceptSuggestion(text.into()));
-        } else if !self.state.is_composing() && !crate::agent::slash::is_drawer_command(self.state.text()) {
-            match markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), false) {
-                markdown_edit::ListTabOutcome::Edit(edit) => {
-                    let _ = self.apply_text_edit(edit, cx);
-                }
-                markdown_edit::ListTabOutcome::NoOp => {}
-                markdown_edit::ListTabOutcome::NotOnList => {
-                    if !self.trap_tab {
-                        window.focus_next(cx);
-                    }
-                }
-            }
+        } else if !self.state.is_composing()
+            && !crate::agent::slash::is_drawer_command(self.state.text())
+            && let Some(edit) = markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), false)
+            && self.apply_text_edit(edit, Input::Finished, cx)
+        {
         } else if !self.trap_tab {
             window.focus_next(cx);
         }
@@ -526,33 +533,24 @@ impl Composer {
 
     fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
         if self.list_open {
+            cx.propagate();
             return;
         }
-        let step_back = |is_thread_input: bool, trap_tab: bool, window: &mut Window, cx: &mut Context<Self>| {
-            if trap_tab {
-                return;
-            }
-            if is_thread_input {
-                cx.propagate();
-            } else {
-                window.focus_prev(cx);
-            }
-        };
         if !self.state.is_composing()
             && self.offered_suggestion().is_none()
             && !crate::agent::slash::is_drawer_command(self.state.text())
+            && let Some(edit) = markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), true)
+            && self.apply_text_edit(edit, Input::Finished, cx)
         {
-            match markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), true) {
-                markdown_edit::ListTabOutcome::Edit(edit) => {
-                    let _ = self.apply_text_edit(edit, cx);
-                }
-                markdown_edit::ListTabOutcome::NoOp => {}
-                markdown_edit::ListTabOutcome::NotOnList => {
-                    step_back(self.is_thread_input, self.trap_tab, window, cx);
-                }
-            }
+            return;
+        }
+        if self.trap_tab {
+            return;
+        }
+        if self.is_thread_input {
+            cx.propagate();
         } else {
-            step_back(self.is_thread_input, self.trap_tab, window, cx);
+            window.focus_prev(cx);
         }
     }
 
@@ -801,9 +799,12 @@ impl EntityInputHandler for Composer {
             && new_text == "`"
             && !self.state.is_composing()
             && !crate::agent::slash::is_drawer_command(self.state.text())
-            && let Some(edit) = markdown_edit::backtick_edit(self.state.text(), self.state.selected_range())
-            && self.apply_text_edit(edit, cx)
+            && let Some(outcome) = markdown_edit::backtick_edit(self.state.text(), self.state.selected_range())
+            && self.apply_text_edit(outcome.edit, Input::Typing, cx)
         {
+            if outcome.auto_closed {
+                self.auto_closed_backtick_at = Some(self.state.cursor_offset());
+            }
             return;
         }
         if self.state.replace_text_in_range(range_utf16, new_text) {
@@ -1055,9 +1056,14 @@ impl Element for ComposerElement {
                 }
                 code_blocks.push(PaintQuad {
                     bounds: Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom)),
-                    corner_radii: Corners::all(px(6.)),
+                    corner_radii: Corners::all(px(4.)),
                     background: bg.into(),
-                    border_widths: Edges::all(px(1.)),
+                    border_widths: Edges {
+                        top: px(1.),
+                        right: px(0.),
+                        bottom: px(1.),
+                        left: px(0.),
+                    },
                     border_color: border,
                     border_style: BorderStyle::Solid,
                 });
@@ -1131,6 +1137,18 @@ impl Element for ComposerElement {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for quad in code_blocks {
                 window.paint_quad(quad);
+            }
+            let mut bg_top = bounds.top() - scroll_y;
+            for line in &lines {
+                let _ = line.paint_background(
+                    point(bounds.left(), bg_top),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                bg_top += px((line.wrap_boundaries().len() + 1) as f32 * LINE_HEIGHT);
             }
             for quad in selection {
                 window.paint_quad(quad);
