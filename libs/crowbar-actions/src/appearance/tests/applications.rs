@@ -505,3 +505,81 @@ fn a_first_motion_and_app_save_still_sets_up_the_desktop() {
     assert_eq!(result.applications.unwrap().foot, AppStatus::RestartRequired);
     assert!(fx.paths.xdg_config_dir().join("gtk-3.0").exists());
 }
+
+#[test]
+fn replacing_an_overlapping_desktop_does_not_undo_later_app_choices() {
+    let fx = Fixture::new("app-overlap");
+    set(
+        &fx.paths,
+        &edit([(Foot, AppChoice::AlwaysLight), (Editor, AppChoice::AlwaysLight)]),
+    )
+    .unwrap();
+    let change = set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::WarmPaper),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut args = edit([
+        (Foot, AppChoice::LeaveUnchanged),
+        (Editor, AppChoice::specific(&builtin::nord())),
+    ]);
+    args.theme = Some(Theme::Light);
+    let later = set(&fx.paths, &args).unwrap();
+    let file = fx.paths.xdg_config_dir().join("foot/theme.ini");
+    let frozen = fs::read(&file).unwrap();
+    let inode = fs::metadata(&file).unwrap().ino();
+    let request = ThemeUndoArgs {
+        revision: Some(change.revision),
+        expected_revision: Some(later.revision),
+        ..Default::default()
+    };
+    let review = undo(&fx.paths, &request).unwrap();
+    assert_eq!(review.status, HistoryStatus::NeedsDecision);
+    assert_eq!(review.conflicts, [AppearanceField::Theme]);
+    let reversed = undo(
+        &fx.paths,
+        &ThemeUndoArgs {
+            overlap: Some(Overlap::Replace),
+            ..request
+        },
+    )
+    .unwrap();
+    assert_eq!(reversed.status, HistoryStatus::Applied);
+    assert_eq!(reversed.appearance.theme, Theme::Dark);
+    for app in [Foot, Editor] {
+        assert_eq!(reversed.appearance.apps[&app].choice, later.apps[&app].choice);
+        assert!(!reversed.fields.contains(&AppearanceField::App(app)));
+    }
+    assert_eq!(fs::read(&file).unwrap(), frozen);
+    assert_eq!(fs::metadata(&file).unwrap().ino(), inode);
+}
+
+#[test]
+fn differing_canvas_colors_distinguish_two_editions_in_a_draft_conflict() {
+    let fx = Fixture::new("app-canvas-conflict");
+    let store = fx.paths.theme_store();
+    let first = builtin::nullkeel_dark();
+    let theme = store
+        .save_custom_theme("Harbor", first.colors.clone(), first.appearance, &[])
+        .unwrap();
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    draft
+        .values
+        .select_app(Editor, AppChoice::specific(&theme), Some(&theme));
+    store.delete_custom_theme("harbor").unwrap();
+    let mut colors = first.colors;
+    colors.canvas ^= 0x20202;
+    let updated = store
+        .save_custom_theme("Harbor", colors, first.appearance, &[])
+        .unwrap();
+    set(&fx.paths, &edit([(Editor, AppChoice::specific(&updated))])).unwrap();
+    let (latest, _) = load_for_edit(&fx.paths).unwrap();
+    let labels = draft.conflicts(latest.choice(), None);
+    for color in [theme.colors.canvas, updated.colors.canvas] {
+        assert!(labels[0].contains(&format!("#{color:06x}")), "{labels:?}");
+    }
+}

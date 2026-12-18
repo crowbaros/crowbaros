@@ -57,6 +57,26 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    fn update_edited_tones(&mut self) {
+        let Some(mut draft) = self.selection.personalization.take() else {
+            return;
+        };
+        for app in Application::ALL {
+            let choice = draft.values.app(app);
+            if !matches!(choice, AppChoice::AlwaysDark | AppChoice::AlwaysLight)
+                || !draft.edited_apps().any(|edited| edited == app)
+            {
+                continue;
+            }
+            let palette = match self.app_design(choice) {
+                AppDesign::Selected(theme) => Some(theme),
+                _ => None,
+            };
+            draft.values.select_app(app, choice.clone(), palette);
+        }
+        self.selection.personalization = draft.changed().then_some(draft);
+    }
+
     pub(super) fn app_edition_changed(&self, app: Application) -> bool {
         let Some(prefs) = self.personalization() else {
             return false;
@@ -249,6 +269,7 @@ impl AppearanceState {
                 .and_then(|saved| saved.background_for(&theme))
                 .and_then(|name| theme.backgrounds.iter().position(|entry| entry == name));
             let changed = self.select_theme(preset);
+            self.update_edited_tones();
             if let Some(index) = remembered {
                 self.choose_picture(index, None);
             }
@@ -278,6 +299,7 @@ impl AppearanceState {
         } else {
             self.stage_design(theme, background, None);
         }
+        self.update_edited_tones();
         self.mark_changed();
         true
     }

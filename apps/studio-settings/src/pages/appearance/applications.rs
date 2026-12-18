@@ -216,8 +216,17 @@ impl Program {
                 .personalization
                 .as_ref()
                 .is_some_and(|draft| draft.edited_apps().any(|app| app == self.app));
-            let source = if edited { "reviewed" } else { "saved" };
-            format!("Using {source} {name} colors. That edition is unavailable.")
+            if edited {
+                let next = if design == AppDesign::Unavailable {
+                    "Choose another appearance before saving.".to_owned()
+                } else {
+                    let label = if specific { name.clone() } else { current.to_string() };
+                    format!("Select {label} again to review the current colors before saving.")
+                };
+                format!("Using reviewed {name} colors. {next}")
+            } else {
+                format!("Using saved {name} colors. That edition is unavailable.")
+            }
         } else if changed && matches!(design, AppDesign::Selected(_)) {
             format!("Using the desktop ({name}). Select {current} again to use the new variant.")
         } else if design == AppDesign::Unavailable {

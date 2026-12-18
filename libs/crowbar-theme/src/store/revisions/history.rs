@@ -156,7 +156,11 @@ impl HistoryPlan {
         saved: SavedAppearance,
         reviewed: Option<u64>,
     ) -> io::Result<Self> {
-        let mut undo = saved.before.clone();
+        let mut all = saved.before.clone();
+        all.apps.retain(|&app, _| {
+            !saved.before.automatic_tone(app, &saved) || saved.personalization.same_app(app, &current.personalization)
+        });
+        let mut undo = all.clone();
         let conflicts = match reviewed {
             Some(expected) if expected != head.revision => return Err(stale()),
             Some(_) => Vec::new(),
@@ -174,7 +178,7 @@ impl HistoryPlan {
         let replacement = if conflicts.is_empty() {
             None
         } else {
-            Some(Box::new(saved.before.clone().reverse(store, &saved, current)?))
+            Some(Box::new(all.reverse(store, &saved, current)?))
         };
         Ok(HistoryPlan {
             base: head.record.clone(),
@@ -425,9 +429,7 @@ impl Before {
         let mut conflicts = Vec::new();
         let later = Self::between(saved, current);
         for &app in later.apps.keys() {
-            if self.automatic_tone(app, saved) {
-                self.apps.remove(&app);
-            } else if !later.automatic_tone(app, current) && self.apps.remove(&app).is_some() {
+            if !later.automatic_tone(app, current) && self.apps.remove(&app).is_some() {
                 conflicts.push(AppearanceField::App(app));
             }
         }

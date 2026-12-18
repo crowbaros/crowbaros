@@ -294,8 +294,8 @@ impl PersonalizationDraft {
                 labels.push(format!(
                     "{} · Saved {} · Draft {}",
                     app.label(),
-                    saved.app_label(app),
-                    self.values.app_label(app)
+                    saved.app_label(app, &self.values),
+                    self.values.app_label(app, saved)
                 ));
             }
         }
@@ -368,11 +368,22 @@ impl Personalization {
         }
     }
 
-    pub(super) fn app_label(&self, app: Application) -> String {
+    fn app_label(&self, app: Application, other: &Self) -> String {
         let choice = self.app(app);
         let Some(palette) = self.apps.get(&app).and_then(|selection| selection.palette.as_ref()) else {
             return choice.to_string();
         };
+        if choice == other.app(app)
+            && let Some(peer) = other.apps.get(&app).and_then(|selection| selection.palette.as_ref())
+            && let Some(change) = crate::editing::differences(&palette.colors, &peer.colors).next()
+        {
+            return format!(
+                "{choice} · {} · {} #{:06x}",
+                palette.theme_name,
+                change.role.label(),
+                change.a
+            );
+        }
         format!("{choice} · {} · #{:06x}", palette.theme_name, palette.colors.accent)
     }
 

@@ -157,6 +157,14 @@ fn selecting_the_same_theme_by_name_adopts_its_updated_palette_only_on_save(cx: 
             .iter()
             .any(|item| item.name.contains("Using reviewed Harbor colors"))
     );
+    keypress(cx, "ctrl-s");
+    assert_eq!(store.display_appearance().unwrap(), committed);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.contains("Select Harbor again"))
+    );
     choose(cx, "Foot theme", "Harbor");
     assert_eq!(store.display_appearance().unwrap(), committed);
     keypress(cx, "ctrl-s");
@@ -166,4 +174,38 @@ fn selecting_the_same_theme_by_name_adopts_its_updated_palette_only_on_save(cx: 
         original.colors
     );
     assert_eq!(saved.personalization().app_palette(app).unwrap().colors, updated.colors);
+}
+
+#[gpui::test]
+fn an_edited_tone_matches_save_after_returning_to_the_saved_desktop(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let before = appearance::get(&paths).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "ctrl-shift-a");
+    choose(cx, "Editor", "Always light");
+    keypress(cx, "escape");
+    keypress(cx, "escape");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+    keypress(cx, "ctrl-shift-a");
+    focused(cx, Role::Button, "Editor: Always light");
+    let tree = assert_window_tree(cx);
+    let label = tree
+        .controls
+        .iter()
+        .find(|item| item.role == Role::Status && item.name.contains("Editor updates live."))
+        .unwrap();
+    assert!(label.name.contains("Palette · Nullkeel Light."), "{}", label.name);
+    assert_eq!(appearance::get(&paths).unwrap(), before);
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.theme, Theme::Dark);
+    assert_eq!(
+        saved.apps[&Application::Editor].theme_id.as_deref(),
+        Some("nullkeel-light")
+    );
 }
