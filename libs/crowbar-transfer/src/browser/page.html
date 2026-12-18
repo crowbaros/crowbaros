@@ -321,6 +321,11 @@ send.onclick = async () => {
   statusMessage('text-status', 'Sending…');
   try {
     const response = await fetch(root + '/text', { method: 'POST', body: text });
+    if (response.status === 413) {
+      statusMessage('text-status', 'Text too long. Shorten it and try again.', true);
+      input.focus();
+      return;
+    }
     if (!response.ok) throw new Error();
     if (input.value === text) input.value = '';
     statusMessage('text-status', 'Text sent.');

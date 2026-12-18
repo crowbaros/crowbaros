@@ -208,6 +208,7 @@ fn the_static_page_fetches_the_staged_list_without_embedding_session_data() {
     let html = String::from_utf8(response.body).unwrap();
     assert!(!html.contains(&endpoint.token));
     assert!(html.contains("xhr.upload.onprogress") && html.contains("multiple"));
+    assert!(html.contains("response.status === 413") && html.contains("Text too long."));
     assert!(!html.contains("innerHTML") && !html.contains("DELETE"));
     let response = endpoint.get("/state");
     assert_eq!(response.status, 200);

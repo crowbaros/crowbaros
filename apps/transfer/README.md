@@ -56,8 +56,8 @@ text and download the items you share. Keep the link private.
   to the folder selected when sharing started. Files have a 4 GiB limit
   each, and text has a 32 KiB limit. Watch progress in Transfer and find
   completed items in **Recent**.
-- In Transfer, choose **Add files…** to make selected files available to
-  the browser. Refresh the download list in the browser after a change.
+- In Transfer, drag files onto **Shared downloads** or choose **Add files…**
+  to share them. Refresh the download list in the browser after a change.
   **Remove** stops sharing that file, including downloads in progress.
 - Choose **Stop sharing** or close the window that started the session to
   revoke the link. Five idle minutes also end the session. The next

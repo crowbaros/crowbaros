@@ -329,7 +329,10 @@ impl Panel {
     fn stage_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(owner) = &self.owner else { return };
         let session = Arc::clone(&owner.session);
+        self.error = None;
+        self.notice = None;
         self.operation = Operation::Editing;
+        cx.notify();
         let job = cx.background_executor().spawn(async move {
             let mut added = Vec::new();
             let mut failed = None;

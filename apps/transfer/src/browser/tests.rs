@@ -144,6 +144,87 @@ fn staging_and_removal_preserve_distinct_ids_for_files_with_the_same_name() {
 }
 
 #[gpui::test]
+fn dropping_files_on_shared_downloads_stages_them_only_while_ready(cx: &mut gpui::TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{ExternalPaths, FileDropEvent, Role, px, size};
+
+    let (mut panel, mut server) = sharing();
+    panel.connected = true;
+    cx.update(crowbar_ui::bootstrap_app);
+    let (panel, window) = cx.add_window_view(|_, _| panel);
+    window.simulate_resize(size(px(880.), px(760.)));
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    let scale = window.update(|w, _| w.scale_factor());
+    let mut position = tree
+        .find(Role::Button, "Add files…")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    position.x -= px(160.);
+    let paths = ["/left/notes.txt", "/right/notes.txt"];
+    for operation in [Operation::Editing, Operation::Idle] {
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.operation = operation;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        if operation == Operation::Idle {
+            for id in ["left", "right"] {
+                write_reply(server.get_mut(), &Reply::BrowserStaged { file: file(id) }).unwrap();
+            }
+        }
+        window.simulate_event(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.into_iter().map(PathBuf::from).collect()),
+        });
+        window.run_until_parked();
+        window.simulate_event(FileDropEvent::Submit { position });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            if operation == Operation::Idle {
+                assert_eq!(panel.staged, [file("left"), file("right")]);
+                assert_eq!(panel.status.staged_count, 2);
+            } else {
+                assert!(panel.staged.is_empty() && panel.busy());
+            }
+        });
+    }
+    for path in paths {
+        assert_eq!(
+            read_request(&mut server).unwrap(),
+            Request::BrowserStage { path: path.into() }
+        );
+    }
+}
+
+#[gpui::test]
+fn a_start_event_before_the_owner_reply_keeps_the_starting_control_visible(cx: &mut gpui::TestAppContext) {
+    let mut panel = Panel {
+        connected: true,
+        operation: Operation::Starting,
+        ..Panel::default()
+    };
+    panel.event(&Event::BrowserDropChanged {
+        status: BrowserDropStatus {
+            active: true,
+            staged_count: 0,
+        },
+    });
+    cx.update(crowbar_ui::bootstrap_app);
+    let (_panel, window) = cx.add_window_view(|_, _| panel);
+    window.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(window);
+    assert!(
+        tree.find(gpui::Role::Button, "Starting…")
+            .is_some_and(|item| item.disabled)
+    );
+}
+
+#[gpui::test]
 fn a_window_keeps_the_qr_private_and_closes_the_owner_when_it_exits(cx: &mut gpui::TestAppContext) {
     use crate::{Page, TransferApp};
     use crowbar_ui::assert_window_tree;

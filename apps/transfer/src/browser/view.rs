@@ -42,7 +42,7 @@ impl Panel {
 
     fn browser_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let active = self.status.active;
+        let active = self.status.active && self.operation != Operation::Starting;
         let busy = self.busy();
         if self.operation == Operation::Stopping {
             return div().child("Stopping Browser Drop…");
@@ -118,7 +118,7 @@ impl Panel {
             card = card.child(details);
             panel = panel
                 .child(card)
-                .child(self.browser_uploads())
+                .when(!self.uploads.is_empty(), |panel| panel.child(self.browser_uploads()))
                 .child(self.staged_files(window, cx));
         } else if active {
             panel = panel.child("Use the Transfer window that started sharing to manage this session.");
@@ -184,23 +184,45 @@ impl Panel {
 
     fn staged_files(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut items = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().font_weight(p.interface.emphasis()).child("Shared downloads"))
-                .child(self.drop_button(
-                    Action::Add,
-                    "Add files…",
-                    ButtonVariant::Secondary,
-                    !self.busy(),
-                    window,
-                    cx,
-                )),
-        );
+        let mut items = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(12.))
+            .p_3()
+            .border_2()
+            .border_color(rgb(p.surface))
+            .bg(rgb(p.surface))
+            .when(!self.busy(), |items| {
+                items
+                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.border_color(rgb(p.accent)))
+                    .on_drop(cx.listener(|panel, files: &gpui::ExternalPaths, _, cx| {
+                        if !panel.busy() && !files.paths().is_empty() {
+                            panel.stage_paths(files.paths().to_vec(), cx);
+                        }
+                    }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(p.interface.emphasis()).child("Shared downloads"))
+                    .child(self.drop_button(
+                        Action::Add,
+                        "Add files…",
+                        ButtonVariant::Secondary,
+                        !self.busy(),
+                        window,
+                        cx,
+                    )),
+            );
         if self.staged.is_empty() {
-            return items.child(div().text_color(rgb(p.muted)).child("No files shared for download."));
+            return items.child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child("Drop files here to share them for download."),
+            );
         }
         for file in self.staged.clone() {
             let remove = self
