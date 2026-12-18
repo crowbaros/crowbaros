@@ -383,8 +383,10 @@ review client handles approval and granting trust.
 item. Use `--` before paths that begin with a dash. The command makes
 relative paths absolute. JSON input requires absolute paths. A file or folder
 item has a `path`, a text item has `text`, and a URL item has `url`. Text and
-HTTP(S) URLs are limited to 32 KiB each. A batch can contain up to 256 files
-after expanding folders. For example, to send a link with JSON input, run
+HTTP(S) URLs are limited to 32 KiB each. LocalSend represents folders
+through relative paths on files. It omits empty directories. Paths must be
+UTF-8, and a batch can contain up to 256 files after expanding folders.
+For example, to send a link with JSON input, run
 
 ```sh
 crowbar transfer send --json --input - <<'JSON'

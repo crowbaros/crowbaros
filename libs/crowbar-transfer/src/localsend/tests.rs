@@ -333,6 +333,32 @@ impl rustls::client::ResolvesClientCert for Anonymous {
 }
 
 #[test]
+fn a_folder_sends_only_files_with_utf8_relative_paths() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let pair = Loopback::new();
+    let folder = pair.dir.path().join("album");
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    let album = TransferItem::Folder {
+        path: folder.display().to_string(),
+    };
+    let error = pair.send(std::slice::from_ref(&album)).unwrap_err();
+    assert!(error.to_string().contains("no files"));
+    let invalid_name = folder.join(std::ffi::OsStr::from_bytes(b"image-\xff.jpg"));
+    fs::write(&invalid_name, b"data").unwrap();
+    let error = pair.send(std::slice::from_ref(&album)).unwrap_err();
+    assert!(error.to_string().contains("UTF-8"));
+    assert!(pair.inbox.events.lock().unwrap().is_empty());
+    fs::rename(invalid_name, folder.join("image.jpg")).unwrap();
+    pair.send(&[album]).unwrap();
+    assert_eq!(
+        fs::read(pair.inbox.destination.join("album/image.jpg")).unwrap(),
+        b"data"
+    );
+    assert!(!pair.inbox.destination.join("album/empty").exists());
+}
+
+#[test]
 fn a_client_without_a_certificate_cannot_prove_a_pin_by_claiming_it_in_json() {
     let pair = Loopback::new();
     let mut config = pair.source.pinned_client_config(&pair.inbox.local.fingerprint).unwrap();

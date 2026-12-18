@@ -22,7 +22,7 @@ use state::{Shared, State, pin};
 use std::fs;
 use std::io::{self, BufReader};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -217,10 +217,9 @@ impl Service {
         stream.set_write_timeout(timeout)?;
         let request = read_request(&mut BufReader::new(&stream));
         if matches!(request, Ok(Request::Events)) {
-            let fd = stream.as_raw_fd();
-            let events = self.shared.lock().subscribe(fd);
+            let events = self.shared.lock().subscribe(&stream);
             let result = publish(&mut stream, events);
-            self.shared.lock().unsubscribe(fd);
+            self.shared.lock().unsubscribe(&stream);
             return result;
         }
         let reply = request

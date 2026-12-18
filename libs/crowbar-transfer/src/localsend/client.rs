@@ -61,6 +61,9 @@ impl Batch {
                 }
             }
         }
+        if batch.sources.is_empty() {
+            return Err(invalid("The selection contains no files to send."));
+        }
         Ok(batch)
     }
 

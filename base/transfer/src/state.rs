@@ -8,7 +8,8 @@ use crowbar_transfer::{Announcement, Cancellation, ConfigStore, Discovery, Ident
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -133,14 +134,14 @@ impl State {
         }
     }
 
-    pub(super) fn subscribe(&mut self, fd: RawFd) -> mpsc::Receiver<Arc<Event>> {
+    pub(super) fn subscribe(&mut self, stream: &UnixStream) -> mpsc::Receiver<Arc<Event>> {
         let (sender, receiver) = mpsc::sync_channel(32);
-        self.listeners.insert(fd, sender);
+        self.listeners.insert(stream.as_raw_fd(), sender);
         receiver
     }
 
-    pub(super) fn unsubscribe(&mut self, fd: RawFd) {
-        self.listeners.remove(&fd);
+    pub(super) fn unsubscribe(&mut self, stream: &UnixStream) {
+        self.listeners.remove(&stream.as_raw_fd());
     }
 
     fn broadcast(&mut self, event: Event) {
@@ -392,9 +393,11 @@ mod tests {
     #[test]
     fn subscriptions_end_independently_even_during_a_quiet_period() {
         let mut state = State::new(TransferConfig::default(), mpsc::sync_channel(1).0);
-        let first = state.subscribe(1);
-        let second = state.subscribe(2);
-        state.unsubscribe(1);
+        let (one, two) = UnixStream::pair().unwrap();
+        let first = state.subscribe(&one);
+        let second = state.subscribe(&two);
+        state.unsubscribe(&one);
+        drop(one);
         assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
         state.configure(TransferConfig::with_defaults("Desk", "/downloads"));
         assert!(matches!(&*second.try_recv().unwrap(), Event::ConfigChanged { .. }));
