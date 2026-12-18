@@ -9,9 +9,9 @@ Chrome file and needs none.
 
 ## What the run used
 
-- **Base:** built from `main` at `2b2dd482`. Fulcrum and the launcher had been
-  replaced with builds from an unmerged branch. The portal backend, the
-  `crowbar` command and the recipes were the image's. Nothing in
+- **Base:** built from `main` at `2b2dd482`. Fulcrum and the launcher service
+  had been replaced with builds from an unmerged branch. The portal backend,
+  the `crowbar` command and the recipes were the image's. Nothing in
   `base/portal/` changed on `main` between `2b2dd482` and `54f31b4f`, the
   commit this record was written on.
 - **Google Chrome:** `159.0.8154.112`, installed with
@@ -23,7 +23,7 @@ Chrome file and needs none.
 Each case started Chrome as the person, in the apps' environment, with
 `--user-data-dir` set to a new folder under `/tmp`, and with
 `--no-first-run --password-store=basic --disable-sync`. A case that tested a
-browser setting wrote only those preferences into the new profile's
+browser setting wrote only the preferences it tested into the new profile's
 `Default/Preferences` before the first start:
 
 | Setting | Preference |
