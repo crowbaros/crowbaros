@@ -152,6 +152,34 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
 }
 
 #[test]
+fn a_design_without_artwork_previews_the_same_wallpaper_as_apply() {
+    let d = Desktop::new();
+    appearance::apply_theme(&d.paths(), "harbor", Some("west.png")).unwrap();
+    let _watch = d.watch();
+    let (paths, server) = d.endpoint(1);
+    let (mut live, changed) = controller();
+    let saved = d.snapshot();
+    assert!(saved["wallpaper"].is_object());
+    let mut draft = Draft::blank();
+    draft.name = "Seabird".into();
+    live.update(&paths, Some(LiveEdit::design(&draft, None)));
+    changed();
+    assert!(live.showing());
+    let preview = d.snapshot();
+    assert_eq!(preview["revision"], saved["revision"]);
+    live.cancel();
+    server.join().unwrap();
+    assert_eq!(d.snapshot(), saved);
+    let draft = appearance::drafts::save_draft(&d.paths(), &draft).unwrap();
+    appearance::apply_saved_draft(&d.paths(), &draft, saved["revision"].as_u64().unwrap()).unwrap();
+    let applied = d.snapshot();
+    assert!(applied["wallpaper"].is_null());
+    assert_eq!(preview["wallpaper"], applied["wallpaper"]);
+    assert_eq!(preview["preferences"]["wallpaper"], applied["preferences"]["wallpaper"]);
+    assert_eq!(preview["active"]["background"], applied["active"]["background"]);
+}
+
+#[test]
 fn the_launcher_rejects_stale_path_bearing_and_oversized_live_edits() {
     use crowbar_protocol::launcher::{EditPreview, EditSettings};
     let d = Desktop::new();

@@ -161,8 +161,8 @@ Turn on **High contrast** to preview stronger colors, opaque panels and
 distinct keyboard focus. With **Desktop preview**, ordinary window
 frames follow the draft too. In a Settings-only preview, the frame keeps
 saved high contrast while you try turning it off. Save to keep the
-choice across themes. Undo drops the preview. The theme, personal accent, locks and style remain
-available underneath the switch.
+choice across themes. Undo drops the preview. The theme, personal
+accent, locks and style remain available underneath the switch.
 
 ![High contrast has focus. Checks mark the selected theme and wallpaper.](docs/assets/contrast.webp)
 
@@ -200,8 +200,9 @@ keeps your colors and wallpaper.
 The sample shows the bar, dock and two windows. It gives the bar height,
 dock icon size and opacity. **Opaque for contrast** means the desktop
 needs a solid background to keep text and focus readable. The desktop
-uses your chosen opacity again when the palette allows it. **Save
-changes** applies the style to the bar, dock and window frames.
+uses your chosen opacity again when the palette allows it. With
+**Desktop preview**, the bar, dock and window frames show the style
+as you work. **Save changes** keeps it.
 
 **Automatic** and **Full** look the same on both current renderers.
 They support shadows and keep titlebars opaque because they lack blur.
@@ -272,7 +273,8 @@ returns to theme details.
 **Lock** keeps that family, size and weight across themes. While locked,
 the rows edit the selected theme's choice underneath. Turn off the lock
 to use it. **Use default** clears just that theme's settings for one
-font. The preview stays in Appearance until you **Save changes**.
+font. With **Desktop preview**, the shell and participating apps
+show the fonts as you edit. **Save changes** keeps the choices.
 **Undo** discards the whole draft. If another app saves a conflicting
 font, compare the saved and draft values, note the edits you need,
 then undo and reapply them. Unrelated edits follow the saved settings.
@@ -311,8 +313,9 @@ shows neutral folders and keeps the chosen color. **Undo** discards
 the draft. If a save reports a conflict, note your edits, undo and
 reapply them to the saved choices.
 
-**Save changes** updates [Files and the file picker](../files/README.md#icons),
-the shell and other native apps. The Agent mark stays the same. Other
+With **Desktop preview**, [Files and the file picker](../files/README.md#icons),
+the shell and other native apps show your icon choices. **Save changes**
+keeps them. The Agent mark stays the same. Other
 apps keep their launcher artwork. A window symbol stands in for missing
 artwork. The [command line](../../libs/crowbar-actions/README.md#icons)
 offers the same choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
@@ -338,8 +341,9 @@ unlock the size. [History](#appearance-history) shows both values.
 [Large text at 300%](docs/assets/cursor-compact.webp) ·
 [Locked size and local choice](docs/assets/cursor-history.webp)
 
-**Save changes** applies the cursor to the desktop and apps that ask
-for a standard pointer shape. An app can hide the cursor or supply its
+With **Desktop preview**, the desktop and apps that ask for a standard
+pointer shape show your cursor. **Save changes** keeps the choice.
+An app can hide the cursor or supply its
 own. Apps that read the session’s XCursor settings can still show
 Vanilla-DMZ at 24 px even with **Lock size** on.
 Settings says when the [desktop keeps its own cursor](docs/assets/cursor-unsupported.webp)

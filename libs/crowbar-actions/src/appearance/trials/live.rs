@@ -90,7 +90,7 @@ impl LiveEdit {
         let picture = match (study, draft.selected()) {
             (Some(study), _) => PictureSource::Study(study.recipe()),
             (None, Some(index)) => PictureSource::Draft(ReviewedPicture(draft.pictures()[index].clone())),
-            _ => PictureSource::Keep,
+            _ => PictureSource::Builtin,
         };
         Self {
             palette: Palette::Design(draft.variant, Box::new(draft.colors())),
@@ -125,7 +125,8 @@ impl LiveEdit {
                         appearance: tone,
                         colors: display.colors,
                         contrast: display.contrast,
-                        background: (picture != PictureSource::Keep).then(|| "draft-wallpaper".into()),
+                        background: matches!(picture, PictureSource::Draft(_) | PictureSource::Study(_))
+                            .then(|| "draft-wallpaper".into()),
                         background_revision: None,
                         ..saved.active_without_path()
                     },

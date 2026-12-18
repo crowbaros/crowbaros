@@ -9,8 +9,9 @@ changes the saved desktop.
 While you edit a design, **Desktop preview** means the shell and
 participating apps show it too. Type a valid hex color, change the tone
 or try a wallpaper to see the result as you work. A pinned desktop
-picture stays in place. Personal locks, Studio Mode and high contrast
-still apply. An app with its own palette keeps its colors.
+picture stays in place. A design without artwork uses the built-in
+wallpaper when there is no pin. Personal locks, Studio Mode and high
+contrast still apply. An app with its own palette keeps its colors.
 
 Undoing your visual edits, closing the window or saving the private
 draft releases the preview. A lock or two minutes without another edit
@@ -56,7 +57,7 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
 on the start screen or in the draft editor. Select one local `.yaml`
 or `.yml` file. Studio reads the palette and opens an unsaved draft.
-The original scheme and desktop stay as they are.
+The original scheme and saved desktop stay as they are.
 
 ![Night Ferry in Theme Studio with its dark preview, credits, inferred roles and sharing limits.](docs/assets/base16-preview.webp)
 
@@ -105,7 +106,7 @@ to see how the six bright terminal colors differ from the regular ones.
    Open the copy from **Drafts** to check the
    [saved bright green](docs/assets/base24-edited.webp). You can
    [rename a draft](docs/assets/base24-light.webp) and keep its credits.
-   The desktop stays the same until you choose **Apply**.
+   Choose **Apply** to keep the design on the desktop.
 
 A [missing color](docs/assets/base24-missing.webp) or
 [invalid value](docs/assets/base24-invalid.webp) leaves your work open.
@@ -120,7 +121,7 @@ extension. For other filenames, such as `Theme 2.0`, use the
 [CLI](../../libs/crowbar-actions/README.md#import-local-colors) with
 `--import ghostty`. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
 to see all sixteen terminal colors. Studio opens an unsaved draft and
-leaves Ghostty and your desktop alone.
+leaves Ghostty and your saved desktop alone.
 
 ![Harbor Light in Theme Studio with the cursor, selection and palette assignments below its preview.](docs/assets/ghostty-preview.webp)
 
@@ -385,8 +386,9 @@ new palette on the same layout. **Use saved colors** switches back.
 They count toward the same 16-picture limit as imported images.
 
 The draft and personal theme keep the [settings and colors](../../docs/appearance/theme-spec.md#wallpaper-recipes)
-needed to draw each picture again. After saving the draft, use
-[Compare](#compare-drafts) to [try it on the desktop](docs/assets/wallpaper-desktop.webp).
+needed to draw each picture again. With **Desktop preview**, the
+wallpaper changes as you adjust the controls. After saving the draft,
+use [Compare](#compare-drafts) to [try it again](docs/assets/wallpaper-desktop.webp).
 A pinned photo stays in place until you choose **Follow theme wallpaper**.
 
 ## Edit colors

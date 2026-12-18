@@ -759,7 +759,8 @@ async fn a_valid_color_previews_before_enter_and_undo_or_saving_a_draft_releases
     assert_eq!(shown.edit.active.theme_id, "draft-preview");
     assert_eq!(shown.edit.active.colors.accent, 0xabcdef);
     assert!(shown.edit.settings.editor.is_none());
-    assert!(shown.edit.keep_wallpaper);
+    assert!(!shown.edit.keep_wallpaper);
+    assert!(shown.edit.active.background.is_none());
     assert!(shown.pixels.is_empty());
     assert_eq!(
         cx.read(|cx| studio.read(cx).design.as_ref().unwrap().colors()),
