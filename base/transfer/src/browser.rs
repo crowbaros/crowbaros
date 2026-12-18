@@ -136,7 +136,7 @@ impl<'a> Session<'a> {
         };
         self.shared.lock().browser_status(BrowserDropStatus {
             active: true,
-            staged_count: self.server.staged_files().len(),
+            staged_count: self.server.staged_count(),
         });
         Ok(reply)
     }

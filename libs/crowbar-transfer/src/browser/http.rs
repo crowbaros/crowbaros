@@ -24,10 +24,9 @@ const POLICY: &str = "Cache-Control: no-store\r\n\
     Content-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; \
     img-src data:; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'\r\n";
 
-pub(super) fn busy(mut stream: &TcpStream) {
-    if stream.set_nonblocking(true).is_ok() {
-        let _ = stream.read(&mut [0; MAX_HEAD]);
-        let _ = reply(stream, "503 Service Unavailable", PLAIN, b"Try again in a moment.");
+pub(super) fn serve(stream: TcpStream, session: &Session, busy: bool) {
+    if let Ok(_watch) = session.connections.watch(&stream) {
+        let _ = respond(&stream, session, busy);
         let _ = stream.shutdown(Shutdown::Write);
     }
 }
@@ -41,11 +40,11 @@ fn reply(mut stream: &TcpStream, status: &str, kind: &str, body: &[u8]) -> io::R
     stream.write_all(body)
 }
 
-fn read_head<'a>(mut stream: &TcpStream, buffer: &'a mut [u8]) -> io::Result<(&'a [u8], &'a [u8])> {
+fn read_head<'a>(mut stream: &TcpStream, buffer: &'a mut [u8], timeout: Duration) -> io::Result<(&'a [u8], &'a [u8])> {
     let start = Instant::now();
     let mut used = 0usize;
     while used < buffer.len() {
-        let remaining = HEADER_TIMEOUT.saturating_sub(start.elapsed());
+        let remaining = timeout.saturating_sub(start.elapsed());
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -105,10 +104,18 @@ fn filename(encoded: &str) -> Option<String> {
     Some(name.into_owned())
 }
 
-pub(super) fn serve(mut stream: &TcpStream, session: &Session) -> io::Result<()> {
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+fn respond(mut stream: &TcpStream, session: &Session, busy: bool) -> io::Result<()> {
+    let timeout = if busy {
+        session
+            .remaining()
+            .ok_or_else(super::stopped)?
+            .min(Duration::from_millis(250))
+    } else {
+        HEADER_TIMEOUT
+    };
+    stream.set_write_timeout(Some(if busy { timeout } else { IO_TIMEOUT }))?;
     let mut buffer = [0; MAX_HEAD];
-    let Ok((head, prefix)) = read_head(stream, &mut buffer) else {
+    let Ok((head, prefix)) = read_head(stream, &mut buffer, timeout) else {
         return reply(stream, BAD, PLAIN, b"Invalid request.");
     };
     let mut headers = [httparse::EMPTY_HEADER; 64];
@@ -124,6 +131,9 @@ pub(super) fn serve(mut stream: &TcpStream, session: &Session) -> io::Result<()>
     else {
         return reply(stream, MISSING, PLAIN, b"Not found.");
     };
+    if busy {
+        return reply(stream, "503 Service Unavailable", PLAIN, b"Try again in a moment.");
+    }
     let Some(fields) = Headers::parse(request.headers) else {
         return reply(stream, BAD, PLAIN, b"Invalid request.");
     };

@@ -6,6 +6,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc::{self, Receiver};
@@ -179,7 +180,7 @@ fn the_literal_token_is_required_before_routing_or_examining_upload_metadata() {
             .status,
         404
     );
-    assert!(server.staged_files().is_empty());
+    assert_eq!(server.staged_count(), 0);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -289,7 +290,7 @@ fn staging_pins_the_file_and_each_download_starts_at_offset_zero() {
     assert!(server.unstage_file(&item.id));
     assert!(!server.unstage_file(&item.id));
     assert_eq!(endpoint.get(&download).status, 404);
-    assert!(server.staged_files().is_empty());
+    assert_eq!(server.staged_count(), 0);
 }
 
 #[test]
@@ -510,6 +511,12 @@ fn the_connection_limit_refuses_excess_guests_then_reclaims_the_slot() {
     config.max_connections = 1;
     let (_server, endpoint) = start(config, BrowserDropCallbacks::default());
     let held = endpoint.connect();
+    assert_eq!(endpoint.request("GET", "/wrong", "", &[]).status, 404);
+    let mut split = endpoint.connect();
+    write!(split, "GET {} HTTP/1.1\r\n", endpoint.target("/state")).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    split.write_all(b"Host: localhost\r\n\r\n").unwrap();
+    assert_eq!(Response::read(split).status, 503);
     assert_eq!(endpoint.get("").status, 503);
     drop(held);
     wait_for_slot(&endpoint);
@@ -524,7 +531,7 @@ fn wait_for_slot(endpoint: &Endpoint) {
             break;
         }
         assert!(start.elapsed() < WAIT, "Worker did not exit");
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -563,7 +570,7 @@ fn stopping_or_dropping_the_server_closes_the_port_and_forgets_every_file() {
     server.stage_file(&source).unwrap();
     server.stop();
     assert!(TcpStream::connect(endpoint.address).is_err());
-    assert!(server.staged_files().is_empty());
+    assert_eq!(server.staged_count(), 0);
     assert!(server.stage_file(source).is_err());
     assert!(!server.is_active());
     let (server, endpoint, _dir) = fixture();

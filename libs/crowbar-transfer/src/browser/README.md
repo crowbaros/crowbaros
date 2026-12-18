@@ -23,10 +23,12 @@ The session expires after five idle minutes by default, configurable
 up to 30 minutes. Opening the page, refreshing its list, sharing or
 removing a file and transferring data count as activity. Opening a TCP
 connection or requesting an unknown link does not. The page does no
-background polling. The server handles at most eight concurrent requests
+background polling. The server handles up to eight concurrent transfers
 and 256 staged files. Both limits can be lowered. Request headers have
-a 16 KiB limit and a ten-second deadline. Socket reads and writes time
-out after 20 seconds of inactivity.
+a 16 KiB limit and a ten-second deadline. When all workers are busy, the
+listener gives the next request up to 250 ms to present the link and
+returns 503 for a valid link or 404 for an unknown one. Socket reads
+and writes during transfers time out after 20 seconds of inactivity.
 
 ## Transfers
 

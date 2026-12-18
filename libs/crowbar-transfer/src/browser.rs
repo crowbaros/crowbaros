@@ -9,11 +9,14 @@ mod tests;
 
 use crate::{Cancellation, SafeWriter, random_id, sanitize_relative_path};
 use crowbar_protocol::transfer::MAX_ITEMS;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use rustix::io::Errno;
 use serde::Serialize;
 use std::fs::File;
 use std::io;
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -22,7 +25,6 @@ use std::time::{Duration, Instant};
 pub use upload::{BrowserDropCallbacks, TransferCompletion, TransferFailure, TransferProgress};
 
 const MAX_CONNECTIONS: usize = 8;
-const POLL_INTERVAL: Duration = Duration::from_millis(15);
 const MAX_IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone)]
@@ -82,7 +84,7 @@ struct StagedFile {
 
 impl StagedFile {
     fn open(path: &Path) -> io::Result<Self> {
-        let link = || invalid("Choose a file and folders without symbolic links.");
+        let link = || invalid("Choose a file whose path has no symbolic links.");
         if !path.is_absolute() {
             return Err(invalid("Choose a regular file to share."));
         }
@@ -107,7 +109,7 @@ impl StagedFile {
                 ResolveFlags::NO_SYMLINKS,
             )
             .map_err(|error| match error {
-                rustix::io::Errno::LOOP => link(),
+                Errno::LOOP => link(),
                 other => other.into(),
             })?,
         );
@@ -128,7 +130,6 @@ impl StagedFile {
 }
 
 struct Live {
-    listener: TcpListener,
     staged: Vec<Arc<StagedFile>>,
     last_activity: Instant,
 }
@@ -156,7 +157,6 @@ impl Session {
             .is_some_and(|live| live.last_activity.elapsed() >= self.config.idle_timeout)
         {
             guard.take();
-            self.connections.cancel();
         }
         guard
     }
@@ -168,9 +168,9 @@ impl Session {
         Ok(())
     }
 
-    fn stop(&self) {
-        self.live().take();
-        self.connections.cancel();
+    fn remaining(&self) -> Option<Duration> {
+        let elapsed = self.live().as_ref()?.last_activity.elapsed();
+        self.config.idle_timeout.checked_sub(elapsed)
     }
 
     fn files(&self) -> Vec<StagedFileInfo> {
@@ -184,15 +184,12 @@ impl Session {
         let live = guard.as_ref()?;
         Some(Arc::clone(&live.staged[live.index(id)?]))
     }
-
-    fn accept(&self) -> Option<io::Result<TcpStream>> {
-        Some(self.live().as_ref()?.listener.accept().map(|(socket, _)| socket))
-    }
 }
 
 pub struct BrowserDropServer {
     session: Arc<Session>,
     url: String,
+    wake: UnixStream,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -205,10 +202,10 @@ impl BrowserDropServer {
         let writer = SafeWriter::new(&config.destination).map_err(io::Error::other)?;
         let listener = TcpListener::bind(SocketAddr::new(config.address, 0))?;
         listener.set_nonblocking(true)?;
+        let (wake, signal) = UnixStream::pair()?;
         let url = format!("http://{}/{token}", listener.local_addr()?);
         let session = Arc::new(Session {
             live: Mutex::new(Some(Live {
-                listener,
                 staged: Vec::new(),
                 last_activity: Instant::now(),
             })),
@@ -221,10 +218,11 @@ impl BrowserDropServer {
         let serving = Arc::clone(&session);
         let worker = thread::Builder::new()
             .name("browser-drop".into())
-            .spawn(move || serve(serving))?;
+            .spawn(move || serve(serving, listener, signal))?;
         Ok(Self {
             session,
             url,
+            wake,
             worker: Some(worker),
         })
     }
@@ -262,14 +260,15 @@ impl BrowserDropServer {
         true
     }
 
-    pub fn staged_files(&self) -> Vec<StagedFileInfo> {
-        self.session.files()
+    pub fn staged_count(&self) -> usize {
+        self.session.live().as_ref().map_or(0, |live| live.staged.len())
     }
 
     pub fn stop(&mut self) {
-        self.session.stop();
         if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
+            self.session.live().take();
+            let _ = self.wake.shutdown(Shutdown::Both);
+            self.session.connections.cancel();
             let _ = worker.join();
         }
     }
@@ -281,32 +280,38 @@ impl Drop for BrowserDropServer {
     }
 }
 
-fn serve(session: Arc<Session>) {
+fn serve(session: Arc<Session>, listener: TcpListener, signal: UnixStream) {
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
-    while let Some(result) = session.accept() {
+    while let Some(timeout) = session.remaining().and_then(|idle| Timespec::try_from(idle).ok()) {
+        let mut fds = [
+            PollFd::new(&signal, PollFlags::IN),
+            PollFd::new(&listener, PollFlags::IN),
+        ];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => continue,
+            Err(_) => break,
+            Ok(_) if !fds[0].revents().is_empty() || !fds[1].revents().contains(PollFlags::IN) => break,
+            Ok(_) => {}
+        }
         workers.retain(|worker| !worker.is_finished());
-        match result {
-            Ok(stream) if workers.len() >= session.config.max_connections => http::busy(&stream),
-            Ok(stream) => {
+        match listener.accept() {
+            Ok((stream, _)) if workers.len() >= session.config.max_connections => http::serve(stream, &session, true),
+            Ok((stream, _)) => {
                 let client = Arc::clone(&session);
                 let worker = thread::Builder::new()
                     .name("browser-drop-client".into())
-                    .spawn(move || {
-                        if let Ok(_watch) = client.connections.watch(&stream) {
-                            let _ = http::serve(&stream, &client);
-                            let _ = stream.shutdown(Shutdown::Write);
-                        }
-                    });
+                    .spawn(move || http::serve(stream, &client, false));
                 if let Ok(worker) = worker {
                     workers.push(worker);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::park_timeout(POLL_INTERVAL),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
             Err(_) => break,
         }
     }
-    session.stop();
+    drop(listener);
+    session.live().take();
+    session.connections.cancel();
     for worker in workers {
         let _ = worker.join();
     }
