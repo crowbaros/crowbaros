@@ -422,18 +422,18 @@ impl LaunchJob {
             LaunchKind::OpenTerminal(dir) => self.launcher.open_terminal(&dir).map(|()| "Opened terminal".into()),
             LaunchKind::SendToDevice(paths) => {
                 let files = paths
-                    .iter()
+                    .into_iter()
                     .map(|path| {
-                        path.to_str()
-                            .ok_or_else(|| "Choose files with displayable paths.".to_owned())
+                        path.into_os_string()
+                            .into_string()
+                            .map_err(|_| "Choose files with displayable paths.".to_owned())
                     })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| error.to_string());
+                    .collect::<Result<Vec<_>, _>>();
                 files
                     .and_then(|files| {
                         self.launcher.open_transfer(&crowbar_actions::apps::AppsStartArgs {
                             id: "com.crowbaros.Transfer.desktop".into(),
-                            files: files.into_iter().map(str::to_owned).collect(),
+                            files,
                             link: None,
                             start_for: None,
                         })

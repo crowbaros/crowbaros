@@ -157,23 +157,21 @@ fn transfer_paths_capture_all_selected_entries_and_reject_trash_or_picker() {
     let mut selected = ctrl.transfer_paths(false).unwrap();
     selected.sort();
     assert_eq!(selected, vec![one.clone(), two.clone()]);
-    let calls = Arc::clone(&launcher);
-    let job = LaunchJob {
-        launcher,
-        kind: LaunchKind::SendToDevice(vec![one.clone(), two.clone()]),
-    };
+    assert!(ctrl.start_transfer(true).is_none());
+    let job = ctrl.start_transfer(false).unwrap();
+    ctrl.pane_mut().select(one_idx, false, false);
     assert_eq!(job.run().status.as_deref(), Some("Opened Transfer"));
-    assert_eq!(
-        calls.calls(),
-        vec![LaunchCall::Transfer(
-            "com.crowbaros.Transfer.desktop".into(),
-            vec![one.to_string_lossy().into_owned(), two.to_string_lossy().into_owned()],
-        )]
-    );
+    let calls = launcher.calls();
+    let [LaunchCall::Transfer(id, paths)] = calls.as_slice() else {
+        panic!("Expected one Transfer launch");
+    };
+    assert_eq!(id, "com.crowbaros.Transfer.desktop");
+    let mut launched: Vec<_> = paths.iter().map(PathBuf::from).collect();
+    launched.sort();
+    assert_eq!(launched, selected);
 
     ctrl.pane_mut().location = Location::Trash;
-    assert!(ctrl.transfer_paths(false).is_err());
-    assert!(ctrl.transfer_paths(true).is_err());
+    assert!(ctrl.start_transfer(false).is_none());
 }
 
 #[test]
