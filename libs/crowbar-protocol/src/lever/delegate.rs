@@ -258,61 +258,17 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         })
         .collect();
 
-    let mut exact = Vec::new();
+    let mut matches = Vec::new();
     for &(target, model, effort) in &available {
-        let matched = strip_inst_prefixes(query, target)
-            .into_iter()
-            .flatten()
-            .any(|rest| strip_prefix_ci(rest, model).is_some_and(|effort_part| eq_ci(effort_part, effort)));
-        if matched {
-            push_unique(
-                &mut exact,
-                TurnDelegate {
-                    instance: target.instance.clone(),
-                    name: target_display(target).to_string(),
-                    model: model.to_string(),
-                    effort: effort.to_string(),
-                },
-            );
-        }
-    }
-    if exact.len() == 1 {
-        for &(target, model, effort) in &available {
-            if matches_inst(target, query) || eq_ci(model, query) {
-                push_unique(
-                    &mut exact,
-                    TurnDelegate {
-                        instance: target.instance.clone(),
-                        name: target_display(target).to_string(),
-                        model: model.to_string(),
-                        effort: effort.to_string(),
-                    },
-                );
-            }
-        }
-    }
-    if exact.len() == 1 {
-        return Ok(exact.swap_remove(0));
-    }
-    if exact.len() > 1 {
-        return Err(format!(
-            "“{raw}” is ambiguous and matches multiple targets ({}). Name the exact harness, Model and effort.",
-            format_candidates(&exact)
-        ));
-    }
-
-    let mut partial = Vec::new();
-    for &(target, model, effort) in &available {
-        let matched = matches_inst(target, query)
+        let prefixes = strip_inst_prefixes(query, target);
+        let matched = prefixes.into_iter().flatten().any(|rest| {
+            eq_ci(model, rest) || strip_prefix_ci(rest, model).is_some_and(|effort_part| eq_ci(effort_part, effort))
+        }) || matches_inst(target, query)
             || eq_ci(model, query)
-            || strip_inst_prefixes(query, target)
-                .into_iter()
-                .flatten()
-                .any(|rest| eq_ci(model, rest))
             || strip_prefix_ci(query, model).is_some_and(|rest| eq_ci(effort, rest));
         if matched {
             push_unique(
-                &mut partial,
+                &mut matches,
                 TurnDelegate {
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
@@ -322,13 +278,13 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             );
         }
     }
-    if partial.len() == 1 {
-        return Ok(partial.swap_remove(0));
+    if matches.len() == 1 {
+        return Ok(matches.swap_remove(0));
     }
-    if partial.len() > 1 {
+    if matches.len() > 1 {
         return Err(format!(
             "“{raw}” is ambiguous and matches multiple targets ({}). Name the exact harness, Model and effort.",
-            format_candidates(&partial)
+            format_candidates(&matches)
         ));
     }
 
@@ -513,6 +469,27 @@ mod tests {
         )
         .unwrap_err();
         assert!(ambiguous_competing.contains("ambiguous"), "{ambiguous_competing}");
+
+        let competing_provider_model_targets = vec![
+            target("claude", "Claude Code", ReviewStatus::Available, &[("opus", &["high"])]),
+            target(
+                "opencode",
+                "OpenCode",
+                ReviewStatus::Available,
+                &[("claude/opus", &["high"])],
+            ),
+        ];
+        let ambiguous_provider_model = resolve_delegate_target(
+            &competing_provider_model_targets,
+            &SendDelegate::Named {
+                name: "claude/opus/high".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            ambiguous_provider_model.contains("ambiguous"),
+            "{ambiguous_provider_model}"
+        );
 
         let unknown_inst = resolve_delegate_target(
             &targets,
