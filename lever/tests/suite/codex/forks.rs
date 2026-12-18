@@ -27,8 +27,10 @@ fn history(dir: &Path, thread: &str) -> Vec<Value> {
 
 fn read_lines(dir: &Path, name: &str) -> Vec<String> {
     std::fs::read_to_string(dir.join(name))
-        .map(|text| text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]

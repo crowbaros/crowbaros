@@ -996,8 +996,7 @@ impl Service {
             let abandoned = self
                 .harnesses
                 .harness_mut(&key)
-                .map(|h| h.take_abandoned_fork_archives())
-                .unwrap_or_default();
+                .map_or_default(|h| h.take_abandoned_fork_archives());
             if !abandoned.is_empty() {
                 self.park_fork_discard_candidates(&key, abandoned, Some(ORPHAN_ARCHIVE_RETRY_BACKOFF), Some(log));
             }
@@ -1254,16 +1253,14 @@ impl Service {
         let abandoned = self
             .harnesses
             .harness_mut(key)
-            .map(|h| h.take_abandoned_fork_archives())
-            .unwrap_or_default();
+            .map_or_default(|h| h.take_abandoned_fork_archives());
         if !abandoned.is_empty() {
             self.park_fork_discard_candidates(key, abandoned, Some(ORPHAN_ARCHIVE_RETRY_BACKOFF), log.as_deref_mut());
         }
         let mut candidates = self
             .harnesses
             .harness(key)
-            .map(Harness::pending_fork_discards)
-            .unwrap_or_default();
+            .map_or_default(Harness::pending_fork_discards);
         self.append_deferred_fork_discard(key, &mut candidates);
         self.park_fork_discard_candidates(key, candidates, None, log);
     }
@@ -1272,8 +1269,7 @@ impl Service {
         let mut candidates = self
             .harnesses
             .harness(key)
-            .map(Harness::pending_fork_discards_on_stop)
-            .unwrap_or_default();
+            .map_or_default(Harness::pending_fork_discards_on_stop);
         self.append_deferred_fork_discard(key, &mut candidates);
         self.park_fork_discard_candidates(key, candidates, None, log);
     }

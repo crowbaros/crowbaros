@@ -25,14 +25,18 @@ fn history(dir: &Path, thread: &str) -> Vec<Value> {
 
 fn archived(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("archived"))
-        .map(|text| text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn archive_attempted(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("archive-attempted"))
-        .map(|text| text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
