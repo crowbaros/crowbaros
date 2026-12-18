@@ -3,9 +3,9 @@ use crate::agent::{
     AgentEvent, AgentIntent, QuoteSource, QuoteTarget, StagedImage,
     controller::GlobalQuoteInput,
     types::{
-        Act, ActState, CommandInfo, DesktopContext, DesktopWindow, DirEntry, DirListing, EffortInfo, ModeInfo,
-        ModelInfo, Note, Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer,
-        Subagent, SubagentMessage, SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
+        Act, ActState, CommandInfo, DesktopWindow, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note, Offer,
+        Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent, SubagentMessage,
+        SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
     },
 };
 
@@ -130,22 +130,6 @@ pub(super) fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> Des
     }
 }
 
-pub(super) fn context() -> DesktopContext {
-    let windows = vec![
-        window("0x1", "google-chrome", "Void Linux packages", 1),
-        window("0x2", "foot", "~/Code/crowbaros", 1),
-        window("0x3", "com.crowbaros.StudioSettings", "Studio Settings", 2),
-    ];
-    DesktopContext {
-        workspace: 1,
-        active: windows.first().cloned(),
-        locked: false,
-        pointer_display: None,
-        windows,
-        displays: Vec::new(),
-    }
-}
-
 pub(super) fn desktop_context_tool_detail() -> String {
     serde_json::json!({
         "workspace": 1,
@@ -208,7 +192,6 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         tasks: Vec::new(),
         turn: number,
         message: message.into(),
-        context: Some(context()),
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -341,7 +324,6 @@ pub(super) fn chrome_thread() -> ResumedThread {
         TurnState::Working,
         (42, 0),
     );
-    second.context = None;
     let ctx_detail = desktop_context_tool_detail();
     second.acts = vec![
         act(
@@ -534,7 +516,6 @@ pub(super) fn trouble_thread() -> ResumedThread {
     second.steered = vec![Steer {
         text: "It runs from cron, not as a service.".into(),
         at: 68,
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -882,7 +863,6 @@ pub(super) fn waits_thread() -> ResumedThread {
         (2400, 2390),
     );
     second.from_wait = true;
-    second.context = None;
     second.acts = vec![act("l1", "read", "build.log", ActState::Done, None)];
     resumed(
         "t-site",
@@ -1030,7 +1010,6 @@ pub(super) fn moved_thread() -> ResumedThread {
         TurnState::Done,
         (240, 205),
     );
-    second.context = None;
     second.acts = vec![
         act("m3", "edit", "compositor/tests/lock.rs", ActState::Done, None),
         act(

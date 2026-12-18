@@ -1696,7 +1696,7 @@ impl Service {
                 }
             }
             TurnOutcome::Stopped => {
-                // Drop cached ambient/capture baselines so the next turn re-baselines if the prompt was never ingested.
+                // Drop capture sessions when the prompt was never ingested.
                 self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
                 broadcasts.push(Broadcast {

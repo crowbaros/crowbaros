@@ -736,8 +736,8 @@ drawer down while the mark shows `waiting`, and which, with the drawer opened
 over it, the confirm chord through QEMU lets run; a second command answered
 no, which does not run and which the Model is told of; Full access and the starting mode chosen from the drawer's
 mode menu, where the same command runs with no request;
-desktop context reaching the Model without window or
-clipboard contents, a command's output and streamed answer in the drawer, work
+the drawer message reaching the Model without ambient desktop context or window
+contents, a command's output and streamed answer in the drawer, work
 continuing behind a put-away drawer with the `working` and `done` mark in the
 bar and over a fullscreen window, Stop ending a turn and its spawned commands,
 a failed turn showing why, a message sent from the drawer while a turn works

@@ -216,7 +216,6 @@ pub(super) fn scene(name: &str) -> Scene {
                 TurnState::Working,
                 (12, 0),
             );
-            second.context = None;
             second.share_requests = vec![ShareRequest {
                 id: "sh-1".into(),
                 kind: "window".into(),
@@ -374,7 +373,6 @@ pub(super) fn scene(name: &str) -> Scene {
                 TurnState::Working,
                 (12, 0),
             );
-            second.context = None;
             second.share_requests = vec![ShareRequest {
                 id: "sh-use-1".into(),
                 kind: "use_window".into(),
@@ -1738,7 +1736,6 @@ fn reviews(name: &str) -> Scene {
                 );
             }
             work.mode.clone_from(&row.mode);
-            work.context = None;
             let mut child = resumed(id, purpose, cwd, vec![work]);
             child.parent = Some(Box::new(parent));
             child.effort.clone_from(&row.effort);
@@ -1771,8 +1768,6 @@ fn reviews(name: &str) -> Scene {
         TurnState::Done,
         (182, 167),
     );
-    intro.context = None;
-    ask.context = None;
     if evidence {
         ask.acts = after(
             "",
@@ -1797,7 +1792,6 @@ fn reviews(name: &str) -> Scene {
             TurnState::Done,
             (10, 3),
         );
-        result.context = None;
         result.from_task = true;
         parent.turns.push(result);
     }

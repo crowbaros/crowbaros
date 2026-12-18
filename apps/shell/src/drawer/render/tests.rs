@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, context_label, instance_trouble,
-    model_matches, offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line,
-    wait_title, work_shown,
+    View, WaitTone, act_outcomes, acts_folded, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
+    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title, work_shown,
 };
 use crate::agent;
-use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
+use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
 
 mod changes;
@@ -95,7 +94,6 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         tasks: Vec::new(),
         turn: 1,
         message: "List it".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -219,7 +217,6 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         tasks: Vec::new(),
         turn: 3,
         message: "Find the backup".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -448,7 +445,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
         ..Default::default()
     };
     assert_eq!(
-        super::turn_header_context_label(&[], &[&audit]).as_deref(),
+        crate::agent::format_shares_summary(std::slice::from_ref(&audit)).as_deref(),
         Some("Shared: Clipboard")
     );
 
@@ -518,7 +515,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
         ..Default::default()
     };
     assert_eq!(
-        super::turn_header_context_label(&[], &[&audit, &win_audit, &disp_audit]).as_deref(),
+        crate::agent::format_shares_summary(&[audit, win_audit, disp_audit]).as_deref(),
         Some("Shared: Clipboard, Window (Editor), Display (Virtual-1)")
     );
 }
@@ -554,7 +551,6 @@ fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
     let steer = crate::agent::types::Steer {
         text: "Also the docs".into(),
         at: 0,
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -716,7 +712,6 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         tasks: Vec::new(),
         turn: 1,
         message: "check display".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),

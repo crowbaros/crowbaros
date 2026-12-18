@@ -42,9 +42,6 @@ pub(super) struct ContextCache {
     windows: BTreeMap<String, DesktopWindow>,
     pending_minimized: HashMap<String, bool>,
     received_done: bool,
-    /// The context as of Fulcrum's last `done`, so a read never sees a batch
-    /// Fulcrum has not finished sending.
-    settled: Option<DesktopContext>,
     batch_opened: Vec<String>,
     batch_closed: Vec<DesktopWindow>,
     pending_events: VecDeque<WindowEvent>,
@@ -168,7 +165,6 @@ impl ContextCache {
             }
             crowbar_agent_context_v1::Event::Done => {
                 self.pending_minimized.clear();
-                self.settled = Some(self.to_desktop_context());
                 if !self.received_done {
                     self.received_done = true;
                     self.batch_opened.clear();

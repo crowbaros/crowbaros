@@ -1322,7 +1322,6 @@ mod tests {
             ended: None,
             mode: None,
             origin: None,
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),

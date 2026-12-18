@@ -187,6 +187,8 @@ impl DesktopWindow {
         self.workspace == AGENT_WORKSPACE
     }
 
+    /// Returns the lean metadata view used by window events, omitting display,
+    /// layout mode, geometry, and attention details.
     pub fn lean(&self) -> Self {
         Self {
             id: self.id.clone(),

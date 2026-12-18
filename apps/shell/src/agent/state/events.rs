@@ -391,7 +391,6 @@ impl AgentState {
                 thread,
                 turn,
                 text,
-                context,
                 origin,
                 images,
                 documents,
@@ -410,7 +409,6 @@ impl AgentState {
                 self.active_turn = Some(turn);
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.message = text;
-                    existing.context = context;
                     existing.from_wait = from_wait;
                     existing.from_task = from_task;
                     existing.assignment = assignment;

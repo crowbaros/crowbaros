@@ -660,8 +660,7 @@ ACP today:
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
   IDs and never listed as separate threads. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
-  counts and the desktop and capture baselines. The next surface turn can
-  send a fresh snapshot. Lever drops summary chunks, thoughts, plans and
+  counts and the capture baselines. Lever drops summary chunks, thoughts, plans and
   notices to keep the thread readable. Any genuinely
   unrecognized or future update is kept as JSON in the record and shown
   plainly as a `note`.

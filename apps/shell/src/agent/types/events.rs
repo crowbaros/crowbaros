@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DesktopContext, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
+    CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
     InstancesSnapshot, LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare,
     ShareAudit, ThreadMoveWire, ThreadSummary, WaitWire,
 };
@@ -163,7 +163,6 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         text: String,
-        context: Option<DesktopContext>,
         origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,

@@ -388,7 +388,6 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thread,
             turn,
             text,
-            context: None,
             origin,
             images,
             documents,
@@ -490,7 +489,6 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
     Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
-        context: None,
         shares: s.shares,
         images: s.images,
         documents: s.documents,
@@ -618,7 +616,6 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
     Turn {
         turn: t.turn,
         message: t.message,
-        context: None,
         shares: t.shares,
         images: t.images,
         documents: t.documents,

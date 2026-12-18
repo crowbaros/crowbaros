@@ -450,7 +450,7 @@ historical behavior evidence, not a current Fedora workflow.
   `free-models` events keep the drawer up to date. A change to another
   instance's free hosted Models leaves the active Model list in place.
   The drawer sends messages and `stop` for the thread, streams the answer,
-  each act, notes, desktop context, and stopped/failed/interrupted states,
+  each act, notes, and stopped/failed/interrupted states,
   refuses a message with an explanation when no Model is available, and
   shows when no harness is configured. For an empty Model list, the drawer
   suggests sign-in or free hosted Models only when the selected instance

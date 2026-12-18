@@ -64,7 +64,8 @@ impl Service {
             if super::names_a_thread(&change.thread_id) {
                 ids.insert(change.thread_id.clone());
             }
-            if let EventFrame::Event(Event::Task { task, .. }) = &change.message
+            if let EventFrame::Event(event) = &change.message
+                && let Event::Task { task, .. } = event.as_ref()
                 && let Some(child) = &task.child
             {
                 ids.insert(child.thread.clone());

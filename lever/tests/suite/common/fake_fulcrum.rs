@@ -216,10 +216,6 @@ impl FakeFulcrum {
         self.state.lock().unwrap().thread_socket_refusal = Some(reason);
     }
 
-    pub(crate) fn manager_refreshes(&self) -> usize {
-        self.state.lock().unwrap().manager_refreshes
-    }
-
     pub(crate) fn set_new_thread_sockets_take_no_connection(&self) {
         self.state.lock().unwrap().fill_new_thread_queues = true;
     }

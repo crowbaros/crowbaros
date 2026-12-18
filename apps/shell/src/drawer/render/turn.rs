@@ -73,86 +73,6 @@ pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<S
     outcomes
 }
 
-/// The list over the message box, unless the picker is up: one of the two
-/// shows, and the picker is the one the person asked for last.
-pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
-    match ctx.windows.len() {
-        0 => "Desktop · no windows".to_string(),
-        1 => "Desktop · 1 window".to_string(),
-        n => format!("Desktop · {n} windows"),
-    }
-}
-
-/// All desktop context payloads pushed on this turn, in delivery order: the
-/// turn's initial context (if any) followed by each steer's context.
-pub(crate) fn turn_contexts(turn: &agent::Turn) -> Vec<(Option<usize>, &agent::types::DesktopContext)> {
-    let mut out = Vec::new();
-    if let Some(ctx) = turn.context.as_ref() {
-        out.push((None, ctx));
-    }
-    for (idx, steer) in turn.steered.iter().enumerate() {
-        if let Some(ctx) = steer.context.as_ref() {
-            out.push((Some(idx + 1), ctx));
-        }
-    }
-    out
-}
-
-/// Label for the turn work header's desktop context toggle across both initial
-/// turn context and any steer context payloads.
-pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::DesktopContext)]) -> Option<String> {
-    match contexts {
-        [] => None,
-        [(_, ctx)] => Some(context_label(ctx)),
-        many => Some(format!("Desktop · {} updates", many.len())),
-    }
-}
-
-/// All share audit metadata attached on this turn (initial send + steers).
-pub(crate) fn turn_shares(turn: &agent::Turn) -> Vec<&agent::ShareAudit> {
-    let mut out: Vec<&agent::ShareAudit> = turn.shares.iter().collect();
-    for steer in &turn.steered {
-        out.extend(steer.shares.iter());
-    }
-    out
-}
-
-/// Compact work-header toggle label for narrow drawer widths: reports share
-/// counts (`Desktop · 3 windows · 3 shared`) so the pill stays right-aligned on
-/// the status row without ellipsis while full details remain in the act rows.
-pub(crate) fn turn_header_context_compact(
-    contexts: &[(Option<usize>, &agent::types::DesktopContext)],
-    shares: &[&agent::ShareAudit],
-) -> Option<String> {
-    let ctx = turn_context_label(contexts);
-    let shared = match shares.len() {
-        0 => None,
-        n => Some(format!("{n} shared")),
-    };
-    match (ctx, shared) {
-        (Some(c), Some(s)) => Some(format!("{c}  ·  {s}")),
-        (Some(c), None) => Some(c),
-        (None, Some(s)) => Some(s),
-        (None, None) => None,
-    }
-}
-
-/// Combined work-header toggle label for desktop context and attached Shares.
-pub(crate) fn turn_header_context_label(
-    contexts: &[(Option<usize>, &agent::types::DesktopContext)],
-    shares: &[&agent::ShareAudit],
-) -> Option<String> {
-    let ctx = turn_context_label(contexts);
-    let owned_shares: Vec<agent::ShareAudit> = shares.iter().copied().cloned().collect();
-    let shared = agent::format_shares_summary(&owned_shares);
-    match (ctx, shared) {
-        (Some(c), Some(s)) => Some(format!("{c}  ·  {s}")),
-        (Some(c), None) => Some(c),
-        (None, Some(s)) => Some(s),
-        (None, None) => None,
-    }
-}
-
 /// Whether a request's title says more than its path does. One that names
 /// the file again does not.
 pub(crate) fn title_adds_to_path(title: &str, path: Option<&str>) -> bool {
@@ -1011,14 +931,17 @@ impl AgentSurface {
         };
         let acts_open = working || controller.opened_turns.contains(&turn.turn);
         let parts = turn.parts();
-        let contexts = turn_contexts(turn);
         let shares = turn_shares(turn);
-        let has_context_or_shares = !contexts.is_empty() || !shares.is_empty();
+        let has_context_or_shares = !shares.is_empty();
         let context_open = has_context_or_shares && controller.expanded_context.contains(&turn.turn);
         let context_label = if compact || acts_open {
-            turn_header_context_compact(&contexts, &shares)
+            match shares.len() {
+                0 => None,
+                n => Some(format!("{n} shared")),
+            }
         } else {
-            turn_header_context_label(&contexts, &shares)
+            let owned: Vec<agent::ShareAudit> = shares.iter().copied().cloned().collect();
+            agent::format_shares_summary(&owned)
         };
         let context_toggle = context_label
             .map(|label| self.compact_toggle(label, context_open, ThreadAction::Context(turn.turn), p.muted, p, cx));
@@ -1149,46 +1072,15 @@ impl AgentSurface {
         }
         if has_context_or_shares && context_open {
             let mut lines = div().w_full().pl(px(12.)).flex().flex_col();
-            let multiple = contexts.len() > 1;
-            let steer_count = turn.steered.len();
-            for (entry_ix, (steer_num, ctx)) in contexts.iter().enumerate() {
-                if multiple {
-                    let heading = match steer_num {
-                        None => "On send".to_string(),
-                        Some(_) if steer_count <= 1 => "On steer".to_string(),
-                        Some(n) => format!("Steer {n}"),
-                    };
-                    lines = lines.child(
-                        div()
-                            .when(entry_ix > 0, |d| d.pt(px(6.)))
-                            .text_size(px(style::META))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
-                            .child(heading),
-                    );
-                }
-                for line in agent::format_context_summary(ctx) {
-                    lines = lines.child(
-                        div()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(style::META))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.muted))
-                            .child(line),
-                    );
-                }
-            }
             if !shares.is_empty() {
-                if !contexts.is_empty() {
-                    lines = lines.child(
-                        div()
-                            .pt(px(6.))
-                            .text_size(px(style::META))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
-                            .child("Shared"),
-                    );
-                }
+                lines = lines.child(
+                    div()
+                        .pt(px(6.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child("Shared"),
+                );
                 for audit in &shares {
                     lines = lines.child(
                         div()

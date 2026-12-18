@@ -186,7 +186,6 @@ fn full_turn() -> Turn {
         tasks: Vec::new(),
         turn: 1,
         message: "Tidy the project.".into(),
-        context: Some(wire(context())),
         shares: vec![wire(share()), wire(json!({ "kind": "clipboard", "mime": "empty" }))],
         images: Vec::new(),
         documents: Vec::new(),
@@ -236,7 +235,6 @@ fn full_turn() -> Turn {
             Steer {
                 text: "Also the tests.".into(),
                 at: 4,
-                context: Some(wire(context())),
                 shares: vec![wire(share())],
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -244,7 +242,6 @@ fn full_turn() -> Turn {
             Steer {
                 text: "And the docs.".into(),
                 at: 0,
-                context: None,
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -295,7 +292,6 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         tasks: Vec::new(),
         turn,
         message: String::new(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),

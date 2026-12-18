@@ -120,14 +120,10 @@ fn opens_and_migrates_v3_database_without_turns_context_column() {
     assert_eq!(rec.turns.len(), 1);
     assert_eq!(rec.turns[0].context, None);
 
-    let ctx = r#"{"workspace":1,"active":null,"locked":false,"windows":[],"displays":[]}"#;
-    let turn2 = store.begin_turn("t-v3", None, "second", Some(ctx), None, 201).unwrap();
+    let turn2 = store.begin_turn("t-v3", None, "second", None, None, 201).unwrap();
     assert_eq!(turn2, 2);
     let rec = store.get_thread("t-v3").unwrap().expect("updated v3 thread");
-    assert_eq!(
-        rec.turns[1].context.as_ref().and_then(|v| v.get("workspace")),
-        Some(&serde_json::json!(1))
-    );
+    assert_eq!(rec.turns[1].context, None);
     store.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
