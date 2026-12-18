@@ -574,7 +574,81 @@ impl AgentSurface {
         self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
         self.project_search.update(cx, |input, _| input.set_palette(ui_p));
+        self.sync_shimmer_ticker(cx);
         cx.notify();
+    }
+
+    pub(super) fn sync_shimmer_ticker(&mut self, cx: &mut Context<Self>) {
+        let should_tick = {
+            let m = self.model.read(cx);
+            let reachable = m.agent.state().configured() && m.agent.state().connected();
+            render::shimmer::shimmer_should_tick(
+                m.agent.drawer_up(),
+                m.agent.has_live_shimmer(),
+                m.preferences.reduced_motion,
+                reachable,
+            )
+        };
+        if !should_tick {
+            self.scroll.live_motion.shimmer_task = None;
+            self.scroll.live_motion.shimmer_start = None;
+            return;
+        }
+        if self.scroll.live_motion.shimmer_start.is_none() {
+            self.scroll.live_motion.shimmer_start = Some(std::time::Instant::now());
+        }
+        if self.scroll.live_motion.shimmer_task.is_some() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(render::shimmer::SHIMMER_TICK_MS))
+                    .await;
+                let keep_going = this.update(cx, |this, cx| {
+                    let should = {
+                        let m = this.model.read(cx);
+                        let reachable = m.agent.state().configured() && m.agent.state().connected();
+                        render::shimmer::shimmer_should_tick(
+                            m.agent.drawer_up(),
+                            m.agent.has_live_shimmer(),
+                            m.preferences.reduced_motion,
+                            reachable,
+                        )
+                    };
+                    if should {
+                        cx.notify();
+                        true
+                    } else {
+                        this.scroll.live_motion.shimmer_task = None;
+                        this.scroll.live_motion.shimmer_start = None;
+                        false
+                    }
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.scroll.live_motion.shimmer_task = Some(task);
+    }
+
+    pub(super) fn shimmer_phase(&self, reduced_motion: bool) -> Option<f32> {
+        let start = self.scroll.live_motion.shimmer_start?;
+        render::shimmer::shimmer_phase_for_elapsed(start.elapsed(), reduced_motion)
+    }
+
+    pub(super) fn live_tails(&self) -> &Rc<RefCell<std::collections::HashMap<String, reading::LiveTailEntry>>> {
+        &self.scroll.live_motion.live_tails
+    }
+
+    pub(super) fn clear_live_tails(&self) {
+        self.scroll.live_motion.live_tails.borrow_mut().clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn shimmer_ticking(&self) -> bool {
+        self.scroll.live_motion.shimmer_task.is_some()
     }
 
     fn answering_ask(&self, thread: &str, cx: &App) -> Option<agent::PendingAskSnapshot> {
@@ -839,6 +913,7 @@ impl AgentSurface {
                 }
             }
         }
+        self.sync_shimmer_ticker(cx);
         if refresh {
             cx.refresh_windows();
         }

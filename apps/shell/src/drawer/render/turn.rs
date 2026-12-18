@@ -118,6 +118,7 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
     } else {
         p.muted
     };
+    let label = agent::compaction_state_label(state);
     div()
         .w_full()
         .py(px(2.))
@@ -128,11 +129,33 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .line_height(px(18.))
         .text_color(rgb(color))
         .child(div().flex_none().child(icon("minimize", color, 14.)))
+        .child(div().min_w_0().text_ellipsis().child(label))
+}
+
+/// Inline single-line live shimmering row for an in-progress context compaction.
+pub(super) fn live_compaction_row(id: String, label: String, phase: Option<f32>, p: Palette) -> Stateful<Div> {
+    let icon_color = shimmer::shimmer_icon_color(p, phase);
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .w_full()
+        .py(px(2.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .text_color(rgb(p.muted))
+        .child(div().flex_none().child(icon("minimize", icon_color, 14.)))
         .child(
             div()
+                .flex_1()
                 .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .text_ellipsis()
-                .child(agent::compaction_state_label(state)),
+                .child(shimmer::shimmer_text(label, p, phase)),
         )
 }
 
@@ -207,6 +230,7 @@ pub(super) struct TurnView<'a> {
     pub(super) now: i64,
     pub(super) palette: Palette,
     pub(super) sel: &'a SelectionRenderCtx<'a>,
+    pub(super) shimmer_phase: Option<f32>,
 }
 
 pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
@@ -301,6 +325,357 @@ pub(super) struct ActRowScope<'a> {
 }
 
 impl AgentSurface {
+    fn live_thought_row(
+        &self,
+        controller: &AgentRenderSnapshot,
+        turn: u64,
+        thought: &agent::Thought,
+        view: &TurnView<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (p, sel, phase) = (view.palette, view.sel, view.shimmer_phase);
+        let thread = controller.state.thread();
+        let open = controller.expanded_thoughts.contains(&thought.id);
+        let headline = thought.live_headline();
+        let control = format!("thought:{}", thought.id);
+        let action = ThreadAction::Thought(thought.id.clone());
+        let click = action.clone();
+        let icon_color = shimmer::shimmer_icon_color(p, phase);
+        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(
+            div()
+                .id(SharedString::from(control.clone()))
+                .role(Role::Button)
+                .aria_label(headline.clone())
+                .aria_expanded(open)
+                .relative()
+                .w_full()
+                .tab_index(0)
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(style::SMALL))
+                .line_height(px(18.))
+                .text_color(rgb(p.muted))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(div().flex_none().child(icon("brain", icon_color, 14.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(shimmer::shimmer_text(headline, p, phase)),
+                )
+                .child(disclosure_icon(open, p.muted))
+                .child(tracked(&self.frame, control, true))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.action(click.clone(), w, cx);
+                    this.focus_composer(w, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(action.clone(), w, cx);
+                })),
+        );
+        if open {
+            let scope = format!("thought-body:{}", thought.id);
+            col = col.child(
+                div()
+                    .w_full()
+                    .pl(px(22.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(style::RADIUS_S))
+                            .bg(rgb(style::block_fill(p)))
+                            .text_size(px(style::SMALL))
+                            .line_height(px(18.))
+                            .text_color(rgb(p.muted))
+                            .child(sel.selectable_plain(&scope, thought.text.clone(), "")),
+                    )
+                    .when_some(
+                        thought.next_offset().and_then(|_| thread.map(str::to_owned)),
+                        |body, thread_id| {
+                            body.child(div().flex().child(self.evidence_action(
+                                ThreadAction::ReadThought {
+                                    thread: thread_id,
+                                    turn,
+                                    thought: thought.id.clone(),
+                                },
+                                "Read more".into(),
+                                controller.state.connected(),
+                                p,
+                                cx,
+                            )))
+                        },
+                    ),
+            );
+        }
+        col
+    }
+
+    fn live_act_row(
+        &self,
+        controller: &AgentRenderSnapshot,
+        turn: u64,
+        act: &agent::Act,
+        view: &TurnView<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (p, sel, phase) = (view.palette, view.sel, view.shimmer_phase);
+        let label = act.live_label();
+        let detail = act.formatted_detail();
+        let expandable = detail.is_some();
+        let open = expandable && controller.expanded_acts.contains(&act.id);
+        let control = format!("act:{}", act.id);
+        let action = ThreadAction::Act(act.id.clone());
+        let click = action.clone();
+        let icon_color = shimmer::shimmer_icon_color(p, phase);
+        let mut header = div()
+            .id(SharedString::from(control.clone()))
+            .relative()
+            .w_full()
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(style::SMALL))
+            .line_height(px(18.))
+            .text_color(rgb(p.muted))
+            .child(div().flex_none().child(icon(act.live_icon(), icon_color, 14.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(shimmer::shimmer_text(label.clone(), p, phase)),
+            );
+        if expandable {
+            header = header
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_expanded(open)
+                .tab_index(0)
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(disclosure_icon(open, p.muted))
+                .child(tracked(&self.frame, control, true))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.action(click.clone(), w, cx);
+                    this.focus_composer(w, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(action.clone(), w, cx);
+                }));
+        } else {
+            header = header.role(Role::Status).aria_label(label);
+        }
+        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(header);
+        if let (Some(detail), true) = (detail, open) {
+            let is_command =
+                !act.is_share_read() && matches!(act.kind.as_str(), "command" | "execute" | "shell" | "bash");
+            let can_read_more =
+                !act.is_share_read() && act.next_detail_offset().is_some() && controller.state.thread().is_some();
+            if is_command {
+                let mut detail_col = div()
+                    .w_full()
+                    .pl(px(22.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(self.live_tail_box(&format!("live-act:{}", act.id), detail, p, cx));
+                if can_read_more && let Some(thread) = controller.state.thread() {
+                    detail_col = detail_col.child(div().flex().child(self.evidence_action(
+                        ThreadAction::ReadAct {
+                            thread: thread.to_owned(),
+                            turn,
+                            act: act.id.clone(),
+                            subagent: None,
+                        },
+                        "Read more".into(),
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    )));
+                }
+                col = col.child(detail_col);
+            } else {
+                let first = agent::format_act_detail(&detail);
+                let long = first != detail;
+                let whole = controller.whole_acts.contains(&act.id);
+                let detail_text = if whole { detail } else { first };
+                let detail_scope = format!("act-detail:{}", act.id);
+                let mut detail_col = div().w_full().pl(px(22.)).flex().flex_col().gap(px(4.)).child(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(style::block_fill(p)))
+                        .font_family("IBM Plex Mono")
+                        .text_size(px(style::META))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .child(sel.selectable_plain(&detail_scope, detail_text, "")),
+                );
+                if long || can_read_more {
+                    let mut actions = div().flex().items_center().gap(px(8.));
+                    if long {
+                        actions = actions.child(self.toggle(
+                            controls::ToggleSpec {
+                                label: if whole {
+                                    "All of it".into()
+                                } else {
+                                    "Show all of it".into()
+                                },
+                                open: whole,
+                                action: ThreadAction::ActWhole(act.id.clone()),
+                                color: p.muted,
+                                stretch: false,
+                                focus_composer: true,
+                            },
+                            p,
+                            cx,
+                        ));
+                    }
+                    if can_read_more && let Some(thread) = controller.state.thread() {
+                        actions = actions.child(self.evidence_action(
+                            ThreadAction::ReadAct {
+                                thread: thread.to_owned(),
+                                turn,
+                                act: act.id.clone(),
+                                subagent: None,
+                            },
+                            "Read more".into(),
+                            controller.state.connected(),
+                            p,
+                            cx,
+                        ));
+                    }
+                    detail_col = detail_col.child(actions);
+                }
+                col = col.child(detail_col);
+            }
+        }
+        col
+    }
+
+    fn live_active_turn_footer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        turn: &agent::Turn,
+        footer: Option<&agent::LiveFooter<'_>>,
+        asks: bool,
+        view: &TurnView<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (now, p) = (view.now, view.palette);
+        let has_rows = footer.is_some_and(agent::LiveFooter::has_rows);
+        let elapsed = turn.elapsed(now).map(agent::format_elapsed);
+        let header_label = if !self.reachable {
+            "Paused".to_string()
+        } else if asks {
+            "Waiting for you".to_string()
+        } else {
+            elapsed.map_or_else(|| "Working…".to_string(), |e| format!("Working for {e}"))
+        };
+        if !has_rows {
+            if !self.reachable || asks {
+                return None;
+            }
+            return Some(turn_status(header_label, p.focus, false));
+        }
+        let open = !controller.collapsed_live_footers.contains(&turn.turn);
+        let control = format!("working-footer:{}", turn.turn);
+        let action = ThreadAction::ToggleLiveFooter(turn.turn);
+        let click = action.clone();
+        let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(
+            div()
+                .id(SharedString::from(control.clone()))
+                .role(Role::Button)
+                .aria_label(header_label.clone())
+                .aria_expanded(open)
+                .relative()
+                .tab_index(0)
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(style::SMALL))
+                .line_height(px(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.muted))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(rgb(p.text)))
+                .child(div().min_w_0().text_ellipsis().child(header_label))
+                .child(disclosure_icon(open, p.muted))
+                .child(tracked(&self.frame, control, true))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.action(click.clone(), w, cx);
+                    this.focus_composer(w, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(action.clone(), w, cx);
+                })),
+        );
+        if open && let Some(footer) = footer {
+            let mut rows = div()
+                .w_full()
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(rgb(style::mix(p.canvas, p.line, 0.22)))
+                .flex()
+                .flex_col()
+                .gap(px(4.));
+            if let Some(comp) = footer.compaction {
+                rows = rows.child(live_compaction_row(
+                    format!("live-compaction:{}", turn.turn),
+                    comp.label(now),
+                    view.shimmer_phase,
+                    p,
+                ));
+            }
+            if let Some(thought) = footer.thought {
+                rows = rows.child(self.live_thought_row(controller, turn.turn, thought, view, cx));
+            }
+            if let Some(act) = footer.act {
+                rows = rows.child(self.live_act_row(controller, turn.turn, act, view, cx));
+            }
+            col = col.child(rows);
+        }
+        Some(col)
+    }
+
     pub(super) fn has_act_outcome(&self, act: &str) -> bool {
         self.act_outcomes.contains_key(act)
     }
@@ -883,6 +1258,7 @@ impl AgentSurface {
             now,
             palette: p,
             sel,
+            shimmer_phase,
         } = *view;
         let branch = |row: Div, message: ForkMessage, window: &mut Window, cx: &mut Context<Self>| {
             let point = ForkPoint {
@@ -1044,32 +1420,27 @@ impl AgentSurface {
                 .iter()
                 .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
         if working && !turn.is_background_compaction() {
-            let status = if !self.reachable {
-                turn_status("Paused".into(), p.muted, false)
-            } else if asks {
-                turn_status("Waiting for you".into(), p.warning(), true)
-            } else {
-                turn_status(
-                    match &elapsed {
-                        Some(elapsed) => format!("Working for {elapsed}"),
-                        None => "Working…".to_string(),
-                    },
-                    p.focus,
-                    false,
-                )
-            };
-            turn_col = turn_col.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_x(px(12.))
-                    .gap_y(px(4.))
-                    .child(status)
-                    .when_some(context_toggle, gpui::ParentElement::child),
-            );
+            if !self.reachable || asks {
+                let status = if !self.reachable {
+                    turn_status("Paused".into(), p.muted, false)
+                } else {
+                    turn_status("Waiting for you".into(), p.warning(), true)
+                };
+                turn_col = turn_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_x(px(12.))
+                        .gap_y(px(4.))
+                        .child(status)
+                        .when_some(context_toggle, gpui::ParentElement::child),
+                );
+            } else if let Some(ct) = context_toggle {
+                turn_col = turn_col.child(div().w_full().flex().flex_wrap().items_center().justify_end().child(ct));
+            }
         } else if let Some(ct) = context_toggle {
             turn_col = turn_col.child(div().w_full().flex().flex_wrap().items_center().justify_end().child(ct));
         }
@@ -1115,7 +1486,12 @@ impl AgentSurface {
             turn_col = turn_col.child(lines);
         }
 
-        let timeline = turn.timeline();
+        let live_footer = working.then(|| turn.live_footer()).flatten();
+        let timeline = if live_footer.is_some() {
+            turn.timeline_settled()
+        } else {
+            turn.timeline()
+        };
         if turn.is_background_compaction()
             && !timeline.iter().any(|item| {
                 matches!(
@@ -1124,7 +1500,19 @@ impl AgentSurface {
                 )
             })
         {
-            turn_col = turn_col.child(compaction_row(&agent::compaction_state_for_turn(&turn.state), p));
+            if working {
+                let label = elapsed
+                    .as_deref()
+                    .map_or_else(|| "Compacting…".into(), |e| format!("Compacting for {e}"));
+                turn_col = turn_col.child(live_compaction_row(
+                    format!("bg-compaction:{}", turn.turn),
+                    label,
+                    shimmer_phase,
+                    p,
+                ));
+            } else {
+                turn_col = turn_col.child(compaction_row(&agent::compaction_state_for_turn(&turn.state), p));
+            }
         }
 
         let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
@@ -1208,18 +1596,46 @@ impl AgentSurface {
                 turn_col = emit_requests_and_answer_heading(turn_col);
             }
             turn_col = turn_col.child(match item {
-                agent::TimelineItem::Compaction(c) => compaction_row(&c.state, p),
+                agent::TimelineItem::Compaction(c) => {
+                    if c.state == CompactionState::InProgress {
+                        live_compaction_row(
+                            format!("compaction:{}", c.id),
+                            agent::LiveCompaction::Structured(c).label(now),
+                            shimmer_phase,
+                            p,
+                        )
+                        .into_any_element()
+                    } else {
+                        compaction_row(&c.state, p).into_any_element()
+                    }
+                }
                 agent::TimelineItem::LegacyCompaction(a) => {
-                    compaction_row(&agent::compaction_state_for_legacy_act(&turn.state, a), p)
+                    let comp_state = agent::compaction_state_for_legacy_act(&turn.state, a);
+                    if comp_state == CompactionState::InProgress {
+                        live_compaction_row(
+                            format!("compaction:{}", a.id),
+                            agent::LiveCompaction::Legacy(a).label(now),
+                            shimmer_phase,
+                            p,
+                        )
+                        .into_any_element()
+                    } else {
+                        compaction_row(&comp_state, p).into_any_element()
+                    }
                 }
-                agent::TimelineItem::Thought(thought) => self.thought_row(controller, turn.turn, thought, view, cx),
-                agent::TimelineItem::WorkBurst { key, entries } => {
-                    self.work_burst_row(controller, turn, key, entries, view, cx)
-                }
+                agent::TimelineItem::Thought(thought) => self
+                    .thought_row(controller, turn.turn, thought, view, cx)
+                    .into_any_element(),
+                agent::TimelineItem::WorkBurst { key, entries } => self
+                    .work_burst_row(controller, turn, key, entries, view, cx)
+                    .into_any_element(),
                 agent::TimelineItem::Subagent(sub) => div()
                     .w_full()
-                    .child(self.inline_subagent_row(controller, turn, sub, view, cx)),
-                agent::TimelineItem::TaskGroup(group) => self.inline_task_group(controller, group, p, now, cx),
+                    .child(self.inline_subagent_row(controller, turn, sub, view, cx))
+                    .into_any_element(),
+                agent::TimelineItem::TaskGroup(group) => {
+                    self.inline_task_group(controller, group, p, now, cx).into_any_element()
+                }
                 agent::TimelineItem::Prose(text) => {
                     let prefix = if prose_idx == 0 {
                         format!("md-{}", turn.turn)
@@ -1235,13 +1651,13 @@ impl AgentSurface {
                         sel,
                     );
                     if completed_reply && last_prose == Some(item_ix) {
-                        branch(answer, ForkMessage::Reply, window, cx)
+                        branch(answer, ForkMessage::Reply, window, cx).into_any_element()
                     } else {
-                        answer
+                        answer.into_any_element()
                     }
                 }
                 agent::TimelineItem::Steer(steer) => {
-                    steer_row(&format!("turn-steer-{}-{item_ix}", turn.turn), steer, window, cx)
+                    steer_row(&format!("turn-steer-{}-{item_ix}", turn.turn), steer, window, cx).into_any_element()
                 }
             });
         }
@@ -1365,6 +1781,13 @@ impl AgentSurface {
                 p,
                 sel,
             ));
+        }
+        if working
+            && !turn.is_background_compaction()
+            && let Some(footer_el) =
+                self.live_active_turn_footer(controller, turn, live_footer.as_ref(), asks, view, cx)
+        {
+            turn_col = turn_col.child(footer_el);
         }
         for queued in &turn.queued {
             let waits = queued.state == crowbar_protocol::lever::QueuedState::Queued;

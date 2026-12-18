@@ -325,7 +325,17 @@ impl AgentSurface {
             )
             .when_some(waiting_ask, |pane, ask| {
                 if matches!(ask.kind, agent::PendingAskKind::Question(_)) {
-                    pane.child(self.composer_area(controller, column, composer_focused, p, window, cx))
+                    pane.child(self.composer_area(
+                        controller,
+                        chrome::ComposerView {
+                            column,
+                            focused: composer_focused,
+                            waiting: None,
+                            palette: p,
+                        },
+                        window,
+                        cx,
+                    ))
                 } else {
                     pane.child(
                         div()

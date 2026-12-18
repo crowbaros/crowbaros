@@ -489,7 +489,7 @@ impl AgentState {
             || self.subagent_working()
     }
 
-    fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+    pub(crate) fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
         self.thread_instance
             .earlier_tasks
             .iter()
@@ -502,7 +502,64 @@ impl AgentState {
     }
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
-        self.working() || self.active_tasks().next().is_some()
+        self.working()
+            || self.active_tasks().next().is_some()
+            || self.has_active_compaction()
+            || self.has_countdown_wait()
+    }
+
+    pub(crate) fn has_active_compaction(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.compactions
+                .iter()
+                .any(|c| matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress))
+        })
+    }
+
+    pub(crate) fn has_countdown_wait(&self) -> bool {
+        self.thread().is_some_and(|thread| {
+            self.waits_of(thread)
+                .into_iter()
+                .any(|w| w.on == "time" && w.held.is_none() && !w.came && w.next.is_some())
+        })
+    }
+
+    pub(crate) fn has_active_wait_shimmer(&self) -> bool {
+        if self.list_view() || self.needs_first_run_card() {
+            return false;
+        }
+        let lever_wait = self
+            .thread()
+            .is_some_and(|thread| self.waits_of(thread).into_iter().any(|w| w.held.is_none()));
+        let command_wait = self
+            .turns
+            .last()
+            .is_some_and(|turn| !turn.waiting_commands().is_empty());
+        lever_wait || command_wait
+    }
+
+    pub(crate) fn has_active_turn_shimmer(&self, collapsed_live_footers: &std::collections::HashSet<u64>) -> bool {
+        if self.list_view() || self.needs_first_run_card() {
+            return false;
+        }
+        self.turns.iter().any(|turn| {
+            let footer_open = !collapsed_live_footers.contains(&turn.turn);
+            if matches!(turn.state, TurnState::Working) {
+                if turn.is_background_compaction() {
+                    return true;
+                }
+                if footer_open && turn.live_footer().is_some_and(|footer| footer.has_rows()) {
+                    return true;
+                }
+            }
+            let live_compaction_in_collapsed_footer =
+                !footer_open && matches!(turn.state, TurnState::Working) && !turn.is_background_compaction();
+            !live_compaction_in_collapsed_footer
+                && turn
+                    .compactions
+                    .iter()
+                    .any(|c| matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress))
+        })
     }
 
     fn child_work(&self, owner: Option<&str>) -> bool {

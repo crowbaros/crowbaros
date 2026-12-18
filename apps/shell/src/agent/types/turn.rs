@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
 };
 use serde::Serialize;
 
-use super::formatting::{format_context_summary, single_line_excerpt};
+use super::formatting::{format_context_summary, format_elapsed, single_line_excerpt};
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
 use super::{DesktopContext, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage};
 
@@ -121,6 +121,82 @@ impl Act {
     /// Lever emitted structured compaction rows.
     pub(crate) fn is_legacy_compaction(&self) -> bool {
         self.kind == "other" && self.title.trim().eq_ignore_ascii_case("compact context")
+    }
+
+    /// Whether this active act represents an in-turn wait or background waiting command
+    /// (such as `sleep`, `tail -f`, `watch`, `monitor`, or a background shell job)
+    /// that surfaces in the unified `Waiting` row.
+    pub(crate) fn is_waiting_command(&self) -> bool {
+        if !matches!(self.state, ActState::Pending | ActState::Working)
+            || self.is_share_read()
+            || self.is_legacy_compaction()
+        {
+            return false;
+        }
+        if self.kind == "wait" {
+            return true;
+        }
+        if matches!(self.kind.as_str(), "command" | "execute" | "shell" | "bash") {
+            return waiting_command_matches(&self.title);
+        }
+        false
+    }
+
+    /// Icon asset name for a live active-turn tool row.
+    pub(crate) fn live_icon(&self) -> &'static str {
+        match self.kind.as_str() {
+            "edit" | "write" => "pencil",
+            "command" | "execute" | "shell" | "bash" => "terminal",
+            "read" => "file",
+            "search" | "fetch" => "search",
+            "wait" => "clock",
+            "think" => "brain",
+            _ => "wrench",
+        }
+    }
+
+    /// Concise single-line progressive label for a live active-turn tool row.
+    pub(crate) fn live_label(&self) -> String {
+        let title = self.display_title();
+        if self.is_share_read() || self.is_desktop_context() {
+            return title;
+        }
+        let lower = title.to_ascii_lowercase();
+        match self.kind.as_str() {
+            "edit" | "write" => {
+                if lower.starts_with("edit") || lower.starts_with("writ") || lower.starts_with("creat") {
+                    title
+                } else {
+                    format!("Editing {title}")
+                }
+            }
+            "read" => {
+                if lower.starts_with("read") {
+                    title
+                } else {
+                    format!("Reading {title}")
+                }
+            }
+            "search" | "fetch" => {
+                if lower.starts_with("search")
+                    || lower.starts_with("find")
+                    || lower.starts_with("fetch")
+                    || lower.starts_with("look")
+                {
+                    title
+                } else {
+                    format!("Searching {title}")
+                }
+            }
+            "command" | "execute" | "shell" | "bash" => {
+                if lower.starts_with("run ") || lower.starts_with("running ") {
+                    title
+                } else {
+                    format!("Running {title}")
+                }
+            }
+            _ => title,
+        }
     }
 
     fn matches_crowbar_tool(&self, tool: &str) -> bool {
@@ -278,6 +354,37 @@ impl Thought {
     /// Single-line headline extracted from the reasoning text.
     pub(crate) fn headline(&self) -> String {
         single_line_excerpt(&self.text, 120).unwrap_or_else(|| "Thought".to_string())
+    }
+
+    /// Continuously updating single-line headline for an actively streaming
+    /// reasoning trace: prefers the latest markdown heading if present, falling
+    /// back to [`Self::headline`].
+    pub(crate) fn live_headline(&self) -> String {
+        for raw_line in self.text.lines().rev() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix('#') {
+                let heading = rest.trim_start_matches('#').trim();
+                if let Some(excerpt) = single_line_excerpt(heading, 120) {
+                    return excerpt;
+                }
+            }
+            if let Some(rest) = trimmed.strip_prefix("**")
+                && let Some(end) = rest.find("**")
+            {
+                let heading = rest[..end].trim();
+                let trailing = rest[end + 2..].trim();
+                if !heading.is_empty()
+                    && (trailing.is_empty() || trailing.starts_with(':'))
+                    && let Some(excerpt) = single_line_excerpt(heading, 120)
+                {
+                    return excerpt;
+                }
+            }
+        }
+        self.headline()
     }
 
     pub(crate) fn next_offset(&self) -> Option<u64> {
@@ -1031,6 +1138,12 @@ pub(crate) enum WorkPart<'a> {
 }
 
 /// A turn as it shows: its work, then its answer.
+impl LiveFooter<'_> {
+    pub(crate) fn has_rows(&self) -> bool {
+        self.compaction.is_some() || self.thought.is_some() || self.act.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TurnParts<'a> {
     /// The acts, with what the Agent said between them.
@@ -1124,6 +1237,93 @@ impl Turn {
     /// Chronologically interleaved timeline of compactions, standalone reasoning,
     /// grouped work bursts, inline agents, assistant prose, and user steers.
     pub(crate) fn timeline(&self) -> Vec<TimelineItem<'_>> {
+        self.build_timeline(None)
+    }
+
+    /// Chronologically interleaved settled timeline excluding live items currently
+    /// rendered in the active-turn bottom footer or unified `Waiting` row.
+    pub(crate) fn timeline_settled(&self) -> Vec<TimelineItem<'_>> {
+        let footer = self.live_footer();
+        self.build_timeline(footer.as_ref())
+    }
+
+    /// Active in-turn waiting/background commands that surface in the unified
+    /// `Waiting` row.
+    pub(crate) fn waiting_commands(&self) -> Vec<&Act> {
+        if !matches!(self.state, TurnState::Working) {
+            return Vec::new();
+        }
+        self.acts.iter().filter(|a| a.is_waiting_command()).collect()
+    }
+
+    /// Live active-turn footer elements for a working turn (below settled prose,
+    /// collapsed earlier bursts, and inline agent rows).
+    pub(crate) fn live_footer(&self) -> Option<LiveFooter<'_>> {
+        if !matches!(self.state, TurnState::Working) || self.is_background_compaction() {
+            return None;
+        }
+        let has_structured_compaction = !self.compactions.is_empty();
+        let live_compaction = self
+            .compactions
+            .iter()
+            .rev()
+            .find(|c| matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress))
+            .map(LiveCompaction::Structured)
+            .or_else(|| {
+                (!has_structured_compaction)
+                    .then(|| {
+                        self.acts
+                            .iter()
+                            .rev()
+                            .find(|a| {
+                                a.is_legacy_compaction() && matches!(a.state, ActState::Pending | ActState::Working)
+                            })
+                            .map(LiveCompaction::Legacy)
+                    })
+                    .flatten()
+            });
+
+        let live_act = self.acts.iter().rev().find(|a| {
+            matches!(a.state, ActState::Pending | ActState::Working)
+                && !a.is_legacy_compaction()
+                && !a.is_waiting_command()
+        });
+
+        let waiting_commands: Vec<&Act> = self.acts.iter().filter(|a| a.is_waiting_command()).collect();
+
+        let answer_len = self.answer_bytes();
+        let last_steer_at = self.steered.iter().map(|s| s.at).max().unwrap_or(0);
+        let trailing_offset = answer_len.max(last_steer_at);
+        let live_thought = self.thoughts.last().filter(|thought| match thought.at {
+            Some(at) => at >= trailing_offset,
+            None => trailing_offset == 0 && self.answer.trim().is_empty(),
+        });
+
+        Some(LiveFooter {
+            compaction: live_compaction,
+            thought: live_thought,
+            act: live_act,
+            waiting_commands,
+        })
+    }
+
+    fn build_timeline(&self, live: Option<&LiveFooter<'_>>) -> Vec<TimelineItem<'_>> {
+        let exclude_compaction_id = live.and_then(|f| match f.compaction {
+            Some(LiveCompaction::Structured(c)) => Some(c.id.as_str()),
+            _ => None,
+        });
+        let exclude_legacy_compaction_id = live.and_then(|f| match f.compaction {
+            Some(LiveCompaction::Legacy(a)) => Some(a.id.as_str()),
+            _ => None,
+        });
+        let exclude_thought_id = live.and_then(|f| f.thought.map(|t| t.id.as_str()));
+        let exclude_act = |id: &str| {
+            live.is_some_and(|f| {
+                f.act.is_some_and(|a| a.id == id)
+                    || exclude_legacy_compaction_id == Some(id)
+                    || f.waiting_commands.iter().any(|w| w.id == id)
+            })
+        };
         let has_structured_compaction = !self.compactions.is_empty();
         let task_groups: Vec<&[TaskSummary]> = self.tasks.chunk_by(|a, b| a.group == b.group).collect();
 
@@ -1146,12 +1346,21 @@ impl Turn {
             }
             let mut work: Vec<(u64, u8, usize, PlacelessWork<'_>)> = Vec::new();
             for (idx, c) in self.compactions.iter().enumerate() {
+                if exclude_compaction_id == Some(c.id.as_str()) {
+                    continue;
+                }
                 work.push((c.seq.unwrap_or(u64::MAX), 0, idx, PlacelessWork::Compaction(c)));
             }
             for (idx, t) in self.thoughts.iter().enumerate() {
+                if exclude_thought_id == Some(t.id.as_str()) {
+                    continue;
+                }
                 work.push((t.seq.unwrap_or(u64::MAX), 1, idx, PlacelessWork::Thought(t)));
             }
             for (idx, a) in self.acts.iter().enumerate() {
+                if exclude_act(&a.id) {
+                    continue;
+                }
                 if a.is_legacy_compaction() {
                     if !has_structured_compaction {
                         work.push((a.seq.unwrap_or(u64::MAX), 0, idx, PlacelessWork::LegacyCompaction(a)));
@@ -1218,6 +1427,9 @@ impl Turn {
             let at = c.at.unwrap_or(prev);
             prev = prev.max(at);
             max_work_at = max_work_at.max(prev);
+            if exclude_compaction_id == Some(c.id.as_str()) {
+                continue;
+            }
             events.push(((prev, 0, c.seq.unwrap_or(u64::MAX), 0, idx), Positioned::Compaction(c)));
         }
         prev = 0;
@@ -1225,6 +1437,9 @@ impl Turn {
             let at = t.at.unwrap_or(prev);
             prev = prev.max(at);
             max_work_at = max_work_at.max(prev);
+            if exclude_thought_id == Some(t.id.as_str()) {
+                continue;
+            }
             events.push(((prev, 0, t.seq.unwrap_or(u64::MAX), 1, idx), Positioned::Thought(t)));
         }
         prev = 0;
@@ -1232,6 +1447,9 @@ impl Turn {
             let at = a.at.unwrap_or(prev);
             prev = prev.max(at);
             max_work_at = max_work_at.max(prev);
+            if exclude_act(&a.id) {
+                continue;
+            }
             if a.is_legacy_compaction() {
                 if !has_structured_compaction {
                     events.push((
@@ -1610,5 +1828,114 @@ pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest)
             Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
             None => RequestView::Waiting,
         },
+    }
+}
+
+/// Active compaction shown in the live bottom footer of a working turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveCompaction<'a> {
+    Structured(&'a Compaction),
+    Legacy(&'a Act),
+}
+
+impl LiveCompaction<'_> {
+    /// Elapsed label while compaction is in progress: `"Compacting for <elapsed>"`
+    /// when `started` is known and positive elapsed time has passed, else `"Compacting…"`.
+    pub(crate) fn label(&self, now: i64) -> String {
+        let started = match self {
+            Self::Structured(c) => c.started,
+            Self::Legacy(_) => None,
+        };
+        match started.map(|s| now.saturating_sub(s)).filter(|&secs| secs > 0) {
+            Some(secs) => format!("Compacting for {}", format_elapsed(secs)),
+            None => "Compacting…".to_string(),
+        }
+    }
+}
+
+/// Live active-turn footer items rendered beneath settled timeline work on a
+/// working turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveFooter<'a> {
+    pub(crate) compaction: Option<LiveCompaction<'a>>,
+    pub(crate) thought: Option<&'a Thought>,
+    pub(crate) act: Option<&'a Act>,
+    pub(crate) waiting_commands: Vec<&'a Act>,
+}
+
+/// Classifies whether a command string represents an in-turn waiting or
+/// background command (`sleep`, `tail -f`, `watch`, `monitor`, `wait`,
+/// streaming log follows, or trailing background `&`).
+pub(crate) fn waiting_command_matches(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let command = lowered
+        .strip_prefix("running ")
+        .or_else(|| lowered.strip_prefix("run "))
+        .unwrap_or(&lowered)
+        .trim();
+    if command.ends_with('&') && !command.ends_with("&&") && !command.ends_with(">&") {
+        return true;
+    }
+    for segment in command.split([';', '|', '&']) {
+        let mut tokens = segment.split_whitespace().peekable();
+        while let Some(tok) = tokens.peek().copied() {
+            if matches!(tok, "env" | "nohup" | "exec") || (tok.contains('=') && !tok.starts_with('-')) {
+                tokens.next();
+            } else if matches!(tok, "sh" | "bash" | "zsh") {
+                tokens.next();
+                while tokens.peek().is_some_and(|t| t.starts_with('-')) {
+                    tokens.next();
+                }
+                if let Some(first) = tokens.peek().copied() {
+                    let unquoted = first.trim_matches(['"', '\'']);
+                    if matches!(unquoted, "sleep" | "watch" | "wait" | "monitor" | "tail") {
+                        return segment_is_waiting(unquoted, tokens.skip(1));
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        let Some(head) = tokens.next() else {
+            continue;
+        };
+        let bin = head.rsplit('/').next().unwrap_or(head).trim_matches(['"', '\'']);
+        if segment_is_waiting(bin, tokens) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_is_waiting<'a>(bin: &str, mut rest: impl Iterator<Item = &'a str>) -> bool {
+    match bin {
+        "sleep" | "watch" | "wait" | "monitor" => true,
+        "tail" => rest.any(|arg| {
+            let arg = arg.trim_matches(['"', '\'']);
+            arg == "-f"
+                || arg == "-F"
+                || arg == "--follow"
+                || arg.starts_with("--follow=")
+                || (arg.starts_with('-') && !arg.starts_with("--") && (arg.contains('f') || arg.contains('F')))
+        }),
+        "journalctl" => rest.any(|arg| {
+            let arg = arg.trim_matches(['"', '\'']);
+            arg == "-f" || arg == "--follow"
+        }),
+        "kubectl" | "docker" | "podman" => {
+            let args: Vec<&str> = rest.map(|a| a.trim_matches(['"', '\''])).collect();
+            args.contains(&"logs") && (args.contains(&"-f") || args.contains(&"--follow"))
+                || args.contains(&"--watch")
+                || args.contains(&"-w")
+        }
+        "gh" => {
+            let args: Vec<&str> = rest.map(|a| a.trim_matches(['"', '\''])).collect();
+            args.contains(&"watch") || args.contains(&"--watch")
+        }
+        _ => false,
     }
 }

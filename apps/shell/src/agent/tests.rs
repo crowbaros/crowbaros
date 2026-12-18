@@ -8957,3 +8957,165 @@ fn equal_offset_steer_splits_acts_in_chronological_order() {
         Some(TimelineItem::Steer(s)) if s.text == "Run clippy instead"
     ));
 }
+
+#[test]
+fn live_reasoning_headline_tracks_latest_streaming_heading_and_falls_back_cleanly() {
+    let mut thought = Thought {
+        id: "th-1".into(),
+        text: "**Inspecting collaboration agents**\nChecking harness status.\n\n**Formatting multiline code**\nWrapping array literals."
+            .into(),
+        at: Some(0),
+        seq: Some(1),
+        cut_bytes: None,
+    };
+    assert_eq!(thought.live_headline(), "Formatting multiline code");
+
+    thought.text.push_str("\n\n## Verifying formatting\nRunning cargo fmt.");
+    assert_eq!(thought.live_headline(), "Verifying formatting");
+
+    let unclosed = Thought {
+        id: "th-2".into(),
+        text: "**First step**\nWorking...\n**Unfinished heading".into(),
+        at: Some(0),
+        seq: Some(2),
+        cut_bytes: None,
+    };
+    assert_eq!(unclosed.live_headline(), "First step");
+
+    let plain = Thought {
+        id: "th-3".into(),
+        text: "Comparing the two branches before editing.".into(),
+        at: Some(0),
+        seq: Some(3),
+        cut_bytes: None,
+    };
+    assert_eq!(plain.live_headline(), "Comparing the two branches before editing.");
+}
+
+#[test]
+fn waiting_command_classification_distinguishes_waiting_commands_from_normal_runs() {
+    for cmd in [
+        "sleep 30",
+        "tail -f /var/log/build.log",
+        "tail -F app.log",
+        "tail --follow app.log",
+        "watch -n 2 df -h",
+        "monitor --interval 5",
+        "wait 1234",
+        "journalctl -u lever -f",
+        "kubectl logs -f pod/api",
+        "docker logs --follow web",
+        "gh run watch 9991",
+        "gh pr checks --watch",
+        "npm run build &",
+        "cd /tmp && sleep 5",
+        "FOO=1 tail -f output.log",
+    ] {
+        assert!(waiting_command_matches(cmd), "expected waiting command: {cmd}");
+    }
+    for cmd in [
+        "cargo test --workspace",
+        "tail -n 20 /var/log/build.log",
+        "echo a && echo b",
+        "git status",
+        "rg watch apps/shell/src",
+    ] {
+        assert!(!waiting_command_matches(cmd), "expected non-waiting command: {cmd}");
+    }
+
+    let make_act = |kind: &str, title: &str, state: ActState| Act {
+        id: "a-1".into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: None,
+        at: Some(0),
+        seq: Some(1),
+        cut_bytes: None,
+    };
+    assert!(make_act("wait", "Waiting on child thread", ActState::Working).is_waiting_command());
+    assert!(make_act("command", "tail -f build.log", ActState::Working).is_waiting_command());
+    assert!(!make_act("command", "tail -f build.log", ActState::Done).is_waiting_command());
+    assert!(!make_act("read", "read_clipboard", ActState::Working).is_waiting_command());
+    assert!(!make_act("other", "Compact context", ActState::Working).is_waiting_command());
+}
+
+#[test]
+fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-live",
+            "title": "Live footer",
+            "cwd": "/tmp",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Run checks",
+                "answer": "Checked the first pass.",
+                "state": "working",
+                "started": 1000,
+                "acts": [
+                    {"act": "a-done", "kind": "command", "title": "cargo check", "state": "done", "at": 0, "order": 1},
+                    {"act": "a-live", "kind": "edit", "title": "src/lib.rs", "state": "working", "at": 23, "order": 3},
+                    {"act": "a-wait", "kind": "command", "title": "tail -f build.log", "state": "working", "at": 23, "order": 4}
+                ],
+                "thoughts": [
+                    {"thought": "th-old", "text": "Early thought", "at": 0, "order": 0},
+                    {"thought": "th-live", "text": "**Formatting multiline code**\nUpdating tests", "at": 23, "order": 2}
+                ],
+                "compactions": [
+                    {"compaction": "cmp-live", "state": "in-progress", "started": 1005, "at": 23, "order": 5}
+                ]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let turn = &state.turns()[0];
+    let footer = turn.live_footer().expect("working turn has live footer");
+    assert!(footer.has_rows());
+    assert!(matches!(footer.compaction, Some(LiveCompaction::Structured(c)) if c.id == "cmp-live"));
+    assert_eq!(footer.thought.map(|t| t.id.as_str()), Some("th-live"));
+    assert_eq!(footer.act.map(|a| a.id.as_str()), Some("a-live"));
+    assert_eq!(footer.waiting_commands.len(), 1);
+    assert_eq!(footer.waiting_commands[0].id, "a-wait");
+
+    let settled = turn.timeline_settled();
+    assert!(
+        settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::WorkBurst { key, .. } if key == "burst:a-done")),
+        "settled earlier work burst stays above footer"
+    );
+    assert!(
+        settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Prose(p) if *p == "Checked the first pass.")),
+        "settled prose stays above footer"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Compaction(c) if c.id == "cmp-live")),
+        "live compaction is not duplicated in settled timeline"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Thought(t) if t.id == "th-live")),
+        "live thought is not duplicated in settled timeline"
+    );
+    for item in &settled {
+        if let TimelineItem::WorkBurst { entries, .. } = item {
+            for entry in entries {
+                if let WorkEntry::Act(act) = entry {
+                    assert_ne!(act.id, "a-live");
+                    assert_ne!(act.id, "a-wait");
+                }
+            }
+        }
+    }
+}

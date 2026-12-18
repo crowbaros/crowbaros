@@ -138,11 +138,6 @@ impl AgentController {
     }
 
     #[cfg(test)]
-    pub(crate) fn drawer_up(&self) -> bool {
-        self.drawer_up
-    }
-
-    #[cfg(test)]
     pub(crate) fn draft_for(&self, key: &str) -> Option<&str> {
         self.composer.drafts.get(key).map(String::as_str)
     }

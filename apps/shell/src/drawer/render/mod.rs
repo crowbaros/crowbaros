@@ -51,6 +51,7 @@ mod picker;
 mod quotes;
 mod reviews;
 mod shares;
+pub(super) mod shimmer;
 mod side;
 mod subagent_pane;
 #[cfg(test)]
@@ -60,7 +61,7 @@ mod turn;
 use super::{focus::HeaderMenuFocus, reading::NEWEST_HEIGHT};
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
-use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
+use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
@@ -148,7 +149,7 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
-        let (p, mark_asset, controller, agent_view, mut widths) = {
+        let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
             (
                 m.palette(),
@@ -156,6 +157,7 @@ impl Render for AgentSurface {
                 std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
                 m.drawer_columns,
+                m.preferences.reduced_motion,
             )
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
@@ -164,6 +166,8 @@ impl Render for AgentSurface {
         self.track_list_target(state.list_revision(), window, cx);
         *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
+        self.sync_shimmer_ticker(cx);
+        let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
         self.app_names = {
@@ -183,6 +187,7 @@ impl Render for AgentSurface {
             self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
+            self.clear_live_tails();
             self.reset_selection_for_thread_change(window, cx);
         }
         if state.list_view() {
@@ -548,6 +553,7 @@ impl Render for AgentSurface {
                         now,
                         palette: p,
                         sel: &sel_ctx,
+                        shimmer_phase,
                     };
                     if range.start == 0 {
                         if let Some(before) = state.earlier_before() {
@@ -980,7 +986,17 @@ impl Render for AgentSurface {
                 main.child(self.thread_list_footer("list-settings", p, cx))
             })
             .when(composing, |main| {
-                main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
+                main.child(self.composer_area(
+                    &controller,
+                    chrome::ComposerView {
+                        column,
+                        focused: composer_focused,
+                        waiting: Some(chrome::WaitingView { shimmer_phase, now }),
+                        palette: p,
+                    },
+                    window,
+                    cx,
+                ))
             });
 
         let root = div()

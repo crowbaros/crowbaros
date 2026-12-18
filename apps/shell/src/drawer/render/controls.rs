@@ -172,6 +172,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         },
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
         ThreadAction::Waits => "waits".into(),
+        ThreadAction::ToggleLiveFooter(turn) => format!("working-footer:{turn}"),
+        ThreadAction::StopWaitingChild(thread) => format!("stop-wait-child:{thread}"),
+        ThreadAction::StopWaitingTurn => "stop-wait-turn".into(),
         ThreadAction::HeaderMenu => "thread-more".into(),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
         ThreadAction::EndWait(id) => format!("end-wait:{id}"),
@@ -626,5 +629,107 @@ impl AgentSurface {
                 cx.stop_propagation();
                 this.action(key_action.clone(), w, cx);
             }))
+    }
+
+    pub(super) fn live_tail_box(&self, key: &str, text: String, p: Palette, cx: &mut Context<Self>) -> Div {
+        let tails = self.live_tails().clone();
+        let (handle, pinned) = {
+            let mut map = tails.borrow_mut();
+            let entry = map.entry(key.to_string()).or_default();
+            let max_y: f32 = entry.handle.max_offset().y.into();
+            if entry.last_len > 0 && max_y > 0.0 {
+                entry.pinned = super::super::reading::update_tail_pin(entry.handle.offset().y.into(), max_y);
+            }
+            let grew = text.len() != entry.last_len || (entry.last_len == 0 && !text.is_empty());
+            entry.last_len = text.len();
+            if entry.pinned && grew {
+                entry.handle.scroll_to_bottom();
+            }
+            (entry.handle.clone(), entry.pinned)
+        };
+        let scroll_handle = handle.clone();
+        let tails_scroll = tails.clone();
+        let key_scroll = key.to_string();
+        let mut box_col = div().w_full().flex().flex_col().gap(px(4.)).child(
+            div()
+                .id(SharedString::from(format!("tail-scroll:{key}")))
+                .w_full()
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(style::block_fill(p)))
+                .font_family("IBM Plex Mono")
+                .text_size(px(style::META))
+                .line_height(px(17.))
+                .text_color(rgb(p.muted))
+                .on_scroll(cx.listener(move |_, _, _, cx| {
+                    let offset_y: f32 = scroll_handle.offset().y.into();
+                    let max_y: f32 = scroll_handle.max_offset().y.into();
+                    let now_pinned = super::super::reading::update_tail_pin(offset_y, max_y);
+                    if let Some(entry) = tails_scroll.borrow_mut().get_mut(&key_scroll)
+                        && entry.pinned != now_pinned
+                    {
+                        entry.pinned = now_pinned;
+                        cx.notify();
+                    }
+                }))
+                .child(text),
+        );
+        if !pinned {
+            let control = format!("tail-live:{key}");
+            let tails_jump = tails.clone();
+            let key_jump = key.to_string();
+            let handle_jump = handle.clone();
+            let jump = move |cx: &mut Context<Self>| {
+                if let Some(entry) = tails_jump.borrow_mut().get_mut(&key_jump) {
+                    entry.pinned = true;
+                }
+                let max_y = handle_jump.max_offset().y;
+                handle_jump.set_offset(point(px(0.), -max_y));
+                handle_jump.scroll_to_bottom();
+                cx.notify();
+            };
+            let jump_click = jump.clone();
+            box_col = box_col.child(
+                div().w_full().flex().justify_end().child(
+                    div()
+                        .id(SharedString::from(control.clone()))
+                        .role(Role::Button)
+                        .aria_label("Jump to live output")
+                        .relative()
+                        .tab_index(0)
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(style::RADIUS_S))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(icon("chevron-down", p.muted, 11.))
+                        .child("Jump to live")
+                        .child(tracked(&self.frame, control, true))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            jump_click(cx);
+                            this.focus_composer(w, cx);
+                        }))
+                        .on_action(cx.listener(move |_, _: &SendMessage, _, cx| {
+                            cx.stop_propagation();
+                            jump(cx);
+                        })),
+                ),
+            );
+        }
+        box_col
     }
 }

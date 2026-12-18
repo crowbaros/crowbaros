@@ -5,15 +5,51 @@ use crowbar_protocol::lever::ForkPoint;
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ops::Range,
     rc::Rc,
+    time::Instant,
 };
 
 const FULL_THREAD_TURNS: usize = 16;
 pub(super) const NEWEST_HEIGHT: f32 = 68.;
+pub(crate) const TAIL_PIN_THRESHOLD_PX: f32 = 16.;
 
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 type MessageBounds = Vec<(ForkPoint, Bounds<Pixels>)>;
+
+/// Scroll handle and edge-pinning state for an expanded live command output tail.
+pub(crate) struct LiveTailEntry {
+    pub(crate) handle: ScrollHandle,
+    pub(crate) pinned: bool,
+    pub(crate) last_len: usize,
+}
+
+impl Default for LiveTailEntry {
+    fn default() -> Self {
+        Self {
+            handle: ScrollHandle::new(),
+            pinned: true,
+            last_len: 0,
+        }
+    }
+}
+
+/// Determines whether a scrollable live output tail remains pinned to its
+/// bottom live edge (`offset_y` is `<= 0`, `-max_offset_y` at bottom).
+pub(crate) fn update_tail_pin(offset_y: f32, max_offset_y: f32) -> bool {
+    if max_offset_y <= 0.0 {
+        return true;
+    }
+    (max_offset_y + offset_y).max(0.0) <= TAIL_PIN_THRESHOLD_PX
+}
+
+#[derive(Default)]
+pub(super) struct LiveMotion {
+    pub(super) shimmer_start: Option<Instant>,
+    pub(super) shimmer_task: Option<Task<()>>,
+    pub(super) live_tails: Rc<RefCell<HashMap<String, LiveTailEntry>>>,
+}
 
 #[derive(Default)]
 pub(super) struct ScrollState {
@@ -24,6 +60,7 @@ pub(super) struct ScrollState {
     pub(super) change_turn: Option<u64>,
     pub(super) subagent: ScrollHandle,
     pub(super) subagent_id: Option<String>,
+    pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,

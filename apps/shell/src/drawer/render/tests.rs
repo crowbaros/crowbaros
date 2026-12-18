@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::{
     View, WaitTone, act_outcomes, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
-    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_icon, wait_line, wait_title,
+    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon,
+    wait_line, wait_title,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -5499,8 +5500,8 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
     assert!(
-        labels.contains(&"Running 1 command…"),
-        "running work burst should show progressive wording: {labels:?}"
+        labels.contains(&"Running cargo test"),
+        "live active command should show progressive wording in the active-turn footer: {labels:?}"
     );
 
     click_drawer_control(&view, win, "subagent:sub-wait");
@@ -6470,6 +6471,790 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
         assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
         assert_eq!(v.model.read(cx).agent.open_subagent_showing(), Some("sub-native"));
         assert!(v.frame.borrow().subagent_area.is_some());
+    });
+}
+
+#[test]
+fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds() {
+    use super::shimmer::{
+        SHIMMER_CYCLE_MS, shimmer_highlights, shimmer_icon_color, shimmer_phase_for_elapsed, shimmer_should_tick,
+        shimmer_weight,
+    };
+    use crate::drawer::reading::{TAIL_PIN_THRESHOLD_PX, update_tail_pin};
+    use crate::theme::Palette;
+    use std::time::Duration;
+
+    assert!(shimmer_should_tick(true, true, false, true));
+    assert!(!shimmer_should_tick(false, true, false, true));
+    assert!(!shimmer_should_tick(true, false, false, true));
+    assert!(!shimmer_should_tick(true, true, true, true));
+    assert!(!shimmer_should_tick(true, true, false, false));
+
+    assert_eq!(shimmer_phase_for_elapsed(Duration::from_millis(900), true), None);
+    let p_half = shimmer_phase_for_elapsed(Duration::from_millis((SHIMMER_CYCLE_MS / 2) as u64), false).unwrap();
+    assert!((p_half - 0.5).abs() < 0.01);
+    let p_wrap = shimmer_phase_for_elapsed(Duration::from_millis(SHIMMER_CYCLE_MS as u64 + 180), false).unwrap();
+    assert!((p_wrap - 0.1).abs() < 0.01);
+
+    let peak_early = shimmer_weight(0.25, 0.15);
+    let peak_late = shimmer_weight(0.75, 0.85);
+    assert!(peak_early > 0.5 && peak_late > 0.5);
+    assert!(shimmer_weight(0.25, 0.95) < peak_early);
+
+    let palette = Palette::for_preferences(&crate::theme::before_any_is_read());
+    assert!(shimmer_highlights("Formatting multiline code", palette, None).is_empty());
+    assert_eq!(shimmer_icon_color(palette, None), palette.muted);
+    let runs = shimmer_highlights("Formatting multiline code", palette, Some(0.5));
+    assert!(!runs.is_empty());
+    assert_eq!(runs.first().unwrap().0.start, 0);
+    assert_eq!(runs.last().unwrap().0.end, "Formatting multiline code".len());
+    for (_, style) in &runs {
+        assert_ne!(style.color, Some(gpui::rgb(palette.accent).into()));
+    }
+
+    assert!(update_tail_pin(0.0, 0.0));
+    assert!(update_tail_pin(-200.0, 200.0));
+    assert!(update_tail_pin(-200.0 + TAIL_PIN_THRESHOLD_PX, 200.0));
+    assert!(!update_tail_pin(-200.0 + TAIL_PIN_THRESHOLD_PX + 1.0, 200.0));
+    assert!(!update_tail_pin(0.0, 200.0));
+
+    for (kind, expected) in [
+        ("time", "clock"),
+        ("process_exited", "terminal"),
+        ("file_changed", "file"),
+        ("window_opened", "application"),
+        ("window_closed", "application"),
+        ("window_drawn", "application"),
+        ("service_started", "wrench"),
+        ("service_failed", "wrench"),
+        ("notification_arrived", "alert"),
+    ] {
+        assert_eq!(wait_icon(kind), expected, "wait_icon({kind})");
+    }
+
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 4).unwrap();
+    let timed = crate::agent::types::WaitWire {
+        wait: "w-1".into(),
+        thread: "t-1".into(),
+        on: "time".into(),
+        what: "In two minutes".into(),
+        repeat: false,
+        held: None,
+        next: Some(1_000 + 135),
+        set: 900,
+        turns: 0,
+        came: false,
+    };
+    assert_eq!(wait_countdown(&timed, 1_000).as_deref(), Some("in 2m 15s"));
+    assert_eq!(wait_countdown(&timed, 1_200).as_deref(), Some("due now"));
+    assert!(wait_detail_line(&timed, today, 1_000).0.contains("in 2m 15s"));
+
+    let mut held = timed.clone();
+    held.held = Some("stop".into());
+    assert_eq!(wait_countdown(&held, 1_000), None);
+    assert_eq!(wait_detail_line(&held, today, 1_000).1, WaitTone::Held);
+}
+
+#[gpui::test]
+fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_or_reduced_motion(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::controller::AgentIntent;
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.preferences.reduced_motion = false;
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Shimmer lifecycle",
+                "cwd": "/tmp",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Check status",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 12,
+                    "thoughts": [{
+                        "thought": "th-1",
+                        "text": "**Formatting multiline code**\nChecking lines",
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(560.), px(720.)));
+    win.run_until_parked();
+
+    view.read_with(win, |v, cx| {
+        let m = v.model.read(cx);
+        assert!(
+            v.shimmer_ticking(),
+            "live reasoning row in open drawer must tick shimmer (drawer_up={}, has_live={}, reduced={}, cfg={}, conn={}, turns={})",
+            m.agent.drawer_up(),
+            m.agent.has_live_shimmer(),
+            m.preferences.reduced_motion,
+            m.agent.state().configured(),
+            m.agent.state().connected(),
+            m.agent.state().turns().len(),
+        );
+        assert!(v.shimmer_phase(false).is_some());
+    });
+
+    click_drawer_control(&view, win, "working-footer:1");
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.shimmer_ticking(),
+            "collapsing the active-turn footer with no waits must stop shimmer ticking"
+        );
+    });
+
+    click_drawer_control(&view, win, "working-footer:1");
+    view.read_with(win, |v, _| {
+        assert!(v.shimmer_ticking(), "reopening the active-turn footer resumes shimmer");
+    });
+
+    model.update(win, |m, _| m.preferences.reduced_motion = true);
+    view.update(win, super::super::AgentSurface::sync_palette);
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(!v.shimmer_ticking(), "reduced motion must stop shimmer ticking");
+        assert!(v.shimmer_phase(true).is_none());
+    });
+
+    model.update(win, |m, _| m.preferences.reduced_motion = false);
+    view.update(win, super::super::AgentSurface::sync_palette);
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(v.shimmer_ticking(), "turning reduced motion off resumes shimmer");
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_intent(AgentIntent::DrawerClosed);
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(!v.shimmer_ticking(), "closing the drawer must stop shimmer ticking");
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "done",
+                "thread": "parent",
+                "turn": 1
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(
+            !v.shimmer_ticking(),
+            "settled turn with no active waits must stop shimmer"
+        );
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-held",
+                    "thread": "parent",
+                    "on": "time",
+                    "what": "Every hour",
+                    "repeat": true,
+                    "held": "stop",
+                    "set": 100,
+                    "turns": 0,
+                    "came": false
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(!v.shimmer_ticking(), "held wait must stay steady and not tick shimmer");
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-live",
+                    "thread": "parent",
+                    "on": "file_changed",
+                    "what": "Cargo.lock changes",
+                    "repeat": false,
+                    "set": 100,
+                    "turns": 0,
+                    "came": false
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(v.shimmer_ticking(), "active unheld Lever wait must tick shimmer");
+    });
+}
+
+#[gpui::test]
+fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_live(cx: &mut gpui::TestAppContext) {
+    use crate::agent::controller::{AgentIntent, ThreadAction};
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{point, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let initial_output = (1..=32)
+        .map(|i| format!("line {i:02}: compiling crate target"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    model.update(cx, |m, _| {
+        m.preferences.reduced_motion = false;
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Live tail",
+                "cwd": "/tmp",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Run tests",
+                    "answer": "",
+                    "state": "working",
+                    "started": crate::agent::unix_now() - 10,
+                    "acts": [{
+                        "act": "a-cmd",
+                        "kind": "command",
+                        "title": "cargo test --workspace",
+                        "state": "working",
+                        "detail": initial_output,
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Act("a-cmd".into())));
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(560.), px(720.)));
+    win.run_until_parked();
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    let (handle, max_y) = view.read_with(win, |v, _| {
+        let tails = v.live_tails().borrow();
+        let entry = tails.get("live-act:a-cmd").expect("live tail entry registered");
+        assert!(entry.pinned, "live tail starts pinned to bottom");
+        let max_y: f32 = entry.handle.max_offset().y.into();
+        let off_y: f32 = entry.handle.offset().y.into();
+        assert!(max_y > 40.0, "tail content must overflow max_h(180): max_y={max_y}");
+        assert!(
+            (off_y + max_y).abs() <= 2.0,
+            "initial live tail must auto-scroll to bottom: off_y={off_y}, max_y={max_y}"
+        );
+        (entry.handle.clone(), max_y)
+    });
+
+    handle.set_offset(point(px(0.), px(0.)));
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let tails = v.live_tails().borrow();
+        let entry = tails.get("live-act:a-cmd").unwrap();
+        assert!(!entry.pinned, "scrolling up must pause auto-scroll");
+        assert!(
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .any(|(id, _, _)| id == "tail-live:live-act:a-cmd"),
+            "Jump to live button must appear when unpinned"
+        );
+    });
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "act-output",
+                "thread": "parent",
+                "turn": 1,
+                "act": "a-cmd",
+                "text": "\nline 33: streaming chunk\nline 34: more output"
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let tails = v.live_tails().borrow();
+        let entry = tails.get("live-act:a-cmd").unwrap();
+        let off_y: f32 = entry.handle.offset().y.into();
+        assert!(!entry.pinned, "new chunk must not forcibly re-pin while scrolled up");
+        assert!(
+            off_y.abs() <= 2.0,
+            "scroll position must stay paused near top while reading: off_y={off_y}"
+        );
+    });
+
+    click_drawer_control(&view, win, "tail-live:live-act:a-cmd");
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let tails = v.live_tails().borrow();
+        let entry = tails.get("live-act:a-cmd").unwrap();
+        let new_max_y: f32 = entry.handle.max_offset().y.into();
+        let off_y: f32 = entry.handle.offset().y.into();
+        assert!(entry.pinned, "Jump to live must re-pin the tail");
+        assert!(new_max_y >= max_y);
+        assert!(
+            (off_y + new_max_y).abs() <= 2.0,
+            "Jump to live must jump back to bottom edge: off_y={off_y}, max_y={new_max_y}"
+        );
+        assert!(
+            !v.frame
+                .borrow()
+                .controls
+                .iter()
+                .any(|(id, _, _)| id == "tail-live:live-act:a-cmd"),
+            "Jump to live button hides once re-pinned"
+        );
+    });
+}
+
+#[gpui::test]
+fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_redacts_shares(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::controller::AgentIntent;
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let now = crate::agent::unix_now();
+    model.update(cx, |m, _| {
+        m.preferences.reduced_motion = false;
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Active footer",
+                "cwd": "/tmp",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Check clipboard and format",
+                    "answer": "Initial pass completed.",
+                    "state": "working",
+                    "started": now - 95,
+                    "compactions": [{
+                        "compaction": "cmp-1",
+                        "state": "in-progress",
+                        "started": now - 8,
+                        "at": 23,
+                        "order": 3
+                    }],
+                    "thoughts": [{
+                        "thought": "th-live",
+                        "text": "**Checking**\nStep 1\n\n**Formatting multiline code**\nWrapping fixtures",
+                        "at": 23,
+                        "order": 4
+                    }],
+                    "acts": [
+                        {"act": "a-settled", "kind": "command", "title": "cargo check", "state": "done", "at": 0, "order": 1},
+                        {
+                            "act": "a-clip",
+                            "kind": "read",
+                            "title": "crowbar_read_clipboard",
+                            "state": "working",
+                            "detail": "{\"kind\":\"clipboard\",\"mime\":\"text/plain\",\"bytes\":64,\"truncated\":false,\"timestamp\":100}",
+                            "at": 23,
+                            "order": 5
+                        }
+                    ]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(560.), px(720.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels.contains(&"Ran 1 command"),
+        "settled burst stays above: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.starts_with("Working for ")),
+        "collapsible working footer header rendered: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.starts_with("Compacting for ")),
+        "live compaction row rendered: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Formatting multiline code"),
+        "live reasoning headline rendered: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Reading clipboard"),
+        "share read live row keeps safe title: {labels:?}"
+    );
+
+    click_drawer_control(&view, win, "thought:th-live");
+    click_drawer_control(&view, win, "act:a-clip");
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.expanded_thoughts.contains("th-live"));
+        assert!(snap.expanded_acts.contains("a-clip"));
+    });
+    let expanded_tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let all_text: String = expanded_tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !all_text.contains("\"kind\":\"clipboard\""),
+        "share read detail must show formatted ShareAudit summary, never raw JSON: {all_text}"
+    );
+}
+
+#[gpui::test]
+fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_and_narrow_bounds(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::controller::{AgentEffect, AgentIntent, ThreadAction};
+    use crate::agent::types::AgentCommand;
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let now = crate::agent::unix_now();
+
+    model.update(cx, |m, _| {
+        m.preferences.reduced_motion = false;
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/tmp",
+                "working": false,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Watch the deploy",
+                    "answer": "Waiting for the scheduled check.",
+                    "state": "done",
+                    "started": now - 60,
+                    "ended": now - 50
+                }]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [{
+                    "wait": "w-time-1",
+                    "thread": "parent",
+                    "on": "time",
+                    "what": "Very long scheduled wait description that must ellipsize cleanly on narrow drawers",
+                    "repeat": true,
+                    "next": now + 185,
+                    "set": now - 50,
+                    "turns": 1,
+                    "came": false
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "DP-1".into(), 0., 1280., false, cx));
+    for width in [360.0_f32, 380.0_f32] {
+        win.simulate_resize(size(px(width), px(720.)));
+        win.run_until_parked();
+
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let mut saw_summary = false;
+        let mut saw_details = false;
+        let mut saw_stop = false;
+        for (_, node) in &tree.nodes {
+            let Some(rect) = node.bounds() else {
+                continue;
+            };
+            let logical_right = rect.x1 / scale;
+            if node.role() == gpui::Role::Status && node.label().is_some_and(|l| l.starts_with("Waiting · ")) {
+                saw_summary = true;
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "waiting summary clipped past {width}px ({rect:?}, scale={scale})"
+                );
+            }
+            if node.role() == gpui::Role::Button && node.label() == Some("Show waiting details") {
+                saw_details = true;
+                assert!(rect.width() > 0.0);
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "Details button clipped past {width}px ({rect:?}, scale={scale})"
+                );
+            }
+            if node.role() == gpui::Role::Button && node.label() == Some("Stop wait") {
+                saw_stop = true;
+                assert!(rect.width() > 0.0);
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "Stop button clipped past {width}px ({rect:?}, scale={scale})"
+                );
+            }
+        }
+        assert!(
+            saw_summary && saw_details && saw_stop,
+            "expected summary, Details, and inline Stop at {width}px"
+        );
+    }
+
+    click_drawer_control(&view, win, "waits");
+    view.read_with(win, |v, cx| {
+        assert!(!v.model.read(cx).agent.render_snapshot().waits_folded);
+    });
+
+    let end_wait_effects = model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::EndWait("w-time-1".into())))
+    });
+    assert!(
+        end_wait_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::EndWait { wait }) if wait == "w-time-1"
+        )),
+        "Lever wait Stop must dispatch ClientRequest::EndWait: {end_wait_effects:?}"
+    );
+
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply": "waits", "waits": []})).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/tmp",
+                "working": true,
+                "turns": [{
+                    "turn": 2,
+                    "message": "Watch the build log",
+                    "answer": "",
+                    "state": "working",
+                    "started": now - 15,
+                    "acts": [{
+                        "act": "a-tail",
+                        "kind": "command",
+                        "title": "tail -f /var/log/build.log",
+                        "state": "working",
+                        "detail": "step 1 ok\nstep 2 running",
+                        "at": 0,
+                        "order": 1
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(ids.iter().any(|id| id == "waits"), "Details toggle present: {ids:?}");
+        assert!(
+            ids.iter().any(|id| id == "stop-wait-turn"),
+            "in-turn waiting command exposes stop-wait-turn: {ids:?}"
+        );
+        assert!(
+            v.live_tails().borrow().contains_key("wait-act:a-tail"),
+            "expanded Details mounts live tail box for in-turn waiting command"
+        );
+    });
+    let stop_turn_effects = model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::StopWaitingTurn))
+    });
+    assert!(
+        stop_turn_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, .. }) if thread == "parent"
+        )),
+        "in-turn command Stop must interrupt active turn: {stop_turn_effects:?}"
+    );
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/tmp",
+                "working": true,
+                "turns": [{
+                    "turn": 3,
+                    "message": "Wait on child review",
+                    "answer": "",
+                    "state": "working",
+                    "started": now - 20,
+                    "acts": [{
+                        "act": "a-child-wait",
+                        "kind": "wait",
+                        "title": "Waiting on child review t-child-1",
+                        "state": "working",
+                        "at": 0,
+                        "order": 1
+                    }],
+                    "tasks": [{
+                        "id": "rev-1",
+                        "group": "g-1",
+                        "kind": "review",
+                        "purpose": "Audit waiting bar",
+                        "turn": 3,
+                        "position": 0,
+                        "state": "working",
+                        "instance": "codex",
+                        "model": "gpt-5.4",
+                        "child": {"thread": "t-child-1", "turn": 1},
+                        "started": now - 20
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(
+            ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
+            "wait linked to delegated child must scope Stop to that child: {ids:?}"
+        );
+    });
+    let stop_child_effects = model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::StopWaitingChild("t-child-1".into())))
+    });
+    assert!(
+        stop_child_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: None }) if thread == "t-child-1"
+        )),
+        "scoped child Stop must stop only the child thread: {stop_child_effects:?}"
+    );
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "waits",
+                "waits": [
+                    {
+                        "wait": "w-a",
+                        "thread": "parent",
+                        "on": "file_changed",
+                        "what": "Cargo.toml changes",
+                        "repeat": false,
+                        "set": now - 10,
+                        "turns": 0,
+                        "came": false
+                    },
+                    {
+                        "wait": "w-b",
+                        "thread": "parent",
+                        "on": "notification_arrived",
+                        "what": "CI notification",
+                        "repeat": true,
+                        "held": "too-often",
+                        "set": now - 10,
+                        "turns": 4,
+                        "came": false
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    let multi_tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let multi_labels: Vec<&str> = multi_tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        multi_labels.contains(&"Waiting · 3 active (1 held)"),
+        "multiple waits show combined summary with held count: {multi_labels:?}"
+    );
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(
+            ids.iter().any(|id| id == "end-wait:w-a"),
+            "per-wait Stop for w-a: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id == "end-wait:w-b"),
+            "per-wait Stop for w-b: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
+            "per-wait Stop for delegated child: {ids:?}"
+        );
     });
 }
 

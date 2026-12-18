@@ -1112,6 +1112,20 @@ today from the deliveries that establish these guarantees.
   or visible Asks on version 2 of the private Wayland manager. Use that
   set for pending root decisions. A helper connecting or an automatic
   allowance needs no answer from the person.
+- **Stream turn activity and unify waiting controls in the drawer.** Lever
+  persists and streams reasoning traces (`thought`), context compaction status
+  (`compaction`), bounded live command output (`act-output`), and child task
+  excerpts alongside acts and durable waits, ordering timeline entries with a
+  thread-wide sequence and preserving `ShareAudit` redaction across live output
+  and saved details. The shell renders each turn as an interleaved chronological
+  timeline with collapsed work bursts, inline native and delegated agent rows
+  that open into the right-side pane, a collapsible active-turn footer
+  (`Working for <elapsed>`) with left-to-right shimmering live status rows and
+  edge-pinned command output tails, and a single inline `Waiting` row above the
+  composer unifying durable Lever waits with active in-turn waiting commands
+  and scoped `Stop` dispatch (`EndWait`, child `Stop`, or active-turn `Stop`).
+  The shimmer ticker runs only while a live row is visible in an open, connected
+  drawer and falls back to steady rendering under reduced motion.
 - **A thread action needs a live caller.** Bind the bridge call to its
   process, authenticated harness, main session and turn. Require the
   same project membership as a history read and verify both folders and

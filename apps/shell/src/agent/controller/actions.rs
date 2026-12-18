@@ -23,6 +23,9 @@ impl AgentController {
                 | ThreadAction::Subagent(_)
                 | ThreadAction::CloseSubagent
                 | ThreadAction::Waits
+                | ThreadAction::ToggleLiveFooter(_)
+                | ThreadAction::StopWaitingChild(_)
+                | ThreadAction::StopWaitingTurn
                 | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
                 | ThreadAction::OpenSettings { .. }
@@ -1037,6 +1040,22 @@ impl AgentController {
                 }));
             }
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
+            ThreadAction::ToggleLiveFooter(turn) => {
+                if !self.unfolded.collapsed_live_footers.remove(&turn) {
+                    self.unfolded.collapsed_live_footers.insert(turn);
+                }
+            }
+            ThreadAction::StopWaitingChild(thread) => {
+                let can_stop = self.state.can_stop_listed(&thread)
+                    || self
+                        .state
+                        .active_tasks()
+                        .any(|task| task.child.as_ref().is_some_and(|c| c.thread == thread));
+                if self.state.connected() && can_stop {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: None }));
+                }
+            }
+            ThreadAction::StopWaitingTurn => return false,
             ThreadAction::HeaderMenu => {
                 self.unfolded.header_menu = !was_header_menu && self.state.thread_options_available();
                 if self.unfolded.header_menu {

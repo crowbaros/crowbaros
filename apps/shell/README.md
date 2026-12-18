@@ -39,7 +39,7 @@ Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-ma
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
-`review-unknown`, `timeline`, `timeline-expanded`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, reviews and their evidence.
@@ -774,6 +774,7 @@ historical behavior evidence, not a current Fedora workflow.
   one-line row (`Context compacted`, `Compacting…`, `Compaction failed`, or `Compaction
   cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
   A turn's `turn.changes` file link stays visible after the answer without opening a burst.
+  While a turn works, a collapsible active-turn footer (`Working for <elapsed>`, `working-footer:<turn>`) sits at the bottom below settled prose, collapsed earlier bursts, and inline agent rows. Inside it, live status rows for in-progress compaction (`Compacting…` / `Compacting for <elapsed>`), live reasoning (`thought:<id>`), and the current edit or tool (`act:<id>`) animate with a muted-to-foreground left-to-right shimmer wave that ticks only while a live row is visible in an open, connected drawer and falls back to steady text under reduced motion. Clicking the live reasoning row expands the streaming trace in real time; clicking a live command row expands an auto-scrolling stdout/stderr tail that stays pinned to the bottom edge until the person scrolls up and offers **Jump to live** (`tail-live:<key>`) to re-pin. Share reads show only `ShareAudit` metadata in live and settled details.
   Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
   mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
   or completion time. Clicking a native subagent row opens its prompt, acts, messages, and
@@ -944,7 +945,8 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `waits`, `thread-more`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `working-footer:<turn>`,
+  `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
@@ -1106,21 +1108,24 @@ historical behavior evidence, not a current Fedora workflow.
   to send again. Recovery never sends a message or grants access.
   If the drawer reports it cannot save drafts, keep the shell open and
   check local storage before restarting.
-- A thread's waits that outlast their turn, and its schedules, are listed
-  just above the message box, under a line that counts them and those held
-  (`waits`), which folds the list away.
-  Each says what it waits on (a time for once in the person's own time), and
-  how it stands: when a schedule next comes, once or each time, how many
-  turns it has started, that it came and its turn starts when the thread is
-  free, or that it is held, by a Stop until the person's next message or for
-  coming too often, or that what it waited for passed while it was held, so
-  it will not come. **End** ends it at once. Past three waits the rows
-  scroll, and the heading says how many there are, so the message box stays
-  in reach in the smallest window. Each thread's details in the list
-  show how many waits it has and how many are held. The
-  shell asks Lever for every wait when it connects, and follows each change.
-  A turn a wait started shows what came, with a clock, where the person's
-  message would be, and offers no **Send again**.
+- A thread's durable Lever waits, schedules, and active in-turn waiting or
+  background commands (such as `sleep`, `tail -f`, `watch`, `monitor`, or
+  waiting tool acts) share one inline `Waiting · <summary>   Details  Stop` row
+  above the message box. While any wait is active and reduced motion is off,
+  the icon and summary label animate with the left-to-right shimmer; held waits
+  render steady. **Details** (`waits`) expands real-time details in place:
+  live auto-scrolling terminal output tails for waiting commands (pausing when
+  scrolled up, with **Jump to live**), schedules with live remaining countdowns
+  and held or came status for durable Lever waits, and a scrollable per-wait
+  list when several waits are active together. **Stop** is scoped to the entry:
+  it ends a single durable Lever wait (`end-wait:<id>`), stops a uniquely
+  identified delegated child (`stop-wait-child:<thread>`), or interrupts the
+  active turn (`stop-wait-turn`) for an in-turn harness command that cannot be
+  cancelled individually. Each thread's details in the list still show how many
+  durable waits it has and how many are held. The shell asks Lever for every
+  wait when it connects, and follows each change. A turn a wait started shows
+  what came, with a clock, where the person's message would be, and offers no
+  **Send again**.
 - A thread's newest turn that failed offers **Send again**, which sends its
   message as the thread's next, as long as a message can be sent and the
   message box is empty. While Lever cannot be reached, a working turn shows
