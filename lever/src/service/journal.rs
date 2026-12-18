@@ -96,6 +96,7 @@ impl WriteBehindJournal {
             || !self.unsaved_request_ends.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
+            || !self.recorded_recoveries.is_empty()
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -343,5 +344,21 @@ impl WriteBehindJournal {
         record.state = end.state.clone();
         record.error = end.error.clone();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UNSAVED_RETRY, WriteBehindJournal};
+
+    #[test]
+    fn recorded_recovery_keeps_the_service_waking_until_retry() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_recorded_recovery("thread");
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        assert_eq!(
+            journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
+            ["thread"]
+        );
     }
 }
