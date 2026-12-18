@@ -34,6 +34,10 @@ and Studio Mode set `color-scheme`.
 | Studio mode, over any theme | 1, dark, as its neutral colours are dark and foot's theme takes it |
 | Nothing saved, or a file it cannot read | 1, dark, the default theme, Nullkeel Dark |
 
+Google Chrome follows `color-scheme` for its window and web content while it
+runs. The [Chrome record](../../docs/development/google-chrome-appearance-2026-12-18.md)
+covers its own settings and what it does with `contrast`.
+
 The `contrast` key is 1 for High contrast and 0 for no preference. Correcting
 an unreadable private palette leaves this preference alone. A desktop trial
 does not change either key.
