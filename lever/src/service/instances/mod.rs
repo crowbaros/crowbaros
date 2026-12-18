@@ -458,7 +458,9 @@ impl Service {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                self.apply_settings_diff(&prev, true, log)
+                let mut effects = self.apply_settings_diff(&prev, true, log);
+                effects.broadcasts.extend(self.take_deferred_broadcasts());
+                effects
             }
             ReloadOutcome::Error(err) => {
                 let _ = log.write(Event::Error, &format!("settings reload failed: {err}"));

@@ -1,6 +1,7 @@
 //! Unit tests for Claude Code protocol builders, formatters, permission
 //! filtering, and private `0600` MCP configuration handling.
 
+use super::events::usable_task_title;
 use super::format::{
     CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question,
@@ -19,6 +20,200 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+#[test]
+fn ignores_shell_scripts_as_subagent_titles() {
+    assert_eq!(
+        usable_task_title(Some("Check the wallpaper")),
+        Some("Check the wallpaper".into())
+    );
+    assert_eq!(
+        usable_task_title(Some("python parser audit")),
+        Some("python parser audit".into())
+    );
+    assert_eq!(
+        usable_task_title(Some("for the settings screen")),
+        Some("for the settings screen".into())
+    );
+    assert_eq!(usable_task_title(Some("cd /tmp/work\npython3 render.py")), None);
+    assert_eq!(usable_task_title(Some("rev=1")), None);
+}
+
+#[test]
+fn ignores_non_agent_task_events() {
+    use super::ClaudeHarness;
+    use crate::harness::HarnessLaunchOptions;
+
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.thread_to_session.insert("parent".into(), "session".into());
+    let mut events = Vec::new();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_bash",
+            "task_id": "bash-task",
+            "tool_use_id": "bash-call",
+            "description": "cd /tmp && cargo test"
+        }),
+        &mut events,
+    );
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "bash-task",
+            "description": "cargo test"
+        }),
+        &mut events,
+    );
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "bash-task",
+            "status": "completed"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.is_empty(),
+        "non-agent tasks must not become subagents: {events:?}"
+    );
+
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_agent",
+            "task_id": "agent-task",
+            "tool_use_id": "agent-call",
+            "description": "Review the settings screen"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "agent-task")),
+        "local agent tasks must still become subagents: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_workflow",
+            "task_id": "workflow-task",
+            "description": "Review the workflow"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "workflow-task")),
+        "agent workflows must still become subagents: {events:?}"
+    );
+
+    for (task_type, task_id) in [
+        ("remote_agent", "remote-task"),
+        ("in_process_teammate", "teammate-task"),
+        ("teammate", "plain-teammate-task"),
+    ] {
+        events.clear();
+        harness.handle_message(
+            json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_type": task_type,
+                "task_id": task_id,
+                "description": "Review the changes"
+            }),
+            &mut events,
+        );
+        assert!(
+            events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == task_id)),
+            "{task_type} tasks must still become subagents: {events:?}"
+        );
+    }
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "legacy-agent",
+            "description": "Review the legacy task"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "legacy-agent")),
+        "tasks without task_type must remain compatible: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "monitor_mcp",
+            "task_id": "mcp-task",
+            "description": "Run an MCP task"
+        }),
+        &mut events,
+    );
+    assert!(events.is_empty(), "MCP tasks must not become subagents: {events:?}");
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_agent",
+            "task_id": "fallback-task",
+            "description": "cd /tmp",
+            "prompt": "Review the project\n\nRead every module and report problems."
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, title: Some(title), .. } if harness_subagent_id == "fallback-task" && title == "Review the project")),
+        "an unusable description must fall back to the prompt: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "fallback-task",
+            "description": "cd /tmp"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.is_empty(),
+        "a shell description must not replace a useful title: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "fallback-task",
+            "description": "Review the settings screen"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, title: Some(title), .. } if harness_subagent_id == "fallback-task" && title == "Review the settings screen")),
+        "a usable progress description must update the title: {events:?}"
+    );
+}
 
 #[test]
 fn maps_all_five_modes_bidirectionally() {

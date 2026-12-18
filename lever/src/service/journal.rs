@@ -6,7 +6,7 @@
 use super::wire::unix_now;
 use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -73,20 +73,30 @@ pub(super) struct WriteBehindJournal {
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
     unsaved_request_ends: Vec<RequestEnd>,
-    task_endings: BTreeMap<String, u64>,
+    task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
+    recorded_recoveries: BTreeSet<String>,
 }
 
 impl WriteBehindJournal {
+    pub(super) fn keep_recorded_recovery(&mut self, thread_id: &str) {
+        self.recorded_recoveries.insert(thread_id.to_string());
+    }
+
+    pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.recorded_recoveries)
+    }
+
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
+            || !self.recorded_recoveries.is_empty()
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -154,15 +164,15 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {
-        self.task_endings.contains_key(thread) || self.stop_pending(Some(thread))
+        self.task_endings.iter().any(|(t, _)| t == thread) || self.stop_pending(Some(thread))
     }
 
     pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
-        self.task_endings.entry(thread).or_insert(turn);
+        self.task_endings.insert((thread, turn));
         self.retry_tasks |= retry;
     }
 
-    pub(super) fn take_task_endings(&mut self) -> BTreeMap<String, u64> {
+    pub(super) fn take_task_endings(&mut self) -> BTreeSet<(String, u64)> {
         self.retry_tasks = false;
         std::mem::take(&mut self.task_endings)
     }
@@ -334,5 +344,47 @@ impl WriteBehindJournal {
         record.state = end.state.clone();
         record.error = end.error.clone();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UNSAVED_RETRY, WriteBehindJournal};
+
+    #[test]
+    fn recorded_recovery_keeps_the_service_waking_until_retry() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_recorded_recovery("thread");
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        assert_eq!(
+            journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
+            ["thread"]
+        );
+    }
+
+    #[test]
+    fn task_endings_wake_only_when_retry_is_requested() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_task_ending("thread".into(), 1, false);
+        assert_eq!(journal.retry_wait(), None);
+        assert_eq!(
+            journal.take_task_endings().into_iter().collect::<Vec<_>>(),
+            [("thread".into(), 1)]
+        );
+        journal.keep_task_ending("thread".into(), 1, true);
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        journal.take_task_endings();
+        assert_eq!(journal.retry_wait(), None);
+    }
+
+    #[test]
+    fn task_endings_keep_every_turn_of_a_thread() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_task_ending("thread".into(), 1, false);
+        journal.keep_task_ending("thread".into(), 2, false);
+        assert_eq!(
+            journal.take_task_endings().into_iter().collect::<Vec<_>>(),
+            [("thread".into(), 1), ("thread".into(), 2)]
+        );
     }
 }

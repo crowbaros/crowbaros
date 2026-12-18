@@ -1044,6 +1044,55 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
+        self.journal.take_recorded_recoveries()
+    }
+
+    pub(super) fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.journal.flush(self.store);
+        if self.journal.has_unsaved_for_thread(thread_id) {
+            self.journal.keep_recorded_recovery(thread_id);
+            return Vec::new();
+        }
+        let ended = match self.store.interrupt_thread_working(thread_id, unix_now()) {
+            Ok(ended) => ended,
+            Err(err) => {
+                store_failed(log, &err);
+                self.journal.keep_recorded_recovery(thread_id);
+                return Vec::new();
+            }
+        };
+        let mut task_turns = ended.turns.clone();
+        for (turn, _) in &ended.subagents {
+            if !task_turns.contains(turn) {
+                task_turns.push(*turn);
+            }
+        }
+        for turn in task_turns {
+            match self.store.is_assigned_turn(thread_id, turn) {
+                Ok(false) => {}
+                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), turn, true),
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.journal.keep_task_ending(thread_id.to_string(), turn, true);
+                }
+            }
+        }
+        let mut broadcasts = ended
+            .subagents
+            .into_iter()
+            .map(|(turn, record)| Broadcast {
+                thread_id: thread_id.to_string(),
+                message: super::wire::subagent_event(thread_id, turn, &record),
+            })
+            .collect::<Vec<_>>();
+        broadcasts.extend(ended.turns.into_iter().map(|turn| Broadcast {
+            thread_id: thread_id.to_string(),
+            message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
+        }));
+        broadcasts
+    }
+
     pub(super) fn fork_thread(&self, request: &ForkThread) -> Result<(String, ForkOrigin), ProjectError> {
         if self.turns.deleting(&request.thread)
             || self.turns.session_reset_pending(&request.thread)

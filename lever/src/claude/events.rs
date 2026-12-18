@@ -3,6 +3,34 @@
 use super::*;
 use crate::harness::REVIEW_ACCESS;
 
+pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    let first = value.lines().next()?.trim();
+    let mut words = first.split_whitespace();
+    let command = words.next().unwrap_or("");
+    let argument = words.next().unwrap_or("");
+    let assignment = command.split_once('=').is_some_and(|(name, value)| {
+        !name.is_empty() && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    let command_like = first.starts_with("#!")
+        || first.contains(" && ")
+        || first.contains(" || ")
+        || first.starts_with("./")
+        || first.starts_with('/')
+        || first.starts_with('~')
+        || assignment
+        || matches!(command, "bash" | "sh" | "zsh" | "cd" | "cat" | "env" | "export" | "set")
+            && (argument.starts_with('.')
+                || argument.starts_with('/')
+                || argument.starts_with('~')
+                || argument.starts_with('-')
+                || first.contains('='));
+    if first.is_empty() || value.contains('\n') || first.chars().count() > 120 || command_like {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
     let used = body["totalTokens"].as_u64()?;
     let window = body["maxTokens"].as_u64().filter(|n| *n > 0)?;
@@ -984,6 +1012,14 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
+                if value.get("task_type").and_then(Value::as_str).is_some_and(|task_type| {
+                    !matches!(
+                        task_type,
+                        "local_agent" | "local_workflow" | "remote_agent" | "in_process_teammate" | "teammate"
+                    )
+                }) {
+                    return;
+                }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let raw_task_id = value
                     .get("task_id")
@@ -1012,8 +1048,16 @@ impl ClaudeHarness {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let title = desc
-                    .or_else(|| launch.as_ref().and_then(|l| l.title.clone()))
+                let prompt = value
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| launch.as_ref().and_then(|l| l.prompt.clone()));
+                let title = usable_task_title(desc.as_deref())
+                    .or_else(|| usable_task_title(launch.as_ref().and_then(|l| l.title.as_deref())))
+                    .or_else(|| usable_task_title(prompt.as_deref().and_then(|p| p.lines().next())))
                     .unwrap_or_else(|| "Subagent".to_string());
                 self.task_titles.insert(task_id.clone(), title.clone());
 
@@ -1026,13 +1070,6 @@ impl ClaudeHarness {
                     from_launcher: false,
                 });
 
-                let prompt = value
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| launch.and_then(|l| l.prompt));
                 if let Some(prompt_text) = prompt
                     && self.prompted_subagents.insert(task_id.clone())
                 {
@@ -1058,6 +1095,13 @@ impl ClaudeHarness {
                 if raw_task_id.is_empty() {
                     return;
                 }
+                if !self
+                    .thread_subagent_ids
+                    .get(&thread_id)
+                    .is_some_and(|ids| ids.contains(raw_task_id))
+                {
+                    return;
+                }
                 let new_title = value
                     .get("patch")
                     .and_then(|p| p.get("description"))
@@ -1066,14 +1110,14 @@ impl ClaudeHarness {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                if let Some(ref t) = new_title
-                    && self.task_titles.get(raw_task_id) != Some(t)
+                if let Some(t) = new_title.as_deref().and_then(|title| usable_task_title(Some(title)))
+                    && self.task_titles.get(raw_task_id) != Some(&t)
                 {
                     self.task_titles.insert(raw_task_id.to_string(), t.clone());
                     events.push(HarnessEvent::SubagentUpdated {
                         thread_id,
                         harness_subagent_id: raw_task_id.to_string(),
-                        title: new_title,
+                        title: Some(t),
                         state: None,
                         error: None,
                         from_launcher: false,
@@ -1089,6 +1133,13 @@ impl ClaudeHarness {
                     .or_else(|| self.launcher_to_task.get(tool_use_id).map(String::as_str))
                     .unwrap_or("");
                 if task_id.is_empty() {
+                    return;
+                }
+                if !self
+                    .thread_subagent_ids
+                    .get(&thread_id)
+                    .is_some_and(|ids| ids.contains(task_id))
+                {
                     return;
                 }
                 let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");

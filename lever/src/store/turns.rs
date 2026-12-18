@@ -6,7 +6,7 @@ use super::Store;
 use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{ActState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 
 pub use crowbar_protocol::lever::ANSWER_BREAK;
@@ -14,6 +14,12 @@ pub use crowbar_protocol::lever::ANSWER_BREAK;
 /// An act as the record has it: its ID, its turn, its kind, title, state,
 /// and detail, and where in the answer it falls.
 type ExistingAct = (String, u64, String, String, ActState, Option<String>, Option<u64>);
+
+/// Records that SQLite still considered working when a harness stopped.
+pub(crate) struct InterruptedThreadWork {
+    pub(crate) turns: Vec<u64>,
+    pub(crate) subagents: Vec<(u64, SubagentRecord)>,
+}
 
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
@@ -511,6 +517,77 @@ impl Store {
             )
             .map_err(|e| format!("could not mark working subagents interrupted: {e}"))?;
         Ok(interrupted)
+    }
+
+    /// Marks the turns and subagents that SQLite still considers working for
+    /// one thread as interrupted after its in-memory harness state is gone.
+    pub(crate) fn interrupt_thread_working(&self, thread_id: &str, now: i64) -> Result<InterruptedThreadWork, String> {
+        self.all_or_none("interrupt thread work", || {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT turn_number FROM turns WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number")
+                .map_err(|e| format!("could not prepare thread working turns query: {e}"))?;
+            let turns = stmt
+                .query_map([thread_id], |r| r.get::<_, i64>(0).map(|turn| turn as u64))
+                .map_err(|e| format!("could not query thread working turns: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("could not read thread working turn row: {e}"))?;
+            drop(stmt);
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, turn_number, title, created_at FROM subagents \
+                     WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number, seq",
+                )
+                .map_err(|e| format!("could not prepare thread working subagents query: {e}"))?;
+            let subagents = stmt
+                .query_map([thread_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })
+                .map_err(|e| format!("could not query thread working subagents: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("could not read thread working subagent row: {e}"))?;
+            drop(stmt);
+            if !turns.is_empty() || !subagents.is_empty() {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                        params![now, thread_id],
+                    )
+                    .map_err(|e| format!("could not mark thread turns interrupted: {e}"))?;
+                self.conn
+                    .execute(
+                        "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                        params![now, thread_id],
+                    )
+                    .map_err(|e| format!("could not mark thread subagents interrupted: {e}"))?;
+                self.touch_thread(thread_id, now)?;
+            }
+            let subagents = subagents
+                .into_iter()
+                .map(|(id, turn, title, started)| {
+                    (
+                        turn,
+                        SubagentRecord {
+                            id,
+                            title,
+                            state: SubagentState::Interrupted,
+                            error: None,
+                            started,
+                            ended: Some(now),
+                            messages: Vec::new(),
+                            acts: Vec::new(),
+                        },
+                    )
+                })
+                .collect();
+            Ok(InterruptedThreadWork { turns, subagents })
+        })
     }
 
     /// Inserts or updates an act and returns `(recorded_turn, ActRecord)` with

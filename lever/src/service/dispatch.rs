@@ -119,6 +119,7 @@ impl Service {
         }
         self.peers.request_sender = None;
         self.peers.request_process = None;
+        outcome.broadcasts.extend(self.take_deferred_broadcasts());
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();

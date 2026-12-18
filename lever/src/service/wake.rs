@@ -9,6 +9,7 @@ use crate::log::Log;
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
+        let mut answered = wire::Effects::default();
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
                 let key = match &request {
@@ -17,9 +18,11 @@ impl Service {
                 };
                 let mut outcome = self.route_in_directory(client, request, log);
                 outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
-                effects.push_outcome(Some(client.peer_id), outcome);
+                answered.push_outcome(Some(client.peer_id), outcome);
             }
         }
+        effects.broadcasts.extend(self.take_deferred_broadcasts());
+        effects.extend(answered);
         effects
     }
 
@@ -142,6 +145,10 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
+        let pending_recoveries = self.record().take_recorded_recoveries();
+        for thread_id in pending_recoveries {
+            effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
+        }
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
@@ -327,7 +334,7 @@ impl Service {
             ));
         }
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
-        self.reap_stale_and_idle_harnesses(log);
+        effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.finish_tasks(log));
         effects.broadcasts.extend(self.drain_queues(&starts, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));

@@ -53,6 +53,517 @@ mod wire;
 
 pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::ProductionHarnessFactory;
+    use crate::log::Log;
+    use crate::store::Store;
+    use std::time::Duration;
+
+    #[test]
+    fn recorded_recovery_waits_for_an_active_turn_without_a_harness_slot() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-service-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        Store::open(&db_path, now).unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+        drop(db);
+
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('thread', 1, 'Message', 'working', ?1)",
+            [now],
+        )
+        .unwrap();
+        drop(db);
+        let meta = service.store.thread_meta("thread").unwrap().unwrap();
+        service.turns.begin_working_turn(
+            "thread".to_string(),
+            turns::WorkingTurn::harness(1, meta, turns::TurnDispatch::WaitingForSession),
+        );
+        assert!(service.slot_has_active_work(&HarnessKey::Thread("thread".to_string())));
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+
+        assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "working"
+        );
+        assert_eq!(
+            service
+                .journal
+                .take_recorded_recoveries()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["thread"]
+        );
+        service.turns.take_working_turn("thread");
+        let broadcasts = service.recover_recorded_thread("thread", &mut log);
+        assert_eq!(broadcasts.len(), 1);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recorded_recovery_retries_after_a_storage_failure() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-retry-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('thread', 1, 'Message', 'working', ?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER deny_interrupt BEFORE UPDATE OF state ON turns
+             WHEN NEW.state='interrupted' BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        drop(db);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
+        assert_eq!(service.journal.retry_wait(), Some(journal::UNSAVED_RETRY));
+
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("DROP TRIGGER deny_interrupt").unwrap();
+        drop(db);
+        let effects = service.wake(&mut log);
+        assert_eq!(effects.broadcasts.len(), 1);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(service.journal.retry_wait(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recorded_recovery_preserves_an_unsaved_turn_ending() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-unsaved-recovery-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('thread', 1, 'Message', 'working', ?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER deny_end BEFORE UPDATE OF state ON turns
+             WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        drop(db);
+        service
+            .journal
+            .push_turn_ending("thread", 1, crowbar_protocol::lever::TurnState::Done, None);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "working"
+        );
+        db.execute_batch("DROP TRIGGER deny_end").unwrap();
+        drop(db);
+        assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "done"
+        );
+        service.wake(&mut log);
+        assert_eq!(service.journal.retry_wait(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recorded_recovery_finishes_an_assigned_child_turn() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-assigned-recovery-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+                ('parent','Parent','/',{now},{now}), ('child','Child','/',{now},{now});
+             INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES
+                ('parent',1,'Parent message','done',{now}), ('child',1,'Message','working',{now});
+             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                VALUES ('group','parent',1,'caller','hash',{now});
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+        ))
+        .unwrap();
+        drop(db);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        assert_eq!(service.recover_recorded_thread("child", &mut log).len(), 1);
+        assert_eq!(service.journal.retry_wait(), Some(journal::UNSAVED_RETRY));
+        let effects = service.wake(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| matches!(
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Task { .. })
+        )));
+        assert_eq!(service.journal.retry_wait(), None);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert!(
+            db.query_row("SELECT ended_at IS NOT NULL FROM tasks WHERE id='task'", [], |row| row
+                .get::<_, bool>(
+                0
+            ))
+            .unwrap()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recorded_recovery_preserves_an_unsaved_subagent_ending() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-unsaved-subagent-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',?1,?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at) VALUES ('thread',1,'Message','done',?1,?1)",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
+                ('sub','thread',1,'session','Helper','working',?1,1),
+                ('stale','thread',1,'stale-session','Stale helper','working',?1,2)",
+            [now],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER deny_subagent_end BEFORE UPDATE OF state ON subagents
+             WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        drop(db);
+        service
+            .journal
+            .push_subagent_ending("thread", "sub", crowbar_protocol::lever::SubagentState::Done, None);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='sub'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "working"
+        );
+        db.execute_batch("DROP TRIGGER deny_subagent_end").unwrap();
+        drop(db);
+        let effects = service.wake(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| matches!(
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Subagent { .. })
+        )));
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='sub'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "done"
+        );
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='stale'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(service.journal.retry_wait(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recorded_recovery_finishes_an_assigned_stale_subagent() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-assigned-subagent-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+                ('parent','Parent','/',{now},{now}), ('child','Child','/',{now},{now});
+             INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at) VALUES
+                ('parent',1,'Parent message','done',{now},{now}), ('child',1,'Message','done',{now},{now});
+             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+                VALUES ('sub','child',1,'session','Helper','working',{now},1);
+             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                VALUES ('group','parent',1,'caller','hash',{now});
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+        ))
+        .unwrap();
+        drop(db);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        assert_eq!(service.recover_recorded_thread("child", &mut log).len(), 1);
+        assert_eq!(service.journal.retry_wait(), Some(journal::UNSAVED_RETRY));
+        let effects = service.wake(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| matches!(
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Task { .. })
+        )));
+        assert_eq!(service.journal.retry_wait(), None);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='sub'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT state FROM tasks WHERE id='task' AND ended_at IS NOT NULL",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "done"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn probe_ready_returns_deferred_recovery_broadcasts() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-probe-recovery-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let service_store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            service_store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        service.defer_broadcast(wire::Broadcast {
+            thread_id: "thread".into(),
+            message: crowbar_protocol::lever::Event::Activity {
+                working: Vec::new(),
+                waiting: Vec::new(),
+            }
+            .into(),
+        });
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let effects = service.probe_ready(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| {
+            broadcast.thread_id == "thread"
+                && matches!(
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Activity { .. })
+                )
+        }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn probe_ready_orders_deferred_broadcasts_before_saved_query_events() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-probe-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let service_store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            service_store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',?1,?1)",
+            [now],
+        )
+        .unwrap();
+        drop(db);
+        service.defer_broadcast(wire::Broadcast {
+            thread_id: "thread".into(),
+            message: crowbar_protocol::lever::Event::Activity {
+                working: Vec::new(),
+                waiting: Vec::new(),
+            }
+            .into(),
+        });
+        service.wait_for_saved_catalog(
+            SendClient {
+                peer_id: 1,
+                caller: SendCaller::Person,
+                from_surface: false,
+            },
+            crowbar_protocol::lever::ClientRequest::SetEffort {
+                thread: "thread".into(),
+                effort: None,
+            },
+        );
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let effects = service.probe_ready(&mut log);
+        let activity = effects
+            .broadcasts
+            .iter()
+            .position(|broadcast| {
+                matches!(
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Activity { .. })
+                )
+            })
+            .unwrap();
+        let thread_updated = effects
+            .broadcasts
+            .iter()
+            .position(|broadcast| {
+                matches!(
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::ThreadUpdated { .. })
+                )
+            })
+            .unwrap();
+        assert!(activity < thread_updated);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{DRAWER_LIST_SUBSCRIPTION, THREAD_LIST_SUBSCRIPTION, names_a_thread, unix_now};
@@ -577,6 +1088,15 @@ impl Service {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns)
     }
 
+    pub(super) fn recover_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<wire::Broadcast> {
+        let key = HarnessKey::Thread(thread_id.to_owned());
+        if self.slot_has_active_work(&key) {
+            self.journal.keep_recorded_recovery(thread_id);
+            return Vec::new();
+        }
+        self.record().interrupt_recorded_thread(thread_id, log)
+    }
+
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {
@@ -737,6 +1257,14 @@ impl Service {
 
     fn defer_broadcast(&mut self, broadcast: wire::Broadcast) {
         self.peers.keep_broadcasts([broadcast]);
+    }
+
+    fn defer_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
+        self.peers.keep_broadcasts(broadcasts);
+    }
+
+    fn take_deferred_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        self.peers.take_broadcasts()
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

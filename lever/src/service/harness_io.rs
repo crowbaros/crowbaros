@@ -50,7 +50,8 @@ impl Service {
         effects
     }
 
-    pub(super) fn reap_stale_and_idle_harnesses(&mut self, log: &mut Log) {
+    pub(super) fn reap_stale_and_idle_harnesses(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
+        let mut broadcasts = Vec::new();
         for key in self.harnesses.keys() {
             if !self.harnesses.holds(&key) {
                 continue;
@@ -58,7 +59,11 @@ impl Service {
             let stale = self.harnesses.is_env_stale(&key);
             let active = self.slot_has_active_work(&key);
             if stale && !active {
+                let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
+                if let Some(thread_id) = thread_id {
+                    broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
+                }
             } else if let HarnessKey::Probe(ref inst_id) = key
                 && self.models_refresh_pending(inst_id)
                 && !active
@@ -66,9 +71,14 @@ impl Service {
                 let inst_id = inst_id.clone();
                 self.refresh_models_after_sign_in(&key, &inst_id, log);
             } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) {
+                let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after idle timeout", log);
+                if let Some(thread_id) = thread_id {
+                    broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
+                }
             }
         }
+        broadcasts
     }
 
     pub(super) fn harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
@@ -145,7 +155,7 @@ impl Service {
         // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
         effects.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
-        self.reap_stale_and_idle_harnesses(log);
+        effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.drain_queues(&[], log));
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
