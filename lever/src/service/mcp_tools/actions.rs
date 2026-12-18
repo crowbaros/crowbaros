@@ -1,6 +1,8 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
-use super::super::thread_access::{PermissionCheck, ThreadPermit, live_mode, stale, unavailable, within};
+use super::super::thread_access::{
+    InstanceReadiness, PermissionCheck, ThreadPermit, checking_instances, live_mode, stale, unavailable, within,
+};
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
 use super::super::{SendCaller, SendClient};
@@ -205,7 +207,7 @@ impl Action {
             session: prior.harness_session_id.clone().filter(|_| current == id),
             message: args.message,
         };
-        if !permit.current(service) {
+        if !permit.base_current(service) {
             return Err(unavailable());
         }
         Ok(Self {
@@ -387,6 +389,11 @@ impl Action {
 }
 
 impl Action {
+    fn waiting_for_instances(&self, service: &Service) -> bool {
+        matches!(&self.stage, Stage::Checking(check) if check.waiting_for_instances())
+            || (matches!(self.stage, Stage::Catalog) && service.checking_instances())
+    }
+
     fn advance(
         &mut self,
         service: &mut Service,
@@ -396,7 +403,11 @@ impl Action {
     ) -> Poll<Result<Option<ReplyFrame>, RequestOutcome>> {
         let thread = &self.permit.target;
         if Instant::now() >= self.deadline {
-            return Poll::Ready(Err(stale()));
+            return Poll::Ready(Err(if self.waiting_for_instances(service) {
+                checking_instances()
+            } else {
+                stale()
+            }));
         }
         if let Stage::Starting(turn) = self.stage {
             return service.action_prompt_sent(thread, turn).map(|sent| {
@@ -439,8 +450,26 @@ impl Action {
             if check.poll(service, &mut self.permit)?.is_pending() {
                 return Poll::Pending;
             }
-        } else if !self.permit.current(service) {
-            return Poll::Ready(Err(stale()));
+            if check.take_waited_for_instances()
+                && !self.approved
+                && self.choice.is_none()
+                && self.request.is_some()
+                && (self.target.meta.working_turn.is_none() || self.delivery == Delivery::Restart)
+            {
+                self.permit.model = service.model_for_message(
+                    &self.permit.instance.id,
+                    &self.target.meta.cwd,
+                    None,
+                    self.target.meta.model.clone(),
+                );
+            }
+        } else {
+            if !self.permit.base_current(service) {
+                return Poll::Ready(Err(stale()));
+            }
+            if let InstanceReadiness::Unavailable(err) = self.permit.instance_readiness(service) {
+                return Poll::Ready(Err(err));
+            }
         }
         let thread = &self.permit.target;
         if Target::read(service, thread).as_ref() != Some(&self.target) {

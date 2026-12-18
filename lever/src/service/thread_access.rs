@@ -24,6 +24,19 @@ pub(super) fn stale() -> RequestOutcome {
     )
 }
 
+pub(super) fn checking_instances() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Working,
+        "Lever is still checking harness sign-in. Try again shortly.",
+    )
+}
+
+pub(super) enum InstanceReadiness {
+    Ready,
+    Checking,
+    Unavailable(RequestOutcome),
+}
+
 pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
     let Some(harness) = service.thread_harness(thread) else {
         return meta.working_turn.is_none();
@@ -133,7 +146,7 @@ impl ThreadPermit {
                 .is_none_or(|check| check.matches(service, &self.owner, &self.target, &self.scope))
     }
 
-    pub(super) fn current(&self, service: &Service) -> bool {
+    pub(super) fn base_current(&self, service: &Service) -> bool {
         let record = service.recorded();
         self.can_report(service)
             && service.review_settings_current(self.scope.revision)
@@ -147,19 +160,51 @@ impl ThreadPermit {
             && service
                 .delegation_settings()
                 .is_some_and(|settings| !settings.disabled.contains(&self.instance.id))
-            && (!self.send || self.resources(service))
+            && (!self.send || service.allows_machine_turns(&self.target))
     }
 
-    fn resources(&self, service: &Service) -> bool {
-        let id = &self.instance.id;
-        self.instance.enabled
-            && service.allows_machine_turns(&self.target)
-            && !service.any_free_models_stale_for(id)
-            && !service.checking_instances()
-            && matches!(
-                service.instance_status(&self.instance).state,
-                InstanceState::Ready | InstanceState::SignedIn
-            )
+    pub(super) fn instance_readiness(&self, service: &Service) -> InstanceReadiness {
+        if !self.send {
+            return InstanceReadiness::Ready;
+        }
+        if !self.instance.enabled {
+            return InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::InstanceOff,
+                "This harness is switched off. Enable it in Lever Settings and try again.",
+            ));
+        }
+        if service.any_free_models_stale_for(&self.instance.id) {
+            return InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::Working,
+                "The harness settings are changing. Try again shortly.",
+            ));
+        }
+        if service.checking_instances() {
+            return InstanceReadiness::Checking;
+        }
+        match service.instance_status(&self.instance).state {
+            InstanceState::Ready | InstanceState::SignedIn => InstanceReadiness::Ready,
+            InstanceState::NotSignedIn => InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::Refused,
+                "This harness is not signed in. Sign in through Lever Settings and try again.",
+            )),
+            InstanceState::Locked => InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::Locked,
+                "This harness is locked until the keyring is unlocked. Unlock it and try again.",
+            )),
+            InstanceState::Off => InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::InstanceOff,
+                "This harness is switched off. Enable it in Lever Settings and try again.",
+            )),
+            InstanceState::NotInstalled => InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::NotInstalled,
+                "This harness is not installed. Check Lever Settings or list_harnesses.",
+            )),
+            InstanceState::UnsupportedVersion => InstanceReadiness::Unavailable(error_outcome(
+                ErrorCode::UnsupportedVersion,
+                "This harness is an unsupported version. Check Lever Settings or list_harnesses.",
+            )),
+        }
     }
 
     pub(super) fn accepts_queue(
@@ -234,17 +279,29 @@ impl ThreadPermit {
 #[derive(Default)]
 pub(super) struct PermissionCheck {
     folders: Option<ScopeCheck>,
+    waiting_for_instances: bool,
+    waited_for_instances: bool,
     allowances: Option<AllowanceCheck>,
 }
 
 impl PermissionCheck {
     pub(super) fn started(&self) -> bool {
-        self.folders.is_some()
+        self.folders.is_some() || self.waiting_for_instances
+    }
+
+    pub(super) fn waiting_for_instances(&self) -> bool {
+        self.waiting_for_instances
+    }
+
+    pub(super) fn take_waited_for_instances(&mut self) -> bool {
+        std::mem::take(&mut self.waited_for_instances)
     }
 
     pub(super) fn wait(&self, service: &Service) -> Option<Duration> {
         if let Some(check) = &self.allowances {
             Some(service.thread_allowance_wait(check))
+        } else if self.waiting_for_instances {
+            (!service.checking_instances()).then_some(Duration::ZERO)
         } else if self.folders.as_ref().is_some_and(|check| check.get().is_none()) {
             None
         } else {
@@ -257,12 +314,13 @@ impl PermissionCheck {
         service: &mut Service,
         permit: &mut ThreadPermit,
     ) -> Poll<Result<(), RequestOutcome>> {
+        if !permit.base_current(service) {
+            return Poll::Ready(Err(stale()));
+        }
         if self.wait(service) != Some(Duration::ZERO) {
             return Poll::Pending;
         }
-        if !permit.current(service) {
-            return Poll::Ready(Err(stale()));
-        }
+        self.waiting_for_instances = false;
         if self.folders.is_none() {
             self.folders = Some(service.check_scope(&permit.scope, &permit.owner, &permit.target)?);
             return Poll::Pending;
@@ -278,6 +336,16 @@ impl PermissionCheck {
             return Poll::Ready(Err(unavailable()));
         }
         permit.verified.get_or_insert_with(|| verified.clone());
+        match permit.instance_readiness(service) {
+            InstanceReadiness::Ready => {}
+            InstanceReadiness::Checking => {
+                self.folders = None;
+                self.waiting_for_instances = true;
+                self.waited_for_instances = true;
+                return Poll::Pending;
+            }
+            InstanceReadiness::Unavailable(err) => return Poll::Ready(Err(err)),
+        }
         let denied = || {
             error_outcome(
                 ErrorCode::Refused,
@@ -292,18 +360,28 @@ impl PermissionCheck {
             );
             return Poll::Pending;
         };
-        service.poll_thread_allowances(check).map(|allowed| {
-            if allowed
-                && (!permit.send
-                    || permit.instance.sensitive_env.is_empty()
-                    || service.resolve_harness_config(&permit.instance.id).is_ok())
-                && permit.current(service)
-            {
-                Ok(())
-            } else {
-                Err(denied())
+        let allowed = std::task::ready!(service.poll_thread_allowances(check));
+        if !allowed {
+            return Poll::Ready(Err(denied()));
+        }
+        match permit.instance_readiness(service) {
+            InstanceReadiness::Ready => {}
+            InstanceReadiness::Checking => {
+                self.folders = None;
+                self.allowances = None;
+                self.waiting_for_instances = true;
+                self.waited_for_instances = true;
+                return Poll::Pending;
             }
-        })
+            InstanceReadiness::Unavailable(err) => return Poll::Ready(Err(err)),
+        }
+        if permit.send
+            && !permit.instance.sensitive_env.is_empty()
+            && service.resolve_harness_config(&permit.instance.id).is_err()
+        {
+            return Poll::Ready(Err(denied()));
+        }
+        Poll::Ready(Ok(()))
     }
 }
 
