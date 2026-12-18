@@ -1768,9 +1768,11 @@ check decides it that way.
   cannot run it. `crowbar-ipc` has it for one accessor on
   `Secret` and `crowbar-protocol` for a table of lines its readers' tests
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
-  the second. Theme Studio enables `test-support` on its `crowbar-actions`
-  dev-dependency so `artwork_for_test` can stage a returned picture without
-  contacting a harness.
+  the second. Studio Settings and Theme Studio enable `test-support` on
+  their `crowbar-actions` dev-dependency. Both use `preview_fixture` to
+  receive a desktop preview and check when the editor releases it.
+  Theme Studio also uses `artwork_for_test` to stage a returned picture
+  without contacting a harness.
   `crowbar-vendor-apps` has it for the points a test stops an
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature

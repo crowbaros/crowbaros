@@ -24,6 +24,10 @@ You can open the same suggestions here after asking the Agent for them.
 
 ## Start a draft
 
+Duplicating a theme, importing colors or starting from a picture
+previews the new design right away. With a blank draft or a saved
+design, the desktop preview starts with your first visual edit.
+
 - Choose **Start blank** (Ctrl+N) to work without a picture.
 - Open **Themes** (Ctrl+Shift+B), select a design and choose **Duplicate**
   (Ctrl+D). The copy starts with the theme's own colors and wallpapers.
