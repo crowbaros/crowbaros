@@ -482,7 +482,6 @@ impl AgentController {
         let should_scroll = matches!(
             event,
             AgentEvent::Message { .. }
-                | AgentEvent::TurnContext { .. }
                 | AgentEvent::TurnShares { .. }
                 | AgentEvent::Steered { .. }
                 | AgentEvent::Queued { .. }

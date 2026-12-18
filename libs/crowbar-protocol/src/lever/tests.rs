@@ -39,7 +39,6 @@ fn desktop_window_carries_the_thread_that_opened_it_and_old_json_still_parses() 
     .unwrap();
     assert_eq!(own.thread.as_deref(), Some("t-1"));
     assert!(own.in_agent_workspace());
-    assert_eq!(own.lean().thread.as_deref(), Some("t-1"));
     assert_eq!(serde_json::to_value(&own).unwrap()["thread"], "t-1");
 }
 
@@ -488,7 +487,7 @@ fn unknown_event_and_reply_decode_as_unknown_variants() {
 }
 
 #[test]
-fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
+fn desktop_context_parses_legacy_and_enriched_snapshots() {
     let legacy: DesktopContext = serde_json::from_value(json!({
         "workspace": 1,
         "active": { "id": "0x1", "app_id": "foot", "title": "~", "workspace": 1 },
@@ -502,7 +501,6 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
     }))
     .unwrap();
     assert_eq!(legacy.pointer_display, None);
-    assert_eq!(legacy.delta, None);
     assert_eq!(legacy.windows[0].display, None);
     assert_eq!(legacy.windows[0].mode, None);
     assert_eq!(legacy.windows[0].rect, None);
@@ -556,44 +554,6 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
     );
     assert!(enriched.windows[0].attention);
     assert!(enriched.windows[0].minimized);
-
-    let lean = enriched.lean_baseline();
-    assert_eq!(lean.pointer_display, None);
-    assert!(lean.displays.is_empty());
-    assert_eq!(lean.windows[0].display, None);
-    assert_eq!(lean.windows[0].mode, None);
-    assert_eq!(lean.windows[0].rect, None);
-    assert!(!lean.windows[0].attention);
-    assert!(lean.windows[0].minimized);
-
-    let delta_ctx = DesktopContext {
-        workspace: 3,
-        active: Some(lean.windows[0].clone()),
-        locked: false,
-        pointer_display: None,
-        windows: Vec::new(),
-        displays: Vec::new(),
-        delta: Some(Box::new(DesktopContextDelta {
-            workspace_changed: Some((2, 3)),
-            active_changed: true,
-            opened: vec![lean.windows[0].clone()],
-            closed: Vec::new(),
-            moved: vec![MovedWindow {
-                from_workspace: 1,
-                window: lean.windows[0].clone(),
-            }],
-            retitled: vec![RetitledWindow {
-                previous_title: "old.rs".into(),
-                previous_app_id: None,
-                window: lean.windows[0].clone(),
-            }],
-            minimized: vec![lean.windows[0].clone()],
-            unminimized: Vec::new(),
-        })),
-    };
-    assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 6);
-    let roundtrip: DesktopContext = serde_json::from_value(serde_json::to_value(&delta_ctx).unwrap()).unwrap();
-    assert_eq!(roundtrip, delta_ctx);
 }
 
 #[test]
@@ -1290,7 +1250,6 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
         thread: "t-1".into(),
         turn: 3,
         text: "The build finished.".into(),
-        context: None,
         origin: "wait".into(),
         wait: "w-1".into(),
     };
@@ -1309,7 +1268,6 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             thread: "t-1".into(),
             turn: 3,
             text: "The build finished.".into(),
-            context: None,
             origin: Some("wait".into()),
             images: Vec::new(),
             documents: Vec::new(),

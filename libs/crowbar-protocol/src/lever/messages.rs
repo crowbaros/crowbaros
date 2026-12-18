@@ -3,7 +3,7 @@
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
-use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
+use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
@@ -12,7 +12,7 @@ use super::harness::{
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
-    deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
+    deserialize_double_option, deserialize_lenient_vec, is_false,
 };
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
@@ -800,12 +800,6 @@ pub struct WaitMessage {
     pub thread: String,
     pub turn: u64,
     pub text: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_lenient_context"
-    )]
-    pub context: Option<DesktopContext>,
     pub origin: TurnOrigin,
     pub wait: String,
 }
@@ -928,12 +922,6 @@ pub enum Event {
         thread: String,
         turn: u64,
         text: String,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "deserialize_lenient_context"
-        )]
-        context: Option<DesktopContext>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<TurnOrigin>,
         #[serde(
@@ -948,11 +936,6 @@ pub enum Event {
             deserialize_with = "deserialize_lenient_vec"
         )]
         documents: Vec<DocumentAttachmentWire>,
-    },
-    TurnContext {
-        thread: String,
-        turn: u64,
-        context: DesktopContext,
     },
     TurnShares {
         thread: String,

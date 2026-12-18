@@ -631,11 +631,9 @@ pub struct QueuedRecord {
     /// Lever's ID for it, `q-...`.
     pub id: String,
     pub text: String,
-    /// Legacy desktop context stored on older records before drain-time delta
-    /// computation.
+    /// Legacy desktop context retained only when reading older records.
     pub context: Option<serde_json::Value>,
-    /// True when queued from the Agent's surface (drawer), so draining it
-    /// computes a fresh ambient baseline or delta from Fulcrum.
+    /// True when queued from the Agent's surface (drawer).
     pub from_surface: bool,
     pub from_person: bool,
     pub(crate) requires_caller: bool,

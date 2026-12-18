@@ -8,10 +8,9 @@ use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ThreadChange, TurnEnd, UNSAVED_MESSAGE,
     UNSAVED_SESSION_MESSAGE, error_reply, refusal_about, share_request_event, store_failed, subagent_event,
-    thread_moved, thread_updated, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
+    thread_moved, thread_updated, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, StreamingPngRedactor,
@@ -23,17 +22,6 @@ use crowbar_protocol::lever::{
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
-
-/// Computed ambient desktop context for one surface turn or steer.
-#[derive(Default)]
-pub(super) struct AmbientContext {
-    /// The record kept and sent on the wire (`None` when unchanged or omitted).
-    pub(super) record: Option<fulcrum::DesktopContext>,
-    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
-    pub(super) prompt: Option<String>,
-    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
-    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
-}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TaskContext {
@@ -122,11 +110,6 @@ pub(super) struct WorkingTurn {
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
-    /// Whether this turn came from the Agent's surface (as opposed to the
-    /// terminal `crowbar-agent` person socket). Ambient desktop context is
-    /// fetched and persisted at the `continue_turn` prompt dispatch boundary
-    /// for surface turns only.
-    pub(super) from_surface: bool,
     pub(super) from_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
@@ -182,7 +165,6 @@ impl WorkingTurn {
             turn,
             message: String::new(),
             delivery: None,
-            from_surface: false,
             from_person: false,
             handoff_prompt: None,
             handoff_pending: false,
@@ -250,11 +232,8 @@ pub(super) struct PendingSteer {
     /// Peer waiting for the reply, or `None` if it went away.
     pub(super) peer_id: Option<u64>,
     pub(super) thread_id: String,
-    pub(super) session_id: String,
     pub(super) turn: u64,
     pub(super) text: String,
-    /// The desktop context delta it carries, as the record keeps it.
-    pub(super) context: Option<DesktopContext>,
     /// Lightweight audit metadata for explicit Shares attached to this steer.
     pub(super) shares: Vec<ShareAudit>,
     /// Pre-strip audit metadata preserved for `queue_untaken` fallback in case
@@ -270,13 +249,6 @@ pub(super) struct PendingSteer {
     pub(super) images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
     /// Persisted user-attached documents carried by this steer.
     pub(super) documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire>,
-    /// Sequenced snapshot to record in `last_sent_desktop_context` once the
-    /// harness confirms it took this steer (`None` when unchanged or when
-    /// overlapping steers make harness application order uncertain).
-    pub(super) ambient_snapshot: Option<(u64, DesktopContext)>,
-    /// Whether this steer carried a `<desktop-context>` block (even if its
-    /// `ambient_snapshot` was cleared due to overlapping in-flight steers).
-    pub(super) had_context: bool,
     /// The person stopped its turn before the harness answered: a message
     /// the harness did not take is dropped, not queued.
     pub(super) stopped: bool,
@@ -349,17 +321,6 @@ pub(super) struct TurnTracker {
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
     drain_wanted: HashMap<String, Duration>,
-    /// Last confirmed desktop context snapshot (with its monotonic sequence
-    /// number) sent to or pulled via MCP by each active harness session
-    /// `(thread_id, harness_session_id)`. Cleared in memory on harness
-    /// stop/restart, session detach/reset, failed/stopped turn, or deletion.
-    last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
-    /// Monotonic sequence counter ordering desktop context snapshots across
-    /// turns, steers, MCP pulls, and invalidations.
-    desktop_context_seq: u64,
-    /// Minimum sequence accepted for a thread after an invalidation so an
-    /// older in-flight steer cannot reinstate a forgotten baseline.
-    desktop_context_floor: HashMap<String, u64>,
     /// Threads whose next queued message Lever could not begin, logged once.
     drain_stuck: HashSet<String>,
     /// Threads that had a subagent in the harness now running: what their
@@ -888,39 +849,8 @@ impl TurnTracker {
             || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
     }
 
-    pub(super) fn latest_desktop_context_for_thread(&self, thread_id: &str) -> Option<&DesktopContext> {
-        self.last_sent_desktop_context
-            .iter()
-            .filter(|((tid, _), _)| tid == thread_id)
-            .max_by_key(|(_, (seq, _))| *seq)
-            .map(|(_, (_, snap))| snap)
-    }
-
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
         self.pending_steers.iter().any(|p| p.thread_id == thread_id)
-    }
-
-    /// Whether any steer carrying ambient desktop context is already in flight
-    /// on `(thread_id, session_id)` (including one whose delivery order became
-    /// ambiguous after an earlier overlap).
-    pub(super) fn has_pending_context_steer(&self, thread_id: &str, session_id: &str) -> bool {
-        self.pending_steers
-            .iter()
-            .any(|p| p.thread_id == thread_id && p.session_id == session_id && p.had_context)
-    }
-
-    /// Marks every pending steer on `(thread_id, session_id)` as having
-    /// ambiguous delivery order (because harnesses like OpenCode process
-    /// overlapping steers asynchronously and may apply them out of dispatch
-    /// order) and forgets the cached desktop snapshot so the next turn
-    /// re-baselines cleanly.
-    pub(super) fn mark_overlapping_steers_ambiguous(&mut self, thread_id: &str, session_id: &str) {
-        for pending in &mut self.pending_steers {
-            if pending.thread_id == thread_id && pending.session_id == session_id {
-                pending.ambient_snapshot = None;
-            }
-        }
-        self.forget_desktop_context(thread_id);
     }
 
     /// Whether a thread is being deleted: what its harness says of it now
@@ -995,56 +925,9 @@ impl TurnTracker {
 
     pub(super) fn clear_thread_harness_ephemeral(&mut self, thread_id: &str) {
         self.pending_session_resets.remove(thread_id);
-        self.forget_desktop_context(thread_id);
         self.subagent_threads.remove(thread_id);
         self.held_stops.remove(thread_id);
         self.harness_children.remove(thread_id);
-    }
-
-    pub(super) fn next_desktop_context_seq(&mut self) -> u64 {
-        self.desktop_context_seq += 1;
-        self.desktop_context_seq
-    }
-
-    pub(super) fn last_desktop_context(&self, thread_id: &str, session_id: &str) -> Option<&DesktopContext> {
-        self.last_sent_desktop_context
-            .get(&(thread_id.to_string(), session_id.to_string()))
-            .map(|(_, snapshot)| snapshot)
-    }
-
-    pub(super) fn remember_desktop_context(
-        &mut self,
-        thread_id: &str,
-        session_id: &str,
-        seq: u64,
-        snapshot: DesktopContext,
-    ) {
-        let floor = self.desktop_context_floor.get(thread_id).copied().unwrap_or(0);
-        if seq < floor {
-            return;
-        }
-        let key = (thread_id.to_string(), session_id.to_string());
-        if self
-            .last_sent_desktop_context
-            .get(&key)
-            .is_some_and(|(existing_seq, _)| *existing_seq > seq)
-        {
-            return;
-        }
-        self.last_sent_desktop_context.insert(key, (seq, snapshot));
-    }
-
-    pub(super) fn forget_desktop_context(&mut self, thread_id: &str) {
-        let floor = self.next_desktop_context_seq();
-        self.desktop_context_floor.insert(thread_id.to_string(), floor);
-        self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
-    }
-
-    /// Permanently removes all in-memory desktop context tracking for a deleted
-    /// thread so `desktop_context_floor` does not retain dead keys.
-    pub(super) fn purge_desktop_context(&mut self, thread_id: &str) {
-        self.desktop_context_floor.remove(thread_id);
-        self.last_sent_desktop_context.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn fail_pending_deletes_for(&mut self, key: &HarnessKey, message: &str, replies: &mut Vec<PeerReply>) {
@@ -1256,7 +1139,6 @@ impl Service {
                 thread: thread.into(),
                 turn,
                 text: COMPACT.into(),
-                context: None,
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -2180,7 +2062,6 @@ impl Service {
         }
         let (
             turn,
-            from_surface,
             message,
             from_person,
             handoff_prompt,
@@ -2195,7 +2076,6 @@ impl Service {
             };
             (
                 active.turn,
-                active.from_surface,
                 active.message.clone(),
                 active.from_person,
                 active.handoff_prompt.clone(),
@@ -2258,17 +2138,13 @@ impl Service {
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
-        let compact = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
-        let ambient = self.ambient_desktop_context(from_surface && !compact, thread_id, Some(&session_id));
+        self.context_prompt(thread_id, &session_id, turn, &message, standalone);
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
         }
         if let Some(tasks) = &tasks {
             context_parts.push(tasks.as_str());
-        }
-        if let Some(ctx) = &ambient.prompt {
-            context_parts.push(ctx.as_str());
         }
         if let Some(shared) = &share_prompt {
             context_parts.push(shared.as_str());
@@ -2302,24 +2178,7 @@ impl Service {
             active.share_prompt = None;
             active.share_images.clear();
         }
-        if let Some((seq, snapshot)) = ambient.snapshot {
-            self.turns
-                .remember_desktop_context(thread_id, &session_id, seq, snapshot);
-        }
         let mut broadcasts = Vec::new();
-        if let Some(record) = ambient.record {
-            self.record()
-                .turn_context(thread_id, turn, &to_wire(&record).to_string(), log);
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: WireEvent::TurnContext {
-                    thread: thread_id.to_string(),
-                    turn,
-                    context: record,
-                }
-                .into(),
-            });
-        }
         if !share_audits.is_empty() {
             if let Ok(encoded) = serde_json::to_string(&share_audits) {
                 self.record().turn_shares(thread_id, turn, &encoded, log);
@@ -2359,7 +2218,6 @@ impl Service {
             "The turn failed before the action finished.",
         );
         let active = self.turns.take_working_turn(thread_id);
-        self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         if let Some(active) = active
             && let Some(mc) = active.move_commit
@@ -2615,7 +2473,6 @@ impl Service {
                 thread: thread_id.to_string(),
                 turn,
                 text: String::new(),
-                context: None,
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -2676,7 +2533,6 @@ impl Service {
             harness.detach_session(thread_id, retired_turn);
         }
         self.catalog.forget_session_folder(thread_id);
-        self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);
     }
@@ -2696,64 +2552,6 @@ impl Service {
         } else {
             self.turns.take_session_reset(thread_id);
             self.detach_session_for_move(thread_id, retired_turn);
-        }
-    }
-
-    /// The Agent read the desktop context with its tool in a session: that
-    /// is what the session last had of it, unless a steered message that
-    /// carries one is still on its way, when the next turn starts afresh.
-    pub(super) fn desktop_context_pulled(&mut self, thread_id: &str, session_id: &str, snapshot: &DesktopContext) {
-        if self.turns.has_pending_context_steer(thread_id, session_id) {
-            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
-        } else {
-            let seq = self.turns.next_desktop_context_seq();
-            self.turns
-                .remember_desktop_context(thread_id, session_id, seq, snapshot.clone());
-        }
-    }
-
-    /// Computes the ambient desktop context to push on a turn or steer from the
-    /// Agent's surface: a lean baseline on the first turn of a harness session
-    /// (or after a session reset, project handoff, harness restart, or Lever
-    /// restart), a compact delta when workspace/active/windows changed, or
-    /// empty when nothing changed, for terminal clients, or when
-    /// Fulcrum is away or has not yet sent its first snapshot. It reads what
-    /// Fulcrum pushed and never waits on Fulcrum.
-    pub(super) fn ambient_desktop_context(
-        &mut self,
-        from_surface: bool,
-        thread_id: &str,
-        session_id: Option<&str>,
-    ) -> AmbientContext {
-        if !from_surface {
-            return AmbientContext::default();
-        }
-        let Some(snapshot) = self.pushed_desktop_context() else {
-            return AmbientContext::default();
-        };
-        if let Some(sid) = session_id
-            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
-        {
-            let delta = fulcrum::compute_delta(prev, &snapshot);
-            if delta.is_empty() {
-                return AmbientContext::default();
-            }
-            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
-            let record = fulcrum::delta_context_record(&snapshot, delta);
-            let seq = self.turns.next_desktop_context_seq();
-            return AmbientContext {
-                record: Some(record),
-                prompt: Some(prompt),
-                snapshot: Some((seq, snapshot)),
-            };
-        }
-        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
-        let record = snapshot.lean_baseline();
-        let seq = self.turns.next_desktop_context_seq();
-        AmbientContext {
-            record: Some(record),
-            prompt: Some(prompt),
-            snapshot: Some((seq, snapshot)),
         }
     }
 

@@ -1311,7 +1311,6 @@ impl Service {
             {
                 return Effects::default();
             }
-            self.turns.forget_desktop_context(thread);
             self.drop_thread_capture_sessions(thread);
         }
         self.on_context(key, session, None)
@@ -1637,7 +1636,6 @@ impl Service {
                     .harnesses
                     .context(&key)
                     .and_then(super::compaction::LiveContext::usage_after_compact);
-                self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
                 handoff_broadcasts.extend(self.on_context(&key, &session, usage).broadcasts);
             }
@@ -1699,7 +1697,6 @@ impl Service {
             }
             TurnOutcome::Stopped => {
                 // Drop cached ambient/capture baselines so the next turn re-baselines if the prompt was never ingested.
-                self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
                 broadcasts.push(Broadcast {
@@ -1708,7 +1705,6 @@ impl Service {
                 });
             }
             TurnOutcome::Failed(msg) => {
-                self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
                 if move_handoff_pending {
                     match self.record().mark_thread_move_failed(thread_id, turn, &msg) {

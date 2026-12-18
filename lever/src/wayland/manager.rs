@@ -258,7 +258,6 @@ impl ContextCache {
             pointer_display: self.pointer_display.clone(),
             windows,
             displays,
-            delta: None,
         }
     }
 }
@@ -755,16 +754,6 @@ impl FulcrumWaylandManager {
             }
             Self::handle_manager_event(conn, msg);
         }
-    }
-
-    /// The desktop context as Fulcrum last told it on Lever's persistent
-    /// manager connection, without asking Fulcrum again. `None` while there is
-    /// no connection, no `crowbar_agent_context_v1`, or no first snapshot yet.
-    pub(crate) fn cached_snapshot(&self) -> Option<DesktopContext> {
-        self.conn
-            .as_ref()
-            .filter(|c| c.context_id.is_some() && !c.raw.is_peer_closed())
-            .and_then(|c| c.context.settled.clone())
     }
 
     /// Fetches a fresh desktop context snapshot over `crowbar_agent_context_v1`

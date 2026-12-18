@@ -90,10 +90,6 @@ impl FulcrumLink {
             .map_or(Poll::Ready(false), |mgr| mgr.poll_allowances(check))
     }
 
-    pub(super) fn cached_snapshot(&self) -> Option<DesktopContext> {
-        self.manager.as_ref().and_then(FulcrumWaylandManager::cached_snapshot)
-    }
-
     pub(super) fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
         self.manager.as_mut().and_then(|mgr| mgr.fetch_snapshot(timeout))
     }

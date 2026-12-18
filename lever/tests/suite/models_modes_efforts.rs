@@ -356,8 +356,7 @@ fn a_surface_launch_gets_a_separate_wayland_socket_and_no_desktop_context() {
     let lever = stub.start_with_env(&dir.0, my_uid(), &[("WAYLAND_DISPLAY", "wayland-0")]);
     let mut surface = handshake(&lever.surface);
     let (parent, n) = send(&mut surface, None, "What is open?");
-    let events = turn_events(&mut surface, &parent, n);
-    assert!(events.iter().any(|v| v["event"] == "turn-context"), "{events:?}");
+    let _events = turn_events(&mut surface, &parent, n);
     let original = fulcrum.thread_socket_path(&parent);
     let harness_env = || serde_json::from_slice::<Value>(&std::fs::read(&env_out).unwrap()).unwrap();
     assert_eq!(harness_env()["WAYLAND_DISPLAY"], json!(original));
@@ -384,160 +383,6 @@ fn a_surface_launch_gets_a_separate_wayland_socket_and_no_desktop_context() {
     let env = harness_env();
     assert_eq!(env["WAYLAND_DISPLAY"], json!(new_socket));
     assert_eq!(env[crowbar_ipc::root_helper::ENV_THREAD_ID], id);
-}
-
-#[test]
-fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_away() {
-    let dir = TempDir::new();
-    let uid = my_uid();
-    let rpc_log = dir.0.join("rpc.log");
-    let script = write_script(
-        &dir.0,
-        &json!({
-            "turns": [
-                { "match": "", "steps": [{ "kind": "text", "text": "seen" }] }
-            ]
-        }),
-    );
-
-    let start_fulcrum = || {
-        let fulcrum = FakeFulcrum::start(
-            &dir.0,
-            vec![
-                FakeWindow {
-                    id: "0x2".into(),
-                    app_id: "foot".into(),
-                    title: "terminal".into(),
-                    workspace: 2,
-                },
-                FakeWindow {
-                    id: "0x1".into(),
-                    app_id: "com.crowbaros.Files".into(),
-                    title: "Home".into(),
-                    workspace: 1,
-                },
-            ],
-        );
-        fulcrum.refuse_thread_sockets("unused");
-        fulcrum
-    };
-    let fulcrum = start_fulcrum();
-    let fulcrum_sock = fulcrum.socket.clone();
-    let stub = Stub::new(&script)
-        .log(&rpc_log)
-        .lever_args(&["--fulcrum-wayland-socket", fulcrum_sock.to_str().unwrap()]);
-    let mut lever = stub.start(&dir.0, uid);
-
-    let mut surface = handshake(&lever.surface);
-    write_frame(
-        &mut surface,
-        &json!({ "op": "send", "thread": null, "text": "what is open?" }),
-    )
-    .unwrap();
-    let sent = read_frame(&mut surface).unwrap();
-    assert_eq!(sent["reply"], "sent");
-    let tid = sent["thread"].as_str().unwrap().to_string();
-    let msg_ev = read_frame(&mut surface).unwrap();
-    assert_eq!(msg_ev["event"], "message");
-    assert_eq!(msg_ev["text"], "what is open?");
-    assert!(
-        msg_ev.get("context").is_none(),
-        "message event should not carry premature context before dispatch: {msg_ev}"
-    );
-    let evs = turn_events(&mut surface, &tid, 1);
-    let ctx_ev = evs
-        .iter()
-        .find(|ev| ev["event"] == "turn-context" && ev["turn"] == 1)
-        .expect("expected turn-context event on dispatch");
-    assert_eq!(ctx_ev["context"]["workspace"], 2);
-    assert_eq!(ctx_ev["context"]["active"]["id"], "0x2");
-    assert_eq!(ctx_ev["context"]["active"]["app_id"], "foot");
-    assert_eq!(ctx_ev["context"]["active"]["title"], "terminal");
-    assert!(
-        ctx_ev["context"].get("displays").is_none(),
-        "ambient push should omit displays: {ctx_ev}"
-    );
-    assert_eq!(text_of(&evs), "seen");
-    assert!(lever.log_text().contains(&format!(
-        "could not create Wayland socket for {tid}: Fulcrum refused to create thread Wayland socket: unused"
-    )));
-    drop(fulcrum);
-
-    let rec = resume(&mut surface, &tid);
-    assert_eq!(rec["turns"][0]["context"]["active"]["app_id"], "foot");
-    assert_eq!(rec["turns"][0]["message"], "what is open?");
-
-    let first = required_log_entries(&rpc_log);
-    let log_after_1 = serde_json::to_string(&first).unwrap();
-    assert!(log_after_1.contains("<desktop-context>"), "{log_after_1}");
-    assert!(log_after_1.contains("[Desktop context"), "{log_after_1}");
-    assert!(
-        log_after_1.contains("terminal (id: 0x2, app_id: foot)"),
-        "{log_after_1}"
-    );
-    assert!(!log_after_1.contains("DP-1: 1280x960"), "{log_after_1}");
-    let prompt_req = first
-        .iter()
-        .find(|v| v["method"] == "session/prompt")
-        .expect("session/prompt logged");
-    let blocks = prompt_req["params"]["prompt"].as_array().expect("prompt blocks");
-    assert_eq!(blocks.len(), 2, "expected context + user text blocks: {prompt_req}");
-    assert_eq!(blocks[0]["annotations"]["audience"], json!(["assistant"]), "{blocks:?}");
-    assert!(
-        blocks[0]["text"].as_str().unwrap_or("").contains("[Desktop context"),
-        "{blocks:?}"
-    );
-    assert!(
-        blocks[1].get("annotations").is_none(),
-        "user prompt block must not carry assistant audience: {blocks:?}"
-    );
-    assert_eq!(blocks[1]["text"], "what is open?");
-
-    std::fs::remove_file(&fulcrum_sock).unwrap();
-    let log_offset = first.len();
-    write_frame(
-        &mut surface,
-        &json!({ "op": "send", "thread": tid, "text": "without fulcrum" }),
-    )
-    .unwrap();
-    let sent2 = read_frame(&mut surface).unwrap();
-    assert_eq!(sent2["reply"], "sent");
-    let msg_ev2 = read_frame(&mut surface).unwrap();
-    assert_eq!(msg_ev2["event"], "message");
-    assert!(
-        msg_ev2.get("context").is_none(),
-        "expected no context when Fulcrum is away: {msg_ev2}"
-    );
-    let evs2 = turn_events(&mut surface, &tid, 2);
-    assert!(
-        !evs2.iter().any(|ev| ev["event"] == "turn-context"),
-        "expected no turn-context when Fulcrum is away: {evs2:?}"
-    );
-    assert_eq!(text_of(&evs2), "seen");
-
-    let log_after_2 = serde_json::to_string(&required_log_entries(&rpc_log)[log_offset..]).unwrap();
-    assert!(log_after_2.contains("without fulcrum"), "{log_after_2}");
-    assert!(!log_after_2.contains("<desktop-context>"), "{log_after_2}");
-
-    let fulcrum = start_fulcrum();
-    let log_offset_3 = required_log_entries(&rpc_log).len();
-    let mut person = handshake(&lever.person);
-    let (ptid, pturn) = send(&mut person, None, "from terminal");
-    let pevs = turn_events(&mut person, &ptid, pturn);
-    assert_eq!(text_of(&pevs), "seen");
-    let log_after_3 = serde_json::to_string(&required_log_entries(&rpc_log)[log_offset_3..]).unwrap();
-    assert!(log_after_3.contains("from terminal"), "{log_after_3}");
-    assert!(!log_after_3.contains("<desktop-context>"), "{log_after_3}");
-    let prec = resume(&mut person, &ptid);
-    assert!(prec["turns"][0].get("context").is_none());
-
-    lever.signal(libc::SIGTERM);
-    assert_eq!(lever.wait().code(), Some(0));
-    assert_eq!(
-        fulcrum.manager_refreshes(),
-        0,
-        "person send should not refresh Fulcrum desktop context"
-    );
 }
 
 #[test]
@@ -598,8 +443,7 @@ fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
 
     let existing = matches!(socket, DrawerSocket::Existing).then(|| {
         let (tid, first) = send(&mut surface, None, "what is open?");
-        let evs = turn_events(&mut surface, &tid, first);
-        assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+        turn_events(&mut surface, &tid, first);
         tid
     });
     let (other_tid, warm) = send(&mut person, None, "warm up");
@@ -668,11 +512,6 @@ fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
             "{log}"
         );
     }
-    let ctx = evs
-        .iter()
-        .find(|ev| ev["event"] == "turn-context")
-        .unwrap_or_else(|| panic!("the drawer's turn carried no desktop context: {evs:?}"));
-    assert!(ctx["context"].to_string().contains("notes"), "{ctx}");
     assert_eq!(text_of(&evs), "seen");
 
     fulcrum.set_stall_manager(false);

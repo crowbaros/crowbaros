@@ -1237,7 +1237,6 @@ mod tests {
             thread: "t-1".to_string(),
             turn: 1,
             text: "hello".to_string(),
-            context: None,
             origin: TurnOrigin::Wait,
             wait: "w-1".to_string(),
         });

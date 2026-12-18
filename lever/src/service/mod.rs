@@ -402,27 +402,16 @@ impl Service {
 
     /// What a share of `target` is called in a thread's record: a window by
     /// its app and title, as the thread last saw them or as Fulcrum has them.
-    fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
+    fn resolve_share_request_label(&mut self, _thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
         let target = target?;
         match kind {
             SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => Some(target.to_string()),
             SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
                 let norm_target = fulcrum::normalize_window_id(target);
-                let cached = self
-                    .turns
-                    .latest_desktop_context_for_thread(thread_id)
-                    .and_then(|s| {
-                        s.windows
-                            .iter()
-                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
-                    })
-                    .cloned();
-                let win = cached.or_else(|| {
-                    self.fetch_fulcrum_snapshot().and_then(|s| {
-                        s.windows
-                            .into_iter()
-                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
-                    })
+                let win = self.fetch_fulcrum_snapshot().and_then(|s| {
+                    s.windows
+                        .into_iter()
+                        .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
                 });
                 if let Some(win) = win {
                     let app = short_app_label(&win.app_id);
@@ -643,13 +632,6 @@ impl Service {
         effects.broadcasts.extend(self.turns.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects
-    }
-
-    /// The desktop context as of the last batch Fulcrum pushed on Lever's own
-    /// connection, which Lever's loop reads before any peer's request, so no
-    /// round trip holds the loop while Fulcrum is slow.
-    pub(super) fn pushed_desktop_context(&self) -> Option<fulcrum::DesktopContext> {
-        self.fulcrum.cached_snapshot()
     }
 
     pub(super) fn fetch_fulcrum_snapshot(&mut self) -> Option<fulcrum::DesktopContext> {

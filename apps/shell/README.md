@@ -1253,10 +1253,8 @@ historical behavior evidence, not a current Fedora workflow.
 - Streamed answers follow the bottom only while the person is already near it.
   Scrolled up, the thread holds its place and shows **Newest**, which goes
   back to its newest line. What an act gave shows its first lines, and all
-  of it when asked. Pushed desktop context (a Turn 1 baseline or a delta)
-  appears only on turns that carried it, tucked into the turn's work header
-  until requested; unchanged turns show no context chrome, and on-demand
-  `desktop_context` MCP calls show as readable acts in the work list. A turn
+  of it when asked. On-demand `desktop_context` MCP calls show as readable
+  acts in the work list. A turn
   with more than eight acts shows its newest six, and the earlier ones when
   asked. An act on a file keeps the file's name where its path is too long for
   the row.

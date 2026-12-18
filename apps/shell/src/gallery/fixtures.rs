@@ -143,7 +143,6 @@ pub(super) fn context() -> DesktopContext {
         pointer_display: None,
         windows,
         displays: Vec::new(),
-        delta: None,
     }
 }
 

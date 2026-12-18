@@ -76,13 +76,6 @@ pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<S
 /// The list over the message box, unless the picker is up: one of the two
 /// shows, and the picker is the one the person asked for last.
 pub(crate) fn context_label(ctx: &agent::types::DesktopContext) -> String {
-    if let Some(delta) = &ctx.delta {
-        return match delta.change_count() {
-            0 => "Desktop updated".to_string(),
-            1 => "Desktop · 1 change".to_string(),
-            n => format!("Desktop · {n} changes"),
-        };
-    }
     match ctx.windows.len() {
         0 => "Desktop · no windows".to_string(),
         1 => "Desktop · 1 window".to_string(),
@@ -111,22 +104,7 @@ pub(crate) fn turn_context_label(contexts: &[(Option<usize>, &agent::types::Desk
     match contexts {
         [] => None,
         [(_, ctx)] => Some(context_label(ctx)),
-        many => {
-            if many.iter().all(|(_, ctx)| ctx.delta.is_some()) {
-                let total: usize = many
-                    .iter()
-                    .filter_map(|(_, ctx)| ctx.delta.as_deref())
-                    .map(crowbar_protocol::lever::DesktopContextDelta::change_count)
-                    .sum();
-                Some(match total {
-                    0 => "Desktop updated".to_string(),
-                    1 => "Desktop · 1 change".to_string(),
-                    n => format!("Desktop · {n} changes"),
-                })
-            } else {
-                Some(format!("Desktop · {} updates", many.len()))
-            }
-        }
+        many => Some(format!("Desktop · {} updates", many.len())),
     }
 }
 

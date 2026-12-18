@@ -5,7 +5,7 @@ use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
-    queued_event, store_failed, to_wire, unix_now,
+    queued_event, store_failed, unix_now,
 };
 use super::{SendCaller, SendClient, Service};
 use crate::log::Log;
@@ -135,16 +135,7 @@ impl Service {
         } else {
             Vec::new()
         };
-        // Send a fresh baseline and invalidate cached context on overlapping steers (e.g. OpenCode out-of-order RPCs).
-        let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
-        let delta_base = (!overlapped).then_some(session_id);
-        let ambient = self.ambient_desktop_context(client.from_surface, thread_id, delta_base);
-        let combined_prompt = match (&ambient.prompt, &attached.prompt) {
-            (Some(a), Some(s)) => Some(format!("{a}\n\n{s}")),
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(s)) => Some(s.clone()),
-            (None, None) => None,
-        };
+        let combined_prompt = attached.prompt.clone();
         let saved_paths = if !prepared_images.is_empty() {
             match self.recorded().attachments_dir(thread_id) {
                 Some(dir) => match crate::attachments::save_attachments(&dir, &prepared_images) {
@@ -186,7 +177,7 @@ impl Service {
         let documents_json = (!wire_documents.is_empty())
             .then(|| serde_json::to_string(&wire_documents).ok())
             .flatten();
-        // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
+        // Persist steering reservation before RPC so store errors never dispatch.
         let has_explicit_shares =
             attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
         let requires_confirmation = self
@@ -292,31 +283,20 @@ impl Service {
                 text,
             );
         }
-        let had_context = ambient.prompt.is_some();
-        let ambient_snapshot = if overlapped && had_context {
-            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
-            None
-        } else {
-            ambient.snapshot
-        };
         self.turns.push_pending_steer(PendingSteer {
             checking_queue: false,
             steer,
             caller: client.caller,
             peer_id: Some(client.peer_id),
             thread_id: thread_id.to_string(),
-            session_id: session_id.to_string(),
             turn,
             text: text.to_string(),
-            context: ambient.record,
             shares: attached.audits,
             pre_strip_shares,
             share_prompt: attached.prompt,
             share_images: saved_share_images,
             images: wire_images,
             documents: wire_documents,
-            ambient_snapshot,
-            had_context,
             stopped: false,
             queued,
         });
@@ -883,11 +863,6 @@ impl Service {
         }
         let delivery = self.turns.take_delivery(&pending.queued.id);
         let thread_id = pending.thread_id;
-        if let Some((seq, snapshot)) = pending.ambient_snapshot {
-            self.turns
-                .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
-        }
-        let context_json = pending.context.as_ref().map(|context| to_wire(context).to_string());
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
@@ -903,7 +878,7 @@ impl Service {
                 thread_id: &thread_id,
                 turn_number: pending.turn,
                 text: &pending.text,
-                context: context_json.as_deref(),
+                context: None,
                 shares: shares_json.as_deref(),
                 images: images_json.as_deref(),
                 documents: documents_json.as_deref(),
@@ -919,7 +894,6 @@ impl Service {
             steer: SteerWire {
                 text: pending.text,
                 at: None,
-                context: pending.context,
                 shares: pending.shares,
                 images: pending.images,
                 documents: pending.documents,

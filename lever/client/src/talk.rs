@@ -328,7 +328,6 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::ThreadMoved { thread, .. }
         | Event::TitleFailed { thread, .. }
         | Event::Message { thread, .. }
-        | Event::TurnContext { thread, .. }
         | Event::TurnChanges { thread, .. }
         | Event::TurnShares { thread, .. }
         | Event::ShareRequest { thread, .. }

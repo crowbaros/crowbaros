@@ -2136,16 +2136,11 @@ fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
     );
     let mut peer = handshake(&lever.surface);
     fulcrum.wait_manager_told();
-    for (text, context) in [("/compact", false), ("hello", true)] {
+    for text in ["/compact", "hello"] {
         let sent = call(&mut peer, json!({"op":"send","thread":tid,"text":text}));
         assert_eq!(sent["reply"], "sent", "{sent}");
         let events = turn_events(&mut peer, &tid, sent["turn"].as_u64().unwrap());
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-        assert_eq!(
-            events.iter().any(|event| event["event"] == "turn-context"),
-            context,
-            "{text}"
-        );
     }
 }
 

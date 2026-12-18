@@ -175,11 +175,6 @@ pub(crate) enum AgentEvent {
         height: u32,
         data_base64: String,
     },
-    TurnContext {
-        thread: String,
-        turn: u64,
-        context: DesktopContext,
-    },
     TurnChanges {
         thread: String,
         turn: u64,
@@ -593,7 +588,6 @@ impl AgentEvent {
             | Self::Steered { thread, .. }
             | Self::Queued { thread, .. }
             | Self::Message { thread, .. }
-            | Self::TurnContext { thread, .. }
             | Self::TurnShares { thread, .. }
             | Self::TurnChanges { thread, .. }
             | Self::Text { thread, .. }
