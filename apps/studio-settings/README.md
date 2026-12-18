@@ -139,7 +139,9 @@ including unsaved changes. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
-The gallery picks up designs you save in the editor.
+When the editor opens, Settings releases the desktop for its previews.
+A picture still loading in Settings stays local until your next edit
+there. The gallery picks up designs you save in the editor.
 
 **Save changes** applies the draft to the desktop and keeps it across a
 reboot. **Undo** drops the preview and returns to the latest saved

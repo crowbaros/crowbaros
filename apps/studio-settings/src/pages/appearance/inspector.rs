@@ -377,10 +377,7 @@ impl AppearancePage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 if opened {
-                    page.state.trial = None;
-                    page.live.cancel();
-                    page.state.desktop_preview = false;
-                    page.state.preview_paused = true;
+                    page.pause_preview();
                 }
                 let inspector = &mut page.inspector;
                 inspector.opening = false;

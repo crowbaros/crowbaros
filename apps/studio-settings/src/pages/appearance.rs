@@ -1103,6 +1103,11 @@ impl AppearancePage {
         }
     }
 
+    fn pause_preview(&mut self) {
+        self.live.cancel();
+        self.state.pause_preview();
+    }
+
     pub(crate) fn browsing_history(&self) -> bool {
         self.history.is_some()
     }
@@ -1391,8 +1396,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
-        self.live.cancel();
-        self.state.pause_preview();
+        self.pause_preview();
         self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);

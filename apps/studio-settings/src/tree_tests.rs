@@ -1099,7 +1099,11 @@ pub(crate) mod tests {
         cx.executor().allow_parking();
         cx.update(crate::bind_settings_keys);
         let dir = tempfile::tempdir().unwrap();
-        let (paths, backends) = fake_backends(&dir);
+        let (paths, mut backends) = fake_backends(&dir);
+        backends.start_app = Arc::new(|args| {
+            assert_eq!(args.id, "com.crowbaros.ThemeStudio.desktop");
+            Ok(())
+        });
         let store = paths.theme_store();
         let before = store.display_appearance().unwrap();
         let socket = dir.path().join("launcher");
@@ -1114,7 +1118,15 @@ pub(crate) mod tests {
                 Some(crate::pages::appearance::PreviewScope::Desktop)
             )
         };
-        for action in ["ctrl-z", "expire", "leave", "leave-picking", "return-picking", "ctrl-s"] {
+        for action in [
+            "ctrl-z",
+            "expire",
+            "leave",
+            "leave-picking",
+            "return-picking",
+            "studio-picking",
+            "ctrl-s",
+        ] {
             let peer = preview_fixture::receive(&listener);
             keypress(cx, "right");
             cx.condition(&view, |s, _| showing(s)).await;
@@ -1124,8 +1136,8 @@ pub(crate) mod tests {
             assert!(!shown.edit.keep_wallpaper);
             assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
             assert_eq!(store.display_appearance().unwrap(), before);
-            if matches!(action, "leave" | "leave-picking" | "return-picking") {
-                let picking = action != "leave";
+            let picking = action.ends_with("-picking");
+            if action == "leave" || picking {
                 let photo = dir.path().join("photo.png");
                 if picking {
                     image::RgbaImage::from_pixel(2, 1, image::Rgba([12, 34, 56, 255]))
@@ -1134,7 +1146,11 @@ pub(crate) mod tests {
                     keypress(cx, "ctrl-shift-w");
                     assert!(cx.did_prompt_for_paths());
                 }
-                click_control(cx, Role::Tab, "Displays");
+                if action == "studio-picking" {
+                    keypress(cx, "ctrl-shift-e");
+                } else {
+                    click_control(cx, Role::Tab, "Displays");
+                }
                 shown.assert_released();
                 if action == "return-picking" {
                     click_control(cx, Role::Tab, "Appearance");
@@ -1143,7 +1159,7 @@ pub(crate) mod tests {
                     cx.simulate_path_prompt_response(|_| Some(vec![photo]));
                     cx.run_until_parked();
                 }
-                if action != "return-picking" {
+                if matches!(action, "leave" | "leave-picking") {
                     click_control(cx, Role::Tab, "Appearance");
                 }
                 cx.read(|cx| {
