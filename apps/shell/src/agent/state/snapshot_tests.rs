@@ -17,42 +17,6 @@ fn text(value: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-fn context() -> serde_json::Value {
-    json!({
-        "workspace": 2,
-        "active": {
-            "id": "0x2",
-            "app_id": "foot",
-            "title": "work",
-            "workspace": 2,
-            "display": "DP-1",
-            "mode": "tiled",
-            "rect": { "x": 1, "y": 2, "width": 800, "height": 600 },
-            "attention": true,
-            "thread": "t-1"
-        },
-        "locked": true,
-        "pointer_display": "DP-1",
-        "windows": [{ "id": "0x1", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 1 }],
-        "displays": [{ "name": "DP-1", "width": 2560, "height": 1440, "x": 0, "y": 0, "scale": 120 }],
-        "delta": {
-            "workspace_changed": [1, 2],
-            "active_changed": true,
-            "opened": [{ "id": "0x3", "app_id": "mpv", "title": "clip", "workspace": 2 }],
-            "closed": [{ "id": "0x4", "app_id": "foot", "title": "old", "workspace": 1 }],
-            "moved": [{
-                "from_workspace": 1,
-                "window": { "id": "0x5", "app_id": "foot", "title": "moved", "workspace": 2 }
-            }],
-            "retitled": [{
-                "previous_title": "before",
-                "previous_app_id": "foot",
-                "window": { "id": "0x6", "app_id": "foot", "title": "after", "workspace": 2 }
-            }]
-        }
-    })
-}
-
 fn share() -> serde_json::Value {
     json!({
         "kind": "window",
@@ -556,17 +520,7 @@ const FULL_VIEW: &str = concat!(
     r##""effort":"high","mode":"ask-first"},"settings_error":"lever.json could not be read.","##,
     r##""free_hosted_models":true,"models_chosen":true,"no_harness":true,"sending":true,"##,
     r##""model":"m-1","missing_model":"m-gone","thread":"t-1","title":"Tidy","cwd":"/tmp/project","##,
-    r##""active_turn":1,"turns":[{"turn":1,"message":"Tidy the project.","context":{"workspace":2,"##,
-    r##""active":{"id":"0x2","app_id":"foot","title":"work","workspace":2,"display":"DP-1","##,
-    r##""mode":"tiled","rect":{"x":1,"y":2,"width":800,"height":600},"attention":true,"##,
-    r##""thread":"t-1"},"locked":true,"pointer_display":"DP-1","windows":[{"id":"0x1","##,
-    r##""app_id":"com.crowbaros.Files","title":"Home","workspace":1}],"displays":[{"name":"DP-1","##,
-    r##""width":2560,"height":1440,"x":0,"y":0,"scale":120}],"delta":{"workspace_changed":[1,"##,
-    r##"2],"active_changed":true,"opened":[{"id":"0x3","app_id":"mpv","title":"clip","##,
-    r##""workspace":2}],"closed":[{"id":"0x4","app_id":"foot","title":"old","workspace":1}],"##,
-    r##""moved":[{"from_workspace":1,"window":{"id":"0x5","app_id":"foot","title":"moved","##,
-    r##""workspace":2}}],"retitled":[{"previous_title":"before","previous_app_id":"foot","##,
-    r##""window":{"id":"0x6","app_id":"foot","title":"after","workspace":2}}]}},"##,
+    r##""active_turn":1,"turns":[{"turn":1,"message":"Tidy the project.","##,
     r##""shares":[{"kind":"window","target":"0x2","title":"work","app_id":"foot","##,
     r##""width":800,"height":600,"scale":120,"mime":"image/png","bytes":4096,"truncated":true,"##,
     r##""timestamp":1700000000},{"kind":"clipboard","mime":"empty","bytes":0,"timestamp":0}],"##,
@@ -626,17 +580,7 @@ const FULL_VIEW: &str = concat!(
     r##""messages":[],"acts":[]}],"mode":"ask-first","answer":"Done so far.","state":{"kind":"failed","##,
     r##""message":"The Model could not answer right now."},"started":1700000000,"##,
     r##""ended":1700000030,"from_harness":true,"from_wait":true,"steered":[{"text":"Also the tests.","##,
-    r##""at":4,"context":{"workspace":2,"active":{"id":"0x2","app_id":"foot","title":"work","##,
-    r##""workspace":2,"display":"DP-1","mode":"tiled","rect":{"x":1,"y":2,"width":800,"##,
-    r##""height":600},"attention":true,"thread":"t-1"},"locked":true,"pointer_display":"DP-1","##,
-    r##""windows":[{"id":"0x1","app_id":"com.crowbaros.Files","title":"Home","workspace":1}],"##,
-    r##""displays":[{"name":"DP-1","width":2560,"height":1440,"x":0,"y":0,"scale":120}],"##,
-    r##""delta":{"workspace_changed":[1,2],"active_changed":true,"opened":[{"id":"0x3","##,
-    r##""app_id":"mpv","title":"clip","workspace":2}],"closed":[{"id":"0x4","app_id":"foot","##,
-    r##""title":"old","workspace":1}],"moved":[{"from_workspace":1,"window":{"id":"0x5","##,
-    r##""app_id":"foot","title":"moved","workspace":2}}],"retitled":[{"previous_title":"before","##,
-    r##""previous_app_id":"foot","window":{"id":"0x6","app_id":"foot","title":"after","##,
-    r##""workspace":2}}]}},"shares":[{"kind":"window","target":"0x2","title":"work","##,
+    r##""at":4,"shares":[{"kind":"window","target":"0x2","title":"work","##,
     r##""app_id":"foot","width":800,"height":600,"scale":120,"mime":"image/png","##,
     r##""bytes":4096,"truncated":true,"timestamp":1700000000}]},{"text":"And the docs.","##,
     r##""at":0}],"queued":[{"id":"q-1","text":"Then the changelog.","state":"queued"},"##,

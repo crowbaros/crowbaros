@@ -73,6 +73,15 @@ pub(crate) fn act_outcomes(turns: &[agent::Turn]) -> std::collections::HashMap<S
     outcomes
 }
 
+/// All share audit metadata attached on this turn, including steers.
+pub(crate) fn turn_shares(turn: &agent::Turn) -> Vec<&agent::ShareAudit> {
+    let mut out: Vec<&agent::ShareAudit> = turn.shares.iter().collect();
+    for steer in &turn.steered {
+        out.extend(steer.shares.iter());
+    }
+    out
+}
+
 /// Whether a request's title says more than its path does. One that names
 /// the file again does not.
 pub(crate) fn title_adds_to_path(title: &str, path: Option<&str>) -> bool {
@@ -1072,25 +1081,15 @@ impl AgentSurface {
         }
         if has_context_or_shares && context_open {
             let mut lines = div().w_full().pl(px(12.)).flex().flex_col();
-            if !shares.is_empty() {
+            for audit in &shares {
                 lines = lines.child(
                     div()
-                        .pt(px(6.))
+                        .font_family("IBM Plex Mono")
                         .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(17.))
                         .text_color(rgb(p.muted))
-                        .child("Shared"),
+                        .child(agent::format_share_audit_line(audit)),
                 );
-                for audit in &shares {
-                    lines = lines.child(
-                        div()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(style::META))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.muted))
-                            .child(agent::format_share_audit_line(audit)),
-                    );
-                }
             }
             turn_col = turn_col.child(lines);
         }

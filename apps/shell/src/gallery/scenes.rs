@@ -1761,7 +1761,7 @@ fn reviews(name: &str) -> Scene {
             "Claude Opus 5.5",
         ),
     ]);
-    let mut intro = turn(
+    let intro = turn(
         1,
         "Summarize the current retry policy.",
         "A job gets three attempts. The worker waits longer after each timeout, then moves the job to the failed queue.",

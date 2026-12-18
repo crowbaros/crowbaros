@@ -31,6 +31,50 @@ fn short_temp_dir(prefix: &str) -> PathBuf {
     dir
 }
 
+fn sample_context() -> DesktopContext {
+    let active = DesktopWindow {
+        id: "0x2".into(),
+        app_id: "foot".into(),
+        title: "work".into(),
+        workspace: 2,
+        display: None,
+        mode: None,
+        rect: None,
+        attention: false,
+        minimized: false,
+        thread: None,
+    };
+    DesktopContext {
+        workspace: 2,
+        active: Some(active.clone()),
+        locked: false,
+        pointer_display: None,
+        windows: vec![
+            DesktopWindow {
+                id: "0x1".into(),
+                app_id: "com.crowbaros.StudioSettings".into(),
+                title: "Settings".into(),
+                workspace: 1,
+                display: None,
+                mode: None,
+                rect: None,
+                attention: false,
+                minimized: false,
+                thread: None,
+            },
+            active,
+        ],
+        displays: vec![DesktopDisplay {
+            name: "Virtual-1".into(),
+            width: 1280,
+            height: 960,
+            x: 0,
+            y: 0,
+            scale: 120,
+        }],
+    }
+}
+
 fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
     StatusInfo {
         lever_version: "0.1.0".into(),
@@ -162,7 +206,6 @@ fn parses_every_lever_surface_message() {
             assert_eq!(r.turns[0].acts.len(), 1);
             assert_eq!(r.turns[0].acts[0].detail.as_deref(), Some("Cargo.toml"));
             assert_eq!(r.turns[0].notes.len(), 1);
-            assert!(r.turns[0].context.is_none());
             assert_eq!(r.turns[1].state, TurnState::Stopped);
             assert_eq!(r.turns[2].state, TurnState::Interrupted);
             assert_eq!(r.turns[3].state, TurnState::Failed("boom".into()));
@@ -448,14 +491,6 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("crowbar"));
     assert_eq!(state.turns()[0].notes.len(), 1);
     assert_eq!(state.turns()[0].answer, "The active window is foot.");
-    assert_eq!(
-        state.turns()[0]
-            .context
-            .as_ref()
-            .and_then(|c| c.active.as_ref())
-            .map(|w| w.app_id.as_str()),
-        Some("foot")
-    );
 
     assert!(state.on_drawer_opened());
     assert_eq!(state.mark(), Mark::Idle);
@@ -822,7 +857,7 @@ fn draft_after_send_clears_exact_strips_typed_ahead_and_keeps_edits() {
 
 #[test]
 fn context_summary_lists_active_windows_and_displays() {
-    let lines = format_context_summary(&sample_context());
+    let lines = crate::agent::types::format_context_summary(&sample_context());
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("Workspace 2"));
     assert!(lines[0].contains("work (foot)"));
@@ -5362,6 +5397,47 @@ fn an_effort_the_harness_gave_no_name_shows_by_its_id() {
         true,
     );
     assert_eq!(state.effort_label(Some("acme/small"), "medium"), "Medium");
+}
+
+fn answer_watches(peer: &mut UnixStream) {
+    use serde_json::json;
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
+    peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
+        .unwrap();
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_waits_and_projects(peer);
+}
+
+fn answer_waits_and_projects(peer: &mut UnixStream) {
+    assert_eq!(
+        read_frame(peer).unwrap(),
+        serde_json::json!({"op":"waits","watch":true})
+    );
+    peer.write_all(&encode_frame(&serde_json::json!({"reply":"waits","waits":[]})))
+        .unwrap();
+    assert_eq!(
+        read_frame(peer).unwrap(),
+        serde_json::json!({"op":"projects","watch":true})
+    );
+    peer.write_all(&encode_frame(&serde_json::json!({"reply":"projects","projects":[]})))
+        .unwrap();
+}
+
+fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
+    WaitWire {
+        wait: id.into(),
+        thread: thread.into(),
+        on: "time".into(),
+        what: "Every day".into(),
+        repeat: true,
+        held: held.map(Into::into),
+        next: Some(1_796_457_600),
+        set: 1_796_450_000,
+        turns: 2,
+        came: false,
+    }
 }
 
 #[test]

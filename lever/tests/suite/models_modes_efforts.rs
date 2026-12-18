@@ -350,13 +350,18 @@ fn a_surface_launch_gets_a_separate_wayland_socket_and_no_desktop_context() {
         }),
     );
     let env_out = dir.0.join("env.json");
+    let stub_log = dir.0.join("stub.log");
     let stub = Stub::new(&script)
+        .log(&stub_log)
         .capture_env(&env_out)
         .lever_args(&["--fulcrum-wayland-socket", fulcrum.socket.to_str().unwrap()]);
     let lever = stub.start_with_env(&dir.0, my_uid(), &[("WAYLAND_DISPLAY", "wayland-0")]);
     let mut surface = handshake(&lever.surface);
     let (parent, n) = send(&mut surface, None, "What is open?");
-    let _events = turn_events(&mut surface, &parent, n);
+    let events = turn_events(&mut surface, &parent, n);
+    assert!(!events.iter().any(|event| event["event"] == "turn-context"));
+    assert_eq!(stub_prompts(&stub_log), ["What is open?"]);
+    assert!(resume(&mut surface, &parent)["turns"][0].get("context").is_none());
     let original = fulcrum.thread_socket_path(&parent);
     let harness_env = || serde_json::from_slice::<Value>(&std::fs::read(&env_out).unwrap()).unwrap();
     assert_eq!(harness_env()["WAYLAND_DISPLAY"], json!(original));

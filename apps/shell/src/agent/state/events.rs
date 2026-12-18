@@ -427,7 +427,6 @@ impl AgentState {
                     self.turns.push(Turn {
                         turn,
                         message: text,
-                        context,
                         shares: Vec::new(),
                         images,
                         documents,

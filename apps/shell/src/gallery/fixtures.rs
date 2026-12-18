@@ -3,8 +3,8 @@ use crate::agent::{
     AgentEvent, AgentIntent, QuoteSource, QuoteTarget, StagedImage,
     controller::GlobalQuoteInput,
     types::{
-        Act, ActState, CommandInfo, DesktopWindow, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note, Offer,
-        Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent, SubagentMessage,
+        Act, ActState, CommandInfo, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note, Offer, Queued,
+        Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent, SubagentMessage,
         SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
     },
 };
@@ -112,21 +112,6 @@ pub(super) fn commands(thread: &str) -> AgentEvent {
             command("compact", "Summarise the thread so far to free up room"),
         ],
         known: true,
-    }
-}
-
-pub(super) fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> DesktopWindow {
-    DesktopWindow {
-        id: id.into(),
-        app_id: app_id.into(),
-        title: title.into(),
-        workspace,
-        display: None,
-        mode: None,
-        rect: None,
-        attention: false,
-        minimized: false,
-        thread: None,
     }
 }
 

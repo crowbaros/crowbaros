@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare,
-    ShareAudit, ThreadMoveWire, ThreadSummary, WaitWire,
+    CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
+    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare, ShareAudit, ThreadMoveWire,
+    ThreadSummary, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
