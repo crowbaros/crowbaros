@@ -294,7 +294,7 @@ impl TransferApp {
             .map(str::to_owned);
         let task = cx.background_executor().spawn(async move {
             if let Some(url) = url {
-                open_url(&url)
+                activation::open_url(&url)
             } else if let Some(directory) = directory {
                 crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
                     id: "com.crowbaros.Files.desktop".into(),
@@ -335,50 +335,6 @@ impl Focusable for TransferApp {
     }
 }
 
-fn open_url(url: &str) -> Result<(), String> {
-    let handler = if url
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-    {
-        "x-scheme-handler/http"
-    } else {
-        "x-scheme-handler/https"
-    };
-    let mut candidates = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = PathBuf::from(home).join(crowbar_actions::apps::PERSONAL_MIMEAPPS);
-        if let Ok(text) = std::fs::read_to_string(path) {
-            candidates.extend(
-                crowbar_actions::apps::default_apps_for(&text, handler)
-                    .into_iter()
-                    .map(str::to_owned),
-            );
-        }
-    }
-    if let Ok(text) = std::fs::read_to_string(crowbar_actions::apps::SYSTEM_MIMEAPPS) {
-        candidates.extend(
-            crowbar_actions::apps::default_apps_for(&text, handler)
-                .into_iter()
-                .map(str::to_owned),
-        );
-    }
-    candidates.push("chromium.desktop".into());
-    candidates.dedup();
-    let mut failure = String::from("No browser is available for this URL.");
-    for id in candidates {
-        match crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
-            id,
-            files: Vec::new(),
-            link: Some(url.to_owned()),
-            start_for: None,
-        }) {
-            Ok(_) => return Ok(()),
-            Err(error) => failure = error.message,
-        }
-    }
-    Err(failure)
-}
-
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-r", Refresh, Some("Transfer")),
@@ -396,23 +352,17 @@ fn key_bindings() -> Vec<KeyBinding> {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    if std::env::args_os().any(|arg| arg == "--version" || arg == "-V") {
-        println!("crowbaros-transfer {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    let mut paths = Vec::new();
-    for arg in std::env::args_os().skip(1) {
-        if arg == "--help" || arg == "-h" {
-            println!("Usage: crowbaros-transfer [FILE_OR_FOLDER ...]");
+    let paths = match activation::parse(std::env::args_os().skip(1)) {
+        activation::Launch::Version => {
+            println!("crowbaros-transfer {}", env!("CARGO_PKG_VERSION"));
             return;
         }
-        if arg != "--" {
-            let path = std::path::absolute(&arg).unwrap_or_else(|_| PathBuf::from(arg));
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
+        activation::Launch::Help => {
+            println!("Usage: crowbaros-transfer [--] [FILE_OR_FOLDER ...]");
+            return;
         }
-    }
+        activation::Launch::Open(paths) => paths,
+    };
     if activation::focus_existing(&paths) {
         return;
     }

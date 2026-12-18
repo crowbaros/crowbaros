@@ -10,6 +10,7 @@ description = "CrowbarOS native device transfer"
 [dependencies]
 async-channel = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 chrono = { workspace = true }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
@@ -20,7 +21,6 @@ env_logger = { workspace = true }
 url = "2"
 
 [dev-dependencies]
-crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
