@@ -558,6 +558,24 @@ historical behavior evidence, not a current Fedora workflow.
   `/sign-in`, `/project`, `/stop`, `/archive` and `/delete`. One
   the thread cannot take now, as `/mode` while a turn works, is shown with
   the reason, and taking it changes nothing.
+- The message box (and the quote comment fields that share it) keeps plain
+  Markdown in its buffer while assisting with multi-line prompts:
+  - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),
+    and task (`- [ ] `, `1. [ ] `) lists, renumbers following ordered siblings
+    (widening or shrinking nested child indentation when digit width changes),
+    and exits or outdents an empty list item. Inside fenced code blocks it
+    preserves leading indentation instead of continuing lists; it also skips
+    list continuation during IME composition or when text is selected.
+  - `Tab` and `Shift+Tab` indent and outdent list items (renumbering affected
+    siblings and nested lists) when no menu or ghost suggestion is active, and
+    otherwise move keyboard focus as usual.
+  - Typing `` ` `` wraps a selection in backticks, auto-closes an inline code
+    pair outside fenced blocks (with immediate Backspace removing the empty
+    pair), or skips over a closing backtick.
+  - Live styling highlights inline code, fenced code blocks, bold, italic,
+    strikethrough, headings, blockquotes, and list markers while keeping raw
+    Markdown visible and composing cleanly with spelling waves and IME
+    underlines; drawer slash commands skip Markdown styling.
 - A command that needs a choice lists the choices in the same place: `/mode`
   lists the selected harness's modes and describes the commands, writes
   and requests each allows. Switching harnesses clears an incompatible pick.
