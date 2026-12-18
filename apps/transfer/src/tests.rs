@@ -175,6 +175,88 @@ fn trust_is_a_separate_choice_and_can_only_be_selected_for_a_verified_device(cx:
 }
 
 #[gpui::test]
+fn review_buttons_send_one_decision_for_the_current_offer(cx: &mut TestAppContext) {
+    use std::io::BufReader;
+    use std::process::Command;
+    use transfer::{Reply, Request, TransferStatus};
+
+    const CHILD: &str = "CROWBAR_TEST_TRANSFER_REVIEW";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::review_buttons_send_one_decision_for_the_current_offer",
+            ])
+            .env(CHILD, "1")
+            .env(transfer::SOCKET_ENV, dir.path().join("socket"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+
+    let listener = UnixListener::bind(std::env::var_os(transfer::SOCKET_ENV).unwrap()).unwrap();
+    let (app, cx) = window(cx);
+    for (id, button, trust) in [
+        ("one", "Accept", true),
+        ("two", "Accept", false),
+        ("three", "Decline", false),
+    ] {
+        let mut pending = receipt(Some("A message"));
+        pending.id = id.into();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.model.pending.push(pending);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let socket = listener.try_clone().unwrap();
+        let (send, received) = std::sync::mpsc::channel();
+        let service = std::thread::spawn(move || {
+            for reply in [
+                if button == "Accept" {
+                    Reply::Accepted { id: id.into() }
+                } else {
+                    Reply::Declined { id: id.into() }
+                },
+                Reply::Status {
+                    status: TransferStatus::default(),
+                },
+                Reply::Devices { devices: Vec::new() },
+            ] {
+                let (mut stream, _) = socket.accept().unwrap();
+                let request = transfer::read_request(&mut BufReader::new(&stream)).unwrap();
+                send.send(request).unwrap();
+                transfer::write_reply(&mut stream, &reply).unwrap();
+            }
+        });
+        if trust {
+            click(cx, Role::Switch, "Trust this device");
+        }
+        click(cx, Role::Button, button);
+        let decision = if button == "Accept" {
+            Request::Accept { id: id.into(), trust }
+        } else {
+            Request::Decline { id: id.into() }
+        };
+        for expected in [decision, Request::Status, Request::Devices] {
+            assert_eq!(
+                received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+                expected
+            );
+        }
+        service.join().unwrap();
+        cx.update(|_, cx| {
+            assert!(app.read(cx).model.pending.is_empty());
+            assert!(app.read(cx).trust_pending.is_none());
+        });
+    }
+}
+
+#[gpui::test]
 fn arrival_does_not_replace_the_clipboard_and_only_a_web_link_can_open(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("previous".into()));

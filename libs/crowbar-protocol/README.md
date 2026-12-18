@@ -207,8 +207,8 @@ links none of what is here (`xtask` checks it,
   follow changes to settings, discovery, requests awaiting review, progress,
   completion, cancellation and failures. The `sending` flag on
   `transfer_started` identifies outgoing jobs from the first event.
-  Reconnect and refresh the snapshot
-  after a disconnect. File contents travel directly between LocalSend peers.
+  Reconnect and refresh the snapshot after a disconnect. File contents
+  travel directly between LocalSend peers.
 
 ## Test
 
