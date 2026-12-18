@@ -993,6 +993,18 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn turn_delegate(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+    ) -> Result<Option<crowbar_protocol::lever::TurnDelegate>, String> {
+        self.store.turn_delegate(thread_id, turn_number)
+    }
+
+    pub(super) fn turn_has_other_review(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
+        self.store.turn_has_other_review(thread_id, turn_number, key)
+    }
+
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
         self.store.queued_folder(id)
     }

@@ -559,7 +559,10 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
 
 pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::ReviewTargets {
-        thread: thread.into(),
+        thread: Some(thread.into()),
+        cwd: None,
+        parent_instance: None,
+        parent_mode: None,
         instance: instance.map(str::to_string),
     })?;
     let Reply::ReviewTargets {

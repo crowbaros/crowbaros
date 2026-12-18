@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::delegate::TurnDelegate;
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::HarnessKind;
@@ -639,6 +640,8 @@ pub struct QueuedWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub documents: Vec<DocumentAttachmentWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<TurnDelegate>,
 }
 
 /// A steered message on the wire (inside a turn or `steered` event).
@@ -779,6 +782,8 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub documents: Vec<DocumentAttachmentWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<TurnDelegate>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
     #[serde(

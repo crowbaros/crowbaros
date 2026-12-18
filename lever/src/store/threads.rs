@@ -2788,7 +2788,7 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents,
+                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
                         c.file_count, c.incomplete
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
@@ -2812,12 +2812,14 @@ impl Store {
                 let documents = raw_documents
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_default();
+                let raw_delegate: Option<String> = r.get(13)?;
+                let delegate = raw_delegate.and_then(|s| serde_json::from_str(&s).ok());
                 Ok(TurnRecord {
                     turn: r.get::<_, i64>(0)? as u64,
-                    changes: match r.get(13)? {
+                    changes: match r.get(14)? {
                         Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
                             files,
-                            incomplete: r.get(14)?,
+                            incomplete: r.get(15)?,
                         }),
                         None => None,
                     },
@@ -2826,6 +2828,7 @@ impl Store {
                     shares,
                     images,
                     documents,
+                    delegate,
                     answer: r.get(4)?,
                     state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,

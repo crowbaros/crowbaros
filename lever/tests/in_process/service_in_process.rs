@@ -4,6 +4,7 @@
 mod bridge_reviews;
 mod catalog;
 mod changes;
+mod composer_delegate;
 mod copies;
 mod drafts;
 mod forks;

@@ -3,6 +3,7 @@
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
+use super::delegate::{SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -106,7 +107,7 @@ pub struct ReviewMember {
 pub const MAX_ACTIVE_REVIEWS: usize = 3;
 pub const MAX_REVIEW_PURPOSE_CHARS: usize = 96;
 
-/// One independently selected reviewer and the brief sent to its session.
+/// One independently selected delegate and the brief sent to its session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewAssignment {
@@ -266,6 +267,8 @@ pub enum ClientRequest {
         images: Vec<SendImage>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegate: Option<SendDelegate>,
     },
     ReadAttachment {
         thread: String,
@@ -372,7 +375,14 @@ pub enum ClientRequest {
     Review(ReviewRequest),
     Research(ResearchRequest),
     ReviewTargets {
-        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
     },
@@ -938,6 +948,8 @@ pub enum Event {
             deserialize_with = "deserialize_lenient_vec"
         )]
         documents: Vec<DocumentAttachmentWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegate: Option<TurnDelegate>,
     },
     TurnShares {
         thread: String,

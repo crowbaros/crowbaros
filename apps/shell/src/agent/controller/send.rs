@@ -299,6 +299,19 @@ impl AgentController {
                     return;
                 }
             }
+            Run::ReferenceFiles { prefix } => {
+                self.state.clear_error();
+                self.set_composer_text(prefix, effects);
+                self.reconcile_ui(effects);
+                effects.push(AgentEffect::OpenFileReferencePicker);
+                effects.push(AgentEffect::NotifyDrawer);
+                return;
+            }
+            Run::PickDelegate { prefix, delegate } => {
+                self.state.clear_error();
+                self.composer.set_delegate(&self.state, delegate);
+                self.set_composer_text(prefix, effects);
+            }
         }
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
@@ -375,22 +388,34 @@ impl AgentController {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
-        let (staged_quotes, staged_images, staged_documents) = if is_slash_command {
-            (Vec::new(), Vec::new(), Vec::new())
+        let (staged_quotes, staged_images, staged_documents, staged_delegate) = if is_slash_command {
+            (Vec::new(), Vec::new(), Vec::new(), None)
         } else {
             (
                 self.composer.current_quotes(&self.state),
                 self.composer.current_images(&self.state),
                 self.composer.current_documents(&self.state),
+                self.composer.current_delegate(&self.state),
             )
         };
-        if trimmed.is_empty() && staged_quotes.is_empty() && staged_images.is_empty() && staged_documents.is_empty() {
+        if trimmed.is_empty()
+            && staged_quotes.is_empty()
+            && staged_images.is_empty()
+            && staged_documents.is_empty()
+            && staged_delegate.is_none()
+        {
             return;
+        }
+        if staged_delegate.is_some() && trimmed.is_empty() && staged_quotes.is_empty() {
+            return self.refuse("Write a message for the requested delegate.".into(), effects);
         }
         if self.state.needs_first_run_card() {
             return;
         }
         if self.state.in_side() {
+            if staged_delegate.is_some() {
+                return self.refuse("Side cannot delegate a task.".into(), effects);
+            }
             if !staged_images.is_empty()
                 || !staged_documents.is_empty()
                 || staged_quotes.iter().any(|q| !q.images.is_empty())
@@ -431,6 +456,7 @@ impl AgentController {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    delegate: None,
                 }
             };
             self.state.begin_sending();
@@ -445,6 +471,7 @@ impl AgentController {
                     quotes: staged_quotes.iter().map(|q| q.id).collect(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    delegate: None,
                 },
                 AgentEffect::SendLeverCommand(command),
                 effects,
@@ -533,7 +560,7 @@ impl AgentController {
                 );
                 return;
             }
-            if staged_image_count > 0 || !staged_documents.is_empty() {
+            if staged_image_count > 0 || !staged_documents.is_empty() || staged_delegate.is_some() {
                 self.refuse("Send text only for a recheck.".into(), effects);
                 return;
             }
@@ -600,6 +627,13 @@ impl AgentController {
             self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
         let draft_key = self.composer.next_key(&key);
+        let send_delegate = staged_delegate
+            .as_ref()
+            .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
+                instance: r.instance.clone(),
+                model: r.model.clone(),
+                effort: r.effort.clone(),
+            });
         let submission = Submission {
             key: draft_key.clone(),
             owner: key,
@@ -607,6 +641,7 @@ impl AgentController {
             quotes: staged_quotes.iter().map(|q| q.id).collect(),
             images: staged_images.iter().map(|img| img.id).collect(),
             documents: staged_documents.iter().map(|doc| doc.id).collect(),
+            delegate: staged_delegate,
         };
         self.composer.forget_removed_quotes();
         self.composer.attachment_notice = None;
@@ -635,6 +670,7 @@ impl AgentController {
                 shares,
                 images,
                 documents,
+                delegate: send_delegate,
             }
         };
         let effect = if self.state.hands_stopped() {

@@ -6,7 +6,7 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::ReviewDelivery;
+use super::delegation::{DelegateCheck, ReviewDelivery};
 use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -55,9 +55,15 @@ enum StartFolder {
     Changed,
 }
 
-enum Drain<'a> {
+pub(super) enum Drain<'a> {
     Automatic(&'a CheckedStarts),
     Person(Option<&'a [Folder]>),
+    Delegate {
+        queued_id: &'a str,
+        person_retry: bool,
+        folders: &'a ReviewFolders,
+        result: &'a ProjectResult,
+    },
 }
 
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
@@ -553,12 +559,21 @@ impl Service {
     /// person sent another message, once nothing of the thread holds it. One
     /// Lever cannot begin now is tried again at the next pass.
     pub(super) fn drain_queues(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
+        self.drain_queues_after(checked, false, log)
+    }
+
+    pub(super) fn drain_queues_after(
+        &mut self,
+        checked: &CheckedStarts,
+        delegate_drains_ran: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self
             .turns
             .threads_wanting_drain()
             .filter(|(tid, delay)| {
-                checked.is_empty()
+                (checked.is_empty() && !delegate_drains_ran)
                     || delay.is_zero() && !self.turns.is_drain_stuck(tid)
                     || checked
                         .iter()
@@ -623,6 +638,58 @@ impl Service {
         }
     }
 
+    fn checked_automatic_folder(
+        &self,
+        thread: &str,
+        instance: &str,
+        cwd: &str,
+        expected: Option<QueuedFolder>,
+        destination: Option<&Result<Vec<Folder>, ProjectError>>,
+        copy: Option<&CheckedCopy>,
+    ) -> StartFolder {
+        let folders = match destination {
+            Some(Ok(folders)) => folders,
+            None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
+            Some(Err(_)) => return StartFolder::Changed,
+        };
+        match self.recorded().check_catalog_folder(thread, folders) {
+            Ok(true) => {}
+            Ok(false) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        match self.recorded().copy_for_thread(thread) {
+            Ok(current) if current.as_ref() == copy => {}
+            Ok(_) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        match self
+            .recorded()
+            .checked_copy_folder_matches(cwd, folders, copy.is_some())
+        {
+            Ok(true) => {}
+            Ok(false) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        let folder = FolderFingerprint::checked(folders);
+        let expected = match expected {
+            Some(QueuedFolder::Checked(saved)) => Some(saved),
+            Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
+                Ok(true) => return StartFolder::Ready(Some(folder)),
+                Ok(false) => return StartFolder::Changed,
+                Err(_) => return StartFolder::Retry,
+            },
+            None => None,
+        };
+        if self.automatic_folder_matches(thread, instance, cwd, folder, expected) {
+            StartFolder::Ready(Some(folder))
+        } else {
+            StartFolder::Changed
+        }
+    }
+
     fn automatic_folder(&mut self, thread: &str, queued: Option<&str>, checked: &CheckedStarts) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
@@ -647,47 +714,14 @@ impl Service {
             queued: queued.map(str::to_owned),
         };
         if let Some(checked) = checked.iter().find(|item| item.start == start) {
-            let folders = match &checked.destination {
-                Some(Ok(folders)) => folders,
-                None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
-                Some(Err(_)) => return StartFolder::Changed,
-            };
-            match self.recorded().check_catalog_folder(thread, folders) {
-                Ok(true) => {}
-                Ok(false) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            match self.recorded().copy_for_thread(thread) {
-                Ok(current) if current == checked.copy => {}
-                Ok(_) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            match self
-                .recorded()
-                .checked_copy_folder_matches(&start.cwd, folders, checked.copy.is_some())
-            {
-                Ok(true) => {}
-                Ok(false) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            let folder = FolderFingerprint::checked(folders);
-            let expected = match expected {
-                Some(QueuedFolder::Checked(saved)) => Some(saved),
-                Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
-                    Ok(true) => return StartFolder::Ready(Some(folder)),
-                    Ok(false) => return StartFolder::Changed,
-                    Err(_) => return StartFolder::Retry,
-                },
-                None => None,
-            };
-            return if self.automatic_folder_matches(thread, &start.instance, &start.cwd, folder, expected) {
-                StartFolder::Ready(Some(folder))
-            } else {
-                StartFolder::Changed
-            };
+            return self.checked_automatic_folder(
+                thread,
+                &start.instance,
+                &start.cwd,
+                expected,
+                checked.destination.as_ref(),
+                checked.copy.as_ref(),
+            );
         }
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             return StartFolder::Retry;
@@ -734,7 +768,20 @@ impl Service {
         }
     }
 
-    fn drain_queue(&mut self, thread_id: &str, drain: Drain<'_>, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+    fn retry_delegate_drain(&mut self, thread_id: &str, person_retry: bool) {
+        if person_retry {
+            self.turns.want_drain(thread_id.to_owned());
+        }
+        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+    }
+
+    pub(super) fn drain_queue(
+        &mut self,
+        thread_id: &str,
+        drain: Drain<'_>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
             return;
@@ -766,7 +813,7 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        let person_retry = matches!(drain, Drain::Person(_));
+        let person_retry = matches!(drain, Drain::Person(_) | Drain::Delegate { person_retry: true, .. });
         if !person_retry || !queued.from_person {
             match self.queue_needs_person(thread_id) {
                 Ok(false) => {}
@@ -804,31 +851,194 @@ impl Service {
                 return;
             }
         }
-        let folder = match (&permission, drain) {
-            (Some(delivery), _) => delivery
-                .permit
-                .verified
-                .as_ref()
-                .map(|scope| FolderFingerprint::checked(&scope.destination)),
-            (None, Drain::Person(folders)) => {
-                if !self.retry_in_folder(&queued.id, folders) {
-                    self.turns.drain_done(thread_id);
+        let (folder, resolved_delegate) = if let Some(delegate) = &queued.delegate {
+            let exact = crowbar_protocol::lever::SendDelegate::Exact {
+                instance: delegate.instance.clone(),
+                model: delegate.model.clone(),
+                effort: delegate.effort.clone(),
+            };
+            let (folder, check_cwd, folders, result) = match drain {
+                Drain::Delegate {
+                    queued_id,
+                    folders,
+                    result,
+                    ..
+                } if queued_id == queued.id => {
+                    if self.delegation_settings().is_some() && !self.review_settings_current(folders.revision) {
+                        self.retry_delegate_drain(thread_id, person_retry);
+                        return;
+                    }
+                    let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
+                        self.retry_delegate_drain(thread_id, person_retry);
+                        return;
+                    };
+                    let folder = if person_retry {
+                        if matches!(result.destination, Some(Err(ProjectError::Storage(_)))) {
+                            self.retry_delegate_drain(thread_id, person_retry);
+                            return;
+                        }
+                        let checked_folders = result
+                            .destination
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .map(Vec::as_slice);
+                        if !self.retry_in_folder(&queued.id, checked_folders) {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        }
+                        checked_folders.map(FolderFingerprint::checked)
+                    } else {
+                        let Ok(expected) = self.recorded().queued_folder(&queued.id) else {
+                            self.retry_delegate_drain(thread_id, person_retry);
+                            return;
+                        };
+                        if expected.is_none() && meta.cwd == default_cwd() {
+                            None
+                        } else if result.destination.is_some() {
+                            let Some(instance) = self.resolve_thread_instance(&meta) else {
+                                self.retry_delegate_drain(thread_id, person_retry);
+                                return;
+                            };
+                            match self.checked_automatic_folder(
+                                thread_id,
+                                &instance,
+                                &meta.cwd,
+                                expected,
+                                result.destination.as_ref(),
+                                result.checked_copy.as_ref(),
+                            ) {
+                                StartFolder::Ready(folder) => folder,
+                                StartFolder::Retry => {
+                                    self.retry_delegate_drain(thread_id, person_retry);
+                                    return;
+                                }
+                                StartFolder::Changed | StartFolder::Checking => {
+                                    self.turns.drain_done(thread_id);
+                                    return;
+                                }
+                            }
+                        } else if matches!(expected, Some(QueuedFolder::Checked(_))) {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        } else {
+                            None
+                        }
+                    };
+                    (folder, meta.cwd, Some(folders), Some(result))
+                }
+                _ => {
+                    if self.checking_automatic_start(thread_id) {
+                        return;
+                    }
+                    let (query_cwd, needs_check) = match self.check_send_delegate_preflight(Some(thread_id), None) {
+                        Ok(checked) => checked,
+                        Err(outcome) => {
+                            if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code)
+                                == Some(&ErrorCode::StorageError)
+                            {
+                                self.retry_delegate_drain(thread_id, person_retry);
+                                return;
+                            }
+                            let reason = outcome
+                                .reply
+                                .as_ref()
+                                .and_then(ReplyFrame::refusal_message)
+                                .unwrap_or("The requested delegate is no longer available.")
+                                .to_owned();
+                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                            let note = format!("Queued message dropped: {reason}");
+                            broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
+                            return;
+                        }
+                    };
+                    let needs_checked_folder = match self.recorded().queued_folder(&queued.id) {
+                        Ok(Some(QueuedFolder::Checked(_))) => true,
+                        Ok(_) => false,
+                        Err(_) => {
+                            self.retry_delegate_drain(thread_id, person_retry);
+                            return;
+                        }
+                    };
+                    if needs_check || needs_checked_folder {
+                        let outcome = self.start_project_check(
+                            None,
+                            ProjectCheck::DrainDelegate {
+                                thread: thread_id.to_owned(),
+                                queued_id: queued.id.clone(),
+                                person_retry,
+                                folders: self.review_folders(query_cwd),
+                            },
+                        );
+                        if outcome.reply.is_some() {
+                            self.retry_delegate_drain(thread_id, person_retry);
+                        }
+                        return;
+                    }
+                    if person_retry && !self.retry_in_folder(&queued.id, None) {
+                        self.turns.drain_done(thread_id);
+                        return;
+                    }
+                    (None, query_cwd, None, None)
+                }
+            };
+            match self.resolve_send_delegate(&DelegateCheck {
+                thread: Some(thread_id),
+                cwd: &check_cwd,
+                parent_instance: None,
+                parent_mode: None,
+                delegate: &exact,
+                folders,
+                result,
+            }) {
+                Ok(resolved) => (folder, Some(resolved)),
+                Err(outcome) => {
+                    if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) {
+                        self.retry_delegate_drain(thread_id, person_retry);
+                        return;
+                    }
+                    let reason = outcome
+                        .reply
+                        .as_ref()
+                        .and_then(ReplyFrame::refusal_message)
+                        .unwrap_or("The requested delegate is no longer available.")
+                        .to_owned();
+                    self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                    let note = format!("Queued message dropped: {reason}");
+                    broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                     return;
                 }
-                folders.map(FolderFingerprint::checked)
             }
-            (None, Drain::Automatic(checked)) => match self.automatic_folder(thread_id, Some(&queued.id), checked) {
-                StartFolder::Ready(folder) => folder,
-                StartFolder::Checking => return,
-                StartFolder::Retry => {
-                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
-                    return;
+        } else {
+            let folder = match (&permission, drain) {
+                (Some(delivery), _) => delivery
+                    .permit
+                    .verified
+                    .as_ref()
+                    .map(|scope| FolderFingerprint::checked(&scope.destination)),
+                (None, Drain::Person(folders)) => {
+                    if !self.retry_in_folder(&queued.id, folders) {
+                        self.turns.drain_done(thread_id);
+                        return;
+                    }
+                    folders.map(FolderFingerprint::checked)
                 }
-                StartFolder::Changed => {
-                    self.turns.drain_done(thread_id);
-                    return;
+                (None, Drain::Automatic(checked)) => {
+                    match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+                        StartFolder::Ready(folder) => folder,
+                        StartFolder::Checking => return,
+                        StartFolder::Retry => {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            return;
+                        }
+                        StartFolder::Changed => {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        }
+                    }
                 }
-            },
+                (None, Drain::Delegate { .. }) => return,
+            };
+            (folder, None)
         };
         let origin = match &permission {
             Some(delivery) => SendOrigin::Action {
@@ -865,6 +1075,7 @@ impl Service {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
+                request.resolved_delegate = resolved_delegate;
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -1297,6 +1508,47 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let ClientRequest::Send {
+            delegate: Some(_),
+            ref thread,
+            ref cwd,
+            ref draft_key,
+            ..
+        } = request
+        {
+            if client.caller != SendCaller::Person {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can name a delegate target on a message.",
+                );
+            }
+            if let Some(key) = draft_key.as_deref() {
+                match self.recorded().draft_settled(key) {
+                    Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
+                    Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+                    Ok(false) => {}
+                }
+            }
+            let (query_cwd, needs_check) = match self.check_send_delegate_preflight(thread.as_deref(), cwd.as_deref()) {
+                Ok(checked) => checked,
+                Err(outcome) => return outcome,
+            };
+            if self.checking_saved_catalog(&request, Some(query_cwd.as_str())) {
+                self.wait_for_saved_catalog(client, request);
+                return RequestOutcome::default();
+            }
+            if needs_check {
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::SendDelegate {
+                        client,
+                        request: Box::new(request),
+                        folders: self.review_folders(query_cwd),
+                    },
+                );
+            }
+            return self.send_or_query_inner(client, request, None, None, log);
+        }
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
                 self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
@@ -1337,7 +1589,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(DirectoryRequest::Client(request)),
+                        request: Box::new(DirectoryRequest::Client(Box::new(request))),
                         cwd,
                         reserved,
                     },
@@ -1415,8 +1667,10 @@ impl Service {
                 } else {
                     match &request {
                         DirectoryRequest::Send(request) => request.thread.as_deref(),
-                        DirectoryRequest::Client(ClientRequest::Resume { thread }) => Some(thread.as_str()),
-                        DirectoryRequest::Client(_) => None,
+                        DirectoryRequest::Client(client_req) => match client_req.as_ref() {
+                            ClientRequest::Resume { thread } => Some(thread.as_str()),
+                            _ => None,
+                        },
                     }
                 };
                 if let Some(thread) = target {
@@ -1440,7 +1694,7 @@ impl Service {
                     }
                 }
                 match request {
-                    DirectoryRequest::Client(request) => self.send_or_query(client, request, Some(&folders), log),
+                    DirectoryRequest::Client(request) => self.send_or_query(client, *request, Some(&folders), log),
                     DirectoryRequest::Send(mut request) => {
                         request.catalog_folder = Some(FolderFingerprint::checked(&folders));
                         request.retry_folders = Some(folders);
@@ -1456,11 +1710,38 @@ impl Service {
         }
     }
 
+    pub(super) fn checked_send_delegate(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let checked_folders = match &result.destination {
+            Some(Ok(found)) => Some(found.as_slice()),
+            Some(Err(error)) => return error_outcome(error.code(), error.message()),
+            None => None,
+        };
+        self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), log)
+    }
+
     fn send_or_query(
         &mut self,
         client: SendClient,
         request: ClientRequest,
         folders: Option<&[Folder]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.send_or_query_inner(client, request, folders, None, log)
+    }
+
+    fn send_or_query_inner(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        folders: Option<&[Folder]>,
+        review_check: Option<(&ReviewFolders, &ProjectResult)>,
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
@@ -1553,11 +1834,47 @@ impl Service {
                 shares,
                 images,
                 documents,
+                delegate,
             } => {
+                let resolved_delegate = if let Some(ref send_delegate) = delegate {
+                    if client.caller != SendCaller::Person {
+                        return error_outcome(
+                            ErrorCode::Unauthorized,
+                            "Only the person can name a delegate target on a message.",
+                        );
+                    }
+                    let effective_cwd = cwd.clone().unwrap_or_else(default_cwd);
+                    let default_inst = self.default_instance_id();
+                    let (parent_instance, parent_mode) = if thread.is_some() {
+                        (instance.as_deref(), mode.as_deref())
+                    } else {
+                        let parent_instance = instance.as_deref().or(project_start.instance.as_deref());
+                        let parent_mode = mode.as_deref().or_else(|| {
+                            parent_instance
+                                .or(default_inst.as_deref())
+                                .and_then(|id| project_start.mode_for(id, default_inst.as_deref()))
+                        });
+                        (parent_instance, parent_mode)
+                    };
+                    match self.resolve_send_delegate(&DelegateCheck {
+                        thread: thread.as_deref(),
+                        cwd: &effective_cwd,
+                        parent_instance,
+                        parent_mode,
+                        delegate: send_delegate,
+                        folders: review_check.map(|(f, _)| f),
+                        result: review_check.map(|(_, r)| r),
+                    }) {
+                        Ok(resolved) => Some(resolved),
+                        Err(outcome) => return outcome,
+                    }
+                } else {
+                    None
+                };
                 let request = SendRequest {
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
-                    retry_folders: None,
+                    retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
                     draft_key,
                     expected_start: expected_start.or_else(|| {
                         (client.caller == SendCaller::Person && project.is_some()).then(|| Box::new(project_start))
@@ -1574,6 +1891,8 @@ impl Service {
                     shares,
                     images,
                     documents,
+                    delegate,
+                    resolved_delegate,
                     pre_saved_images: Vec::new(),
                     pre_saved_documents: Vec::new(),
                 };
@@ -1654,6 +1973,9 @@ impl Service {
                         Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                         Ok(_) => {}
                     }
+                }
+                if request.delegate.is_some() || request.resolved_delegate.is_some() {
+                    return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
@@ -2323,7 +2645,7 @@ impl Service {
                     client.peer_id,
                     ProjectCheck::Destination {
                         client,
-                        request: Box::new(DirectoryRequest::Send(request.clone())),
+                        request: Box::new(DirectoryRequest::Send(Box::new(request.clone()))),
                         cwd: meta.cwd,
                         reserved,
                     },
@@ -2597,6 +2919,7 @@ impl Service {
         if busy {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
+                && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
@@ -3124,6 +3447,10 @@ impl Service {
         let documents_json = (!files.documents.is_empty())
             .then(|| serde_json::to_string(&files.documents).ok())
             .flatten();
+        let delegate_json = request
+            .resolved_delegate
+            .as_ref()
+            .and_then(|delegate| serde_json::to_string(delegate).ok());
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
             SendOrigin::TaskResult(group) => self
@@ -3139,6 +3466,7 @@ impl Service {
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
+                    delegate: delegate_json.as_deref(),
                 },
                 prepared.started_at,
             ),
@@ -3642,6 +3970,7 @@ impl Service {
                 },
                 images: files.images.clone(),
                 documents: files.documents.clone(),
+                delegate: request.resolved_delegate.clone(),
             }
             .into(),
         };
@@ -3776,6 +4105,7 @@ impl Service {
                 share_audits: attached.audits,
                 user_images: files.images,
                 user_documents: files.documents,
+                delegate: request.resolved_delegate.clone(),
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 model_inherited: target.new_thread

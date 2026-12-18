@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
-use crate::agent::state::AgentState;
+use crate::agent::state::{AgentState, ReviewTargetsKey};
 use crate::agent::types::{AgentCommand, CatalogScope};
 
 #[derive(Debug)]
@@ -17,6 +17,7 @@ pub(super) struct CatalogFetches {
     picker_open: bool,
     asked_efforts: HashSet<(Option<String>, String)>,
     asked_commands: Option<(Option<String>, Option<String>)>,
+    asked_review_targets: Option<ReviewTargetsKey>,
 }
 
 impl CatalogFetches {
@@ -30,6 +31,7 @@ impl CatalogFetches {
             picker_open: false,
             asked_efforts: HashSet::new(),
             asked_commands: None,
+            asked_review_targets: None,
         }
     }
 
@@ -40,6 +42,7 @@ impl CatalogFetches {
         self.asked_instance_offers.clear();
         self.asked_efforts.clear();
         self.asked_commands = None;
+        self.asked_review_targets = None;
         self.picker_open = false;
     }
 
@@ -142,6 +145,7 @@ impl CatalogFetches {
             }
             self.asked_efforts.clear();
             self.asked_commands = None;
+            self.asked_review_targets = None;
         }
     }
 
@@ -158,6 +162,9 @@ impl CatalogFetches {
         }
         if closed == Some(MenuKind::Commands) && state.harness_commands().is_empty() {
             self.asked_commands = None;
+        }
+        if closed == Some(MenuKind::Targets) {
+            self.asked_review_targets = None;
         }
     }
 
@@ -310,6 +317,13 @@ impl CatalogFetches {
                         }));
                     }
                 }
+                Some(Wants::ReviewTargets) => {
+                    let key = state.review_targets_key();
+                    if state.connected() && self.asked_review_targets.as_ref() != Some(&key) {
+                        self.asked_review_targets = Some(key.clone());
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key }));
+                    }
+                }
                 _ => {}
             }
             if menu.kind == MenuKind::Models && state.connected() && !state.no_harness() {
@@ -349,6 +363,10 @@ impl CatalogFetches {
 
     pub(super) fn forget_commands(&mut self) {
         self.asked_commands = None;
+    }
+
+    pub(super) fn forget_review_targets(&mut self) {
+        self.asked_review_targets = None;
     }
 }
 

@@ -181,11 +181,34 @@ impl Service {
         }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
+        let mut delegate_drains = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
+                ProjectCheck::SendDelegate {
+                    client,
+                    request,
+                    folders,
+                } => {
+                    let draft = match request.as_ref() {
+                        crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
+                        _ => None,
+                    };
+                    let mut outcome = self.checked_send_delegate(client, *request, &folders, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_draft(draft));
+                    outcome
+                }
+                ProjectCheck::DrainDelegate {
+                    thread,
+                    queued_id,
+                    person_retry,
+                    folders,
+                } => {
+                    delegate_drains.push((thread, queued_id, person_retry, folders, result));
+                    continue;
+                }
                 ProjectCheck::Destination {
                     client, request, cwd, ..
                 } => {
@@ -304,14 +327,29 @@ impl Service {
                 }
                 ProjectCheck::Review {
                     thread,
+                    parent_instance,
+                    parent_mode,
                     instance,
                     cwd,
                     rules,
                     caller,
                 } => {
-                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, &result);
+                    let check = || {
+                        self.checked_review_targets(
+                            super::delegation::ReviewTargetsQuery {
+                                thread: thread.as_deref(),
+                                cwd: Some(&cwd),
+                                parent_instance: parent_instance.as_deref(),
+                                parent_mode: parent_mode.as_deref(),
+                                instance: instance.as_deref(),
+                            },
+                            &cwd,
+                            &rules,
+                            &result,
+                        )
+                    };
                     if let Some(caller) = caller {
-                        self.review_targets_reply(if caller.valid(self, &thread) {
+                        self.review_targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
                             check()
                         } else {
                             stale_review_caller()
@@ -365,7 +403,23 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.finish_tasks(log));
-        effects.broadcasts.extend(self.drain_queues(&starts, log));
+        let had_delegate_drains = !delegate_drains.is_empty();
+        for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {
+            self.drain_queue(
+                &thread_id,
+                super::ops::Drain::Delegate {
+                    queued_id: &queued_id,
+                    person_retry,
+                    folders: &folders,
+                    result: &result,
+                },
+                &mut effects.broadcasts,
+                log,
+            );
+        }
+        effects
+            .broadcasts
+            .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects
             .broadcasts

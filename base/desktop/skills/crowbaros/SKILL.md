@@ -16,7 +16,10 @@ the software guide. Editing a project's dependency list needs no OS guide.
 When the person names a provider, Model or effort, use
 `list_harnesses(search="Gemini Neon 8 High")` with their words to find
 exact choices in this thread's folder. Ask when several fit. For
-delegated work, check eligibility through the Delegation guide.
+delegated work — including a single delegation target attached with `@` in the
+composer — check eligibility and follow the rules in the Delegation guide.
+Keep `@` delegation targets separate from file references, leave edits and
+councils alone, and leave which Model reviews best to Hone.
 
 For “Run the council”, use the person's `council` skill if present,
 otherwise the shipped `council` skill.

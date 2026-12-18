@@ -6,6 +6,7 @@
 
 mod access;
 mod copies;
+mod delegate;
 mod desktop;
 mod directory;
 mod harness;
@@ -26,6 +27,7 @@ mod tests;
 
 pub use access::*;
 pub use copies::*;
+pub use delegate::*;
 pub use desktop::*;
 pub use directory::DirectoryIdentity;
 pub use harness::*;

@@ -426,6 +426,12 @@ impl AgentController {
                 self.fetches.forget_commands();
             }
         }
+        if matches!(
+            event,
+            AgentEvent::Instances(_) | AgentEvent::ModeSet { .. } | AgentEvent::Resumed(_) | AgentEvent::Recovered(_)
+        ) {
+            self.fetches.forget_review_targets();
+        }
         if let AgentEvent::Lifecycle { thread, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
             self.forget_ended_thread(thread, &mut effects);
@@ -1445,6 +1451,14 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::RemoveStagedDelegate => {
+                if self.composer.remove_staged_delegate(&self.state) {
+                    self.state.clear_error();
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::ClearAttachments => {
                 if self.composer.clear_attachments(&self.state) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1533,6 +1547,7 @@ impl AgentController {
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);
         self.composer.attached_documents.remove(thread);
+        self.composer.delegates.remove(thread);
         if self.composer.sticky_quote_target.as_deref() == Some(thread) {
             self.composer.sticky_quote_target = None;
         }

@@ -17,7 +17,8 @@ use std::{
 };
 
 use super::types::{
-    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error,
+    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, ReviewTargetsKey, StatusInfo,
+    calm_turn_error,
 };
 use super::wire::{
     MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
@@ -73,6 +74,7 @@ impl CommandSender {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            delegate: None,
         });
     }
 
@@ -259,6 +261,95 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(Catalo
     }
 }
 
+#[derive(Default)]
+struct ReviewTargetsLookup {
+    key: ReviewTargetsKey,
+    peer: Option<UnixStream>,
+}
+
+impl ReviewTargetsLookup {
+    fn select(&mut self, key: &ReviewTargetsKey) {
+        if self.key != *key {
+            if let Some(peer) = self.peer.take() {
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+            }
+            self.key.clone_from(key);
+        }
+    }
+}
+
+fn review_targets_reply(
+    path: &Path,
+    request: &ClientRequest,
+    key: &ReviewTargetsKey,
+    active: &Mutex<ReviewTargetsLookup>,
+) -> Option<AgentEvent> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let peer = UnixStream::connect(path).ok()?;
+    {
+        let mut lookup = active.lock().ok()?;
+        if lookup.key != *key {
+            return None;
+        }
+        lookup.peer = Some(peer.try_clone().ok()?);
+    }
+    let mut stream = FramedStream::from_stream(peer, MAX_FRAME);
+    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
+    stream.write_frame_before(request, deadline).ok()?;
+    let reply = read_reply(
+        &mut stream,
+        |stream| read_message_before(stream, deadline),
+        |_, _| Ok(()),
+    )
+    .ok()?;
+    match reply {
+        Reply::ReviewTargets { targets, .. } => Some(AgentEvent::ReviewTargets {
+            key: key.clone(),
+            targets,
+        }),
+        Reply::Error { message, .. } => Some(AgentEvent::ReviewTargetsError {
+            key: key.clone(),
+            message,
+        }),
+        _ => None,
+    }
+}
+
+fn review_targets_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(ReviewTargetsKey, ClientRequest) {
+    let (tx, rx) = mpsc::channel::<(ReviewTargetsKey, ClientRequest)>();
+    let lookup = Arc::new(Mutex::new(ReviewTargetsLookup::default()));
+    let active = lookup.clone();
+    std::thread::spawn(move || {
+        for (key, request) in rx {
+            if !active.lock().is_ok_and(|lookup| lookup.key == key) {
+                continue;
+            }
+            let Some(event) = review_targets_reply(&path, &request, &key, &active) else {
+                if let Ok(mut lookup) = active.lock() {
+                    lookup.peer = None;
+                }
+                continue;
+            };
+            {
+                let Ok(mut lookup) = active.lock() else { break };
+                lookup.peer = None;
+                if lookup.key != key {
+                    continue;
+                }
+            }
+            if events.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    move |key, request| {
+        if let Ok(mut lookup) = lookup.lock() {
+            lookup.select(&key);
+        }
+        let _ = tx.send((key, request));
+    }
+}
+
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
     events: Sender<AgentEvent>,
@@ -280,6 +371,7 @@ pub(super) fn start_with_stream_clone(
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
     let catalog = catalog_requests(path.clone(), events.clone());
+    let review_targets = review_targets_requests(path.clone(), events.clone());
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -335,6 +427,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetEffort { .. } => "set-effort",
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
+                AgentCommand::FetchReviewTargets { .. } => "review-targets",
                 AgentCommand::Stop { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
@@ -463,6 +556,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    delegate,
                 } => ClientRequest::Send {
                     draft_key,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
@@ -477,6 +571,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    delegate,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel {
@@ -499,6 +594,18 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
+                AgentCommand::FetchReviewTargets { key } => {
+                    let threadless = key.thread.is_none();
+                    let request = ClientRequest::ReviewTargets {
+                        thread: key.thread.clone(),
+                        cwd: threadless.then(|| key.cwd.clone()).flatten(),
+                        parent_instance: threadless.then(|| key.parent_instance.clone()).flatten(),
+                        parent_mode: threadless.then(|| key.parent_mode.clone()).flatten(),
+                        instance: None,
+                    };
+                    review_targets(key, request);
+                    continue;
+                }
                 AgentCommand::Answer {
                     thread,
                     request,

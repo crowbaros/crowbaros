@@ -428,7 +428,10 @@ impl Service {
                     | mcp::TOOL_DELEGATE
                     | mcp::TOOL_CANCEL_TASK
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
-            let ask = review.as_ref().is_some_and(|(_, op)| self.ask_for_review(op));
+            let review_ask = review
+                .as_ref()
+                .map_or(reviews::ReviewAsk::No, |(_, op)| self.review_ask(&thread_id, op));
+            let ask = !matches!(review_ask, reviews::ReviewAsk::No);
             if ((confirmation == Some(true) && changes) || ask) && confirmed.is_none() {
                 let (turn, subagent) =
                     match self
@@ -438,7 +441,13 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
-                let detail = arguments.to_string();
+                let (title, detail) = match review_ask {
+                    reviews::ReviewAsk::Substitution { requested, proposed } => (
+                        "Replace requested delegate",
+                        format!("Requested: {}\nProposed: {proposed}\n\n{arguments}", requested.label()),
+                    ),
+                    reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => (tool, arguments.to_string()),
+                };
                 if detail.len() > 16 * 1024 {
                     return mcp_error(
                         "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation.",
@@ -457,7 +466,7 @@ impl Service {
                     act: None,
                     subagent: subagent.as_deref(),
                     kind: "other",
-                    title: tool,
+                    title,
                     detail: Some(&detail),
                     path: None,
                     answers: &answers,

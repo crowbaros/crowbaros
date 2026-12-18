@@ -286,6 +286,12 @@ impl Service {
                 "Only the person can choose project preferences.",
             );
         }
+        if from_thread && matches!(request, ClientRequest::Send { delegate: Some(_), .. }) {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can name a delegate target on a message.",
+            );
+        }
         if from_thread
             && matches!(
                 request,
@@ -531,9 +537,23 @@ impl Service {
             ),
             ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
             ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
-            ClientRequest::ReviewTargets { thread, instance } => {
-                self.handle_review_targets(peer_id, thread, instance, None)
-            }
+            ClientRequest::ReviewTargets {
+                thread,
+                cwd,
+                parent_instance,
+                parent_mode,
+                instance,
+            } => self.handle_review_targets(
+                peer_id,
+                super::delegation::ReviewTargetsQuery {
+                    thread: thread.as_deref(),
+                    cwd: cwd.as_deref(),
+                    parent_instance: parent_instance.as_deref(),
+                    parent_mode: parent_mode.as_deref(),
+                    instance: instance.as_deref(),
+                },
+                None,
+            ),
             ClientRequest::SetFreeModels { instance, enabled } => {
                 self.handle_set_free_models(instance.as_deref(), enabled, log)
             }

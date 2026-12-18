@@ -154,24 +154,28 @@ pub(in super::super) struct AutomaticStart {
 }
 
 pub(in super::super) enum DirectoryRequest {
-    Client(ClientRequest),
-    Send(SendRequest),
+    Client(Box<ClientRequest>),
+    Send(Box<SendRequest>),
 }
 
 impl DirectoryRequest {
     pub(in super::super) fn draft_key(&self) -> Option<String> {
         match self {
-            Self::Client(ClientRequest::Send { draft_key, .. }) | Self::Send(SendRequest { draft_key, .. }) => {
-                draft_key.clone()
-            }
-            Self::Client(_) => None,
+            Self::Client(request) => match request.as_ref() {
+                ClientRequest::Send { draft_key, .. } => draft_key.clone(),
+                _ => None,
+            },
+            Self::Send(request) => request.draft_key.clone(),
         }
     }
 
     fn send_thread(&self) -> Option<&Option<String>> {
         match self {
-            Self::Client(ClientRequest::Send { thread, .. }) | Self::Send(SendRequest { thread, .. }) => Some(thread),
-            Self::Client(_) => None,
+            Self::Client(request) => match request.as_ref() {
+                ClientRequest::Send { thread, .. } => Some(thread),
+                _ => None,
+            },
+            Self::Send(request) => Some(&request.thread),
         }
     }
 }
@@ -204,6 +208,17 @@ pub(in super::super) enum ProjectCheck {
         request: Box<DirectoryRequest>,
         cwd: String,
         reserved: Vec<Folder>,
+    },
+    SendDelegate {
+        client: SendClient,
+        request: Box<ClientRequest>,
+        folders: ReviewFolders,
+    },
+    DrainDelegate {
+        thread: String,
+        queued_id: String,
+        person_retry: bool,
+        folders: ReviewFolders,
     },
     Automatic {
         start: AutomaticStart,
@@ -283,7 +298,9 @@ pub(in super::super) enum ProjectCheck {
     },
     Review {
         caller: Option<Box<MainCaller>>,
-        thread: String,
+        thread: Option<String>,
+        parent_instance: Option<String>,
+        parent_mode: Option<String>,
         instance: Option<String>,
         cwd: String,
         rules: Vec<ProjectDelegation>,
@@ -299,17 +316,24 @@ impl ProjectCheck {
     fn destination_thread(&self) -> Option<&str> {
         match self {
             Self::Destination { request, .. } => match request.as_ref() {
-                DirectoryRequest::Client(
+                DirectoryRequest::Client(client_req) => match client_req.as_ref() {
                     ClientRequest::Resume { thread }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
-                    | ClientRequest::SetEffort { thread, .. },
-                ) => Some(thread),
-                other => other.send_thread()?.as_deref(),
+                    | ClientRequest::SetEffort { thread, .. } => Some(thread),
+                    ClientRequest::Send { thread, .. } => thread.as_deref(),
+                    _ => None,
+                },
+                DirectoryRequest::Send(send) => send.thread.as_deref(),
             },
+            Self::SendDelegate { request, .. } => match request.as_ref() {
+                ClientRequest::Send { thread, .. } => thread.as_deref(),
+                _ => None,
+            },
+            Self::DrainDelegate { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
             Self::Capture { thread, .. } => thread.as_deref(),
-            Self::Review { thread, .. } => Some(thread),
+            Self::Review { thread, .. } => thread.as_deref(),
             Self::Assign { request, .. } => Some(&request.thread),
             Self::Prompt { child, .. } => Some(child),
             Self::Steer { request, .. } => request.thread.as_deref(),
@@ -336,7 +360,9 @@ impl ProjectCheck {
             | Self::Side { folders, .. }
             | Self::Assign { folders, .. }
             | Self::Prompt { folders, .. }
-            | Self::Steer { folders, .. } => (
+            | Self::Steer { folders, .. }
+            | Self::SendDelegate { folders, .. }
+            | Self::DrainDelegate { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -665,9 +691,21 @@ impl Service {
     }
 
     pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
-        self.instances.projects.iter().any(
-            |job| matches!(&job.request, Some((_, ProjectCheck::Automatic { start, .. })) if start.thread == thread),
-        )
+        self.instances.projects.iter().any(|job| match &job.request {
+            Some((_, ProjectCheck::Automatic { start, .. })) => start.thread == thread,
+            Some((_, ProjectCheck::DrainDelegate { thread: target, .. })) => target == thread,
+            _ => false,
+        })
+    }
+
+    pub(in super::super) fn has_pending_review_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
+        self.instances.projects.iter().any(|job| {
+            matches!(
+                &job.request,
+                Some((_, ProjectCheck::Assign { request, .. }))
+                    if request.thread == thread && request.turn == turn && request.key != key
+            )
+        })
     }
 
     pub(in super::super) fn session_matches_folders(&self, thread: &str, folders: &[Folder]) -> bool {
@@ -736,6 +774,13 @@ impl Service {
             Some((_, ProjectCheck::Destination { request, .. })) => {
                 request.send_thread().and_then(Option::as_deref) == Some(thread)
             }
+            Some((_, ProjectCheck::SendDelegate { request, .. })) => matches!(
+                request.as_ref(),
+                ClientRequest::Send {
+                    thread: Some(target),
+                    ..
+                } if target == thread
+            ),
             _ => false,
         })
     }
@@ -756,6 +801,35 @@ impl Service {
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
+            if turn.is_none()
+                && let Some((Some(peer), ProjectCheck::SendDelegate { request, .. })) = &pending.request
+                && let ClientRequest::Send {
+                    thread: target,
+                    draft_key,
+                    ..
+                } = request.as_ref()
+                && thread.is_none_or(|id| target.as_deref() == Some(id))
+            {
+                let message = if target.is_some() {
+                    "The thread was stopped before this message was sent."
+                } else {
+                    "The new thread was stopped before it began."
+                };
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, message).for_draft(draft_key.clone()),
+                    subscribe: None,
+                });
+                pending.request = None;
+                continue;
+            }
+            if turn.is_none()
+                && let Some((_, ProjectCheck::DrainDelegate { thread: target, .. })) = &pending.request
+                && thread.is_none_or(|id| target == id)
+            {
+                pending.request = None;
+                continue;
+            }
             if turn.is_none()
                 && let Some((Some(peer), ProjectCheck::Destination { request, .. })) = &pending.request
                 && let Some(target) = request.send_thread()
@@ -855,7 +929,10 @@ impl Service {
                 "Project folders are being checked. Try again shortly.",
             );
         }
-        let automatic = matches!(check, ProjectCheck::Automatic { .. });
+        let automatic = matches!(
+            check,
+            ProjectCheck::Automatic { .. } | ProjectCheck::DrainDelegate { .. }
+        );
         let failed = || {
             error_outcome(
                 if automatic {
@@ -877,7 +954,25 @@ impl Service {
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::DrainDelegate {
+                queued_id,
+                folders: ReviewFolders { cwd, .. },
+                ..
+            } => {
+                let checked = matches!(
+                    self.recorded().queued_folder(queued_id),
+                    Ok(Some(crate::store::QueuedFolder::Checked(_)))
+                );
+                match self.recorded().reserved_project_folders() {
+                    Ok(roots) => (!roots.is_empty() || checked).then(|| (cwd.clone(), roots)),
+                    Err(_) => return failed(),
+                }
+            }
             ProjectCheck::Review { cwd, .. }
+            | ProjectCheck::SendDelegate {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
             | ProjectCheck::Side {
                 folders: ReviewFolders { cwd, .. },
                 ..

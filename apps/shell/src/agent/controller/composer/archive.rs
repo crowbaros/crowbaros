@@ -28,6 +28,7 @@ impl Composer {
         self.quotes.clone_from(&archive.quotes);
         self.attached_images.clone_from(&archive.images);
         self.attached_documents.clone_from(&archive.documents);
+        self.delegates.clone_from(&archive.delegates);
         self.submitted.clone_from(&archive.pending);
         self.archive = Some(Archive {
             next_key: seed,
@@ -109,6 +110,7 @@ impl Composer {
                 || self.quotes.contains_key(id)
                 || self.attached_images.contains_key(id)
                 || self.attached_documents.contains_key(id)
+                || self.delegates.contains_key(id)
         });
         let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&archive.followups);
         if &last.history == history
@@ -126,6 +128,7 @@ impl Composer {
                 self.quotes.get(id) == last.quotes.get(id)
                     && self.attached_images.get(id) == last.images.get(id)
                     && self.attached_documents.get(id) == last.documents.get(id)
+                    && self.delegates.get(id) == last.delegates.get(id)
             })
         {
             return;
@@ -151,6 +154,7 @@ impl Composer {
             copy_owner(id, &self.quotes, &mut drafts.quotes);
             copy_owner(id, &self.attached_images, &mut drafts.images);
             copy_owner(id, &self.attached_documents, &mut drafts.documents);
+            copy_owner(id, &self.delegates, &mut drafts.delegates);
         }
         let next = Arc::new(drafts);
         archive.latest = next.clone();

@@ -11,8 +11,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --delete ID              delete a stopped thread and its session
        crowbar-agent --resume ID [--harness H]
                                               go on with a thread, optionally moving it to harness H
-       crowbar-agent --resume ID [--harness H] [--model M] \"<request>\"
+       crowbar-agent --resume ID [--harness H] [--model M] [--delegate TARGET] \"<request>\"
                                               one more turn of it, and out
+       crowbar-agent --delegate TARGET \"<request>\"
+                                              name one delegation target for this message
        crowbar-agent --resume ID [--harness H] --model M
                                               set a thread's Model, or move it to harness H
        crowbar-agent --model M \"<request>\"    start a thread with Model M
@@ -76,6 +78,7 @@ pub(crate) enum Command {
         instance: Option<String>,
         model: Option<String>,
         mode: Option<String>,
+        delegate: Option<String>,
         message: String,
     },
     SetModel {
@@ -569,6 +572,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         (None, None, None, None, false, Vec::new());
     let (mut mode, mut answer): (Option<String>, Option<(String, String)>) = (None, None);
     let mut effort: Option<String> = None;
+    let mut delegate: Option<String> = None;
     let mut unqueue: Option<String> = None;
     let mut project: Option<String> = None;
     let mut place: Option<String> = None;
@@ -624,6 +628,15 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                     return Err("--effort needs a non-empty effort".to_string());
                 }
                 effort = Some(value.clone());
+            }
+            "--delegate" if delegate.is_none() => {
+                let value = rest
+                    .next()
+                    .ok_or("--delegate needs a target from `crowbar-agent reviewers`")?;
+                if value.trim().is_empty() {
+                    return Err("--delegate needs a non-empty target".to_string());
+                }
+                delegate = Some(value.clone());
             }
             "--answer" if answer.is_none() => {
                 let request = rest
@@ -693,11 +706,12 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                     instance,
                     model,
                     mode,
+                    delegate,
                     message: words.join(" "),
                 });
             }
-            "--list" | "--resume" | "--harness" | "--model" | "--mode" | "--effort" | "--answer" | "--unqueue"
-            | "--project" | "--place" | "--path" | "--stop" => {
+            "--list" | "--resume" | "--harness" | "--model" | "--mode" | "--effort" | "--delegate" | "--answer"
+            | "--unqueue" | "--project" | "--place" | "--path" | "--stop" => {
                 return Err(format!("{arg} is given twice"));
             }
             option if option.starts_with('-') => return Err(format!("no option {option}")),
@@ -711,6 +725,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         || model.is_some()
         || mode.is_some()
         || effort.is_some()
+        || delegate.is_some()
         || answer.is_some()
         || unqueue.is_some()
         || project.is_some()
@@ -723,6 +738,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 && model.is_none()
                 && mode.is_none()
                 && effort.is_none()
+                && delegate.is_none()
                 && answer.is_none()
                 && unqueue.is_none()
                 && project.is_none()
@@ -761,6 +777,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 || model.is_some()
                 || mode.is_some()
                 || effort.is_some()
+                || delegate.is_some()
                 || answer.is_some()
                 || unqueue.is_some()
                 || !words.is_empty()
@@ -778,7 +795,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             let Some(thread) = resumed else {
                 return Err("--effort needs --resume ID, the thread to set".to_string());
             };
-            return if instance.is_none() && model.is_none() && mode.is_none() && answer.is_none() && words.is_empty() {
+            return if instance.is_none()
+                && model.is_none()
+                && mode.is_none()
+                && delegate.is_none()
+                && answer.is_none()
+                && words.is_empty()
+            {
                 Ok(Command::SetEffort { thread, effort: level })
             } else {
                 Err("--effort takes nothing but --resume".to_string())
@@ -792,6 +815,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 && model.is_none()
                 && mode.is_none()
                 && effort.is_none()
+                && delegate.is_none()
                 && answer.is_none()
                 && words.is_empty()
             {
@@ -804,7 +828,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             let Some(thread) = resumed else {
                 return Err("--answer needs --resume ID, the request's thread".to_string());
             };
-            return if instance.is_none() && model.is_none() && mode.is_none() && words.is_empty() {
+            return if instance.is_none() && model.is_none() && mode.is_none() && delegate.is_none() && words.is_empty()
+            {
                 Ok(Command::Answer {
                     thread,
                     request,
@@ -813,6 +838,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Err("--answer takes nothing but --resume".to_string())
             };
+        }
+        if delegate.is_some() && words.is_empty() {
+            return Err("--delegate needs a request to send".to_string());
         }
         if let Some(thread) = &resumed
             && words.is_empty()
@@ -851,6 +879,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 instance,
                 model,
                 mode,
+                delegate,
                 message: words.join(" "),
             })
         };
@@ -878,6 +907,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             instance: None,
             model: None,
             mode: None,
+            delegate: None,
             message: words.join(" "),
         }),
     }
@@ -1018,6 +1048,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "what is my hostname?".into()
             })
         );
@@ -1028,6 +1059,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "what time is it".into()
             })
         );
@@ -1038,6 +1070,7 @@ mod tests {
                 instance: Some("work-oc".into()),
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "hello".into(),
             })
         );
@@ -1067,6 +1100,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "and then?".into()
             })
         );
@@ -1109,6 +1143,7 @@ mod tests {
                 instance: Some("claude-code".into()),
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "continue here".into(),
             })
         );
@@ -1127,6 +1162,7 @@ mod tests {
                 instance: Some("claude-code".into()),
                 model: Some("sonnet".into()),
                 mode: None,
+                delegate: None,
                 message: "continue here".into(),
             })
         );
@@ -1137,6 +1173,7 @@ mod tests {
                 instance: Some("claude-code".into()),
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "--list".into(),
             })
         );
@@ -1147,6 +1184,7 @@ mod tests {
                 instance: None,
                 model: Some("stub/stub-2".into()),
                 mode: None,
+                delegate: None,
                 message: "hello".into(),
             })
         );
@@ -1336,6 +1374,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: Some("plan".into()),
+                delegate: None,
                 message: "look around".into(),
             })
         );
@@ -1390,6 +1429,38 @@ mod tests {
                 path: Some("~/Work/existing".into()),
             })
         );
+        assert_eq!(
+            read(&[
+                "--resume",
+                "t-k3f9q2xz",
+                "--delegate",
+                "codex/gpt-5.4/high",
+                "check this diff",
+            ]),
+            Ok(Command::Once {
+                resumed: id(),
+                instance: None,
+                model: None,
+                mode: None,
+                delegate: Some("codex/gpt-5.4/high".into()),
+                message: "check this diff".into(),
+            })
+        );
+        assert_eq!(
+            read(&["--delegate", "codex", "review this"]),
+            Ok(Command::Once {
+                resumed: None,
+                instance: None,
+                model: None,
+                mode: None,
+                delegate: Some("codex".into()),
+                message: "review this".into(),
+            })
+        );
+        assert!(read(&["--delegate", "codex"]).is_err());
+        assert!(read(&["--delegate"]).is_err());
+        assert!(read(&["--delegate", " ", "hi"]).is_err());
+        assert!(read(&["--delegate", "a", "--delegate", "b", "hi"]).is_err());
     }
 
     #[test]
@@ -1401,6 +1472,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "status of my disk".into()
             })
         );
@@ -1411,6 +1483,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "status of my disk".into()
             })
         );
@@ -1421,6 +1494,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "login to what".into()
             })
         );
@@ -1431,6 +1505,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "--list".into()
             })
         );
@@ -1441,6 +1516,7 @@ mod tests {
                 instance: None,
                 model: None,
                 mode: None,
+                delegate: None,
                 message: "what does -h do".into()
             })
         );

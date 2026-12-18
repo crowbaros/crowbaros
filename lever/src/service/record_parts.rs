@@ -216,6 +216,7 @@ mod tests {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            delegate: None,
             answer: answer.to_string(),
             state,
             error: None,

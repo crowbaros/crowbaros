@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::controller::DraftArchive;
+use crate::agent::slash::{self, MenuKind, Run};
+use crate::agent::types::{Queued, ReviewTargetsKey};
+use crowbar_protocol::lever::{QueuedState, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TurnDelegate};
+
+fn sample_review_targets() -> Vec<ReviewTarget> {
+    vec![
+        ReviewTarget {
+            instance: "codex".into(),
+            name: "Codex".into(),
+            status: ReviewStatus::Available,
+            models: vec![ReviewModel {
+                id: "gpt-5.4".into(),
+                efforts: Some(vec!["low".into(), "high".into()]),
+            }],
+        },
+        ReviewTarget {
+            instance: "claude-code".into(),
+            name: "Claude Code".into(),
+            status: ReviewStatus::DelegationOff,
+            models: Vec::new(),
+        },
+    ]
+}
+
+fn resumed_parent() -> super::super::types::ResumedThread {
+    super::super::types::ResumedThread {
+        suggestion: None,
+        parent: None,
+        side: None,
+        earlier_tasks: Vec::new(),
+        thread: "t-parent".into(),
+        title: "Parent".into(),
+        cwd: "/tmp/work".into(),
+        instance: Some("opencode".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        model: Some("anthropic/claude-opus-4-6".into()),
+        effort: Some("medium".into()),
+        mode: Some("full-access".into()),
+        working: false,
+        pending_move: None,
+        moves: Vec::new(),
+        turns: Vec::new(),
+    }
+}
+
+fn connected_parent_controller() -> AgentController {
+    let mut ctrl = AgentController::new(true);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(resumed_parent())),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    ctrl
+}
+
+#[test]
+fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_emails() {
+    assert_eq!(slash::mention("@"), Some(("", "")));
+    assert_eq!(slash::mention("check @cod"), Some(("check ", "cod")));
+    assert_eq!(slash::mention("@\"/tmp/file.rs\""), None);
+    assert_eq!(slash::mention("email user@example.org"), None);
+    assert_eq!(slash::mention("@codex done"), None);
+
+    let mut ctrl = connected_parent_controller();
+
+    let effects = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
+    let expected_key = ctrl.render_snapshot().state.review_targets_key();
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key })
+            if key == &expected_key && key.thread.as_deref() == Some("t-parent")
+    )));
+    let loading_snap = ctrl.render_snapshot();
+    let loading_menu = loading_snap.menu.expect("@ menu opens immediately");
+    assert_eq!(loading_menu.kind, MenuKind::Targets);
+    assert!(loading_menu.items.iter().any(|item| item.id == "target:files"));
+
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key: expected_key,
+        targets: sample_review_targets(),
+    });
+    let snap = ctrl.render_snapshot();
+    let menu = snap.menu.expect("@ menu populated");
+    assert_eq!(menu.kind, MenuKind::Targets);
+    let ids: Vec<&str> = menu.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(ids.contains(&"target:codex:gpt-5.4:low"), "{ids:?}");
+    assert!(ids.contains(&"target:codex:gpt-5.4:high"), "{ids:?}");
+    assert!(ids.contains(&"target:files"), "{ids:?}");
+    assert!(ids.contains(&"target-unavailable:claude-code"), "{ids:?}");
+    let unavailable = menu
+        .items
+        .iter()
+        .find(|i| i.id == "target-unavailable:claude-code")
+        .unwrap();
+    assert!(unavailable.refusal.as_deref().is_some_and(|r| r.contains("disabled")));
+
+    let file_row = menu.items.iter().position(|i| i.id == "target:files").unwrap();
+    let effects = ctrl.handle_intent(AgentIntent::ClickMenuRow(file_row));
+    assert!(effects.contains(&AgentEffect::OpenFileReferencePicker));
+    assert_eq!(ctrl.render_snapshot().draft, "");
+}
+
+#[test]
+fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with_file_references() {
+    let mut ctrl = connected_parent_controller();
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Check @\"/tmp/a.rs\" @cod".into()));
+    let key = ctrl.render_snapshot().state.review_targets_key();
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key,
+        targets: sample_review_targets(),
+    });
+    let menu = ctrl.render_snapshot().menu.unwrap();
+    let high_row = menu
+        .items
+        .iter()
+        .position(|i| i.id == "target:codex:gpt-5.4:high")
+        .unwrap();
+
+    let _ = ctrl.handle_intent(AgentIntent::ClickMenuRow(high_row));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
+    let expected = TurnDelegate {
+        instance: "codex".into(),
+        name: "Codex".into(),
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+    };
+    assert_eq!(snap.staged_delegate, Some(expected.clone()));
+    assert_eq!(snap.state.active_instance(), Some("opencode"));
+    assert_eq!(snap.state.shown_model().as_deref(), Some("anthropic/claude-opus-4-6"));
+    assert_eq!(snap.state.shown_effort().as_deref(), Some("medium"));
+    assert_eq!(snap.state.shown_mode().as_deref(), Some("full-access"));
+
+    let _ = ctrl.handle_intent(AgentIntent::RemoveStagedDelegate);
+    assert_eq!(ctrl.render_snapshot().staged_delegate, None);
+
+    let _ = ctrl.handle_intent(AgentIntent::Pick(Run::PickDelegate {
+        prefix: "Check @\"/tmp/a.rs\" ".into(),
+        delegate: expected.clone(),
+    }));
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        send_effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::Send {
+                thread: Some(t),
+                text,
+                delegate: Some(SendDelegate::Exact { instance, model, effort }),
+                ..
+            }) if t == "t-parent"
+                && text == "Check @\"/tmp/a.rs\""
+                && instance == "codex"
+                && model == "gpt-5.4"
+                && effort == "high"
+        )),
+        "{send_effects:?}"
+    );
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: crowbar_protocol::lever::ErrorCode::Refused,
+        message: "Delegate unavailable".into(),
+        request: None,
+    });
+    assert_eq!(
+        ctrl.render_snapshot().staged_delegate,
+        Some(expected.clone()),
+        "refusal keeps the delegate staged for editing"
+    );
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-parent".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_delegate, None);
+
+    let _ = ctrl.handle_event(AgentEvent::Message {
+        thread: "t-parent".into(),
+        turn: 1,
+        text: "Check @\"/tmp/a.rs\"".into(),
+        origin: None,
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: Some(expected.clone()),
+    });
+    let after = ctrl.render_snapshot();
+    assert_eq!(after.state.turns().len(), 1);
+    assert_eq!(after.state.turns()[0].message, "Check @\"/tmp/a.rs\"");
+    assert_eq!(after.state.turns()[0].delegate, Some(expected.clone()));
+    assert_eq!(expected.label(), "Codex · gpt-5.4 · high");
+}
+
+#[test]
+fn stale_review_targets_reply_is_discarded_after_mode_or_draft_change() {
+    let mut ctrl = connected_parent_controller();
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
+    let old_key = ctrl.render_snapshot().state.review_targets_key();
+    assert_eq!(old_key.parent_mode.as_deref(), Some("full-access"));
+
+    let _ = ctrl.handle_event(AgentEvent::ModeSet {
+        thread: "t-parent".into(),
+        mode: "ask-first".into(),
+    });
+    let new_key = ctrl.render_snapshot().state.review_targets_key();
+    assert_ne!(old_key, new_key);
+
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key: old_key,
+        targets: sample_review_targets(),
+    });
+    assert!(
+        !ctrl.render_snapshot().state.review_targets_known(),
+        "stale reply for old mode must not populate the new mode's cache"
+    );
+
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key: new_key,
+        targets: sample_review_targets(),
+    });
+    assert!(ctrl.render_snapshot().state.review_targets_known());
+
+    let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
+    let effects = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
+    let draft_key = ctrl.render_snapshot().state.review_targets_key();
+    assert_eq!(draft_key.thread, None);
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key }) if key == &draft_key
+    )));
+
+    let wrong_folder_key = ReviewTargetsKey {
+        cwd: Some("/tmp/other-project".into()),
+        ..draft_key.clone()
+    };
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key: wrong_folder_key,
+        targets: sample_review_targets(),
+    });
+    assert!(
+        !ctrl.render_snapshot().state.review_targets_known(),
+        "stale reply for a different draft folder must not poison the current draft"
+    );
+}
+
+#[test]
+fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
+    let mut ctrl = AgentController::restore(DraftArchive::default(), 7);
+    let _ = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
+
+    let expected = TurnDelegate {
+        instance: "codex".into(),
+        name: "Codex".into(),
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+    };
+    let effects = ctrl.handle_intent(AgentIntent::Pick(Run::PickDelegate {
+        prefix: "Check diff ".into(),
+        delegate: expected.clone(),
+    }));
+    let archive = effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SaveDrafts(snapshot) => Some(snapshot.as_ref().clone()),
+            _ => None,
+        })
+        .expect("staging a delegate on an unsent draft saves DraftArchive");
+    let decoded: DraftArchive = serde_json::from_slice(&serde_json::to_vec(&archive).unwrap()).unwrap();
+    assert!(decoded.valid());
+    let unsent_id = decoded.active.clone().expect("active unsent draft");
+    assert_eq!(decoded.delegates.get(&unsent_id), Some(&expected));
+
+    let mut restored_unsent = AgentController::restore(decoded, 9);
+    let _ = restored_unsent.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert_eq!(
+        restored_unsent.render_snapshot().staged_delegate,
+        Some(expected.clone())
+    );
+
+    let mut followup_archive = DraftArchive::default();
+    followup_archive.followups.insert("t-parent".into(), String::new());
+    followup_archive.delegates.insert("t-parent".into(), expected.clone());
+    assert!(followup_archive.valid());
+    let mut restored = AgentController::restore(followup_archive, 11);
+    let _ = restored.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(resumed_parent())),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert_eq!(restored.render_snapshot().staged_delegate, Some(expected.clone()));
+    assert!(restored.render_snapshot().draft_threads.contains("t-parent"));
+
+    let delete_effects = restored.handle_event(AgentEvent::Lifecycle {
+        thread: "t-parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    let after_delete = delete_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SaveDrafts(snapshot) => Some(snapshot.as_ref().clone()),
+            _ => None,
+        })
+        .expect("deleting a thread with a staged delegate updates DraftArchive");
+    assert!(
+        !after_delete.delegates.contains_key("t-parent"),
+        "forget_ended_thread must clear composer.delegates"
+    );
+    assert!(!restored.render_snapshot().draft_threads.contains("t-parent"));
+}
+
+#[test]
+fn queued_message_preserves_delegate_in_state() {
+    let mut ctrl = connected_parent_controller();
+    let expected = TurnDelegate {
+        instance: "codex".into(),
+        name: "Codex".into(),
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+    };
+    let _ = ctrl.handle_event(AgentEvent::Message {
+        thread: "t-parent".into(),
+        turn: 1,
+        text: "First turn".into(),
+        origin: None,
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: None,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Queued {
+        thread: "t-parent".into(),
+        turn: 1,
+        queued: Queued {
+            id: "q-1".into(),
+            text: "Follow-up review".into(),
+            state: QueuedState::Queued,
+            images: Vec::new(),
+            documents: Vec::new(),
+            delegate: Some(expected.clone()),
+        },
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.state.turns().len(), 1);
+    assert_eq!(snap.state.turns()[0].queued.len(), 1);
+    assert_eq!(snap.state.turns()[0].queued[0].delegate, Some(expected));
+}
+
+#[test]
+fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scoped_to_key() {
+    let mut ctrl = connected_parent_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
+    let key = ctrl.render_snapshot().state.review_targets_key();
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        key: key.clone(),
+        targets: sample_review_targets(),
+    });
+    assert!(ctrl.render_snapshot().state.review_targets_known());
+
+    let snapshot = crowbar_protocol::lever::InstancesSnapshot {
+        instances: vec![crate::agent::tests::harness_instance(
+            "opencode",
+            "opencode",
+            "OpenCode Renamed",
+        )],
+        new_thread: crowbar_protocol::lever::NewThreadStart::default(),
+        last_pick: crowbar_protocol::lever::LastPick::default(),
+        titles: Default::default(),
+        delegation: crowbar_protocol::lever::DelegationSettings::default(),
+        project_delegation: Vec::new(),
+        settings_path: None,
+        settings_error: None,
+    };
+    let effects = ctrl.handle_event(AgentEvent::Instances(snapshot));
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key: refetched }) if refetched == &key
+        )),
+        "Instances invalidation while @ menu is open must reset latch and re-fetch targets: {effects:?}"
+    );
+
+    for (label, event) in [
+        ("Resumed", AgentEvent::Resumed(resumed_parent())),
+        ("Recovered", AgentEvent::Recovered(resumed_parent())),
+    ] {
+        let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+            key: key.clone(),
+            targets: sample_review_targets(),
+        });
+        assert!(ctrl.render_snapshot().state.review_targets_known());
+        let refetch_effects = ctrl.handle_event(event);
+        assert!(
+            refetch_effects.iter().any(|e| matches!(
+                e,
+                AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key: refetched }) if refetched == &key
+            )),
+            "{label} while @ menu is open must reset latch and re-fetch targets for the same key: {refetch_effects:?}"
+        );
+    }
+
+    let stale_key = ReviewTargetsKey {
+        thread: Some("t-deleted".into()),
+        ..key.clone()
+    };
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargetsError {
+        key: stale_key,
+        message: "No such thread".into(),
+    });
+    assert_eq!(ctrl.render_snapshot().state.thread(), Some("t-parent"));
+    assert_eq!(ctrl.render_snapshot().state.error(), None);
+    assert_eq!(ctrl.render_snapshot().state.review_targets_error(), None);
+
+    let _ = ctrl.handle_event(AgentEvent::ReviewTargetsError {
+        key,
+        message: "Could not read targets.".into(),
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.state.thread(), Some("t-parent"));
+    assert_eq!(snap.state.error(), None);
+    assert_eq!(
+        snap.menu.as_ref().and_then(|m| m.note.as_deref()),
+        Some("Could not read targets.")
+    );
+}

@@ -1106,6 +1106,11 @@ impl AgentSurface {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
                 }
             }
+            ViewEffect::OpenFileReferencePicker => {
+                if let Some(window) = window {
+                    self.open_file_picker(true, window, cx);
+                }
+            }
             ViewEffect::ProjectFormOpened => {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();
@@ -1187,13 +1192,30 @@ impl AgentSurface {
 
     /// Sends a failed turn's message again, as the person would: the same
     /// words, sent as the thread's next message.
-    pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn send_again(
+        &mut self,
+        message: String,
+        delegate: Option<crowbar_protocol::lever::TurnDelegate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let agent = &self.model.read(cx).agent;
         if agent.confirm_promotion() || agent.pending_question().is_some() || agent.has_staged_quotes() {
             return;
         }
         self.question_advance_task = None;
-        self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
+        if let Some(delegate) = delegate {
+            self.dispatch_intent(
+                AgentIntent::Pick(agent::slash::Run::PickDelegate {
+                    prefix: message,
+                    delegate,
+                }),
+                window,
+                cx,
+            );
+        } else {
+            self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
+        }
         self.dispatch_intent(AgentIntent::Enter, window, cx);
         window.focus(&self.input.focus_handle(cx), cx);
     }

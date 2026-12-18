@@ -27,6 +27,7 @@ pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRen
         && controller.staged_quotes.is_empty()
         && controller.staged_images.is_empty()
         && controller.staged_documents.is_empty()
+        && controller.staged_delegate.is_none()
 }
 
 /// Whether a failed turn offers to send its message again: the thread's
@@ -1414,6 +1415,13 @@ impl AgentSurface {
             if let Some(docs) = self.document_chips_row(&turn.documents, p, cx) {
                 turn_col = turn_col.child(docs);
             }
+            if let Some(delegate) = turn
+                .delegate
+                .as_ref()
+                .map(|target| Self::delegate_chip_row(&format!("turn-delegate-{}", turn.turn), target, p))
+            {
+                turn_col = turn_col.child(delegate);
+            }
             if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
                 let bubble = message_bubble_with(
                     &format!("turn-user-{}", turn.turn),
@@ -1751,6 +1759,7 @@ impl AgentSurface {
                 );
             let action = again.then(|| {
                 let message = turn.message.clone();
+                let delegate = turn.delegate.clone();
                 let id = format!("send-again:{}", turn.turn);
                 div()
                     .id(SharedString::from(id.clone()))
@@ -1777,11 +1786,12 @@ impl AgentSurface {
                     .child(tracked(&self.frame, id, true))
                     .on_click({
                         let message = message.clone();
-                        cx.listener(move |this, _, w, cx| this.send_again(message.clone(), w, cx))
+                        let delegate = delegate.clone();
+                        cx.listener(move |this, _, w, cx| this.send_again(message.clone(), delegate.clone(), w, cx))
                     })
                     .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                         cx.stop_propagation();
-                        this.send_again(message.clone(), w, cx);
+                        this.send_again(message.clone(), delegate.clone(), w, cx);
                     }))
             });
             turn_col = turn_col.child(selectable_failure_card(
@@ -1834,6 +1844,13 @@ impl AgentSurface {
                     )
                     .when_some(self.document_chips_row(&queued.documents, p, cx), |col, docs| {
                         col.child(div().w_full().opacity(0.75).child(docs))
+                    })
+                    .when_some(queued.delegate.as_ref(), |col, target| {
+                        col.child(div().w_full().opacity(0.75).child(Self::delegate_chip_row(
+                            &format!("turn-queued-delegate-{}", queued.id),
+                            target,
+                            p,
+                        )))
                     })
                     .when(
                         !queued.text.trim().is_empty() || (queued.images.is_empty() && queued.documents.is_empty()),
@@ -2022,6 +2039,45 @@ impl AgentSurface {
             row = row.child(chip);
         }
         Some(row)
+    }
+
+    fn delegate_chip_row(id: &str, delegate: &crowbar_protocol::lever::TurnDelegate, p: Palette) -> Div {
+        let label = delegate.label();
+        let bg = style::mix(p.surface, p.focus, 0.12);
+        let border = style::mix(p.line, p.focus, 0.45);
+        div().w_full().flex().justify_end().child(
+            div()
+                .id(SharedString::from(id.to_owned()))
+                .role(Role::Label)
+                .aria_label(format!("Delegation target: {label}"))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex_none().child(icon("robot", p.focus, 13.)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.focus))
+                        .child("Delegate"),
+                )
+                .child(
+                    div()
+                        .max_w(px(280.))
+                        .text_ellipsis()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(label),
+                ),
+        )
     }
 
     pub(super) fn move_divider_committed(

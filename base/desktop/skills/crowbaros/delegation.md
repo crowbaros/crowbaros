@@ -27,6 +27,22 @@ identical retry in the same turn.
   receipt, the same folder, instance, Model and effort, and a new key.
 - **Independent reviews.** Omit `research`. Send the assignments together
   with the revision to examine. Each reviewer starts fresh.
+- **One named delegation target on a message.** The person can type `@` in the
+  composer (or pass `--delegate` in `crowbar-agent`) to attach one delegation
+  target from `review_targets` to a message, separate from `@"/path"` file
+  references. It asks for one read-only assignment with that exact instance,
+  Model and effort while keeping the parent thread's harness, Model, effort
+  and mode unchanged. It grants no extra access, skips no confirmation and
+  never starts a task group; writing work waits for project copies, and
+  several reviewers still use a council. Write the brief yourself and call
+  `delegate` with one assignment for that exact target. If you would replace
+  the named target or widen the request, ask the person first.
+  - *Applies:* the person stages a delegation target on a message asking to
+    check a diff or investigate a question with one named harness, Model and
+    effort.
+  - *Stays idle:* the person asks to edit files, run a council of several
+    reviewers, or only inserts `@"/path"` file references with no delegation
+    target. Leave which Model reviews best to Hone.
 
 Neither kind inherits the parent conversation, clipboard or desktop shares.
 Match task IDs and refusals to the assignments in request order. Keep each

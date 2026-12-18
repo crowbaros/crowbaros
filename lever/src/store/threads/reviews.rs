@@ -154,6 +154,16 @@ impl Store {
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
     }
 
+    pub(crate) fn turn_has_other_review(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key!=?3)",
+                params![thread, turn as i64, key],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
+    }
+
     pub(crate) fn task_handoff_pending(&self, thread: &str) -> Result<bool, String> {
         self.conn
             .query_row(

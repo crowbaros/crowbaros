@@ -8,8 +8,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
-    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare, ShareAudit, ThreadMoveWire,
-    ThreadSummary, WaitWire,
+    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage,
+    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +59,14 @@ pub(crate) struct CatalogScope {
     pub(crate) cwd: Option<String>,
     pub(crate) epoch: u64,
     pub(crate) hidden_project_model: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReviewTargetsKey {
+    pub(crate) thread: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) parent_instance: Option<String>,
+    pub(crate) parent_mode: Option<String>,
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop
@@ -168,6 +176,7 @@ pub(crate) enum AgentEvent {
         origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
+        delegate: Option<TurnDelegate>,
     },
     Attachment {
         id: String,
@@ -323,6 +332,14 @@ pub(crate) enum AgentEvent {
         instance: Option<String>,
         commands: Vec<CommandInfo>,
         known: bool,
+    },
+    ReviewTargets {
+        key: ReviewTargetsKey,
+        targets: Vec<LeverReviewTarget>,
+    },
+    ReviewTargetsError {
+        key: ReviewTargetsKey,
+        message: String,
     },
     ModelSet {
         thread: String,
@@ -508,6 +525,7 @@ pub(crate) enum AgentCommand {
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
+        delegate: Option<SendDelegate>,
     },
     ReadAttachment {
         thread: String,
@@ -530,6 +548,9 @@ pub(crate) enum AgentCommand {
     FetchCommands {
         thread: Option<String>,
         instance: Option<String>,
+    },
+    FetchReviewTargets {
+        key: ReviewTargetsKey,
     },
     Stop {
         thread: String,

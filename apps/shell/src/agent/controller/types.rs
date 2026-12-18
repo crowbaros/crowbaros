@@ -1013,6 +1013,8 @@ pub(crate) enum AgentIntent {
     RemoveStagedImage(u64),
     /// Remove a single staged draft document chip from the current thread.
     RemoveStagedDocument(u64),
+    /// Remove the staged delegate target chip from the current thread.
+    RemoveStagedDelegate,
     /// Remove all staged draft images and documents from the current thread.
     ClearAttachments,
     /// Dismiss any inline attachment notice banner.
@@ -1106,6 +1108,8 @@ pub(crate) enum AgentEffect {
         rail_open: bool,
     },
     Focus(FocusTarget),
+    /// Opens the file picker in path-reference mode (`@"/path/to/file"`).
+    OpenFileReferencePicker,
     /// The project form came up: it starts from its first step.
     ProjectFormOpened,
     ScrollToBottom,

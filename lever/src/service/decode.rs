@@ -8,9 +8,10 @@ use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_w
 use crate::settings;
 use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart,
-    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
-    SecretValue, SendDocument, SendImage, SendShare, TitleModel, TurnText,
+    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
+    NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
+    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendShare, TitleModel, TurnDelegate,
+    TurnText,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -79,6 +80,8 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
+    pub(super) delegate: Option<SendDelegate>,
+    pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
     pub(super) pre_saved_documents: Vec<DocumentAttachmentWire>,
 }
@@ -103,6 +106,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            delegate: None,
         });
         let mut request = send(&frame).map_err(|outcome| *outcome)?;
         request.catalog_folder = catalog_folder;
@@ -126,6 +130,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            delegate: None,
         });
         send(&frame).map_err(|outcome| *outcome)
     }
@@ -160,6 +165,8 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            delegate: None,
+            resolved_delegate: None,
             pre_saved_images,
             pre_saved_documents,
         })
@@ -185,6 +192,7 @@ impl From<SendRequest> for ClientRequest {
             shares: request.shares,
             images: request.images,
             documents: request.documents,
+            delegate: request.delegate,
         }
     }
 }
@@ -787,10 +795,32 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             validate_review(&review.clone().into()).map_err(Box::new)?;
             ClientRequest::Review(review)
         }
-        "review-targets" => ClientRequest::ReviewTargets {
-            thread: thread(value)?,
-            instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
-        },
+        "review-targets" => {
+            let thread = optional_filled(value, "thread", "Expected thread to be a non-empty string or null.")?;
+            let cwd = optional_absolute(value, "cwd")?;
+            let parent_instance = optional_filled(value, "parent_instance", INSTANCE_OR_NULL)?;
+            let parent_mode = optional_filled(
+                value,
+                "parent_mode",
+                "Expected parent_mode to be a non-empty string or null.",
+            )?;
+            if thread.is_none()
+                && let Some(mode) = parent_mode.as_deref()
+                && !crate::harness::is_mode(mode)
+            {
+                return Err(Box::new(error_outcome(
+                    ErrorCode::InvalidMode,
+                    &format!("There is no mode {mode}."),
+                )));
+            }
+            ClientRequest::ReviewTargets {
+                thread,
+                cwd,
+                parent_instance,
+                parent_mode,
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+            }
+        }
         "models" => {
             let refresh = optional_bool(value, "refresh", "Expected refresh to be a boolean.")?;
             let include_hidden = optional_bool(value, "include_hidden", "Expected include_hidden to be a boolean.")?;
@@ -1089,8 +1119,12 @@ pub(super) fn draft_key(value: &Value) -> Decoded<String> {
 fn send(value: &Value) -> Decoded<SendRequest> {
     let images = send_images(value)?;
     let documents = send_documents(value)?;
+    let delegate = send_delegate(value)?;
     let text = match value.get("text").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() || !images.is_empty() || !documents.is_empty() => s,
+        Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
+        Some(_) if delegate.is_some() => {
+            return refused("Write a message describing what to delegate.");
+        }
         _ => return refused("Expected a non-empty string text field."),
     };
     let thread = match value.get("thread") {
@@ -1154,9 +1188,41 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         shares,
         images,
         documents,
+        delegate,
+        resolved_delegate: None,
         pre_saved_images: Vec::new(),
         pre_saved_documents: Vec::new(),
     })
+}
+
+fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
+    let Some(raw) = value.get("delegate") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Ok(delegate) = serde_json::from_value::<SendDelegate>(raw.clone()) else {
+        return refused("Choose a delegation target with exact instance, Model and effort, or a name.");
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty() && s == s.trim() && s.len() <= MAX_DELEGATE_NAME_BYTES && !s.chars().any(char::is_control)
+    };
+    match &delegate {
+        SendDelegate::Exact {
+            instance,
+            model,
+            effort,
+        } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
+        SendDelegate::Named { name }
+            if !name.trim().is_empty()
+                && name.len() <= MAX_DELEGATE_NAME_BYTES
+                && !name.chars().any(char::is_control) =>
+        {
+            Ok(Some(delegate))
+        }
+        _ => refused("Choose a delegation target with valid non-empty fields."),
+    }
 }
 
 fn send_documents(value: &Value) -> Decoded<Vec<SendDocument>> {
@@ -1415,6 +1481,11 @@ mod tests {
                     path: "/tmp/notes.pdf".into(),
                     name: some("notes.pdf"),
                 }],
+                delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
+                    instance: "claude-code".into(),
+                    model: "claude-opus-4-6".into(),
+                    effort: "high".into(),
+                }),
             },
             ClientRequest::ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy {
                 thread: "t-one".into(),
@@ -1442,6 +1513,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                delegate: None,
             },
             ClientRequest::ReadAttachment {
                 thread: thread(),
@@ -1658,12 +1730,25 @@ mod tests {
                 reuse_child: some("t-child"),
             }),
             ClientRequest::ReviewTargets {
-                thread: thread(),
+                thread: Some(thread()),
+                cwd: None,
+                parent_instance: None,
+                parent_mode: None,
                 instance: None,
             },
             ClientRequest::ReviewTargets {
-                thread: thread(),
+                thread: Some(thread()),
+                cwd: None,
+                parent_instance: None,
+                parent_mode: None,
                 instance: some("work"),
+            },
+            ClientRequest::ReviewTargets {
+                thread: None,
+                cwd: some("/tmp/project"),
+                parent_instance: some("opencode"),
+                parent_mode: some("full-access"),
+                instance: None,
             },
             ClientRequest::Models {
                 instance: some("opencode"),

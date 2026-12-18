@@ -7,7 +7,9 @@ use serde::Serialize;
 
 use super::formatting::{format_context_summary, format_elapsed, single_line_excerpt};
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
-use super::{DesktopContext, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage};
+use super::{
+    DesktopContext, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage, TurnDelegate,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -632,6 +634,8 @@ pub(crate) struct Turn {
     pub(crate) images: Vec<ImageAttachmentWire>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) documents: Vec<DocumentAttachmentWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) delegate: Option<TurnDelegate>,
     pub(crate) acts: Vec<Act>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) thoughts: Vec<Thought>,
@@ -693,6 +697,8 @@ pub(crate) struct Queued {
     pub(crate) images: Vec<ImageAttachmentWire>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) documents: Vec<DocumentAttachmentWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) delegate: Option<TurnDelegate>,
 }
 
 /// A message the harness took into a turn under way.
