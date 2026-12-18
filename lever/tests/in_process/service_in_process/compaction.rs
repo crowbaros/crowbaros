@@ -195,7 +195,12 @@ fn idle_compaction_runs_once_on_the_live_session_and_a_follow_up_waits_for_it() 
             1,
             "{history}"
         );
-        assert_eq!(history["turns"][1]["compactions"][0]["state"], "completed");
+        let expected_state = if kind.may_omit_compaction_boundary() {
+            "completed"
+        } else {
+            "cancelled"
+        };
+        assert_eq!(history["turns"][1]["compactions"][0]["state"], expected_state);
         assert_eq!(history["turns"][2]["message"], "next");
     }
 }
@@ -478,6 +483,13 @@ fn claude_needs_a_boundary_before_clearing_context() {
         .reply
         .unwrap();
     assert!(commands.to_string().contains("800 of 1000"), "{commands}");
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    let compactions = resumed["turns"][1]["compactions"].as_array().unwrap();
+    assert_eq!(compactions.len(), 1, "{resumed}");
+    assert_eq!(compactions[0]["state"], "cancelled");
 }
 
 #[test]
@@ -766,4 +778,324 @@ fn child_task_summary_broadcasts_live_activity_and_persists_settled_excerpt() {
     assert_eq!(task["state"], "done", "{task}");
     assert!(task.get("activity").is_none(), "{task}");
     assert_eq!(task["excerpt"], "Score: 9/10. No blockers found.");
+}
+
+#[test]
+fn act_output_enforces_share_fingerprints_pending_audits_personal_words_and_active_turn_bounds() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let secret = "CLIPBOARD_SECRET_TOKEN_9876543210";
+    fulcrum.set_clipboard(json!({
+        "reply": "clipboard",
+        "empty": false,
+        "mime": "text/plain;charset=utf-8",
+        "text": secret,
+        "bytes": secret.len(),
+        "truncated": false
+    }));
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = svc
+        .handle_request(1, false, false, &json!({"op":"send","text":"Check privacy"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    fulcrum.grant(&thread, "once");
+    let mcp_reply = svc
+        .handle_request(
+            50,
+            true,
+            true,
+            &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"read_clipboard","arguments":{}}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(mcp_reply["reply"], "mcp-result", "{mcp_reply}");
+
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "placeholder-1".into(),
+            is_new: true,
+            kind: Some("other".into()),
+            title: Some("Tool".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "placeholder-1".into(),
+            text: "held while pending share audit".into(),
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "echo-1".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("echo token".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "echo-1".into(),
+            text: "CLIPBOARD_SECRET_".into(),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "echo-1".into(),
+            text: "TOKEN_9876543210\n".into(),
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "echo-1".into(),
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some("done".into()),
+            detail: None,
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "personal-1".into(),
+            is_new: true,
+            kind: Some("other".into()),
+            title: Some("crowbar_spelling_add".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "personal-1".into(),
+            text: "never broadcast personal word output".into(),
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "png-cmd".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("cat img".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "png-cmd".into(),
+            text: "ok iVBORw0KGgo".into(),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "png-cmd".into(),
+            text: format!("{} done", "A".repeat(80)),
+        },
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "png-cmd".into(),
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some("done".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "png-cmd".into(),
+            text: "late output after act done".into(),
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let out_texts: Vec<String> = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "act-output")
+        .map(|b| b.message["text"].as_str().unwrap().to_string())
+        .collect();
+    let joined = out_texts.join("");
+    assert!(!joined.contains("held while pending share audit"), "{out_texts:?}");
+    assert!(!joined.contains(secret), "{out_texts:?}");
+    assert!(!joined.contains("TOKEN_9876543210"), "{out_texts:?}");
+    assert!(
+        !joined.contains("never broadcast personal word output"),
+        "{out_texts:?}"
+    );
+    assert!(!joined.contains("iVBORw0KGgo"), "{out_texts:?}");
+    assert!(!joined.contains("late output after act done"), "{out_texts:?}");
+
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    let wire = resumed.to_string();
+    assert!(!wire.contains(secret), "{wire}");
+    assert!(!wire.contains("TOKEN_9876543210"), "{wire}");
+    assert!(!wire.contains("iVBORw0KGgo"), "{wire}");
+    assert!(!wire.contains("late output after act done"), "{wire}");
+}
+
+#[test]
+fn named_thought_redactor_flushes_before_answer_and_idle_compaction_settles_on_stop_and_dedups() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, fake_config());
+    let sent = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Work"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+
+    handle.push_events([
+        HarnessEvent::ThoughtChunk {
+            thread_id: thread.clone(),
+            harness_thought_id: Some("named-1".into()),
+            text: "Checking iV".into(),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Answer text.".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let thought_ix = effects
+        .broadcasts
+        .iter()
+        .rposition(|b| b.message["event"] == "thought")
+        .unwrap();
+    let text_ix = effects
+        .broadcasts
+        .iter()
+        .position(|b| b.message["event"] == "text")
+        .unwrap();
+    assert!(
+        thought_ix < text_ix,
+        "{:?}",
+        effects.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
+    );
+
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["turns"][0]["thoughts"][0]["text"], "Checking iV");
+
+    handle.push_events([
+        HarnessEvent::Compaction {
+            status: CompactionStatus::InProgress,
+            id: Some("idle-cmp".into()),
+            session_id: "s-1".into(),
+        },
+        HarnessEvent::Compaction {
+            status: CompactionStatus::InProgress,
+            id: Some("idle-cmp".into()),
+            session_id: "s-1".into(),
+        },
+    ]);
+    let idle_effects = svc.on_harness_readable(&mut log);
+    assert_eq!(
+        idle_effects
+            .broadcasts
+            .iter()
+            .filter(|b| b.message["event"] == "compaction")
+            .count(),
+        1
+    );
+
+    let stop_outcome = svc.handle_request(1, true, false, &json!({"op":"stop","thread":thread}), &mut log);
+    assert!(
+        stop_outcome
+            .broadcasts
+            .iter()
+            .any(|b| { b.message["event"] == "compaction" && b.message["state"] == "cancelled" })
+    );
+    let after_stop = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(after_stop["turns"][0]["compactions"][0]["state"], "cancelled");
+}
+
+#[test]
+fn child_task_activity_does_not_flood_per_token_or_regress_to_earlier_thought() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = assigned_turn(&dir);
+
+    handle.push_events([
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-1".into()),
+            text: "Plan".into(),
+        },
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-1".into()),
+            text: " step".into(),
+        },
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-1".into()),
+            text: " one".into(),
+        },
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-1".into()),
+            text: "\nsecond line".into(),
+        },
+        HarnessEvent::ThoughtChunk {
+            thread_id: child.clone(),
+            harness_thought_id: Some("th-1".into()),
+            text: " more detail".into(),
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let task_updates: Vec<_> = effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.thread_id == "parent" && b.message["event"] == "task")
+        .map(|b| b.message.clone())
+        .collect();
+    assert_eq!(task_updates.len(), 2, "{task_updates:?}");
+    assert_eq!(task_updates[0]["task"]["activity"], "Plan");
+    assert_eq!(task_updates[1]["task"]["activity"], "Plan step one");
+
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: child.clone(),
+            harness_call_id: "cmd-1".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("cargo test".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::Act {
+            thread_id: child.clone(),
+            harness_call_id: "cmd-1".into(),
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some("done".into()),
+            detail: None,
+        },
+    ]);
+    let act_effects = svc.on_harness_readable(&mut log);
+    let act_updates: Vec<_> = act_effects
+        .broadcasts
+        .iter()
+        .filter(|b| b.thread_id == "parent" && b.message["event"] == "task")
+        .map(|b| b.message.clone())
+        .collect();
+    assert_eq!(act_updates.len(), 1, "{act_updates:?}");
+    assert_eq!(act_updates[0]["task"]["activity"], "cargo test");
+
+    let tasks_reply = svc
+        .handle_request(1, true, false, &json!({"op":"tasks","thread":"parent"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(tasks_reply["tasks"][0]["activity"], "cargo test");
 }

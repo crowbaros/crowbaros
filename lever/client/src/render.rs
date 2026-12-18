@@ -210,13 +210,26 @@ struct SubagentAnswer {
 }
 
 impl ThreadActivity {
+    fn should_print_task(&self, task: &TaskSummary) -> bool {
+        match self.tasks.get(&task.id) {
+            None => true,
+            Some(old) => task.supersedes(old) && (old.turn != task.turn || task_line(old) != task_line(task)),
+        }
+    }
+
     pub(crate) fn show_task(&mut self, answer: &mut Answer, task: &TaskSummary) -> Result<()> {
-        if self.tasks.get(&task.id).is_some_and(|old| !task.supersedes(old)) {
+        if let Some(old) = self.tasks.get(&task.id)
+            && !task.supersedes(old)
+        {
+            return Ok(());
+        }
+        let print = self.should_print_task(task);
+        self.tasks.insert(task.id.clone(), task.clone());
+        if !print {
             return Ok(());
         }
         answer.make_way()?;
         eprintln!("[task] turn {} · {}", task.turn, task_line(task));
-        self.tasks.insert(task.id.clone(), task.clone());
         Ok(())
     }
 
@@ -829,5 +842,57 @@ mod tests {
             refusal_message(&ErrorCode::InstanceRemoved, ""),
             "That harness instance was removed."
         );
+    }
+
+    #[test]
+    fn show_task_skips_reprinting_when_only_activity_changes() {
+        use super::{Answer, TaskState, TaskSummary, ThreadActivity};
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        let base = TaskSummary {
+            id: "t-1".into(),
+            group: "g-1".into(),
+            kind: crowbar_protocol::lever::TaskKind::Review,
+            turn: 1,
+            position: 0,
+            state: TaskState::Working,
+            instance: "codex".into(),
+            model: "gpt".into(),
+            effort: None,
+            child: Some(crowbar_protocol::lever::TaskChild {
+                thread: "c-1".into(),
+                turn: 1,
+            }),
+            started: 10,
+            ended: None,
+            error: None,
+            group_purpose: None,
+            purpose: None,
+            independent: false,
+            activity: Some("Reading files".into()),
+            excerpt: None,
+        };
+        assert!(activity.show_task(&mut answer, &base).is_ok());
+        assert_eq!(
+            activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),
+            Some("Reading files")
+        );
+
+        let mut updated = base.clone();
+        updated.activity = Some("Running tests".into());
+        assert!(updated.supersedes(&base));
+        assert!(!activity.should_print_task(&updated));
+        assert!(activity.show_task(&mut answer, &updated).is_ok());
+        assert_eq!(
+            activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),
+            Some("Running tests")
+        );
+
+        let mut finished = updated.clone();
+        finished.state = TaskState::Done;
+        finished.ended = Some(20);
+        finished.activity = None;
+        finished.excerpt = Some("Done summary".into());
+        assert!(activity.should_print_task(&finished));
     }
 }

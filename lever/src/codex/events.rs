@@ -480,51 +480,73 @@ impl Codex {
                     p.events.push(plan);
                 }
             }
-            "item/agentMessage/delta" | "item/plan/delta" => {
-                if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
-                    let key = (sid.to_string(), id.to_string());
-                    if !delta.is_empty() && !p.completed.contains(&key) {
-                        p.streamed.insert(key);
-                        p.text(sid, child, delta);
-                    }
-                }
-            }
-            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
-                    let key = (sid.to_string(), id.to_string());
-                    if !delta.is_empty() && !p.completed.contains(&key) {
-                        p.streamed.insert(key);
-                        p.thought(id, delta);
-                    }
-                }
-            }
-            "item/reasoning/summaryPartAdded" => {
-                if !child && let Some(id) = params["itemId"].as_str() {
-                    let key = (sid.to_string(), id.to_string());
-                    if p.streamed.contains(&key) && !p.completed.contains(&key) {
-                        p.thought(id, "\n");
-                    }
-                }
-            }
-            "item/commandExecution/outputDelta" => {
-                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
-                    let key = (sid.to_string(), id.to_string());
-                    if !delta.is_empty() && !p.completed.contains(&key) {
-                        p.events.push(Event::ActOutput {
-                            thread_id: p.thread.clone(),
-                            harness_call_id: id.into(),
-                            text: delta.into(),
-                        });
-                    }
-                }
-            }
-            "item/started" | "item/completed" => p.item(sid, child, &params["item"], method == "item/completed"),
+            "item/agentMessage/delta"
+            | "item/plan/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/reasoning/textDelta"
+            | "item/reasoning/summaryPartAdded"
+            | "item/commandExecution/outputDelta"
+            | "item/started"
+            | "item/completed" => p.item_notification(sid, child, method, params),
             _ => {}
         }
     }
 }
 
 impl Protocol {
+    pub(super) fn item_notification(&mut self, sid: &str, child: bool, method: &str, params: &Value) {
+        match method {
+            "item/agentMessage/delta" | "item/plan/delta" => {
+                if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !self.completed.contains(&key) {
+                        self.streamed.insert(key);
+                        self.text(sid, child, delta);
+                    }
+                }
+            }
+            "item/reasoning/summaryTextDelta" => {
+                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !self.completed.contains(&key) {
+                        self.streamed.insert(key);
+                        self.thought(&format!("{id}:summary"), delta);
+                    }
+                }
+            }
+            "item/reasoning/textDelta" => {
+                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !self.completed.contains(&key) {
+                        self.streamed.insert(key);
+                        self.thought(&format!("{id}:raw"), delta);
+                    }
+                }
+            }
+            "item/reasoning/summaryPartAdded" => {
+                if !child && let Some(id) = params["itemId"].as_str() {
+                    let key = (sid.to_string(), id.to_string());
+                    if self.streamed.contains(&key) && !self.completed.contains(&key) {
+                        self.thought(&format!("{id}:summary"), "\n");
+                    }
+                }
+            }
+            "item/commandExecution/outputDelta" => {
+                if !child && let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !self.completed.contains(&key) {
+                        self.events.push(Event::ActOutput {
+                            thread_id: self.thread.clone(),
+                            harness_call_id: id.into(),
+                            text: delta.into(),
+                        });
+                    }
+                }
+            }
+            "item/started" | "item/completed" => self.item(sid, child, &params["item"], method == "item/completed"),
+            _ => {}
+        }
+    }
     fn advance(&mut self, cursor: &str) -> Result<(), String> {
         if cursor.is_empty() || self.cursors.len() >= 4096 || !self.cursors.insert(cursor.into()) {
             return Err("Codex returned invalid pagination.".into());

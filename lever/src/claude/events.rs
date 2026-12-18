@@ -45,6 +45,11 @@ fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
 }
 
 impl ClaudeHarness {
+    fn next_main_thought_id(&mut self) -> String {
+        self.main_thought_seq += 1;
+        format!("claude-think-{}-{}", crate::sys::random_hex(4), self.main_thought_seq)
+    }
+
     pub(super) fn forget_context_request(&mut self) {
         self.pending_controls
             .retain(|_, control| !matches!(control, PendingControl::Context { .. }));
@@ -714,8 +719,7 @@ impl ClaudeHarness {
                         .and_then(Value::as_str)
                         == Some("thinking")
                 {
-                    self.main_thought_seq += 1;
-                    self.main_active_thought_id = Some(format!("claude-think-{}", self.main_thought_seq));
+                    self.main_active_thought_id = Some(self.next_main_thought_id());
                 }
             }
             "content_block_stop" => {
@@ -758,13 +762,17 @@ impl ClaudeHarness {
                             && !thinking.is_empty()
                         {
                             self.main_stream_saw_thinking = true;
-                            let id = self.main_active_thought_id.get_or_insert_with(|| {
-                                self.main_thought_seq += 1;
-                                format!("claude-think-{}", self.main_thought_seq)
-                            });
+                            let id = match &self.main_active_thought_id {
+                                Some(id) => id.clone(),
+                                None => {
+                                    let id = self.next_main_thought_id();
+                                    self.main_active_thought_id = Some(id.clone());
+                                    id
+                                }
+                            };
                             events.push(HarnessEvent::ThoughtChunk {
                                 thread_id,
-                                harness_thought_id: Some(id.clone()),
+                                harness_thought_id: Some(id),
                                 text: thinking.to_string(),
                             });
                         }
@@ -824,10 +832,10 @@ impl ClaudeHarness {
                     if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
                         && !thinking.is_empty()
                     {
-                        self.main_thought_seq += 1;
+                        let id = self.next_main_thought_id();
                         events.push(HarnessEvent::ThoughtChunk {
                             thread_id: thread_id.clone(),
-                            harness_thought_id: Some(format!("claude-think-{}", self.main_thought_seq)),
+                            harness_thought_id: Some(id),
                             text: thinking.to_string(),
                         });
                     }
@@ -1072,27 +1080,6 @@ impl ClaudeHarness {
                             current_model: None,
                             current_mode: Some(mode.to_string()),
                             effort_changed: false,
-                        });
-                    }
-                }
-            }
-            "tool_progress" if value["parent_tool_use_id"].is_null() => {
-                if let Some(call_id) = value.get("tool_use_id").and_then(Value::as_str)
-                    && self.emitted_tool_ids.contains(call_id)
-                {
-                    let raw = value
-                        .get("output")
-                        .or_else(|| value.get("content"))
-                        .or_else(|| value.get("delta"))
-                        .and_then(Value::as_str);
-                    if let Some(raw) = raw
-                        && !raw.is_empty()
-                    {
-                        let text = self.redact_for_thread(Some(&thread_id), raw);
-                        events.push(HarnessEvent::ActOutput {
-                            thread_id,
-                            harness_call_id: call_id.to_string(),
-                            text,
                         });
                     }
                 }

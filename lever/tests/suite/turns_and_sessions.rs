@@ -3242,7 +3242,7 @@ fn seed_task_history(lever: &RunningLever) {
 }
 
 #[test]
-fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
+fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     let dir = TempDir::new();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     seed_task_history(&lever);

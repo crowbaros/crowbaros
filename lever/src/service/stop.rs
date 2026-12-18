@@ -182,6 +182,13 @@ impl Service {
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
         let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
+        if requested_turn.is_none() && self.recorded().working_turn_number(thread_id).is_none() {
+            broadcasts.extend(self.record().settle_thread_compactions(
+                thread_id,
+                &crowbar_protocol::lever::CompactionState::Cancelled,
+                log,
+            ));
+        }
         broadcasts.extend(self.drop_stopped_queue(thread_id, log));
         broadcasts.extend(self.save_stop(PendingStop::NewWaits(Some(thread_id.into())), log));
         broadcasts.extend(self.save_stop(PendingStop::Waits(Some(thread_id.into())), log));

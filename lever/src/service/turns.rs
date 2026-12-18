@@ -306,17 +306,10 @@ pub(super) struct TurnTracker {
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
     text_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    /// Chunk-boundary-safe PNG redactors for live reasoning streams, keyed by
-    /// `(thread_id, thought_key)`.
     thought_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    /// Chunk-boundary-safe PNG redactors for live command output deltas, keyed
-    /// by `(thread_id, act_id)`.
     act_output_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    /// Active anonymous reasoning burst per `(thread_id, turn)`: `(next_seq, current_id)`.
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
-    /// Bounded live stdout/stderr tail for active acts, keyed by `(thread_id, act_id)`.
     live_act_output: HashMap<(String, String), String>,
-    /// Last live activity string broadcast on `Event::Task` for a child thread.
     last_task_activity: HashMap<String, Option<String>>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
@@ -439,10 +432,6 @@ impl TurnTracker {
         self.active_thoughts
             .get_mut(&(thread_id.to_string(), turn))
             .and_then(|(_, current)| current.take())
-    }
-
-    pub(super) fn take_thought_redactor(&mut self, thread_id: &str, key: &str) -> Option<StreamingPngRedactor> {
-        self.thought_redactors.remove(&(thread_id.to_string(), key.to_string()))
     }
 
     /// Appends a live stdout/stderr chunk to the bounded tail for `(thread_id, act_id)`.
@@ -1271,7 +1260,10 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread) {
             harness.send_prompt(thread, turn, &session, None, Default::default(), COMPACT);
         }
-        let mut broadcasts = vec![Broadcast {
+        let mut broadcasts = self
+            .record()
+            .settle_thread_compactions(thread, &CompactionState::Cancelled, log);
+        broadcasts.push(Broadcast {
             thread_id: thread.into(),
             message: WireEvent::Message {
                 thread: thread.into(),
@@ -1282,7 +1274,7 @@ impl Service {
                 documents: Vec::new(),
             }
             .into(),
-        }];
+        });
         if compacting
             && let Some(event) = self
                 .record()
@@ -1473,6 +1465,10 @@ impl Service {
                 message: turn_ended(end, tid, active.turn),
             });
         }
+        broadcasts.extend(
+            self.record()
+                .settle_thread_compactions(tid, &CompactionState::Cancelled, log),
+        );
         broadcasts
     }
 
@@ -2324,7 +2320,9 @@ impl Service {
             active.share_prompt = None;
             active.share_images.clear();
         }
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = self
+            .record()
+            .settle_thread_compactions(thread_id, &CompactionState::Cancelled, log);
         if compacting
             && let Some(event) = self
                 .record()
@@ -2432,7 +2430,6 @@ impl Service {
     ) -> Vec<Broadcast> {
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         let compaction_end = match state {
-            TurnState::Done => CompactionState::Completed,
             TurnState::Failed => CompactionState::Failed,
             _ => CompactionState::Cancelled,
         };

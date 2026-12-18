@@ -525,6 +525,66 @@ impl ShareLedger {
         self.turn_share_fingerprints.remove(thread_id);
     }
 
+    pub(super) fn act_output_blocked(&self, thread_id: &str, turn: u64, harness_call_id: &str, title: &str) -> bool {
+        let input_key = (thread_id.to_string(), harness_call_id.to_string());
+        if self.input_act_suppressed(&input_key)
+            || crowbar_protocol::lever::is_personal_word_action(title)
+            || fulcrum::share_tool_kind(title).is_some()
+        {
+            return true;
+        }
+        let call_key = (thread_id.to_string(), String::new(), harness_call_id.to_string());
+        if self.share_act_call(&call_key).is_some_and(|s| s.turn == turn) {
+            return true;
+        }
+        !self.is_known_non_share_act(&call_key)
+            && self.has_pending_share_audit(thread_id)
+            && is_placeholder_act_title(title)
+    }
+
+    pub(super) fn act_output_share_match(
+        &self,
+        thread_id: &str,
+        chunk: &str,
+        prior_tail: Option<&str>,
+    ) -> Option<&'static str> {
+        if let Some(kind) = self.matches_turn_share_fingerprint(thread_id, chunk) {
+            return Some(kind);
+        }
+        if let Some(prev) = prior_tail {
+            let start = prev.ceil_char_boundary(prev.len().saturating_sub(4096));
+            let mut window = String::with_capacity(prev.len().saturating_sub(start) + chunk.len());
+            window.push_str(&prev[start..]);
+            window.push_str(chunk);
+            return self.matches_turn_share_fingerprint(thread_id, &window);
+        }
+        None
+    }
+
+    pub(super) fn taint_act_output_share(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        harness_call_id: &str,
+        kind: &'static str,
+    ) {
+        let call_key = (thread_id.to_string(), String::new(), harness_call_id.to_string());
+        self.forget_non_share_act(&call_key);
+        let entry = self.share_act_call_or(
+            call_key,
+            ShareActState {
+                kind,
+                turn,
+                pending_audit: None,
+                ambiguous_audit: false,
+                audit_consumed: true,
+            },
+        );
+        entry.kind = kind;
+        entry.turn = turn;
+        entry.audit_consumed = true;
+    }
+
     /// Sanitizes an act's `detail` before persisting to SQLite so raw clipboard
     /// or primary selection contents returned by MCP can never enter the database
     /// or its WAL.

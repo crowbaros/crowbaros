@@ -106,6 +106,8 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
+    task.activity = None;
+    task.excerpt = None;
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
     Ok(ReviewResult {

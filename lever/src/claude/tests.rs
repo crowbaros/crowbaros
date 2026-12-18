@@ -1668,7 +1668,7 @@ fn claude_suggestions_follow_success_in_the_same_session() {
 }
 
 #[test]
-fn claude_streams_thinking_compacting_status_and_tool_progress_output() {
+fn claude_streams_thinking_and_compacting_status() {
     use super::ClaudeHarness;
     use crate::harness::{CompactionStatus, HarnessEvent, HarnessLaunchOptions};
     let options = HarnessLaunchOptions {
@@ -1720,11 +1720,21 @@ fn claude_streams_thinking_compacting_status_and_tool_progress_output() {
 
     events.clear();
     h.handle_message(
-        json!({"type":"system","subtype":"tool_progress","tool_use_id":"call-1","output":"ready\n"}),
+        json!({"type":"stream_event","event":{"type":"message_start"}}),
+        &mut events,
+    );
+    h.handle_message(
+        json!({"type":"assistant","message":{"content":[
+            {"type":"thinking","thinking":"Fallback block"}
+        ]}}),
         &mut events,
     );
     assert!(
-        matches!(events.as_slice(), [HarnessEvent::ActOutput { harness_call_id, text, .. }] if harness_call_id == "call-1" && text == "ready\n"),
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::ThoughtChunk { harness_thought_id: Some(id), text, .. }]
+                if Some(id.clone()) != thoughts[0].0 && text == "Fallback block"
+        ),
         "{events:?}"
     );
 

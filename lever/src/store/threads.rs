@@ -147,14 +147,23 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
-                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn ORDER BY th.seq DESC LIMIT 1),
-                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1)
+                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
+                          AND COALESCE(th.at, 0) > COALESCE((SELECT MAX(COALESCE(a.at, 0)) FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn), -1)
+                          ORDER BY th.seq DESC LIMIT 1),
+                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1),
+                        (SELECT substr(th.text,1,256) FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn ORDER BY th.seq DESC LIMIT 1)
                     ) END,
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
                     END";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
+
+fn first_line_preview(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let line = raw.lines().find(|line| !line.trim().is_empty())?;
+    single_line_preview(Some(line.to_string()))
+}
 
 fn single_line_preview(raw: Option<String>) -> Option<String> {
     let raw = raw?;
@@ -221,7 +230,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         error: r.get(13)?,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
-        activity: single_line_preview(r.get(18)?),
+        activity: first_line_preview(r.get(18)?),
         excerpt: single_line_preview(r.get(19)?),
     })
 }

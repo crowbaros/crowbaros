@@ -1687,29 +1687,25 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        let Some(key) = self.turns.break_thought(thread_id, turn) else {
-            return Vec::new();
-        };
-        let Some(mut redactor) = self.turns.take_thought_redactor(thread_id, &key) else {
-            return Vec::new();
-        };
-        let tail = redactor.flush();
-        if tail.is_empty() {
-            return Vec::new();
-        }
-        match self
-            .store
-            .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
-        {
-            Ok((id, at)) => vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: thought_event(thread_id, turn, &id, tail, at),
-            }],
-            Err(err) => {
-                self.could_not_save(thread_id, &err, log);
-                Vec::new()
+        let _ = self.turns.break_thought(thread_id, turn);
+        let mut broadcasts = Vec::new();
+        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
+            let tail = redactor.flush();
+            if tail.is_empty() {
+                continue;
+            }
+            match self
+                .store
+                .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
+            {
+                Ok((id, at, _)) => broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: thought_event(thread_id, turn, &id, tail, at),
+                }),
+                Err(err) => self.could_not_save(thread_id, &err, log),
             }
         }
+        broadcasts
     }
 
     pub(super) fn thought_text(
@@ -1730,12 +1726,15 @@ impl<'a> Recorder<'a> {
             .store
             .append_thought(thread_id, turn, Some(&key), &safe_text, unix_now())
         {
-            Ok((id, at)) => {
+            Ok((id, at, is_new)) => {
+                let notify_child = is_new || safe_text.contains('\n');
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: thought_event(thread_id, turn, &id, safe_text, at),
                 });
-                broadcasts.extend(self.child_task_activity(thread_id, log));
+                if notify_child {
+                    broadcasts.extend(self.child_task_activity(thread_id, log));
+                }
             }
             Err(err) => self.could_not_save(thread_id, &err, log),
         }
@@ -1745,28 +1744,39 @@ impl<'a> Recorder<'a> {
     pub(super) fn take_live_act_output_for_call(
         &mut self,
         thread_id: &str,
+        turn: u64,
         harness_call_id: &str,
-        is_share: bool,
     ) -> Option<String> {
-        let (_, act_id, _) = self.store.act_id_for_call(thread_id, harness_call_id).ok()??;
+        let (act_id, title) = self
+            .store
+            .act_id_for_call(thread_id, turn, harness_call_id, false)
+            .ok()??;
+        let blocked = self
+            .turns
+            .shares()
+            .act_output_blocked(thread_id, turn, harness_call_id, &title);
         if let Some(mut redactor) = self.turns.take_act_output_redactor(thread_id, &act_id) {
             let tail = redactor.flush();
-            if !tail.is_empty() && !is_share {
-                self.turns.append_live_act_output(thread_id, &act_id, &tail);
+            if !tail.is_empty() && !blocked {
+                let stripped = crate::fulcrum::strip_share_fences(&tail);
+                if !stripped.is_empty() {
+                    self.turns.append_live_act_output(thread_id, &act_id, &stripped);
+                }
             }
         }
         let live_tail = self.turns.take_live_act_output(thread_id, &act_id);
-        (!is_share).then_some(live_tail).flatten()
+        (!blocked).then_some(live_tail).flatten()
     }
 
     pub(super) fn act_output(
         &mut self,
         thread_id: &str,
+        turn: u64,
         harness_call_id: &str,
         text: &str,
         log: &mut Log,
     ) -> Option<Broadcast> {
-        let (turn, act_id, title) = match self.store.act_id_for_call(thread_id, harness_call_id) {
+        let (act_id, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
             Ok(Some(found)) => found,
             Ok(None) => return None,
             Err(err) => {
@@ -1774,11 +1784,33 @@ impl<'a> Recorder<'a> {
                 return None;
             }
         };
-        if crowbar_protocol::lever::is_personal_word_action(&title) || crate::fulcrum::share_tool_kind(&title).is_some()
+        if self
+            .turns
+            .shares()
+            .act_output_blocked(thread_id, turn, harness_call_id, &title)
         {
+            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_live_act_output(thread_id, &act_id);
             return None;
         }
         let safe_text = self.turns.act_output_redactor(thread_id, &act_id).push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        let prior_tail = self.turns.live_act_output(thread_id, &act_id);
+        if let Some(kind) = self
+            .turns
+            .shares()
+            .act_output_share_match(thread_id, &safe_text, prior_tail)
+        {
+            self.turns
+                .shares_mut()
+                .taint_act_output_share(thread_id, turn, harness_call_id, kind);
+            let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_live_act_output(thread_id, &act_id);
+            return None;
+        }
+        let safe_text = crate::fulcrum::strip_share_fences(&safe_text);
         if safe_text.is_empty() {
             return None;
         }
@@ -1801,10 +1833,11 @@ impl<'a> Recorder<'a> {
             .store
             .upsert_compaction(thread_id, turn, harness_compaction_id, state, unix_now())
         {
-            Ok(record) => Some(Broadcast {
+            Ok((record, true)) => Some(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: compaction_event(thread_id, turn, &record),
             }),
+            Ok((_, false)) => None,
             Err(err) => {
                 self.could_not_save(thread_id, &err, log);
                 None
@@ -1826,6 +1859,30 @@ impl<'a> Recorder<'a> {
             Ok(records) => records
                 .into_iter()
                 .map(|record| Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: compaction_event(thread_id, turn, &record),
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn settle_thread_compactions(
+        &mut self,
+        thread_id: &str,
+        state: &CompactionState,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match self
+            .store
+            .settle_in_progress_compactions_for_thread(thread_id, state, unix_now())
+        {
+            Ok(records) => records
+                .into_iter()
+                .map(|(turn, record)| Broadcast {
                     thread_id: thread_id.to_string(),
                     message: compaction_event(thread_id, turn, &record),
                 })
@@ -2057,7 +2114,7 @@ impl<'a> Recorder<'a> {
                     .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
                 {
                     Err(err) => store_failed(log, &err),
-                    Ok((id, at)) => broadcasts.push(Broadcast {
+                    Ok((id, at, _)) => broadcasts.push(Broadcast {
                         thread_id: thread_id.to_string(),
                         message: thought_event(thread_id, turn, &id, tail, at),
                     }),

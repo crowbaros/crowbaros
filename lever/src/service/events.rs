@@ -1578,18 +1578,11 @@ impl Service {
         if text.is_empty() {
             return Effects::default();
         }
-        let call_key = (thread_id.to_string(), harness_call_id.to_string());
-        if self.turns.shares().input_act_suppressed(&call_key)
-            || self
-                .turns
-                .shares()
-                .share_act_call(&(thread_id.to_string(), String::new(), harness_call_id.to_string()))
-                .is_some()
-        {
+        let Some(turn) = self.turns.working_turn_number(thread_id) else {
             return Effects::default();
-        }
+        };
         let mut broadcasts = Vec::new();
-        if let Some(event) = self.record().act_output(thread_id, harness_call_id, text, log) {
+        if let Some(event) = self.record().act_output(thread_id, turn, harness_call_id, text, log) {
             broadcasts.push(event);
         }
         Effects {
@@ -1610,7 +1603,7 @@ impl Service {
             kind,
             title,
             state,
-            detail: _,
+            detail,
         } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
@@ -1633,7 +1626,20 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        let (mut safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
+        let finishing = matches!(state, Some(ActState::Done | ActState::Failed));
+        let live_tail = if finishing {
+            self.record()
+                .take_live_act_output_for_call(thread_id, turn, harness_call_id)
+        } else {
+            None
+        };
+        let effective_fields = super::shares::ShareActFields {
+            kind,
+            title,
+            state,
+            detail: detail.or(live_tail.as_deref()),
+        };
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
             super::shares::ShareActTarget {
                 thread_id,
                 scope_id: "",
@@ -1641,17 +1647,8 @@ impl Service {
                 harness_call_id,
                 is_new,
             },
-            fields,
+            effective_fields,
         );
-        let finishing = matches!(state, Some(ActState::Done | ActState::Failed));
-        if finishing {
-            let live_tail = self
-                .record()
-                .take_live_act_output_for_call(thread_id, harness_call_id, is_share);
-            if safe_detail.is_none() {
-                safe_detail = live_tail;
-            }
-        }
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
@@ -1734,6 +1731,12 @@ impl Service {
                     .context(&key)
                     .and_then(super::compaction::LiveContext::usage_after_compact);
                 self.drop_thread_capture_sessions(thread_id);
+                handoff_broadcasts.extend(self.record().settle_compactions(
+                    thread_id,
+                    turn,
+                    &CompactionState::Completed,
+                    log,
+                ));
                 handoff_broadcasts.extend(self.on_context(&key, &session, usage).broadcasts);
             }
         }

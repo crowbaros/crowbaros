@@ -2311,3 +2311,78 @@ fn a_variable_an_instance_does_not_name_is_levers_own_and_one_it_names_is_its_ow
     let named = [(key.clone(), "first".to_string()), (key.clone(), String::new())];
     assert_eq!(configured_var(&named, &key), Some(String::new()));
 }
+
+#[test]
+fn opencode_dialect_streams_thoughts_and_compaction_updates() {
+    use crate::acp::AcpHarness;
+    use crate::harness::{CompactionStatus, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
+
+    let thought = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "main",
+            "update": {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": { "type": "text", "text": "Checking OpenCode thought" }
+            }
+        }
+    });
+    let compaction = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "main",
+            "update": {
+                "sessionUpdate": "compaction_update",
+                "status": "in_progress",
+                "compactionId": "oc-cmp-1"
+            }
+        }
+    });
+    let script = format!("printf '%s\\n%s\\n' '{thought}' '{compaction}'");
+    let config = HarnessConfig {
+        id: "opencode-test".into(),
+        name: "opencode".into(),
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script],
+        env: vec![],
+        watch_paths: vec![],
+        kind: HarnessKind::OpenCode,
+    };
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        ..Default::default()
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&config, options, Box::new(OpenCodeAcpDialect::default())).unwrap();
+    assert!(harness.bind_session("t", "main"));
+    let mut events = Vec::new();
+    for _ in 0..50 {
+        events.extend(harness.on_readable());
+        if events.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let matched: Vec<_> = events
+        .into_iter()
+        .filter(|e| matches!(e, HarnessEvent::ThoughtChunk { .. } | HarnessEvent::Compaction { .. }))
+        .collect();
+    assert!(
+        matches!(
+            matched.as_slice(),
+            [
+                HarnessEvent::ThoughtChunk { thread_id, harness_thought_id: None, text },
+                HarnessEvent::Compaction {
+                    session_id,
+                    id: Some(cid),
+                    status: CompactionStatus::InProgress
+                }
+            ] if thread_id == "t" && text == "Checking OpenCode thought" && session_id == "main" && cid == "oc-cmp-1"
+        ),
+        "{matched:?}"
+    );
+    Box::new(harness).kill_tree(&[]);
+}

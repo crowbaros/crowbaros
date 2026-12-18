@@ -3477,3 +3477,102 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
         }
     }
 }
+
+#[test]
+fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omit_task_previews() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-v40-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lever.db");
+    let store = Store::open(&path, 10).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+               ('parent','Parent','/tmp',1,1),
+               ('child','Child','/tmp',2,2);
+             INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
+               ('parent',1,'Ask','Waiting','done',1,2);
+             DROP TABLE thoughts;
+             DROP TABLE compactions;
+             UPDATE meta SET value='40' WHERE key='schema_version';",
+        )
+        .unwrap();
+    drop(store);
+
+    for now in [15, 16] {
+        let store = Store::open(&path, now).unwrap();
+        let version: String = store
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, super::schema::SCHEMA_VERSION.to_string());
+        let parent = store.get_thread("parent").unwrap().unwrap();
+        assert!(parent.turns[0].thoughts.is_empty());
+        assert!(parent.turns[0].compactions.is_empty());
+    }
+
+    let store = Store::open(&path, 20).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
+               ('child',1,'Brief','Finished finding','working',20,NULL);
+             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
+               ('g-1','parent',1,'k-1','h-1',20,'folder-1');
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
+               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','working',20,'child',1);",
+        )
+        .unwrap();
+    store
+        .append_thought("child", 1, Some("th-key"), "SECRET CHILD THOUGHT", 20)
+        .unwrap();
+    let (cmp, changed) = store
+        .upsert_compaction(
+            "parent",
+            1,
+            Some("cmp-1"),
+            &crowbar_protocol::lever::CompactionState::Completed,
+            20,
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(cmp.state, crowbar_protocol::lever::CompactionState::Completed);
+
+    let progress = store.task_progress("parent", "/tmp").unwrap();
+    assert_eq!(progress.len(), 1);
+    assert!(progress[0].result.task.activity.is_none());
+    assert!(progress[0].result.task.excerpt.is_none());
+    let raw = serde_json::to_string(&progress[0]).unwrap();
+    assert!(!raw.contains("SECRET CHILD THOUGHT"), "{raw}");
+    assert_eq!(raw.matches("\"activity\"").count(), 1, "{raw}");
+
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET state='done', ended_at=25 WHERE thread_id='child' AND turn_number=1",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE tasks SET state='done', ended_at=25 WHERE id='task-1'", [])
+        .unwrap();
+    let result = store
+        .task_result(
+            "parent",
+            &TaskResultPage {
+                task: "task-1".into(),
+                offset: 0,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(result.task.activity.is_none());
+    assert!(result.task.excerpt.is_none());
+    assert_eq!(result.answer.as_deref(), Some("Finished finding"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -844,7 +844,19 @@ ACP today:
     effort via `apply_flag_settings` (`{"effortLevel": ...}`); steers in-flight
     turns via queued `type: "user"` NDJSON messages; and routes `Agent`
     subagent tasks, text deltas (`forwardSubagentText`), acts, and subagent
-    `can_use_tool` prompts without creating separate top-level threads.
+    `can_use_tool` prompts without creating separate top-level threads. Main-session
+    `thinking_delta` streams (with `assistant` `thinking` block fallback when
+    unstreamed) become `thought` events, and `system` `status: "compacting"` /
+    `compact_boundary` messages drive structured `compaction` events. Claude
+    Code does not stream live command stdout chunks before tool completion, so
+    its acts deliver output on completion.
+  - *Codex reasoning, command output, and compaction.* In `codex app-server`
+    threads, main-session `item/reasoning/summaryTextDelta`,
+    `item/reasoning/textDelta`, and `item/reasoning/summaryPartAdded` (plus
+    unstreamed completed `reasoning` items) become `thought` events;
+    `item/commandExecution/outputDelta` streams live `act-output` chunks; and
+    `contextCompaction` items emit structured `compaction` lifecycle updates
+    instead of generic `other` acts.
   - *Permissions, CrowbarOS MCP auto-allow, `AskUserQuestion`, and `ExitPlanMode`.*
     Read-only and Fulcrum/root-guarded `mcp__crowbar__*` tool calls
     (`desktop_context`, `run_as_root`, `run_as_root_in_order`, Share-gated
@@ -4211,7 +4223,11 @@ recorded before modes), its requests (`"requests":[...]`, each as the
 [`request` event](#events) has it, without `event`, `thread`, and `turn`), and
 its subagents (`"subagents":[...]`, each with Lever's `subagent` ID, `title`,
 `state`, `started`, optional `ended` and `error`, `messages` with `role` and
-`text`, and `acts`). A turn the harness took messages into while it worked
+`text`, and `acts`), its reasoning traces (`"thoughts":[...]`, each with Lever's
+`thought` ID, `text`, and optional `at`, omitted when empty and cut/paged like
+answers via `read-text`), and its context compactions (`"compactions":[...]`,
+each with Lever's `compaction` ID, `state`, `started`, optional `ended`, and
+optional `at`, omitted when empty). A turn the harness took messages into while it worked
 carries them in the order it took them (`"steered":[...]`, each with its
 `text`, the `context` it carried when it had one, and `at`: how many bytes of
 the turn's `answer` had come when the harness took it, so it shows there; an
@@ -4650,9 +4666,11 @@ which the examples below leave out:
   ```
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
-  it runs (with Lever's own `act` ID and `text`). Live output is held in a
-  bounded in-memory tail while the act is running, overlaid onto `resume`
-  snapshots, and never emitted for share or personal-word tools:
+  it runs (with Lever's own `act` ID and `text`), emitted when the harness
+  streams command output (such as Codex `item/commandExecution/outputDelta`).
+  Live output is held in a bounded in-memory tail while the act is running,
+  overlaid onto `resume` snapshots, and never emitted for share, share-echoed,
+  or personal-word tools:
 
   ```json
   {"event":"act-output","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","text":"line 1\n"}
@@ -4671,8 +4689,7 @@ which the examples below leave out:
 - **`compaction`** — a context compaction lifecycle update on a turn (manual
   `/compact`, in-turn automatic compaction, or Lever's idle background
   compaction), with Lever's `compaction` ID, `state` in `in-progress`,
-  `completed`, `failed`, or `cancelled`, `at`, `started`, and optional `ended`
-  and `error`:
+  `completed`, `failed`, or `cancelled`, `at`, `started`, and optional `ended`:
 
   ```json
   {"event":"compaction","thread":"t-01a2b3c4d5e6","turn":1,"compaction":"cmp-01a2b3c4d5e6","state":"completed","at":0,"started":1764000001,"ended":1764000004}
@@ -4881,7 +4898,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
-  (linking parent and child turns and recording a requested Stop), `acts`, `requests`,
+  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
+  `compactions`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
