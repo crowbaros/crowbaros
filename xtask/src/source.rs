@@ -286,7 +286,7 @@ pub(crate) fn cfg_requires_tests(attribute: &[Token]) -> bool {
 
 fn predicate_requires_tests(predicate: &[Token]) -> bool {
     match predicate {
-        [Token::Ident(word)] => word == "test",
+        [Token::Ident(word)] => word == "test" || word == "kani",
         [Token::Ident(key), Token::Punct('='), Token::Text(value)] => key == "feature" && value == "test-support",
         [Token::Ident(word), Token::Punct('('), inside @ .., Token::Punct(')')] => {
             let mut parts = Vec::new();
@@ -327,7 +327,8 @@ fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
         if spells(&tokens[i..], &["#", "["]) {
             let end = group_end(tokens, i + 1);
             let attribute = tokens.get(i + 2..end.saturating_sub(1)).unwrap_or_default();
-            under_test |= attribute.len() == 4 && spells(attribute, &["cfg", "(", "test", ")"]);
+            under_test |= attribute.len() == 4
+                && (spells(attribute, &["cfg", "(", "test", ")"]) || spells(attribute, &["cfg", "(", "kani", ")"]));
             for_tests |= cfg_requires_tests(attribute);
             if let [Token::Ident(key), Token::Punct('='), Token::Text(path)] = attribute
                 && key == "path"
@@ -505,7 +506,9 @@ pub(crate) fn without_test_items(tokens: &[Token]) -> Vec<Token> {
     let mut kept = Vec::new();
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
-        if !spells(&tokens[i..], &["#", "[", "cfg", "(", "test", ")", "]"]) {
+        if !spells(&tokens[i..], &["#", "[", "cfg", "(", "test", ")", "]"])
+            && !spells(&tokens[i..], &["#", "[", "cfg", "(", "kani", ")", "]"])
+        {
             kept.push(token.clone());
             i += 1;
             continue;
@@ -841,5 +844,24 @@ mod tests {
                 "crates/tool/src/part/checks.rs",
             ]
         );
+    }
+
+    #[test]
+    fn kani_verification_items_and_modules_are_excluded_from_shipped_code() {
+        let tokens = code_tokens("pub fn live() {}\n#[cfg(kani)]\nmod proofs { fn check() {} }\npub fn after() {}\n");
+        let kept = without_test_items(&tokens);
+        assert!(kept.iter().any(|t| matches!(t, Token::Ident(word) if word == "live")));
+        assert!(kept.iter().any(|t| matches!(t, Token::Ident(word) if word == "after")));
+        assert!(!kept.iter().any(|t| matches!(t, Token::Ident(word) if word == "proofs")));
+
+        let files = [
+            ("lib.rs", "mod live;\n#[cfg(kani)]\nmod proofs;\n"),
+            ("live.rs", ""),
+            ("proofs.rs", ""),
+        ];
+        assert_eq!(test_only(&files), ["proofs.rs"]);
+        assert!(cfg_requires_tests(&code_tokens("cfg(kani)")));
+        assert!(!cfg_requires_tests(&code_tokens("cfg(not(kani))")));
+        assert!(!cfg_requires_tests(&code_tokens("cfg(any(kani, unix))")));
     }
 }

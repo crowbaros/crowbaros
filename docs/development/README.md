@@ -7,6 +7,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | Page | Purpose |
 | --- | --- |
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
+| [formal-verification.md](formal-verification.md) | Formal verification with Kani: standards, local runner, counterexamples, test rationalization, and CI integration |
 | [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
 | [Projects in Lever](lever-projects.md) | Starting and finding threads in a project, Side, copies and [delivery checks](lever-project-issues.md) |

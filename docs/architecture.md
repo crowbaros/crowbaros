@@ -1561,8 +1561,9 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `unused_macro_rules`, `clippy::all`, `clippy::dbg_macro`, `clippy::todo`,
   `clippy::unimplemented`, `clippy::unwrap_used`, `clippy::expect_used`,
   `clippy::allow_attributes`, `clippy::allow_attributes_without_reason`, and a
-  targeted subset of Clippy `pedantic` lints. Exceptions require a scoped
-  `#[expect(..., reason = "...")]`.
+  targeted subset of Clippy `pedantic` lints; and declare `cfg(kani)` under
+  `unexpected_cfgs` so `#[cfg(kani)]` proof harnesses compile cleanly without
+  Kani installed. Exceptions require a scoped `#[expect(..., reason = "...")]`.
 - **Disallowed patterns (`clippy.toml`)**: `allow-unwrap-in-tests` and
   `allow-expect-in-tests` are enabled for tests; `std::process::exit` (return
   `std::process::ExitCode` from `main`), `std::process::abort`,
@@ -1716,8 +1717,9 @@ register is the one place that shows every file that declares it. An entry
 that holds none must leave the list.
 
 A file is test code when the module that declares it is under
-`#[cfg(test)]`, whatever it is called, and every source check decides it
-that way.
+`#[cfg(test)]` (or `#[cfg(kani)]` for formal verification harnesses, which are
+never compiled into shipped binaries), whatever it is called, and every source
+check decides it that way.
 
 ### Test hooks
 
@@ -1977,6 +1979,12 @@ another crate can therefore fail the run that introduces the reader.
   and unquoted arguments with ShellCheck (SC2086).
 - **A file the classifier does not know** runs every crate and the lab's
   scripts.
+- **Formal verification runs on affected verified crates.**
+  [`.github/workflows/verify.py`](../.github/workflows/verify.py) discovers
+  crates with `#[kani::proof]` harnesses across both workspaces. The classifier
+  selects `verify_packages` when one of those crates, any dependency it builds
+  on, or `verify.py` changes, and on weekly or full runs. See the
+  [formal verification guide](development/formal-verification.md).
 - **Documentation changes** run only `What changed` and `CI passed` unless
   the files are inputs to code or tests. For example, `LICENSE` runs the
   theme checks and their dependents. Shipped skills run `Lab scripts` and
@@ -2034,6 +2042,7 @@ cargo machete
 cargo machete compositor
 python3 .github/workflows/check_python.py
 python3 .github/workflows/check_shell.py
+python3 .github/workflows/verify.py -p <package>   # when the crate has #[kani::proof] harnesses
 python3 -m unittest discover -s base -p "test_*.py"
 python3 -m unittest discover -s lab/void -p "test_*.py"
 python3 -m unittest discover -s .github/workflows -p "test_*.py"
@@ -2043,5 +2052,6 @@ python3 -m unittest discover -s .github/workflows -p "test_*.py"
 the code still gives.
 
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
-`Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, and, on `main`
-alone, `Base boots`. `CI passed` passes when the jobs a change needs do.
+`Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
+on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
+do.

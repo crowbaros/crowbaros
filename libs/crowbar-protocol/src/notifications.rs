@@ -210,30 +210,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_critical_card_stays_and_others_last_their_default_or_what_was_asked_within_bounds() {
+    fn timeout_examples_show_defaults_clamping_and_critical_behavior() {
         let s = Duration::from_secs;
         assert_eq!(timeout_for(Urgency::Normal, -1), Some(s(8)));
         assert_eq!(timeout_for(Urgency::Low, -1), Some(s(5)));
-        assert_eq!(timeout_for(Urgency::Critical, -1), None);
-        assert_eq!(timeout_for(Urgency::Normal, 0), Some(s(8)));
-        assert_eq!(timeout_for(Urgency::Low, 0), Some(s(5)));
-        assert_eq!(timeout_for(Urgency::Critical, 0), None);
         assert_eq!(timeout_for(Urgency::Critical, 3000), None);
         assert_eq!(timeout_for(Urgency::Normal, 12_000), Some(s(12)));
-        assert_eq!(timeout_for(Urgency::Normal, 600_000), Some(s(30)));
-        assert_eq!(timeout_for(Urgency::Low, 10), Some(s(1)));
-        assert_eq!(timeout_for(Urgency::Normal, i64::MIN), Some(s(8)));
-    }
-
-    #[test]
-    fn the_shell_clamps_whatever_timeout_it_is_sent() {
-        let s = Duration::from_secs;
-        assert_eq!(clamp_timeout(Urgency::Critical, Some(1000)), None);
         assert_eq!(clamp_timeout(Urgency::Normal, None), Some(s(8)));
-        assert_eq!(clamp_timeout(Urgency::Low, None), Some(s(5)));
-        assert_eq!(clamp_timeout(Urgency::Normal, Some(u64::MAX)), Some(s(30)));
         assert_eq!(clamp_timeout(Urgency::Normal, Some(0)), Some(s(1)));
-        assert_eq!(clamp_timeout(Urgency::Normal, Some(9000)), Some(s(9)));
     }
 
     #[test]
@@ -316,5 +300,184 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<ToShell>(bad.clone()).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    impl kani::Arbitrary for Urgency {
+        fn any() -> Self {
+            let value = match kani::any::<u8>() {
+                0 => Self::Low,
+                1 => Self::Normal,
+                _ => Self::Critical,
+            };
+            match value {
+                Self::Low | Self::Normal | Self::Critical => value,
+            }
+        }
+    }
+
+    fn any_noncritical_urgency() -> Urgency {
+        if kani::any() { Urgency::Low } else { Urgency::Normal }
+    }
+
+    /// Contract: Critical notifications never receive an automatic timeout from
+    /// either the notification service (`timeout_for`) or the shell (`clamp_timeout`).
+    /// Domain: Every representable `i64` (`i64::MIN..=i64::MAX`) and `Option<u64>`.
+    /// Assumptions / bounds: None; straight-line integer arithmetic over the full domain.
+    #[kani::proof]
+    fn critical_notifications_never_timeout() {
+        let expire_timeout_ms: i64 = kani::any();
+        let wire_timeout_ms: Option<u64> = kani::any();
+
+        assert_eq!(timeout_for(Urgency::Critical, expire_timeout_ms), None);
+        assert_eq!(clamp_timeout(Urgency::Critical, wire_timeout_ms), None);
+    }
+
+    /// Contract: Every noncritical notification gets an automatic timeout from
+    /// `timeout_for` between 1 and 30 seconds inclusive, with whole milliseconds
+    /// representable in `u64` and no panic or overflow.
+    /// Domain: `urgency` in `{Low, Normal}`, `expire_timeout_ms` in `i64::MIN..=i64::MAX`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn noncritical_service_timeout_is_always_bounded() {
+        let urgency = any_noncritical_urgency();
+        let expire_timeout_ms: i64 = kani::any();
+
+        let Some(duration) = timeout_for(urgency, expire_timeout_ms) else {
+            panic!("noncritical notifications must receive a timeout");
+        };
+        assert!(duration >= Duration::from_secs(1));
+        assert!(duration <= Duration::from_secs(30));
+        assert_eq!(duration.subsec_nanos() % 1_000_000, 0);
+        assert!(u64::try_from(duration.as_millis()).is_ok());
+    }
+
+    /// Contract: Every noncritical notification gets an automatic timeout from
+    /// `clamp_timeout` between 1 and 30 seconds inclusive, with no panic or overflow.
+    /// Domain: `urgency` in `{Low, Normal}`, `timeout_ms` in `{None} U {Some(0..=u64::MAX)}`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn noncritical_shell_timeout_is_always_bounded() {
+        let urgency = any_noncritical_urgency();
+        let timeout_ms: Option<u64> = kani::any();
+
+        let Some(duration) = clamp_timeout(urgency, timeout_ms) else {
+            panic!("noncritical notifications must receive a timeout");
+        };
+        assert!(duration >= Duration::from_secs(1));
+        assert!(duration <= Duration::from_secs(30));
+        assert_eq!(duration.subsec_nanos() % 1_000_000, 0);
+        assert!(u64::try_from(duration.as_millis()).is_ok());
+    }
+
+    /// Contract: At the D-Bus interface (`timeout_for`), any nonpositive request
+    /// (`<= 0`, covering `-1` server-default, `0` never-expire, and negative values
+    /// down to `i64::MIN`) resolves to the urgency default: 5s for Low, 8s for Normal.
+    /// At the shell interface (`clamp_timeout`), `None` resolves to those same defaults,
+    /// whereas `Some(0)` is an explicit zero-millisecond duration clamped up to 1s.
+    /// Domain: `expire_timeout_ms` in `i64::MIN..=0`; `None` and `Some(0)` for `clamp_timeout`.
+    /// Assumptions / bounds: Branching on `expire_timeout_ms <= 0` covers all nonpositive `i64`
+    /// without vacuous assumptions.
+    #[kani::proof]
+    fn defaults_and_zero_distinction_across_interfaces() {
+        let expire_timeout_ms: i64 = kani::any();
+        if expire_timeout_ms <= 0 {
+            assert_eq!(
+                timeout_for(Urgency::Low, expire_timeout_ms),
+                Some(Duration::from_secs(5))
+            );
+            assert_eq!(
+                timeout_for(Urgency::Normal, expire_timeout_ms),
+                Some(Duration::from_secs(8))
+            );
+        }
+
+        assert_eq!(clamp_timeout(Urgency::Low, None), Some(Duration::from_secs(5)));
+        assert_eq!(clamp_timeout(Urgency::Normal, None), Some(Duration::from_secs(8)));
+        assert_eq!(clamp_timeout(Urgency::Low, Some(0)), Some(Duration::from_secs(1)));
+        assert_eq!(clamp_timeout(Urgency::Normal, Some(0)), Some(Duration::from_secs(1)));
+    }
+
+    /// Contract: For noncritical notifications with an explicit positive duration in
+    /// `timeout_for`, durations in `1_000..=30_000` ms are preserved verbatim, shorter
+    /// positive durations clamp up to 1s, and longer durations clamp down to 30s.
+    /// Domain: `urgency` in `{Low, Normal}`, `expire_timeout_ms` in `1..=i64::MAX`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn service_explicit_durations_are_preserved_or_clamped() {
+        let urgency = any_noncritical_urgency();
+        let expire_timeout_ms: i64 = kani::any();
+        if expire_timeout_ms > 0 {
+            let expected = if expire_timeout_ms < 1_000 {
+                Duration::from_secs(1)
+            } else if expire_timeout_ms <= 30_000 {
+                Duration::from_millis(expire_timeout_ms as u64)
+            } else {
+                Duration::from_secs(30)
+            };
+            assert_eq!(timeout_for(urgency, expire_timeout_ms), Some(expected));
+        }
+    }
+
+    /// Contract: For noncritical notifications with `Some(ms)` in `clamp_timeout`,
+    /// durations in `1_000..=30_000` ms are preserved verbatim, shorter durations
+    /// (including `Some(0)`) clamp up to 1s, and longer durations clamp down to 30s.
+    /// Domain: `urgency` in `{Low, Normal}`, `wire_ms` in `0..=u64::MAX`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn shell_explicit_durations_are_preserved_or_clamped() {
+        let urgency = any_noncritical_urgency();
+        let wire_ms: u64 = kani::any();
+        let expected = if wire_ms < 1_000 {
+            Duration::from_secs(1)
+        } else if wire_ms <= 30_000 {
+            Duration::from_millis(wire_ms)
+        } else {
+            Duration::from_secs(30)
+        };
+        assert_eq!(clamp_timeout(urgency, Some(wire_ms)), Some(expected));
+    }
+
+    /// Contract: The shell (`clamp_timeout`) preserves every timeout produced by the
+    /// notification service (`timeout_for`) after its millisecond `Option<u64>` wire
+    /// encoding, for every urgency and every representable `i64` duration.
+    /// Domain: Full `Urgency` x `i64` (`i64::MIN..=i64::MAX`).
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn shell_preserves_every_service_timeout() {
+        let urgency: Urgency = kani::any();
+        let expire_timeout_ms: i64 = kani::any();
+
+        let from_service = timeout_for(urgency, expire_timeout_ms);
+        let on_wire = from_service.map(|duration| {
+            let Ok(ms) = u64::try_from(duration.as_millis()) else {
+                panic!("service timeout milliseconds must fit in u64");
+            };
+            ms
+        });
+        assert_eq!(clamp_timeout(urgency, on_wire), from_service);
+    }
+
+    /// Contract: Re-clamping the wire millisecond encoding of `clamp_timeout`'s output
+    /// produces the identical timeout (idempotence).
+    /// Domain: Full `Urgency` x `Option<u64>`.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn clamp_timeout_is_idempotent() {
+        let urgency: Urgency = kani::any();
+        let timeout_ms: Option<u64> = kani::any();
+
+        let first = clamp_timeout(urgency, timeout_ms);
+        let reencoded = first.map(|duration| {
+            let Ok(ms) = u64::try_from(duration.as_millis()) else {
+                panic!("clamped timeout milliseconds must fit in u64");
+            };
+            ms
+        });
+        assert_eq!(clamp_timeout(urgency, reencoded), first);
     }
 }

@@ -20,6 +20,8 @@ import re
 import subprocess
 import tomllib
 
+from verify import discover_verified_packages
+
 ROOT = Path(__file__).resolve().parents[2]
 
 DOC_PREFIXES = (b"docs/", b"compositor/docs/", b".impeccable/")
@@ -318,6 +320,7 @@ def classify(repo_root, env):
         reverse=True,
     )
 
+    verified = discover_verified_packages(repo_root)
     paths, full = changed_files(repo_root, env)
     if full or env.get("EVENT") == "schedule":
         return {
@@ -329,12 +332,14 @@ def classify(repo_root, env):
             "interface_packages": " ".join(gpui_all),
             "saved_appearance": "true",
             "spelling_desktop": "true",
+            "verify_packages": " ".join(sorted(verified)),
         }, []
 
     code = False
     lab_scripts = False
     compositor = False
     boot = False
+    verify_all = False
     contract_readers = set()
     seed_pkgs = set()
     logs = []
@@ -358,8 +363,12 @@ def classify(repo_root, env):
         if f in GLOBAL_FILES:
             lab_scripts = True
             boot = True
+            verify_all = True
             seed_pkgs |= all_pkgs
             matched = True
+
+        if f == b".github/workflows/verify.py":
+            verify_all = True
 
         if f in BOOT_ROOT_EXACT:
             boot = True
@@ -442,6 +451,15 @@ def classify(repo_root, env):
     affected |= all_pkgs.intersection(contract_readers)
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)
+    if verify_all:
+        verify_pkgs = sorted(verified)
+    else:
+        verify_pkgs = sorted(
+            pkg
+            for pkg, manifest in verified.items()
+            if (manifest == "Cargo.toml" and pkg in affected)
+            or (manifest == "compositor/Cargo.toml" and compositor)
+        )
 
     return {
         "code": "true" if code else "false",
@@ -452,6 +470,7 @@ def classify(repo_root, env):
         "interface_packages": " ".join(iface_pkgs),
         "saved_appearance": "true" if affected & APPEARANCE_PARTICIPANTS else "false",
         "spelling_desktop": "true" if affected & SPELLING_PARTICIPANTS else "false",
+        "verify_packages": " ".join(verify_pkgs),
     }, logs
 
 
