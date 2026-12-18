@@ -100,6 +100,38 @@ fn ignores_non_agent_task_events() {
         events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "agent-task")),
         "local agent tasks must still become subagents: {events:?}"
     );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_agent",
+            "task_id": "fallback-task",
+            "description": "cd /tmp",
+            "prompt": "Review the project"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, title: Some(title), .. } if harness_subagent_id == "fallback-task" && title == "Review the project")),
+        "an unusable description must fall back to the prompt: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "fallback-task",
+            "description": "cd /tmp"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.is_empty(),
+        "a shell description must not replace a useful title: {events:?}"
+    );
 }
 
 #[test]
