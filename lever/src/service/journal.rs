@@ -6,7 +6,7 @@
 use super::wire::unix_now;
 use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -78,9 +78,18 @@ pub(super) struct WriteBehindJournal {
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
+    recorded_recoveries: BTreeSet<String>,
 }
 
 impl WriteBehindJournal {
+    pub(super) fn keep_recorded_recovery(&mut self, thread_id: &str) {
+        self.recorded_recoveries.insert(thread_id.to_string());
+    }
+
+    pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.recorded_recoveries)
+    }
+
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()

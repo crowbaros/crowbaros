@@ -1044,15 +1044,21 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
+        self.journal.take_recorded_recoveries()
+    }
+
     pub(super) fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.journal.flush(self.store);
         if self.journal.has_unsaved_for_thread(thread_id) {
+            self.journal.keep_recorded_recovery(thread_id);
             return Vec::new();
         }
         let ended = match self.store.interrupt_thread_working(thread_id, unix_now()) {
             Ok(ended) => ended,
             Err(err) => {
                 store_failed(log, &err);
+                self.journal.keep_recorded_recovery(thread_id);
                 return Vec::new();
             }
         };
