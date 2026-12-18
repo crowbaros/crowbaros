@@ -317,18 +317,141 @@ mod tests {
 
     #[test]
     fn inherited_modes_can_only_tighten_comparable_access() {
-        for (choice, limit) in [
-            ("ask-first", "full-access"),
-            ("read-only", "workspace-write"),
-            ("workspace-write", "unrestricted"),
-        ] {
-            assert!(project_mode_fits(choice, limit));
-            assert!(!project_mode_fits(limit, choice));
+        use super::super::access::{CHOOSE_ACCESS, tests::canonical_modes};
+        use super::super::harness::HarnessKind;
+        use std::collections::BTreeMap;
+
+        let canonical = canonical_modes();
+        assert_eq!(canonical.len(), 60);
+
+        for (a, id_a) in &canonical {
+            for (b, id_b) in &canonical {
+                assert_eq!(project_mode_fits(id_a, id_b), a.within(*b), "{id_a} <= {id_b}");
+            }
+            for other in [
+                "ask-first",
+                "full-access",
+                "plan",
+                CONFIGURED_ACCESS,
+                CHOOSE_ACCESS,
+                "yolo",
+                "",
+            ] {
+                assert!(!project_mode_fits(id_a, other), "{id_a} must not fit {other}");
+                assert!(!project_mode_fits(other, id_a), "{other} must not fit {id_a}");
+            }
         }
-        assert!(!project_mode_fits("workspace-write+network", "workspace-write"));
-        assert!(!project_mode_fits("read-only", "ask-first"));
-        assert!(!project_mode_fits("unrestricted", "configured"));
-        assert!(!project_mode_fits("yolo", "full-access"));
+
+        let non_structured = [
+            "ask-first",
+            "full-access",
+            "plan",
+            "accept-edits",
+            "auto",
+            CONFIGURED_ACCESS,
+            CHOOSE_ACCESS,
+            "yolo",
+            "",
+        ];
+        let allowed_non_structured = [
+            ("ask-first", "ask-first"),
+            ("ask-first", "full-access"),
+            ("full-access", "full-access"),
+        ];
+        for choice in non_structured {
+            for limit in non_structured {
+                assert_eq!(
+                    project_mode_fits(choice, limit),
+                    allowed_non_structured.contains(&(choice, limit)),
+                    "{choice} <= {limit}"
+                );
+            }
+        }
+
+        let codex = HarnessInstanceConfig {
+            id: "codex".into(),
+            kind: HarnessKind::Codex,
+            name: "Codex".into(),
+            accent: String::new(),
+            enabled: true,
+            program: "codex".into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: false,
+            background_compaction: None,
+            prompt_suggestions: true,
+            models: Default::default(),
+            watch_paths: Vec::new(),
+        };
+        let settings = NewThreadStart {
+            instance: Some("codex".into()),
+            mode: Some("workspace-write+no-tmp".into()),
+            ..Default::default()
+        };
+        let settings_limit = AccessMode::parse("workspace-write+no-tmp").unwrap();
+        let baseline_limit = AccessMode::parse("workspace-write+no-tmpdir").unwrap();
+        assert!(!settings.permits_project_mode(
+            Some(&codex),
+            Some("workspace-write+no-tmpdir"),
+            "workspace-write+no-tmp"
+        ));
+        assert!(!settings.permits_project_mode(
+            Some(&codex),
+            Some("workspace-write+no-tmpdir"),
+            "workspace-write+no-tmpdir"
+        ));
+        assert!(settings.permits_project_mode(
+            Some(&codex),
+            Some("workspace-write+no-tmpdir"),
+            "workspace-write+no-tmp+no-tmpdir"
+        ));
+
+        let configured_defaults = NewThreadStart::default();
+        let workspace_limit = AccessMode::parse("workspace-write").unwrap();
+        for (mode, id) in &canonical {
+            assert!(
+                !settings.permits_project_mode(Some(&codex), None, id),
+                "configured-access harness must require a baseline for {id}"
+            );
+            assert!(
+                !configured_defaults.permits_project_mode(Some(&codex), None, id),
+                "configured-access defaults must require a baseline for {id}"
+            );
+            assert_eq!(
+                settings.permits_project_mode(Some(&codex), Some("workspace-write+no-tmpdir"), id),
+                mode.within(settings_limit) && mode.within(baseline_limit),
+                "{id}"
+            );
+            assert_eq!(
+                configured_defaults.permits_project_mode(Some(&codex), Some("workspace-write"), id),
+                mode.within(workspace_limit),
+                "baseline alone must gate configured-access defaults for {id}"
+            );
+        }
+        for invalid in ["ask-first", "full-access", CONFIGURED_ACCESS] {
+            assert!(!configured_defaults.permits_project_mode(Some(&codex), Some("workspace-write"), invalid));
+        }
+
+        let full_access_settings = NewThreadStart {
+            mode: Some("full-access".into()),
+            ..Default::default()
+        };
+        for kind in HarnessKind::ALL {
+            if kind.configured_access() {
+                continue;
+            }
+            let inst = HarnessInstanceConfig { kind, ..codex.clone() };
+            let defaults = NewThreadStart::default();
+            assert!(!defaults.permits_project_mode(Some(&inst), None, "full-access"));
+            assert!(defaults.permits_project_mode(Some(&inst), None, "ask-first"));
+            assert_eq!(
+                full_access_settings.permits_project_mode(Some(&inst), None, "full-access"),
+                kind != HarnessKind::Antigravity
+            );
+            assert!(full_access_settings.permits_project_mode(Some(&inst), None, "ask-first"));
+        }
     }
 
     #[test]
