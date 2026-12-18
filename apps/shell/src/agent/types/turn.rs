@@ -1325,7 +1325,11 @@ impl Turn {
                 .subagents
                 .iter()
                 .any(|s| s.at.unwrap_or(0) >= thought_at && s.seq.is_some_and(|seq| seq > thought_seq));
-            !settled_act_after && !settled_compaction_after && !subagent_after
+            let task_after = self.tasks.iter().any(|t| {
+                t.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(0) >= thought_at
+                    && t.seq.is_some_and(|seq| seq > thought_seq)
+            });
+            !settled_act_after && !settled_compaction_after && !subagent_after && !task_after
         });
 
         Some(LiveFooter {
@@ -1927,7 +1931,11 @@ pub(crate) fn waiting_command_matches(raw: &str) -> bool {
 
 fn strip_command_prefix(raw: &str) -> &str {
     for prefix in ["running ", "run "] {
-        if raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        if raw
+            .as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        {
             return raw[prefix.len()..].trim();
         }
     }

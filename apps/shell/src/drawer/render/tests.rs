@@ -7578,6 +7578,10 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             ids.iter().any(|id| id == "stop-wait-child:t-child-1"),
             "wait explicitly naming child thread in detail must scope Stop to that child: {ids:?}"
         );
+        assert!(
+            !v.live_tails().borrow().contains_key("wait-act:a-child-wait"),
+            "kind=wait acts must not render a command live-tail box for structured detail"
+        );
     });
     let stop_child_effects = model.update(win, |m, _| {
         m.agent
@@ -7657,6 +7661,58 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             !ids.iter()
                 .any(|id| id.starts_with("end-wait:") || id.starts_with("stop-wait-")),
             "collapsed multi-wait header omits ambiguous bulk Stop: {ids:?}"
+        );
+    });
+
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply": "waits", "waits": []})).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Unified waits",
+                "cwd": "/work/project",
+                "working": true,
+                "turns": [{
+                    "turn": 3,
+                    "message": "Unicode wait token boundary",
+                    "answer": "",
+                    "state": "working",
+                    "started": now - 20,
+                    "acts": [{
+                        "act": "a-unicode-wait",
+                        "kind": "wait",
+                        "title": "Waiting on ä-10 and ä-1",
+                        "state": "working",
+                        "at": 0,
+                        "order": 1
+                    }],
+                    "tasks": [{
+                        "id": "ä-1",
+                        "group": "g-u",
+                        "kind": "review",
+                        "purpose": "Unicode review",
+                        "turn": 3,
+                        "position": 0,
+                        "state": "working",
+                        "instance": "codex",
+                        "model": "gpt-5.4",
+                        "child": {"thread": "t-child-u", "turn": 1},
+                        "started": now - 20
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let ids: Vec<String> = v.frame.borrow().controls.iter().map(|(id, _, _)| id.clone()).collect();
+        assert!(
+            ids.iter().any(|id| id == "stop-wait-child:t-child-u"),
+            "token-boundary matching must advance safely across multi-byte UTF-8 identifiers: {ids:?}"
         );
     });
 }

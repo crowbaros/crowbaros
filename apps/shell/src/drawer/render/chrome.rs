@@ -222,7 +222,7 @@ fn contains_identifier_token(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        start = abs + haystack[abs..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -1814,7 +1814,7 @@ impl AgentSurface {
                                 )
                                 .when_some(stop, gpui::ParentElement::child),
                         );
-                        if !act.is_share_read() {
+                        if !act.is_share_read() && act.kind != "wait" {
                             if let Some(tail) = act.formatted_detail() {
                                 block = block.child(self.live_tail_box(&format!("wait-act:{}", act.id), tail, p, cx));
                             } else {

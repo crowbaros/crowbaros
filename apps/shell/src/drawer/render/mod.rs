@@ -166,8 +166,7 @@ impl Render for AgentSurface {
         self.track_list_target(state.list_revision(), window, cx);
         *self.frame.borrow_mut() = ControlFrame::default();
         self.reachable = state.configured() && state.connected();
-        self.reset_shimmer_rendered();
-        self.sync_shimmer_ticker(false, cx);
+        self.prepare_shimmer_frame(cx);
         let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
         self.act_outcomes = act_outcomes(state.turns());
@@ -1641,12 +1640,14 @@ impl Render for AgentSurface {
             }
             if !controller.waits_folded {
                 for act in footer.waiting_commands {
-                    keep_tails.insert(format!("wait-act:{}", act.id));
+                    if !act.is_share_read() && act.kind != "wait" {
+                        keep_tails.insert(format!("wait-act:{}", act.id));
+                    }
                 }
             }
         }
         self.retain_live_tails(&keep_tails);
-        self.sync_shimmer_ticker(true, cx);
+        self.sync_shimmer_ticker(cx);
         root.child({
             let surface = this.clone();
             canvas(

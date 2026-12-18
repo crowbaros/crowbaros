@@ -9025,8 +9025,30 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
         "rg watch apps/shell/src",
         "docker run -w /src image make",
         "podman run -w /work image cargo test",
+        "echo \"✅ done\"",
+        "ls 日本",
+        "mv ä b",
     ] {
         assert!(!waiting_command_matches(cmd), "expected non-waiting command: {cmd}");
+    }
+
+    for glyph in ["ä", "日", "✅"] {
+        for pad in 0..=10 {
+            let prefix_pad = "a".repeat(pad);
+            let non_waiting = format!("{prefix_pad}{glyph} echo ok");
+            let waiting = format!("{prefix_pad}{glyph}=1 sleep 5");
+            for sample in [non_waiting, waiting] {
+                let expected = waiting_command_matches(&sample);
+                for lead in ["run ", "Run ", "running ", "Running "] {
+                    let prefixed = format!("{lead}{sample}");
+                    assert_eq!(
+                        waiting_command_matches(&prefixed),
+                        expected,
+                        "prefix invariance failed for {prefixed:?}"
+                    );
+                }
+            }
+        }
     }
 
     let make_act = |kind: &str, title: &str, state: ActState| Act {
@@ -9166,5 +9188,57 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
                 if entries.iter().any(|e| matches!(e, WorkEntry::Thought(t) if t.id == "th-early"))
         )),
         "settled earlier thought remains inside its chronological burst"
+    );
+
+    let mut task_after_thought_state = AgentState::new(true);
+    task_after_thought_state.set_connected_for_test(true);
+    task_after_thought_state.apply(
+        parse_agent_event(&serde_json::json!({
+            "reply": "resumed",
+            "thread": "t-task-order",
+            "title": "Task after thought",
+            "cwd": "/work/project",
+            "working": true,
+            "turns": [{
+                "turn": 1,
+                "message": "Delegate review",
+                "answer": "",
+                "state": "working",
+                "started": 1000,
+                "thoughts": [
+                    {"thought": "th-before-task", "text": "Planning delegation", "at": 0, "order": 1}
+                ],
+                "tasks": [{
+                    "id": "rev-1",
+                    "group": "g-1",
+                    "kind": "review",
+                    "purpose": "Review patch",
+                    "turn": 1,
+                    "position": 0,
+                    "at": 0,
+                    "order": 2,
+                    "state": "working",
+                    "instance": "codex",
+                    "model": "gpt-5.4",
+                    "child": {"thread": "t-child-1", "turn": 1},
+                    "started": 1001
+                }]
+            }]
+        }))
+        .unwrap(),
+        true,
+    );
+    let task_turn = &task_after_thought_state.turns()[0];
+    let task_footer = task_turn.live_footer().expect("working turn has footer");
+    assert!(
+        task_footer.thought.is_none(),
+        "thought before a delegated task must stay settled above the task row"
+    );
+    assert!(
+        task_turn.timeline_settled().iter().any(|item| matches!(
+            item,
+            TimelineItem::Thought(t) if t.id == "th-before-task"
+        )),
+        "thought before a delegated task remains in settled timeline"
     );
 }
