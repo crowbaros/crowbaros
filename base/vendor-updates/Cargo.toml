@@ -1,0 +1,27 @@
+[package]
+name = "crowbar-vendor-updates"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Checks the person's vendor apps for new releases every 6 hours and offers them in one notification. Part of Base."
+
+[[bin]]
+name = "crowbar-vendor-updates"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

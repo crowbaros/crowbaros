@@ -570,6 +570,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "VendorAppsInstall",
             "VendorAppsRemove",
             "VendorAppsUpdate",
+            "VendorAppsCheck",
         ],
         required_calls: &[(
             "apps/software/src/transactions.rs",
@@ -579,6 +580,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_vendor_apps::install_at",
                 "crowbar_vendor_apps::update_at",
                 "crowbar_vendor_apps::remove_at",
+                "crowbar_vendor_apps::check",
             ],
         )],
         forbidden_writes: &[(

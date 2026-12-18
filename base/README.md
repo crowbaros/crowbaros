@@ -724,6 +724,34 @@ engine, for certificate-pinned LocalSend registration, and
 `crowbar-vendor-apps`, for installer downloads. Only the service links
 the LocalSend engine.
 
+## Vendor-app updates
+
+runit starts [`crowbar-vendor-updates`](vendor-updates/) through
+[`desktop/vendor-updates-run`](desktop/vendor-updates-run), as the person in
+the apps' environment, as it starts Transfer. Every 6 hours it runs
+`crowbar vendor-apps check --json`, which looks up the latest release of each
+installed vendor app whose recipe says `updates_itself = false`. It reads the
+release's metadata and published checksums only, and downloads and installs
+nothing. Apps that update themselves are not looked up.
+
+When one or more apps have a newer release, the service sends one
+notification through `crowbar-notify`, such as "Updates for codex and
+ghostty", listing each release. Clicking it opens Packages on Vendor apps,
+through `crowbar apps start` with the link `crowbar-packages://vendor-apps`.
+There the person updates one app or all of them. Nothing is installed until
+they do.
+
+The service looks at its schedule once a minute against the wall clock, so a
+check that came due while the machine slept or was off runs soon after it
+wakes or the person logs in. A check that reaches no vendor (offline, the
+vendor's server down, every lookup failing) sends nothing and is tried again
+after 15 minutes. A card is not sent again for releases the person was already
+told of, until the app is up to date or a newer release comes out. A card
+dropped unseen, for example while the screen is locked, is sent again after 15
+minutes. The schedule and what the person was told are kept in
+`$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`, default root
+`~/.local/state`).
+
 ## Offline spelling
 
 The person and lab images each carry one read-only copy of the standard

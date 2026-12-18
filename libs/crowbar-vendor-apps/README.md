@@ -5,7 +5,7 @@ It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
-app an action: the six `vendor-apps` actions' arguments and answers, the
+app an action: the seven `vendor-apps` actions' arguments and answers, the
 recipe model, and the port, `VendorAppsPort`, that dispatch calls. This crate
 carries the actions out. It depends on `crowbar-actions`, and
 `crowbar-actions` does not depend on it, so the HTTP client and the archive
@@ -37,7 +37,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, update, and remove, built from the rest |
+| `install/` | Install, list, show, save, update, check, and remove, built from the rest |
 
 ## Who calls it
 
@@ -48,7 +48,11 @@ publication. Theme packages supply no vendor recipe or program to run.
   Base's boot check and the lab's checks do.
 - Packages (`apps/software`) and Lever Settings (`apps/lever-settings`)
   install in their own process, through `list`, `show`, `install`,
-  `install_at`, `update_at`, and `remove_at`.
+  `install_at`, `update_at`, and `remove_at`, and Packages checks for
+  updates through `check`.
+- Base's [vendor-app update check](../../base/README.md#vendor-app-updates)
+  runs the `crowbar` command's `vendor-apps check`, and does not link this
+  crate.
 
 The crate is a library alone: it has no program of its own.
 

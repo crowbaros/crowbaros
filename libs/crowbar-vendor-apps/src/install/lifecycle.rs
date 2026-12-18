@@ -3,13 +3,15 @@ use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
 use super::{Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts};
+use crate::origin::Release;
 use crate::output::Output;
 use crate::store::Record;
 use crate::{checksum, journal, launcher, leftovers, origin, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::recipe::{Format, RootCommand};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, RootCommand};
 use crowbar_actions::vendor_apps::{
-    VendorAppKept, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
+    VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppKept, VendorAppProcess,
+    VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
 };
 
 /// Typed `vendor-apps update`.
@@ -22,18 +24,7 @@ pub(crate) fn update_apps(
     refuse_systems_root()?;
     // Acquire and drop the lock first to finish any interrupted recovery before listing installed apps.
     drop(journal::lock(&cx.home, out).map_err(ActionError::io)?);
-    let mut installed = cx.home.installed().map_err(ActionError::io)?;
-    if !names.is_empty() {
-        let mut chosen = BTreeMap::new();
-        for name in names {
-            crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
-            let record = installed
-                .remove(name)
-                .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
-            chosen.insert(name.clone(), record);
-        }
-        installed = chosen;
-    }
+    let installed = chosen(cx.home.installed().map_err(ActionError::io)?, names)?;
     if installed.is_empty() {
         out.out_line("No vendor apps are installed.");
     }
@@ -81,27 +72,105 @@ pub(crate) fn update_apps(
     }
 }
 
-fn update_one(
+/// Typed `vendor-apps check`: looks up each installed app's latest release
+/// as `update` does, and installs nothing.
+pub(crate) fn check_apps(
     cx: &Context,
-    root_helper_socket: &Path,
-    name: &str,
-    record: &Record,
+    names: &[String],
     out: &mut Output<'_>,
-) -> Result<VendorAppUpdateItem, ActionError> {
+) -> Result<VendorAppCheckResult, ActionError> {
+    refuse_systems_root()?;
+    let installed = {
+        let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+        chosen(cx.home.installed().map_err(ActionError::io)?, names)?
+    };
+    let results = installed
+        .iter()
+        .map(|(name, record)| {
+            let item = |status, release, version, message| VendorAppCheckItem {
+                name: name.clone(),
+                status,
+                release,
+                version,
+                message,
+                running: Vec::new(),
+            };
+            match look_up(cx, name, record) {
+                Ok(Lookup::UpdatesItself { version }) => item(
+                    VendorAppCheckStatus::UpdatesItself,
+                    None,
+                    version,
+                    Some(format!("{name} updates itself, so it is left to.")),
+                ),
+                Ok(Lookup::UpToDate {
+                    release,
+                    version,
+                    message,
+                }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
+                Ok(Lookup::Newer(newer)) => {
+                    let Newer { release, reported, .. } = *newer;
+                    let folder = cx.home.app(name);
+                    let real = leftovers::resolved(&folder);
+                    VendorAppCheckItem {
+                        running: leftovers::running_from(&[folder, real]),
+                        ..item(VendorAppCheckStatus::Available, Some(release.tag), reported.ok(), None)
+                    }
+                }
+                Err(err) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
+            }
+        })
+        .collect();
+    Ok(VendorAppCheckResult { results })
+}
+
+/// The installed apps' records, or the named ones', each of which must be installed.
+fn chosen(mut installed: BTreeMap<String, Record>, names: &[String]) -> Result<BTreeMap<String, Record>, ActionError> {
+    if names.is_empty() {
+        return Ok(installed);
+    }
+    let mut chosen = BTreeMap::new();
+    for name in names {
+        crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
+        let record = installed
+            .remove(name)
+            .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+        chosen.insert(name.clone(), record);
+    }
+    Ok(chosen)
+}
+
+/// What looking up an installed app's latest release found.
+enum Lookup {
+    UpdatesItself {
+        version: Option<String>,
+    },
+    UpToDate {
+        release: String,
+        version: Option<String>,
+        message: String,
+    },
+    Newer(Box<Newer>),
+}
+
+/// An installed app whose latest release is not the one installed.
+struct Newer {
+    found: Found,
+    machine: String,
+    release: Release,
+    reported: Result<String, String>,
+}
+
+/// Looks up an installed app's latest release and compares it with the one
+/// installed. Only the release's metadata and published checksums are read.
+fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, ActionError> {
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input(
             "its recipe is gone, so it cannot be updated",
         ));
     };
     if found.recipe.updates_itself {
-        out.out_line(&format!("{name} updates itself, so it is left to."));
-        return Ok(VendorAppUpdateItem {
-            name: name.to_string(),
-            status: "updates_itself".to_string(),
-            release: None,
+        return Ok(Lookup::UpdatesItself {
             version: reported_version(cx, name, record).ok(),
-            message: Some(format!("{name} updates itself, so it is left to.")),
-            root_acts_ran: 0,
         });
     }
     found.recipe.check_supported().map_err(ActionError::invalid_input)?;
@@ -112,6 +181,13 @@ fn update_one(
         .map_err(ActionError::invalid_input)?;
     let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
     let reported = reported_version(cx, name, record);
+    let up_to_date = |message: String, version: Option<String>, release: Release| {
+        Ok(Lookup::UpToDate {
+            release: release.tag,
+            version,
+            message,
+        })
+    };
     if found.recipe.format == Format::Deb {
         let asset_name = found
             .recipe
@@ -128,15 +204,7 @@ fn update_one(
                     release.tag
                 ),
             };
-            out.out_line(&msg);
-            return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
-                status: "up_to_date".to_string(),
-                release: Some(release.tag),
-                version: reported.ok(),
-                message: Some(msg),
-                root_acts_ran: 0,
-            });
+            return up_to_date(msg, reported.ok(), release);
         }
         if let Some(installed) = &record.deb_version
             && crate::origin::apt::compare(&release.tag, installed) == std::cmp::Ordering::Less
@@ -145,15 +213,7 @@ fn update_one(
                 "{name} has {installed} installed, which is newer than the repository's {}; leaving it.",
                 release.tag
             );
-            out.out_line(&msg);
-            return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
-                status: "up_to_date".to_string(),
-                release: Some(release.tag),
-                version: reported.ok(),
-                message: Some(msg),
-                root_acts_ran: 0,
-            });
+            return up_to_date(msg, reported.ok(), release);
         }
     } else {
         let latest = version::number(&release.tag);
@@ -162,15 +222,7 @@ fn update_one(
             && version::number(line) == latest
         {
             let msg = format!("{name} is up to date: {line}");
-            out.out_line(&msg);
-            return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
-                status: "up_to_date".to_string(),
-                release: Some(release.tag),
-                version: Some(line.clone()),
-                message: Some(msg),
-                root_acts_ran: 0,
-            });
+            return up_to_date(msg, reported.ok(), release);
         }
         // Fall back to asset/checksum match when tag has no version or differs from --version output.
         let asset_name = found
@@ -185,17 +237,62 @@ fn update_one(
                 "{name} is up to date: the release {} is the one installed.",
                 release.tag
             );
+            return up_to_date(msg, reported.ok(), release);
+        }
+    }
+    Ok(Lookup::Newer(Box::new(Newer {
+        found,
+        machine,
+        release,
+        reported,
+    })))
+}
+
+fn update_one(
+    cx: &Context,
+    root_helper_socket: &Path,
+    name: &str,
+    record: &Record,
+    out: &mut Output<'_>,
+) -> Result<VendorAppUpdateItem, ActionError> {
+    let (found, machine, release, reported) = match look_up(cx, name, record)? {
+        Lookup::UpdatesItself { version } => {
+            let msg = format!("{name} updates itself, so it is left to.");
             out.out_line(&msg);
             return Ok(VendorAppUpdateItem {
                 name: name.to_string(),
-                status: "up_to_date".to_string(),
-                release: Some(release.tag),
-                version: reported.ok(),
+                status: "updates_itself".to_string(),
+                release: None,
+                version,
                 message: Some(msg),
                 root_acts_ran: 0,
             });
         }
-    }
+        Lookup::UpToDate {
+            release,
+            version,
+            message,
+        } => {
+            out.out_line(&message);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "up_to_date".to_string(),
+                release: Some(release),
+                version,
+                message: Some(message),
+                root_acts_ran: 0,
+            });
+        }
+        Lookup::Newer(newer) => {
+            let Newer {
+                found,
+                machine,
+                release,
+                reported,
+            } = *newer;
+            (found, machine, release, reported)
+        }
+    };
     match reported {
         Ok(line) => out.out_line(&format!(
             "{name} reports {line}; the latest release is {}.",

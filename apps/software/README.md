@@ -55,6 +55,16 @@ or **Remove** them through `crowbar_vendor_apps`, the vendor-app engine
 acts send their whole ordered list to Base's root helper behind one Fulcrum ask
 before anything changes in home, streaming live output into the window.
 
+Opening Vendor apps also runs `crowbar_vendor_apps::check`, which looks up
+each installed app that does not update itself and installs nothing. An app
+with a newer release shows the release and the version installed in its row,
+with an **Update** button, and its details say when the app is running now,
+since updating replaces its program. Packages opens straight on Vendor apps
+when started with the link `crowbar-packages://vendor-apps`, which its launcher
+entry passes on (`Exec=crowbaros-software %u`). That is the link Base's
+[vendor-app update check](../../base/README.md#vendor-app-updates) opens when
+the person clicks its notification.
+
 ## Build and run on Void
 
 From this directory with Base's GPUI build dependencies installed:

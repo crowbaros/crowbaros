@@ -1749,6 +1749,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-vendor-updates"
+version = "0.1.0"
+dependencies = [
+ "crowbar-actions",
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-protocol",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "crowbaros-calc"
 version = "0.1.0"
 dependencies = [

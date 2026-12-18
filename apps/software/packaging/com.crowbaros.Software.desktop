@@ -2,7 +2,7 @@
 Type=Application
 Name=Packages
 Comment=Find, install, update, and remove Void packages
-Exec=crowbaros-software
+Exec=crowbaros-software %u
 Icon=com.crowbaros.Software
 Terminal=false
 Categories=System;PackageManager;

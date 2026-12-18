@@ -340,8 +340,9 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar vendor-apps remove <name> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
-        ActionId::VendorAppsUpdate => format!(
-            "Usage: crowbar vendor-apps update [<name>...] [--json] [--input <json|->]\n\n{}\n",
+        ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => format!(
+            "Usage: crowbar vendor-apps {} [<name>...] [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
             desc.description
         ),
         ActionId::TransferStatus | ActionId::TransferDevices => format!(

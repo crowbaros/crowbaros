@@ -21,7 +21,7 @@ use crowbar_actions::software::XBPS_INSTALL_NAME;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, Places};
 
 pub(crate) use apply::install_app;
-pub(crate) use lifecycle::{remove_app, update_apps};
+pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
 pub(crate) use query::{list_apps, save_recipe, show_app};
 
 pub(crate) struct Context {

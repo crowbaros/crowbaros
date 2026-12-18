@@ -63,6 +63,8 @@ struct StandIn {
     /// one does.
     held: Arc<std::sync::atomic::AtomicBool>,
     waiting: Arc<std::sync::atomic::AtomicBool>,
+    /// Every path asked for, in order.
+    asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl StandIn {
@@ -74,6 +76,8 @@ impl StandIn {
         let held: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let waiting: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let (held_here, waiting_here) = (held.clone(), waiting.clone());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let asked_here = asked.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -89,6 +93,7 @@ impl StandIn {
                     }
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                asked_here.lock().unwrap().push(path.clone());
                 if path.ends_with("/releases/latest") {
                     while held_here.load(Ordering::SeqCst) {
                         waiting_here.store(true, Ordering::SeqCst);
@@ -113,6 +118,7 @@ impl StandIn {
             routes,
             held,
             waiting,
+            asked,
         }
     }
 
@@ -539,6 +545,102 @@ fn update_leaves_an_app_that_updates_itself() {
     let out = person.ok(&["vendor-apps", "update"]);
     assert!(out.contains("codex updates itself, so it is left to."), "{out}");
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+}
+
+#[test]
+fn check_says_a_newer_release_is_available_and_downloads_and_installs_nothing() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+
+    let out = person.ok(&["vendor-apps", "check"]);
+    assert_eq!(out.trim(), "codex is up to date.", "{out}");
+
+    person.stand_in.publish("0.2.0", None, None);
+    person.stand_in.asked.lock().unwrap().clear();
+    let out = person.ok(&["vendor-apps", "check", "--json"]);
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"results": [{
+            "name": "codex",
+            "status": "available",
+            "release": "rust-v0.2.0",
+            "version": "codex-cli 0.1.0",
+        }]})
+    );
+    assert_eq!(
+        *person.stand_in.asked.lock().unwrap(),
+        ["/repos/openai/codex/releases/latest"],
+        "a check reads the release's metadata alone"
+    );
+    assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+
+    let out = person.ok(&["vendor-apps", "check"]);
+    assert_eq!(
+        out.trim(),
+        "codex: rust-v0.2.0 is available; codex-cli 0.1.0 is installed.",
+        "{out}"
+    );
+    let out = person.ok(&["vendor-apps", "update"]);
+    assert!(out.contains("the latest release is rust-v0.2.0."), "{out}");
+    assert_eq!(person.codex_says(), "codex-cli 0.2.0");
+    let out = person.ok(&["vendor-apps", "check"]);
+    assert_eq!(out.trim(), "codex is up to date.", "{out}");
+}
+
+#[test]
+fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    person.stand_in.publish("0.2.0", None, None);
+    let sleeper = person.app().join("bin/sleeper");
+    std::fs::copy("/bin/sleep", &sleeper).unwrap();
+    let mut running = Command::new(&sleeper).arg("30").spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let answer = loop {
+        let out = person.ok(&["vendor-apps", "check", "--json"]);
+        let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+        if answer["results"][0]["running"].is_array() || std::time::Instant::now() > deadline {
+            break answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let _ = running.kill();
+    let _ = running.wait();
+    assert_eq!(answer["results"][0]["status"], "available", "{answer}");
+    assert_eq!(answer["results"][0]["running"][0]["pid"], running.id(), "{answer}");
+
+    let recipe = person
+        .recipe()
+        .replace("updates_itself = false", "updates_itself = true");
+    person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.asked.lock().unwrap().clear();
+    let out = person.ok(&["vendor-apps", "check"]);
+    assert_eq!(out.trim(), "codex updates itself.", "{out}");
+    assert!(
+        person.stand_in.asked.lock().unwrap().is_empty(),
+        "an app that updates itself is not looked up"
+    );
+}
+
+#[test]
+fn check_says_a_lookup_failed_and_ends_well_for_the_rest() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    person.stand_in.routes.lock().unwrap().clear();
+    let out = person.ok(&["vendor-apps", "check", "--json"]);
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(answer["results"][0]["name"], "codex", "{answer}");
+    assert_eq!(answer["results"][0]["status"], "failed", "{answer}");
+    assert!(answer["results"][0]["message"].is_string(), "{answer}");
+    let out = person.fails(&["vendor-apps", "check", "nothing-here"]);
+    assert!(out.contains("nothing-here is not installed"), "{out}");
 }
 
 #[test]

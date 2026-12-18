@@ -18,6 +18,7 @@ members = [
     "base/person",
     "base/portal",
     "base/transfer",
+    "base/vendor-updates",
     "lever",
     "lever/client",
     "libs/crowbar-actions",
@@ -63,6 +64,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }

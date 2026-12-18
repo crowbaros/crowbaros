@@ -52,9 +52,10 @@ in `PROGRAMS`.
 | The notification service, `crowbar-notify`, and the portal backend, `crowbar-portal` | The session bus, the first time each one's name is asked for | The person's account |
 | Lever, `crowbar-lever` | runit, in the launcher's environment for apps and in a control group of its own (`lever-run`) | The person's account |
 | Transfer, `crowbar-transfer` | runit, in the launcher's environment for apps ([`transfer-run`](../base/desktop/transfer-run)) | The person's account |
+| The vendor-app update check, `crowbar-vendor-updates` | runit, in the launcher's environment for apps ([`vendor-updates-run`](../base/desktop/vendor-updates-run)). It runs the `crowbar` command's `vendor-apps check` every 6 hours | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
-| The `crowbar` command | The person at a terminal, or Lever for a thread's action | The person's account |
+| The `crowbar` command | The person at a terminal, Lever for a thread's action, or the vendor-app update check | The person's account |
 | The Agent's terminal client, `crowbar-agent` | The person at a terminal | The person's account |
 | The root helper, `crowbar-root-helper` | runit (`root-helper-run`) | root |
 | The unlock helper, `crowbar-unlock` | runit (`unlock-run`), and zzz's suspend hook to lock | root |
