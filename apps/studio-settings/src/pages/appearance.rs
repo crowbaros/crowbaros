@@ -693,6 +693,11 @@ impl AppearanceState {
     }
 
     fn mark_changed(&mut self) {
+        if !self.selection.theme && !self.selection.wallpaper {
+            self.selection
+                .photo
+                .take_if(|edit| matches!(edit, appearance::PhotoEdit::FollowSelection));
+        }
         self.trial = None;
         self.preview_paused = false;
         self.previewing = self.has_unsaved_edits();
@@ -732,7 +737,7 @@ impl AppearanceState {
         if let Some(edit) = self.pending_photo() {
             status.origin = match edit {
                 appearance::PhotoEdit::Pin(_) => Some(appearance::WallpaperOrigin::Personal),
-                appearance::PhotoEdit::FollowBuiltin(_) => None,
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => None,
                 appearance::PhotoEdit::FollowTheme { .. } => Some(appearance::WallpaperOrigin::Bundled),
             };
         } else if self.selection.photo.is_some() {
@@ -1199,7 +1204,6 @@ impl AppearancePage {
             cx.notify();
             return;
         }
-        let paths = self.state.paths.clone();
         self.state.busy = true;
         self.state.status = if follow {
             "Loading theme wallpaper…"
@@ -1210,7 +1214,7 @@ impl AppearancePage {
         self.wallpaper.focus(window, cx);
         self.scroll.scroll_to_item(0);
         cx.notify();
-        wallpaper::stage(paths, shown, follow, cx);
+        wallpaper::stage(&self.state, shown, follow, cx);
     }
 
     pub(crate) fn finish_open(

@@ -1569,6 +1569,44 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn unpinning_uses_the_draft_even_when_the_saved_design_lost_its_art(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let harbor = super::add_harbor(&paths);
+        let picture = Some("harbor-east.png");
+        appearance::apply_theme(&paths, "harbor", picture).unwrap();
+        let (base, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+        let saved = store.display_appearance().unwrap();
+        fs::remove_file(store.resolve_background_path(&harbor, picture).unwrap()).unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        keypress(cx, "ctrl-f");
+        cx.simulate_input("Nullkeel Light");
+        cx.run_until_parked();
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+        assert_eq!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Wallpaper: Hoarfrost")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        keypress(cx, "ctrl-s");
+        let released = store.display_appearance().unwrap();
+        assert_eq!(released.revision(), saved.revision() + 1);
+        assert_eq!(released.theme_id(), "nullkeel-light");
+        assert!(!released.wallpaper_pinned());
+        assert_eq!(released.background(), Some("hoarfrost.png"));
+    }
+
+    #[gpui::test]
     fn images_can_be_replaced_or_unpinned_during_a_theme_edit_and_commit_together(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

@@ -41,6 +41,7 @@ impl Eq for PersonalPicture {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhotoEdit {
     Pin(PersonalPicture),
+    FollowSelection,
     FollowBuiltin([u8; 32]),
     FollowTheme {
         theme: Box<crowbar_theme::Theme>,

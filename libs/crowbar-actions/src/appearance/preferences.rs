@@ -160,6 +160,9 @@ fn save_changes(
     photo: Option<&super::PhotoEdit>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
+    if matches!(photo, Some(super::PhotoEdit::FollowSelection)) && changes.wallpaper.is_none() {
+        return Err(ActionError::invalid_input("Choose a wallpaper before releasing the picture.").into());
+    }
     if changes.theme.is_none()
         && changes.wallpaper.is_none()
         && let Some(super::PhotoEdit::FollowTheme {

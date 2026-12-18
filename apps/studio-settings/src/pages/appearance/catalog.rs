@@ -94,7 +94,9 @@ impl AppearanceState {
         if let Some(photo) = self.pending_photo() {
             active.background = match photo {
                 appearance::PhotoEdit::Pin(_) => None,
-                appearance::PhotoEdit::FollowBuiltin(_) => Some(prefs.wallpaper.background_filename().into()),
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => {
+                    Some(prefs.wallpaper.background_filename().into())
+                }
                 appearance::PhotoEdit::FollowTheme { background, .. } => Some(background.clone()),
             };
             active.background_revision = None;
@@ -120,7 +122,7 @@ impl AppearanceState {
         Some(if let Some(photo) = self.pending_photo() {
             match photo {
                 appearance::PhotoEdit::Pin(picture) => edit.personal(picture),
-                appearance::PhotoEdit::FollowBuiltin(_) => edit.builtin(),
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => edit.builtin(),
                 appearance::PhotoEdit::FollowTheme {
                     theme,
                     background,
@@ -283,7 +285,9 @@ impl AppearanceState {
         if let Some(edit) = self.pending_photo() {
             return match edit {
                 appearance::PhotoEdit::Pin(_) => None,
-                appearance::PhotoEdit::FollowBuiltin(_) => Some(self.latest().wallpaper.background_filename()),
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => {
+                    Some(self.latest().wallpaper.background_filename())
+                }
                 appearance::PhotoEdit::FollowTheme { background, .. } => Some(background),
             };
         }

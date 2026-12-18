@@ -8,7 +8,8 @@ use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
-    Follow,
+    FollowSaved,
+    FollowSelection,
 }
 
 impl Choice {
@@ -20,7 +21,8 @@ impl Choice {
         let expected = appearance::load_wallpaper_for_edit(paths, shown)?;
         match self {
             Self::Pin(path) => Ok(appearance::PhotoEdit::Pin(appearance::PersonalPicture::read(&path)?)),
-            Self::Follow => appearance::PhotoEdit::follow(paths, &expected),
+            Self::FollowSaved => appearance::PhotoEdit::follow(paths, &expected),
+            Self::FollowSelection => Ok(appearance::PhotoEdit::FollowSelection),
         }
     }
 }
@@ -118,11 +120,14 @@ impl Controls {
     }
 }
 
-pub(super) fn stage(paths: appearance::AppearancePaths, shown: Status, follow: bool, cx: &mut Context<Settings>) {
+pub(super) fn stage(state: &super::AppearanceState, shown: Status, follow: bool, cx: &mut Context<Settings>) {
+    let paths = state.paths.clone();
+    let staged = state.selection.theme || state.selection.wallpaper;
     let selection = (!follow).then(|| crowbar_ui::choose_file("Use across themes", cx));
     cx.spawn(async move |this, cx| {
         let choice = match selection {
-            None => Ok(Some(Choice::Follow)),
+            None if staged => Ok(Some(Choice::FollowSelection)),
+            None => Ok(Some(Choice::FollowSaved)),
             Some(picker) => match picker.await {
                 Ok(path) => Ok(path.map(Choice::Pin)),
                 Err(_) => Err(crowbar_actions::ActionError::unavailable(

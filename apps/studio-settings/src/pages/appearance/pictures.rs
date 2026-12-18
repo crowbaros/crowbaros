@@ -28,7 +28,9 @@ impl Source {
         if let Some(photo) = state.pending_photo() {
             return Some(match photo {
                 appearance::PhotoEdit::Pin(picture) => Self::Personal(picture.clone()),
-                appearance::PhotoEdit::FollowBuiltin(_) => Self::Builtin(latest.preferences().wallpaper),
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => {
+                    Self::Builtin(latest.preferences().wallpaper)
+                }
                 appearance::PhotoEdit::FollowTheme { theme, background, .. } => Self::catalog(theme, background),
             });
         }
