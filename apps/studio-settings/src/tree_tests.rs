@@ -868,7 +868,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn tiled_appearance_keeps_the_title_above_its_tools_and_explains_unavailable_pins(cx: &mut TestAppContext) {
+    fn tiled_appearance_keeps_the_title_above_its_tools_and_can_stage_a_picture(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(crate::bind_settings_keys);
@@ -887,19 +887,12 @@ pub(crate) mod tests {
         assert!(!choose.disabled);
         keypress(cx, "right");
         let report = assert_window_tree(cx);
-        let disabled = report.find(Role::Button, "Choose image…").unwrap();
-        assert!(disabled.disabled);
-        let reason = report.find(Role::Status, "Save or undo first").unwrap().bounds.unwrap();
-        let button = disabled.bounds.unwrap();
-        assert!(reason.x0 > button.x1 && reason.y0 >= button.y0 && reason.y1 <= button.y1);
-        assert!(reason.width() > 68. * f64::from(cx.update(|window, _| window.scale_factor())));
-        assert_eq!(choose.bounds.unwrap().size(), disabled.bounds.unwrap().size());
+        let active = report.find(Role::Button, "Choose image…").unwrap();
+        assert!(!active.disabled);
+        assert_eq!(choose.bounds.unwrap().size(), active.bounds.unwrap().size());
         let tree = capture_window_tree(cx).unwrap();
-        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == disabled.id).unwrap();
-        assert_eq!(
-            node.description(),
-            Some("Save or undo your changes before choosing an image.")
-        );
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == active.id).unwrap();
+        assert!(node.description().unwrap().contains("Save changes to keep it"));
         let preview = report.find(Role::Status, "Unsaved changes").unwrap().bounds.unwrap();
         let saved = report
             .find(Role::Status, "Active theme: Nullkeel Dark")
@@ -1100,9 +1093,160 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
-        cx: &mut TestAppContext,
-    ) {
+    async fn live_settings_show_the_draft_wallpaper_until_undo_expiry_or_save(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::preview_fixture;
+        use std::os::unix::net::UnixListener;
+        cx.executor().allow_parking();
+        cx.update(crate::bind_settings_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        backends.start_app = Arc::new(|args| {
+            assert_eq!(args.id, "com.crowbaros.ThemeStudio.desktop");
+            Ok(())
+        });
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        let socket = dir.path().join("launcher");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let paths = paths.with_launcher_socket(socket);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let showing = |s: &Settings| {
+            matches!(
+                s.pages.appearance.state.preview_scope(),
+                Some(crate::pages::appearance::PreviewScope::Desktop)
+            )
+        };
+        for action in [
+            "ctrl-z",
+            "expire",
+            "leave",
+            "leave-picking",
+            "return-picking",
+            "studio-picking",
+            "ctrl-s",
+        ] {
+            let peer = preview_fixture::receive(&listener);
+            keypress(cx, "right");
+            cx.condition(&view, |s, _| showing(s)).await;
+            let shown = peer.join().unwrap();
+            assert_eq!(shown.edit.active.theme_id, "nullkeel-light");
+            assert_eq!(shown.edit.active.background.as_deref(), Some("hoarfrost.png"));
+            assert!(!shown.edit.keep_wallpaper);
+            assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
+            assert_eq!(store.display_appearance().unwrap(), before);
+            let picking = action.ends_with("-picking");
+            if action == "leave" || picking {
+                let photo = dir.path().join("photo.png");
+                if picking {
+                    image::RgbaImage::from_pixel(2, 1, image::Rgba([12, 34, 56, 255]))
+                        .save(&photo)
+                        .unwrap();
+                    keypress(cx, "ctrl-shift-w");
+                    assert!(cx.did_prompt_for_paths());
+                }
+                if action == "studio-picking" {
+                    keypress(cx, "ctrl-shift-e");
+                } else {
+                    click_control(cx, Role::Tab, "Displays");
+                }
+                shown.assert_released();
+                if action == "return-picking" {
+                    click_control(cx, Role::Tab, "Appearance");
+                }
+                if picking {
+                    cx.simulate_path_prompt_response(|_| Some(vec![photo]));
+                    cx.run_until_parked();
+                }
+                if matches!(action, "leave" | "leave-picking") {
+                    click_control(cx, Role::Tab, "Appearance");
+                }
+                cx.read(|cx| {
+                    let page = &view.read(cx).pages.appearance;
+                    assert!(page.has_unsaved_edits());
+                    assert_eq!(page.state.compact_notice(), Some("Preview ended"));
+                });
+                let peer = preview_fixture::receive(&listener);
+                click_control(cx, Role::Switch, "Reduced motion preference");
+                cx.condition(&view, |s, _| showing(s)).await;
+                let next = peer.join().unwrap();
+                assert_ne!(next.edit.settings.reduced_motion, before.preferences().reduced_motion);
+                assert_eq!(next.edit.active.theme_id, "nullkeel-light");
+                if picking {
+                    let (_, pixels) = crowbar_theme::wallpaper::decode(&next.pixels).unwrap();
+                    assert_eq!(pixels, [12, 34, 56, 255].repeat(2));
+                }
+                keypress(cx, "ctrl-z");
+                next.assert_released();
+            } else if action == "expire" {
+                drop(shown);
+                cx.condition(&view, |s, _| !showing(s)).await;
+                cx.run_until_parked();
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                keypress(cx, "ctrl-z");
+            } else {
+                keypress(cx, action);
+                shown.assert_released();
+            }
+            if action != "ctrl-s" {
+                assert_eq!(store.display_appearance().unwrap(), before);
+            }
+        }
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert_eq!(saved.theme_id(), "nullkeel-light");
+        assert_eq!(saved.background(), Some("hoarfrost.png"));
+    }
+
+    #[gpui::test]
+    async fn a_new_picture_ends_the_live_draft_and_stays_pinned_on_the_next_edit(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::{self, preview_fixture};
+        use std::os::unix::net::UnixListener;
+        cx.executor().allow_parking();
+        cx.update(crate::bind_settings_keys);
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let socket = dir.path().join("launcher");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let paths = paths.with_launcher_socket(socket);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let peer = preview_fixture::receive(&listener);
+        keypress(cx, "right");
+        let live = |s: &Settings| {
+            matches!(
+                s.pages.appearance.state.preview_scope(),
+                Some(crate::pages::appearance::PreviewScope::Desktop)
+            )
+        };
+        cx.condition(&view, |s, _| live(s)).await;
+        let shown = peer.join().unwrap();
+        let (base, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+        notify(cx, &view, &paths);
+        notify(cx, &view, &paths);
+        shown.assert_released();
+        assert!(cx.read(|cx| !live(view.read(cx))));
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Status, "Light · Personal picture across themes")
+                .is_some()
+        );
+        let peer = preview_fixture::receive(&listener);
+        click_control(cx, Role::Switch, "Reduced motion preference");
+        cx.condition(&view, |s, _| live(s)).await;
+        let next = peer.join().unwrap();
+        assert_eq!(next.edit.settings.base_revision, base.choice().revision() + 1);
+        assert!(next.edit.keep_wallpaper);
+        assert!(next.pixels.is_empty());
+        keypress(cx, "ctrl-z");
+        next.assert_released();
+    }
+
+    #[gpui::test]
+    async fn customize_keeps_the_reviewed_picture_and_releases_the_desktop_on_exit(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixListener;
@@ -1110,7 +1254,7 @@ pub(crate) mod tests {
 
         cx.executor().allow_parking();
         cx.update(crate::bind_settings_keys);
-        for finish in ["ctrl-z", "ctrl-s", "alt-r", "expire"] {
+        for finish in ["ctrl-z", "ctrl-s", "alt-r", "expire", "leave", "leave-while-opening"] {
             let dir = tempfile::tempdir().unwrap();
             let (paths, mut backends) = fake_backends(&dir);
             let harbor = super::add_harbor(&paths);
@@ -1145,9 +1289,23 @@ pub(crate) mod tests {
                 .unwrap();
                 owner
             });
-            let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut settings = Settings::new(paths, backends, window, cx);
+                if finish == "leave-while-opening" {
+                    settings.select_page(PageId::Displays, window, cx);
+                }
+                settings
+            });
             cx.simulate_resize(size(px(800.), px(640.)));
             cx.run_until_parked();
+            if finish == "leave-while-opening" {
+                let mut owner = peer.join().unwrap();
+                owner.set_nonblocking(true).unwrap();
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                assert_eq!(store.display_appearance().unwrap(), baseline);
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                continue;
+            }
             focused_radio(cx, "Theme: Harbor");
             let tree = assert_window_tree(cx);
             let footer = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.footer_status());
@@ -1184,7 +1342,20 @@ pub(crate) mod tests {
             let mut owner = peer.join().unwrap();
             owner.set_nonblocking(true).unwrap();
             assert_eq!(owner.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-            if finish == "expire" {
+            if finish == "leave" {
+                cx.simulate_resize(size(px(980.), px(720.)));
+                cx.run_until_parked();
+                click_control(cx, Role::Tab, "Displays");
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                assert_eq!(store.display_appearance().unwrap(), baseline);
+                click_control(cx, Role::Tab, "Appearance");
+                assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+                cx.simulate_resize(size(px(213.), px(133.)));
+                cx.run_until_parked();
+                super::compact::visible(cx, Role::Status, "Settings preview");
+                keypress(cx, "ctrl-s");
+                cx.run_until_parked();
+            } else if finish == "expire" {
                 drop(owner);
                 cx.condition(&view, |settings, _| {
                     settings
@@ -1210,7 +1381,7 @@ pub(crate) mod tests {
                 assert_eq!(owner.read(&mut [0]).unwrap(), 0);
             }
             let saved = store.display_appearance().unwrap();
-            if matches!(finish, "ctrl-s" | "expire") {
+            if matches!(finish, "ctrl-s" | "expire" | "leave") {
                 assert!(saved.matches_theme(&harbor));
                 assert_eq!(saved.background(), Some(picture));
                 assert_eq!(saved.revision(), revision + 1);
@@ -1383,6 +1554,18 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("ctrl-shift-w");
         cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
         cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), original);
+        let staged = assert_window_tree(cx);
+        assert!(staged.find(Role::Status, "Personal picture · Pinned").is_some());
+        assert!(staged.find(Role::Button, "Undo").is_some());
+        keypress(cx, "ctrl-z");
+        assert_eq!(store.display_appearance().unwrap(), original);
+        assert!(assert_window_tree(cx).find(Role::Status, "Theme wallpaper").is_some());
+        cx.simulate_keystrokes("ctrl-shift-w");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        cx.run_until_parked();
+        fs::remove_file(&picture).unwrap();
+        keypress(cx, "ctrl-s");
         let pinned = store.display_appearance().unwrap();
         assert_eq!(pinned.revision(), original.revision() + 1);
         assert!(pinned.wallpaper_pinned());
@@ -1412,13 +1595,25 @@ pub(crate) mod tests {
         assert!(details.width() > 60. * scale && details.x1 + 8. * scale <= saved.x0);
         assert!(saved.width() >= 76. * scale, "{saved:?}");
         keypress(cx, "ctrl-z");
-        fs::remove_file(&picture).unwrap();
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
         cx.simulate_keystrokes("ctrl-s");
         assert_eq!(store.display_appearance().unwrap(), pinned);
         assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
-        cx.simulate_keystrokes("ctrl-alt-w");
-        cx.run_until_parked();
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), pinned);
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Unpin and follow theme wallpaper")
+                .is_none()
+        );
+        keypress(cx, "ctrl-z");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Unpin and follow theme wallpaper")
+                .is_some()
+        );
+        keypress(cx, "ctrl-alt-w");
+        keypress(cx, "ctrl-s");
         let restored = store.display_appearance().unwrap();
         assert_eq!(restored.revision(), pinned.revision() + 1);
         assert_eq!(restored.identity(&store).selected_background(), Some("harbor-west.png"));
@@ -1434,6 +1629,104 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn unpinning_uses_the_draft_even_when_the_saved_design_lost_its_art(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let harbor = super::add_harbor(&paths);
+        let picture = Some("harbor-east.png");
+        appearance::apply_theme(&paths, "harbor", picture).unwrap();
+        let (base, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+        let saved = store.display_appearance().unwrap();
+        fs::remove_file(store.resolve_background_path(&harbor, picture).unwrap()).unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        keypress(cx, "ctrl-f");
+        cx.simulate_input("Nullkeel Light");
+        cx.run_until_parked();
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+        assert_eq!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Wallpaper: Hoarfrost")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        keypress(cx, "ctrl-s");
+        let released = store.display_appearance().unwrap();
+        assert_eq!(released.revision(), saved.revision() + 1);
+        assert_eq!(released.theme_id(), "nullkeel-light");
+        assert!(!released.wallpaper_pinned());
+        assert_eq!(released.background(), Some("hoarfrost.png"));
+    }
+
+    #[gpui::test]
+    fn images_can_be_replaced_or_unpinned_during_a_theme_edit_and_commit_together(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let original = store.display_appearance().unwrap();
+        let picture = dir.path().join("source.png");
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        keypress(cx, "right");
+        let pin = |cx: &mut gpui::VisualTestContext, value| {
+            image::RgbaImage::from_pixel(2, 1, image::Rgba([value, 50, 33, 255]))
+                .save(&picture)
+                .unwrap();
+            cx.simulate_keystrokes("ctrl-shift-w");
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+            cx.run_until_parked();
+            let tree = assert_window_tree(cx);
+            assert!(tree.find(Role::Status, "Personal picture · Pinned").is_some());
+            assert!(
+                tree.find(Role::Status, "Light · Personal picture across themes")
+                    .is_some()
+            );
+        };
+        pin(cx, 1);
+        keypress(cx, "ctrl-alt-w");
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::RadioButton, "Wallpaper: Hoarfrost").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        pin(cx, 2);
+        pin(cx, 3);
+        assert_eq!(store.display_appearance().unwrap(), original);
+        keypress(cx, "ctrl-s");
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.theme_id(), "nullkeel-light");
+        assert_eq!(saved.revision(), original.revision() + 1);
+        assert!(saved.wallpaper_pinned());
+        assert_eq!(saved.background(), Some("hoarfrost.png"));
+        assert_eq!(
+            crowbar_theme::wallpaper::decode(&saved.wallpaper_bytes(&store).unwrap().unwrap())
+                .unwrap()
+                .1,
+            [3, 50, 33, 255].repeat(2)
+        );
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+        keypress(cx, "ctrl-alt-w");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+        keypress(cx, "ctrl-s");
+        let released = store.display_appearance().unwrap();
+        assert_eq!(released.revision(), saved.revision() + 1);
+        assert_eq!(released.theme_id(), "nullkeel-dark");
+        assert!(!released.wallpaper_pinned());
+        assert_eq!(released.background(), Some("signal-feather.png"));
+    }
+
+    #[gpui::test]
     fn settings_refuses_a_stale_picture_prompt_and_keeps_a_draft_intact(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         let dir = tempfile::tempdir().unwrap();
@@ -1446,7 +1739,9 @@ pub(crate) mod tests {
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("right ctrl-shift-w");
-        assert!(!cx.did_prompt_for_paths());
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
         cx.simulate_keystrokes("ctrl-z ctrl-shift-w");
         cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
@@ -2042,12 +2337,14 @@ pub(crate) mod tests {
         assert_eq!(store.display_appearance().unwrap(), saved);
     }
 
-    fn save_harbor_and_switches(
-        paths: AppearancePaths,
-        cx: &mut TestAppContext,
-        mut saved: impl FnMut(u64),
-        switch: impl FnOnce(),
-    ) {
+    enum AppearanceStep {
+        Preview(u64),
+        Saved(u64),
+        Light,
+        Away,
+    }
+
+    fn save_harbor_and_switches(paths: AppearancePaths, cx: &mut TestAppContext, mut step: impl FnMut(AppearanceStep)) {
         use crowbar_theme::style::{Density, Effects, Size, Style, StyleSettings};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2107,6 +2404,7 @@ pub(crate) mod tests {
             if let Some(name) = toggle {
                 click_control(cx, Role::Switch, name);
             }
+            step(AppearanceStep::Preview(revision));
             cx.simulate_keystrokes("ctrl-s");
             cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_none()));
             let current = store.saved_appearance().unwrap().unwrap();
@@ -2143,12 +2441,18 @@ pub(crate) mod tests {
                     Some(Toggled::True)
                 );
             }
-            saved(revision);
+            step(AppearanceStep::Saved(revision));
         }
         click_control(cx, Role::RadioButton, "Theme: Harbor");
         cx.simulate_keystrokes("home right");
         focused_radio(cx, "Theme: Nullkeel Light");
-        switch();
+        step(AppearanceStep::Light);
+        click_control(cx, Role::Tab, "Displays");
+        step(AppearanceStep::Away);
+        click_control(cx, Role::Tab, "Appearance");
+        cx.simulate_keystrokes("ctrl-f");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Nullkeel Light");
         cx.simulate_keystrokes("ctrl-s");
         assert_retry(cx);
         focused_radio(cx, "Theme: Nullkeel Light");
@@ -2162,35 +2466,30 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = window_paths(&dir, "config");
         super::add_harbor(&paths);
-        save_harbor_and_switches(
-            paths.clone(),
-            cx,
-            |_| {},
-            || {
+        save_harbor_and_switches(paths.clone(), cx, |step| {
+            if matches!(step, AppearanceStep::Away) {
                 crowbar_actions::appearance::apply_theme(&paths, "nord", None).unwrap();
-            },
-        );
+            }
+        });
     }
 
     #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_settings(cx: &mut TestAppContext) {
         use std::io::{Read, Write};
+        cx.executor().allow_parking();
         let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
         let paths = AppearancePaths::for_user().unwrap();
-        let mut draft = driver.try_clone().unwrap();
-        save_harbor_and_switches(
-            paths,
-            cx,
-            |revision| {
-                writeln!(driver, "{revision}").unwrap();
-                driver.read_exact(&mut [0]).unwrap();
-            },
-            || {
-                writeln!(draft, "draft").unwrap();
-                draft.read_exact(&mut [0]).unwrap();
-            },
-        );
+        save_harbor_and_switches(paths, cx, |step| {
+            match step {
+                AppearanceStep::Preview(revision) => writeln!(driver, "preview {revision}"),
+                AppearanceStep::Saved(revision) => writeln!(driver, "{revision}"),
+                AppearanceStep::Light => writeln!(driver, "draft"),
+                AppearanceStep::Away => writeln!(driver, "away"),
+            }
+            .unwrap();
+            driver.read_exact(&mut [0]).unwrap();
+        });
     }
 
     #[gpui::test]

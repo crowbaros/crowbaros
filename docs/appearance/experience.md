@@ -74,10 +74,14 @@ pictures.
 
 ![Customize open on Nullkeel Dark with the accent swatches and a link to Style](assets/appearance.webp)
 
-**Desktop preview** follows the live trial. Editing in Settings or reaching
-the trial deadline returns the desktop to its saved appearance. The draft
-stays open as a **Settings preview** inside the window. **Save changes**
-keeps the draft. **Undo** returns to the saved design.
+**Desktop preview** shows each edit on the shell and in participating
+apps. Choosing a theme also tries its remembered wallpaper or the first
+picture it offers. Try an accent or a different font and watch the
+windows change together. **Save changes** keeps the draft in one revision.
+**Undo** returns to the latest saved design. A preview ends when the
+editor closes, the screen locks, another app saves the appearance or
+two minutes pass without an edit.
+**Settings preview** means the draft is visible only inside Settings.
 
 Open [**Style…**](../../apps/studio-settings/README.md#desktop-style-and-density)
 to preview a different shape, material or density with the same colors.
@@ -85,7 +89,7 @@ Try Glass with Spacious density, then open **Fine-tune style** to keep the
 bar small. Change the palette and the bar stays small. Choose **Inherit**
 to take its height from the density again. **Reset style** keeps the
 palette. **Reset theme** keeps the style. The bar, dock and window
-frames follow the saved choice. Choose **Minimal** under **Effects** to
+frames follow the preview. Choose **Minimal** under **Effects** to
 hide shadows and use opaque surfaces without losing the selected style.
 
 ![Trying Glass with square corners, a bold frame and Full effects in Settings](assets/settings-preview.webp)
@@ -153,8 +157,9 @@ lists the keyboard controls.
 
 ### Wallpapers and time of day
 
-Choosing a personal picture in Viewer, Files or Settings pins it across
-theme changes. Show **Follow theme wallpaper** beside the pin. Choosing
+Choosing a personal picture in Viewer or Files pins it across theme
+changes. Settings previews pinning, replacing and unpinning in the draft
+until **Save changes**. Show **Follow theme wallpaper** beside the pin. Choosing
 a theme background remembers it for that theme. If pinned, offer to release
 the pin before replacing the picture. Cycling and rotation respect the pin.
 
@@ -241,7 +246,10 @@ own name to put both in the library.
 [Contrast](design.md#color-and-accessibility) shows the measured ratios
 for the selected color and any failing pairs. Cycle through the vision
 simulations or preview a correction. Undo and Redo restore both the
-swatches and their links. These operations leave the desktop alone.
+swatches and their links. The shell and participating apps follow valid
+edits in Theme Studio, including the selected wallpaper unless a personal
+picture is pinned. Saving a private draft releases the preview. **Apply**
+keeps the design on the desktop.
 
 Choose [**Compare**](../../apps/theme-studio/README.md#compare-drafts)
 to see the same files, code, terminal output, notifications and Agent

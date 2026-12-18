@@ -320,27 +320,25 @@ fn blocked_draft_actions_explain_what_to_do_without_hiding_the_preview_scope(cx:
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 213., 133.);
     keypress(cx, "right");
-    for key in ["ctrl-h", "ctrl-shift-w", "ctrl-alt-w"] {
-        keypress(cx, key);
-        let tree = assert_window_tree(cx);
-        let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
-        let notice = tree
-            .controls
-            .iter()
-            .find(|c| {
-                c.role == Role::Status
-                    && c.name == "Save or undo first"
-                    && c.bounds.is_some_and(|b| b.y0 >= save.y0 && b.y1 <= save.y1)
-            })
-            .expect("a visible explanation beside the draft actions");
-        let tree = capture_window_tree(cx).unwrap();
-        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == notice.id).unwrap();
-        assert!(node.description().unwrap().contains("before"));
-        visible(cx, Role::Status, "Settings preview");
-        focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
-        keypress(cx, "tab");
-        keypress(cx, "shift-tab");
-    }
+    keypress(cx, "ctrl-h");
+    let tree = assert_window_tree(cx);
+    let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+    let notice = tree
+        .controls
+        .iter()
+        .find(|c| {
+            c.role == Role::Status
+                && c.name == "Save or undo first"
+                && c.bounds.is_some_and(|b| b.y0 >= save.y0 && b.y1 <= save.y1)
+        })
+        .expect("a visible explanation beside the draft actions");
+    let tree = capture_window_tree(cx).unwrap();
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == notice.id).unwrap();
+    assert!(node.description().unwrap().contains("before"));
+    visible(cx, Role::Status, "Settings preview");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "tab");
+    keypress(cx, "shift-tab");
     keypress(cx, "ctrl-z");
     assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_none());
 }

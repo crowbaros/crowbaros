@@ -136,6 +136,12 @@ impl Workspace {
         self.session.is_some()
     }
 
+    pub(super) fn preview(&self) -> Option<&crowbar_actions::appearance::drafts::WallpaperStudy> {
+        let session = self.session.as_ref()?;
+        let frame = self.frame()?;
+        (session.replace.is_none() || frame.study.recipe() != session.original).then_some(&frame.study)
+    }
+
     fn frame(&self) -> Option<&Frame> {
         self.session.as_ref()?.frame.as_ref()
     }

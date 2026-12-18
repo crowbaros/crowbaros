@@ -151,6 +151,9 @@ pub(crate) struct AppearanceState {
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     trial: Option<appearance::TrialWatch>,
+    desktop_preview: bool,
+    preview_paused: bool,
+    preview_epoch: u64,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -186,6 +189,7 @@ impl PendingSave {
     fn run(self) -> Result<SavedAppearance, AppearanceError> {
         let saved = if let Some(choice) = self.catalog_draft {
             let edit = appearance::CatalogEdit {
+                photo: self.selection.photo.as_ref(),
                 theme: &choice.theme,
                 personalization: self.selection.personalization.as_ref(),
                 expected_revision: None,
@@ -290,6 +294,9 @@ impl AppearanceState {
             results: None,
             catalog_draft: None,
             trial: None,
+            desktop_preview: false,
+            preview_paused: false,
+            preview_epoch: 0,
             previewing: false,
             load_error: false,
             error: None,
@@ -673,8 +680,24 @@ impl AppearanceState {
         true
     }
 
+    fn pause_preview(&mut self) {
+        if (self.desktop_preview || self.trial.is_some())
+            && self.has_unsaved_edits()
+            && !self.in_flight()
+            && !self.load_error
+            && self.status.is_empty()
+        {
+            self.status = PREVIEW_ENDED.into();
+        }
+        self.trial = None;
+        self.desktop_preview = false;
+        self.preview_paused = true;
+        self.preview_epoch = self.preview_epoch.wrapping_add(1);
+    }
+
     fn mark_changed(&mut self) {
         self.trial = None;
+        self.preview_paused = false;
         self.previewing = self.has_unsaved_edits();
         if !self.previewing
             && let Some(latest) = self.external.take()
@@ -708,27 +731,32 @@ impl AppearanceState {
         if self.load_error {
             return None;
         }
-        Some(self.latest_revision()?.choice().wallpaper_status())
+        let mut status = self.latest_revision()?.choice().wallpaper_status();
+        if let Some(edit) = self.pending_photo() {
+            status.origin = match edit {
+                appearance::PhotoEdit::Pin(_) => Some(appearance::WallpaperOrigin::Personal),
+                appearance::PhotoEdit::FollowBuiltin(_) | appearance::PhotoEdit::FollowSelection => None,
+                appearance::PhotoEdit::FollowTheme { .. } => Some(appearance::WallpaperOrigin::Bundled),
+            };
+        } else if self.selection.photo.is_some() {
+            status.origin = self
+                .catalog_draft
+                .as_ref()
+                .and_then(|draft| draft.background.as_ref())
+                .map(|_| appearance::WallpaperOrigin::Bundled);
+        }
+        Some(status)
+    }
+
+    fn pending_photo(&self) -> Option<&appearance::PhotoEdit> {
+        self.selection
+            .photo
+            .as_ref()
+            .filter(|edit| edit.pinned() || (!self.selection.wallpaper && !self.selection.theme))
     }
 
     fn can_change_picture(&self) -> bool {
-        !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
-    }
-
-    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, AppearanceError>>) -> bool {
-        if let Some(result) = result {
-            let outcome = self.finish_save(result);
-            if outcome != SaveOutcome::Failed {
-                return outcome == SaveOutcome::Refresh;
-            }
-        } else {
-            self.busy = false;
-            self.status.clear();
-        }
-        if let Some(current) = self.external.take() {
-            self.adopt(current);
-        }
-        false
+        !self.in_flight() && self.wallpaper_status().is_some()
     }
 
     fn finish_save(&mut self, result: Result<SavedAppearance, AppearanceError>) -> SaveOutcome {
@@ -908,6 +936,9 @@ impl AppearanceState {
         self.load_error = false;
         if keep_draft {
             let before = self.chosen_design().cloned();
+            let replaced = self
+                .latest_revision()
+                .is_some_and(|prior| prior.choice() != latest.choice());
             let saved_changed = self
                 .latest_revision()
                 .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
@@ -921,6 +952,9 @@ impl AppearanceState {
             }
             if (resolved.is_some() || !self.has_unsaved_edits()) && !self.busy {
                 self.mark_changed();
+            }
+            if replaced && self.has_unsaved_edits() {
+                self.pause_preview();
             }
         } else {
             self.adopt(latest);
@@ -939,11 +973,12 @@ impl AppearanceState {
     }
 
     pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
-        self.has_unsaved_edits().then_some(if self.trial.is_some() {
-            PreviewScope::Desktop
-        } else {
-            PreviewScope::Settings
-        })
+        self.has_unsaved_edits()
+            .then_some(if self.trial.is_some() || self.desktop_preview {
+                PreviewScope::Desktop
+            } else {
+                PreviewScope::Settings
+            })
     }
 
     fn needs_footer(&self) -> bool {
@@ -959,7 +994,7 @@ impl AppearanceState {
                 Some("Safer colors")
             }
             "" => None,
-            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
+            HISTORY_BLOCKED => Some("Save or undo first"),
             PREVIEW_ENDED => Some("Preview ended"),
             status if status.ends_with(SAVED_REOPEN) => Some("Saved. Reopen affected apps."),
             status if self.has_unsaved_edits() => Some(status),
@@ -984,8 +1019,6 @@ impl AppearanceState {
 
 const SAVED_REOPEN: &str = "saved. Reopen affected apps to see the new colors.";
 const HISTORY_BLOCKED: &str = "Save or undo your draft before opening history.";
-const PICTURE_BLOCKED: &str = "Save or undo your draft before changing the pinned picture.";
-const UNPIN_BLOCKED: &str = "Save or undo your draft, then unpin the picture.";
 const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
 
 #[derive(Clone, Copy)]
@@ -1012,6 +1045,7 @@ impl PreviewScope {
 
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
+    live: appearance::LivePreview,
     gallery: gallery::Gallery,
     history: Option<history::Browser>,
     inspector: inspector::Inspector,
@@ -1031,7 +1065,32 @@ impl AppearancePage {
         cx: &mut Context<Settings>,
     ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
+        let (tx, rx) = async_channel::bounded(1);
+        let live = appearance::LivePreview::new(move || {
+            let _ = tx.try_send(());
+        });
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        let page = &mut this.pages.appearance;
+                        let visible = page.live.showing();
+                        if page.state.desktop_preview && !visible {
+                            page.state.pause_preview();
+                        } else {
+                            page.state.desktop_preview = visible && !page.state.preview_paused;
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            live,
             gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
             history: None,
@@ -1042,6 +1101,11 @@ impl AppearancePage {
             scroll: gpui::ScrollHandle::new(),
             switches: switches::Controls::new(cx),
         }
+    }
+
+    fn pause_preview(&mut self) {
+        self.live.cancel();
+        self.state.pause_preview();
     }
 
     pub(crate) fn browsing_history(&self) -> bool {
@@ -1127,24 +1191,25 @@ impl AppearancePage {
     }
 
     pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.can_change_picture() {
-            if !self.state.in_flight() && self.state.has_unsaved_edits() {
-                self.state.status = PICTURE_BLOCKED.into();
-                cx.notify();
-            }
+        if !self.state.can_change_picture() || (follow && !self.state.photo_lock()) {
             return;
         }
         let Some(shown) = self
             .state
-            .wallpaper_status()
-            .filter(|status| !follow || status.pinned())
+            .latest_revision()
+            .map(|revision| revision.choice().wallpaper_status())
         else {
             return;
         };
-        let paths = self.state.paths.clone();
+        if follow && !shown.pinned() {
+            self.state.stage_picture(None);
+            self.wallpaper.focus(window, cx);
+            cx.notify();
+            return;
+        }
         self.state.busy = true;
         self.state.status = if follow {
-            "Following theme wallpaper…"
+            "Loading theme wallpaper…"
         } else {
             "Choose a picture to use across themes."
         }
@@ -1152,7 +1217,7 @@ impl AppearancePage {
         self.wallpaper.focus(window, cx);
         self.scroll.scroll_to_item(0);
         cx.notify();
-        wallpaper::save(paths, shown, follow, cx);
+        wallpaper::stage(&self.state, shown, follow, cx);
     }
 
     pub(crate) fn finish_open(
@@ -1174,10 +1239,8 @@ impl AppearancePage {
                 if end.recv().await.is_ok() {
                     let _ = this.update(cx, |this, cx| {
                         let state = &mut this.pages.appearance.state;
-                        if state.trial.take().is_some() {
-                            if !state.in_flight() && state.status.is_empty() && !state.load_error {
-                                state.status = PREVIEW_ENDED.into();
-                            }
+                        if state.trial.is_some() {
+                            state.pause_preview();
                             cx.notify();
                         }
                     });
@@ -1202,7 +1265,7 @@ impl AppearancePage {
             .active_palette()
             .with_fonts(book.resolve(state.typography()))
             .with_icons(state.icons().resolve(studio));
-        if state.trial.is_some() || !state.has_unsaved_edits() {
+        if state.trial.is_some() || state.desktop_preview || !state.has_unsaved_edits() {
             return (preview, preview);
         }
         let saved = state.live_theme.palette;
@@ -1333,6 +1396,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.pause_preview();
         self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
@@ -1355,6 +1419,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        let edit = self.state.live_edit();
+        if edit.is_none() {
+            self.state.desktop_preview = false;
+        }
+        self.live.update(&self.state.paths, edit);
         self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
         self.inspector.prepare_applications(&self.state, window, cx);
@@ -1426,6 +1495,8 @@ impl SettingsPage for AppearancePage {
                 let page = &mut this.pages.appearance;
                 let outcome = page.state.finish_save(result);
                 if outcome != SaveOutcome::Failed {
+                    page.live.cancel();
+                    page.state.desktop_preview = false;
                     this.close_guard.keep_editing();
                 }
                 if outcome == SaveOutcome::Refresh {
@@ -1441,6 +1512,8 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.browsing_history() && self.state.undo() {
+            self.live.cancel();
+            self.state.desktop_preview = false;
             if !self.state.load_error {
                 self.state.status = format!("Back to {}.", self.state.saved_name());
             }
@@ -1486,7 +1559,7 @@ impl SettingsPage for AppearancePage {
         if !state.status.is_empty() || state.in_flight() || state.load_error || !state.has_unsaved_edits() {
             return state.footer_status();
         }
-        if state.trial.is_some() {
+        if state.trial.is_some() || state.desktop_preview {
             return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
         }
         "Preview in Settings. Save to keep your changes.".into()
@@ -1643,15 +1716,84 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_change_ends_the_desktop_preview_until_the_next_edit() {
+        for reset in [false, true] {
+            let fx = TempAppearance::new("preview-revision");
+            appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+            assert!(state.live_edit().is_some());
+            state.desktop_preview = true;
+            state.reconcile(appearance::load_for_edit(&fx.paths));
+            assert!(state.live_edit().is_some());
+            if reset {
+                appearance::reset(&fx.paths).unwrap();
+            } else {
+                let expected = state.latest_revision().unwrap();
+                appearance::set_personal_wallpaper(&fx.paths, expected, 1, 1, &[42; 4]).unwrap();
+            }
+            for _ in 0..2 {
+                let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+                state.apply_external_snapshot(Ok(revision), active);
+                assert!(state.live_edit().is_none());
+                assert!(matches!(state.preview_scope(), Some(PreviewScope::Settings)));
+                assert_eq!(state.status, PREVIEW_ENDED);
+                assert_eq!(state.displayed().theme, Theme::Light);
+            }
+            assert!(state.toggle(AppearanceToggle::ReducedMotion));
+            assert_eq!(state.live_edit().is_some(), !reset);
+            assert!(state.undo());
+            assert!(state.live_edit().is_none());
+            assert_eq!(state.photo_lock(), !reset);
+            assert!(state.select_theme(Theme::WarmPaper));
+            assert!(state.live_edit().is_some());
+        }
+    }
+
+    #[test]
+    fn a_picture_can_start_a_preview_only_if_no_pause_followed_the_request() {
+        let fx = TempAppearance::new("picture-preview");
+        let path = fx.root.join("sky.png");
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([14, 32, 68, 255]))
+            .save(&path)
+            .unwrap();
+        let picture = appearance::PhotoEdit::Pin(appearance::PersonalPicture::read(&path).unwrap());
+        for already_paused in [false, true] {
+            for leave in [false, true] {
+                let mut state = AppearanceState::load(fx.paths.clone());
+                if already_paused {
+                    state.pause_preview();
+                }
+                let epoch = state.preview_epoch;
+                state.busy = true;
+                if leave {
+                    state.pause_preview();
+                }
+                state.finish_picture(Some(Ok(picture.clone())), epoch);
+                assert!(state.photo_lock());
+                assert_eq!(state.live_edit().is_some(), !leave);
+                assert!(state.toggle(AppearanceToggle::ReducedMotion));
+                assert!(state.live_edit().is_some());
+                assert!(state.undo());
+                assert!(!state.photo_lock());
+            }
+        }
+    }
+
+    #[test]
     fn selecting_another_preset_does_not_claim_the_previous_designs_held_pixels() {
         let fx = TempAppearance::new("held-pixels");
         appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
         let mut state = AppearanceState::load(fx.paths.clone());
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
-        assert_eq!(state.selected_picture(), None);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        let saved = AppearanceState::load(fx.paths.clone());
+        assert_eq!(saved.selected_picture(), Some("nightwatch.png"));
+        assert!(state.live_edit().is_some());
         save_and_reload(&mut state);
-        assert_eq!(state.selected_picture(), None);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        assert!(state.live_edit().is_none());
         assert!(state.choose_picture(2, None));
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         save_and_reload(&mut state);
@@ -2268,6 +2410,29 @@ mod tests {
     }
 
     #[test]
+    fn unpinning_follows_the_remembered_picture_when_returning_to_the_saved_design() {
+        for (id, picture) in [("nullkeel-dark", "nightwatch.png"), ("harbor", "harbor-west.png")] {
+            let fx = TempAppearance::new("unpin-round-trip");
+            crate::tree_tests::add_harbor(&fx.paths);
+            appearance::apply_theme(&fx.paths, id, Some(picture)).unwrap();
+            let (base, _) = appearance::load_for_edit(&fx.paths).unwrap();
+            appearance::set_personal_wallpaper(&fx.paths, &base, 1, 1, &[42; 4]).unwrap();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+            state.stage_picture(Some(appearance::PhotoEdit::FollowSelection));
+            assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+            assert!(state.choose_design(catalog_index(&state, id)));
+            assert!(!state.photo_lock(), "{id}");
+            assert_eq!(state.selected_picture(), Some(picture));
+            assert!(fx.paths.theme_store().display_appearance().unwrap().wallpaper_pinned());
+            save_and_reload(&mut state);
+            assert!(!state.photo_lock());
+            assert_eq!(state.selected_picture(), Some(picture));
+            assert_eq!(state.latest_revision().unwrap().theme_id(), id);
+        }
+    }
+
+    #[test]
     fn catalog_preview_save_and_reload_keep_the_second_background_under_neutral_colors() {
         let fx = TempAppearance::new("catalog-second");
         let harbor = crate::tree_tests::add_harbor(&fx.paths);
@@ -2622,7 +2787,7 @@ mod tests {
         let replacement = publish_accent(&fx.paths, "#587dfb");
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), active);
-        assert!(!state.finish_picture(Some(Err(failure))));
+        state.finish_picture(Some(Err(failure)), state.preview_epoch);
         assert_eq!(state.accent(), Some(replacement.accent));
         let paths = state.begin_store_check().unwrap();
         state.finish_store_check(appearance::load_for_edit(&paths));

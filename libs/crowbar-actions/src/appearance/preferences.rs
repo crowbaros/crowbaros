@@ -39,7 +39,7 @@ pub fn set_with_motion(
         let base = lock.current().clone();
         lock.stage_personalization(&base, draft).map_err(store_error)?;
     }
-    commit_preferences(paths, lock, args, edits.as_ref(), motion)
+    commit_preferences(paths, lock, args, edits.as_ref(), None, motion)
 }
 
 impl AppearanceSetArgs {
@@ -50,7 +50,7 @@ impl AppearanceSetArgs {
         motion: &(impl Motion + ?Sized),
     ) -> Result<SaveResult, AppearanceError> {
         let edits = self.adjustments(expected.choice());
-        save_changes(paths, expected, self.clone(), edits.as_ref(), motion)
+        save_changes(paths, expected, self.clone(), edits.as_ref(), None, motion)
     }
 
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
@@ -126,6 +126,7 @@ pub fn save_checked(
     }
     let base = expected.preferences();
     let selected = AppearanceEdits {
+        photo: selection.photo,
         personalization: selection.personalization,
         theme: base.theme != draft.theme || selection.theme,
         wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
@@ -141,7 +142,14 @@ pub fn save_checked(
         high_contrast: selected.high_contrast.then_some(draft.high_contrast),
         ..Default::default()
     };
-    save_changes(paths, expected, changes, selected.personalization.as_ref(), motion)
+    save_changes(
+        paths,
+        expected,
+        changes,
+        selected.personalization.as_ref(),
+        selected.photo.as_ref(),
+        motion,
+    )
 }
 
 fn save_changes(
@@ -149,16 +157,47 @@ fn save_changes(
     expected: &AppearanceRevision,
     mut changes: AppearanceSetArgs,
     personalization: Option<&PersonalizationDraft>,
+    photo: Option<&super::PhotoEdit>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
+    if matches!(photo, Some(super::PhotoEdit::FollowSelection)) && changes.wallpaper.is_none() {
+        return Err(ActionError::invalid_input("Choose a wallpaper before releasing the picture.").into());
+    }
+    if changes.theme.is_none()
+        && changes.wallpaper.is_none()
+        && let Some(super::PhotoEdit::FollowTheme {
+            theme,
+            background,
+            digest,
+        }) = photo
+    {
+        return super::save_catalog_checked(
+            paths,
+            expected,
+            super::CatalogEdit {
+                theme,
+                personalization,
+                photo,
+                expected_revision: changes.expected_revision,
+                background: Some(background),
+                digest: Some(*digest),
+                studio: changes.studio,
+                reduced_motion: changes.reduced_motion,
+                high_contrast: changes.high_contrast,
+            },
+            motion,
+        );
+    }
     if let Some(preset) = changes.theme
         && changes.wallpaper.is_none()
+        && photo.is_none()
         && !expected.choice().wallpaper_pinned()
         && !expected.choice().matches_theme(&preset.builtin())
         && let Some(name) = expected.choice().background_for(&preset.builtin())
     {
         let Some(wallpaper) = expected.choice().preset_wallpaper(preset) else {
             let edit = super::CatalogEdit {
+                photo: None,
                 theme: &preset.builtin(),
                 personalization,
                 expected_revision: changes.expected_revision,
@@ -180,10 +219,10 @@ fn save_changes(
         ..Default::default()
     };
     let mut fields = Vec::new();
-    if selection.targets_theme(expected, &current) {
+    if selection.targets_theme(expected, &current) || photo.is_some_and(|edit| !edit.pinned()) {
         fields.push(AppearanceField::Theme);
     }
-    if changes.wallpaper.is_some() {
+    if changes.wallpaper.is_some() || photo.is_some() {
         fields.push(AppearanceField::Wallpaper);
     }
     if changes.studio.is_some() {
@@ -197,7 +236,22 @@ fn save_changes(
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, personalization)?;
-    Ok(commit_preferences(paths, lock, &changes, personalization, motion)?)
+    if let Some(super::PhotoEdit::FollowBuiltin(digest)) = photo
+        && !selection.theme
+        && !selection.wallpaper
+        && super::pictures::builtin_digest(&paths.theme_store().wallpaper_path(current.preferences().wallpaper))?
+            != *digest
+    {
+        return Err(ActionError::conflict("The wallpaper changed. Choose it again.").into());
+    }
+    Ok(commit_preferences(
+        paths,
+        lock,
+        &changes,
+        personalization,
+        photo,
+        motion,
+    )?)
 }
 
 fn commit_preferences(
@@ -205,6 +259,7 @@ fn commit_preferences(
     mut lock: AppearanceLock,
     changes: &AppearanceSetArgs,
     edits: Option<&PersonalizationDraft>,
+    photo: Option<&super::PhotoEdit>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     let current = lock.current().preferences();
@@ -218,7 +273,9 @@ fn commit_preferences(
         schema_version: APPEARANCE_SCHEMA_VERSION,
     };
     let selected = changes.theme.is_some() || changes.wallpaper.is_some();
-    let picture = if changes.wallpaper.is_some() {
+    let picture = if let Some(super::PhotoEdit::Pin(image)) = photo {
+        WallpaperEdit::Replace(&image.0)
+    } else if changes.wallpaper.is_some() || photo.is_some() {
         WallpaperEdit::Restore
     } else {
         WallpaperEdit::Keep
@@ -234,7 +291,13 @@ fn commit_preferences(
         || edits.is_some_and(PersonalizationDraft::edits_accents)
         || first_desktop;
     with_motion(motion, draft.skip_transitions(), || {
-        if selected {
+        if selected && let Some(super::PhotoEdit::Pin(image)) = photo {
+            lock.commit_builtin_pinned(
+                &draft,
+                changes.wallpaper.map(super::Wallpaper::background_filename),
+                &image.0,
+            )
+        } else if selected {
             lock.commit_builtin(&draft, picture)
         } else {
             lock.commit(&draft, None, picture)

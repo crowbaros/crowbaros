@@ -233,6 +233,7 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
         samples: info.samples.clone(),
         selected: info.selected.unwrap_or(0),
         pictures: pictures?,
+        pending_artwork: info.artwork,
         saved: Some(Box::new(row)),
     })
 }
@@ -333,6 +334,7 @@ fn write(
     let _ = crowbar_fs::sync_parent_dir(&target);
     Ok(Draft {
         name: record.design.name.clone(),
+        pending_artwork: record.design.artwork,
         saved: Some(Box::new(record.summary())),
         ..saved
     })

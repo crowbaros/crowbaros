@@ -187,22 +187,13 @@ pub(super) fn desktop_picture<T>(
     trial: Option<Overlay>,
     send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
-    let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
-        return wallpaper_data_in(
-            home,
-            uid,
-            revision,
-            Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR),
-            send,
-        );
-    };
-    if uid != crate::sys::uid() {
-        return Err("The saved appearance must belong to the person.".into());
-    }
     let store = theme_store(home);
-    if choice.base_revision() < read_appearance(&store, uid)?.last_reset() {
-        return Err("The preview ended during recovery.".into());
-    }
+    let saved = read_appearance(&store, uid)?;
+    let Some(Overlay { choice, .. }) =
+        trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved))
+    else {
+        return saved_picture(&store, &saved, revision, send);
+    };
     let info = choice
         .wallpaper()
         .filter(|info| info.revision == revision)
@@ -211,27 +202,24 @@ pub(super) fn desktop_picture<T>(
     picture(&store, choice.active(false), info, bytes, send)
 }
 
-fn wallpaper_data_in<T>(
-    home: &Path,
-    uid: u32,
+fn saved_picture<T>(
+    store: &ThemeStore,
+    saved: &SavedAppearance,
     revision: &str,
-    system: &Path,
     send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
-    let store = ThemeStore::new(person_config_dir(home), system.to_owned());
-    let saved = read_appearance(&store, uid)?;
     let info = saved.wallpaper_info().ok_or("No custom wallpaper is saved")?;
     if info.revision != revision {
         return Err("Wallpaper changed; read its revision again".into());
     }
     let bytes = saved
-        .wallpaper_bytes(&store)
+        .wallpaper_bytes(store)
         .map_err(|_| "The saved wallpaper is missing or damaged.")?
         .ok_or("No custom wallpaper is saved")?;
-    picture(&store, saved.active(&store), info, &bytes, send)
+    picture(store, saved.active(store), info, &bytes, send)
 }
 
 fn picture<T>(
@@ -279,16 +267,25 @@ pub(super) fn recover_applications(person: &Account) {
 
 fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<Snapshot, String> {
     let saved = read_appearance(store, uid)?;
-    let trial = trial.filter(|shown| shown.choice.base_revision() >= saved.last_reset());
+    let trial = trial.filter(|shown| shown.choice.applies_to(&saved));
     let mut preferences = saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
     let mut active = if let Some(Overlay { choice, .. }) = &trial {
         let mut active = choice.active(preferences.studio);
-        active.follow_saved(&saved.active_without_path());
+        if let Some(edit) = choice.edit() {
+            preferences.reduced_motion = edit.reduced_motion;
+            preferences.high_contrast = active.contrast == crowbar_theme::accessibility::ContrastMode::High;
+        } else {
+            active.follow_saved(&saved.active_without_path());
+        }
         if !choice.keeps_photo() {
             wallpaper = choice.wallpaper().cloned();
         }
+        let wallpaper_choice = preferences.wallpaper;
         preferences = AppearancePreferences::beside(&active, Some(&preferences));
+        if choice.keeps_photo() && choice.edit().is_some() {
+            preferences.wallpaper = wallpaper_choice;
+        }
         active
     } else {
         saved.active(store)
@@ -296,7 +293,9 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
     active.background_path = None;
     let catalog = store.list_themes();
     let selected = catalog.iter().find(|theme| match &trial {
-        Some(shown) => shown.choice.draft().is_none() && *theme == shown.choice.design(),
+        Some(shown) => {
+            shown.choice.edit().is_none() && shown.choice.draft().is_none() && *theme == shown.choice.design()
+        }
         None => saved.matches_theme(theme),
     });
     let shipped_backgrounds = if trial.is_some() {
@@ -538,14 +537,15 @@ mod tests {
         let active = apply_theme(&paths, "ember-daylight", None).unwrap();
         let uid = crate::sys::uid();
         let revision = active.background_revision.unwrap();
+        let store = paths.theme_store();
         let original = |revision: &str| {
-            wallpaper_data_in(home.path(), uid, revision, &system, |header, _| json!(header.original)).unwrap()
+            let saved = read_appearance(&store, uid).unwrap();
+            saved_picture(&store, &saved, revision, |header, _| json!(header.original)).unwrap()
         };
         assert_eq!(
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
         );
-        let store = paths.theme_store();
         let saved = store.saved_appearance().unwrap().unwrap();
         let mut bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
         let publish = |data: &[u8]| {

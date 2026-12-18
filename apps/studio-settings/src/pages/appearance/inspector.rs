@@ -137,7 +137,7 @@ impl Inspector {
 }
 
 fn picture_description(state: &AppearanceState) -> (String, &'static str) {
-    if state.photo_lock() && !state.selection.wallpaper {
+    if state.photo_lock() {
         let name = if state
             .wallpaper_status()
             .is_some_and(|s| s.origin == Some(super::appearance::WallpaperOrigin::Ambiguous))
@@ -375,7 +375,11 @@ impl AppearancePage {
         cx.spawn(async move |this, cx| {
             let opened = launch.await.is_ok();
             let _ = this.update(cx, |this, cx| {
-                let inspector = &mut this.pages.appearance.inspector;
+                let page = &mut this.pages.appearance;
+                if opened {
+                    page.pause_preview();
+                }
+                let inspector = &mut page.inspector;
                 inspector.opening = false;
                 inspector.notice = Some(if opened {
                     "Theme Studio opened. Your draft stays in Settings."
@@ -567,7 +571,7 @@ impl AppearancePage {
         let changed = state.has_unsaved_edits();
         let context = if neutral {
             format!("{variant} · Studio Mode · {label}")
-        } else if state.photo_lock() && !state.selection.wallpaper && image.is_some() {
+        } else if state.photo_lock() && image.is_some() {
             format!("{variant} · {label} across themes")
         } else if changed && title.ends_with(variant) {
             label.clone()

@@ -53,6 +53,7 @@ impl Studio {
 
     pub(super) fn set_design(&mut self, artwork: Artwork, changed: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.colors.reset();
+        self.saved_preview = None;
         self.show_artwork(artwork, changed, w, cx);
     }
 
@@ -80,6 +81,9 @@ impl Studio {
 
     pub(super) fn show_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         let name = draft.name.clone();
+        if !self.draft.is_dirty() {
+            self.saved_preview = super::LiveEdit::design(&draft, None);
+        }
         self.design = Some(draft);
         if self.name.read(cx).value().as_str() != name {
             self.name.update(cx, |field, cx| field.set_value(name, w, cx));

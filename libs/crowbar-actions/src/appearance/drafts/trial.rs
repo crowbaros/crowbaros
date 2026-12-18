@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 impl DraftSummary {
     /// Bind a desktop preview to this saved design and the tone shown in the simulator.
     pub fn review(&self, variant: Appearance) -> Result<DraftReview, ActionError> {
+        self.info.require_kept()?;
         let data = serde_json::to_vec(&(&self.info, &self.plan, &self.assets, &self.original, variant))
             .map_err(|_| ActionError::internal("Cannot identify this draft."))?;
         Ok(DraftReview {

@@ -206,9 +206,9 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
         .unwrap();
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
-    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
     keys(cx, "ctrl-b home enter");
     keys(cx, "ctrl-l ctrl-shift-c right ctrl-b end enter ctrl-l");
+    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths.clone()));
     for finish in ["pending", "escape", "ctrl-t", "tiny", "expire", "ctrl-q"] {
         selected(cx, "B · River · Light");
         keys(cx, "ctrl-t");

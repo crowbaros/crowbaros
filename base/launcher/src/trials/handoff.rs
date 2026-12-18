@@ -21,7 +21,7 @@ impl Session {
         let shown = self
             .visible
             .as_mut()
-            .filter(|shown| shown.ticket.client == Client::Shell && shown.ticket.connected && shown.ticket.id == id)
+            .filter(|shown| shown.ticket.client == Client::Shell && shown.ticket.connected() && shown.ticket.id == id)
             .ok_or_else(stale)?;
         if shown.invitation.as_ref().is_some_and(|offer| offer.until > now) {
             return Err(busy());
@@ -68,7 +68,7 @@ impl Session {
             id,
             sequence,
             client: client.clone(),
-            connected: true,
+            mode: super::Mode::Connected,
             until: shown.ticket.until,
         };
         Ok(shown.clone())

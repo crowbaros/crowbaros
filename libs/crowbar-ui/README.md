@@ -120,7 +120,11 @@ starts from the current snapshot.
 [Editor](../../apps/editor/README.md) uses `with_app_theme` with
 `Application::Editor`. It watches the committed appearance.
 Follow desktop joins live desktop trials. An explicit palette stays
-in place through a trial, a catalog update or a theme removal.
+in place through a trial, a catalog update or a theme removal. Studio
+Settings can preview the effective Editor palette directly, including
+the draft fonts and accessibility choices. Native apps use a live edit
+only while its base matches the saved revision. Losing the connection
+restores the latest saved appearance.
 
 `watch_user_wallpaper` uses the same store subscription. It reports the
 saved revision and picture origin independently of palette changes,

@@ -53,7 +53,7 @@ impl PendingPreview {
                 ensure!(!connection.canceled && current(), "Canceled preview");
                 connection.socket = Some(socket.try_clone()?);
             }
-            ConnectedTrial::browse_on(socket, &choice, review).map_err(|error| anyhow::anyhow!(error.message))
+            ConnectedTrial::browse_on(socket, &choice, review).map_err(Into::into)
         }
     }
 

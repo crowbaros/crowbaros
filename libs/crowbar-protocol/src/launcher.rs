@@ -28,8 +28,8 @@ mod browse;
 mod trial;
 pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    DraftChoice, DraftReview, TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock,
-    TrialPalette, TrialReview, TrialStatus,
+    DraftChoice, DraftReview, EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand,
+    TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
 };
 
 /// Single-use invitation sent only to the editor started by Customize.

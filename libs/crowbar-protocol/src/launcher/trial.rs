@@ -63,6 +63,8 @@ pub enum TrialCommand {
         #[serde(default, skip_serializing_if = "is_false")]
         connected: bool,
     },
+    /// Open a connected editor preview. Wait for EditReady before sending an EditPreview and any pixels.
+    PreviewEdit {},
     /// Try a saved private draft. This preview can only be canceled or replaced.
     PreviewDraft {
         review: DraftReview,
@@ -147,6 +149,33 @@ pub struct TrialApplied<Appearance, Report> {
     pub applications: Report,
 }
 
+/// The owner may reuse its current picture when editing other settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditReady {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub wallpaper_revision: Option<String>,
+}
+
+/// Resolved unsaved settings are valid only on the desktop revision the editor reviewed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "Active: Deserialize<'de>"), deny_unknown_fields)]
+pub struct EditSettings<Active> {
+    pub base_revision: u64,
+    pub reduced_motion: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub editor: Option<Active>,
+}
+
+/// A path-free desktop edit. A new wallpaper record immediately follows this line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "Active: Deserialize<'de>"), deny_unknown_fields)]
+pub struct EditPreview<Active> {
+    pub active: Active,
+    pub settings: EditSettings<Active>,
+    pub keep_wallpaper: bool,
+    pub wallpaper_bytes: u32,
+}
+
 /// A private palette notification to native apps. Null removes the overlay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Active: Deserialize<'de>"))]
@@ -154,4 +183,6 @@ pub struct TrialPalette<Active> {
     pub sequence: u64,
     #[serde(deserialize_with = "Option::deserialize")]
     pub active: Option<Active>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditSettings<Active>>,
 }

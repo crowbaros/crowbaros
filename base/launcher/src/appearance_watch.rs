@@ -46,7 +46,7 @@ pub(super) fn serve(person: &Account, stream: UnixStream, trials: &Trials, buffe
     let mut queued = !buffered.is_empty();
     for sequence in 1..=u64::MAX {
         let revision = read_appearance(&store, person.uid).ok().map(|saved| {
-            trials.observe_reset(saved.last_reset());
+            trials.observe_saved(&saved);
             saved.revision()
         });
         if write_json_line(&mut &stream, &Reply::Accepted(AppearanceChanged { sequence, revision })).is_err() {

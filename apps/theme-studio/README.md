@@ -6,10 +6,28 @@ library. [**Export…**](#export-a-theme) prepares a folder you can share.
 **Compare** lets you try a saved draft temporarily. Only **Apply**
 changes the saved desktop.
 
+While you edit a design, **Desktop preview** means the shell and
+participating apps show it too. Type a valid hex color, change the tone
+or try a wallpaper to see the result as you work. A pinned desktop
+picture stays in place. A design without artwork uses the built-in
+wallpaper when there is no pin. Personal locks, Studio Mode and high
+contrast still apply. An app with its own palette keeps its colors.
+
+Undoing your visual edits, closing the window or saving the private
+draft releases the preview. It also ends when you lock the screen,
+another app saves the appearance or two minutes pass without an edit.
+You can keep editing locally if the desktop is unavailable.
+[Compare](#compare-drafts) has its own controls for trying a saved side.
+Artwork from the Agent stays in review until you keep it.
+
 To explore an existing design, [compare three warmer versions](#compare-warmer-versions).
 You can open the same suggestions here after asking the Agent for them.
 
 ## Start a draft
+
+Duplicating a theme, importing colors or starting from a picture
+previews the new design right away. With a blank draft or a saved
+design, the desktop preview starts with your first visual edit.
 
 - Choose **Start blank** (Ctrl+N) to work without a picture.
 - Open **Themes** (Ctrl+Shift+B), select a design and choose **Duplicate**
@@ -44,7 +62,7 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
 on the start screen or in the draft editor. Select one local `.yaml`
 or `.yml` file. Studio reads the palette and opens an unsaved draft.
-The original scheme and desktop stay as they are.
+The original scheme and saved desktop stay as they are.
 
 ![Night Ferry in Theme Studio with its dark preview, credits, inferred roles and sharing limits.](docs/assets/base16-preview.webp)
 
@@ -93,7 +111,7 @@ to see how the six bright terminal colors differ from the regular ones.
    Open the copy from **Drafts** to check the
    [saved bright green](docs/assets/base24-edited.webp). You can
    [rename a draft](docs/assets/base24-light.webp) and keep its credits.
-   The desktop stays the same until you choose **Apply**.
+   Choose **Apply** to keep the design on the desktop.
 
 A [missing color](docs/assets/base24-missing.webp) or
 [invalid value](docs/assets/base24-invalid.webp) leaves your work open.
@@ -108,7 +126,7 @@ extension. For other filenames, such as `Theme 2.0`, use the
 [CLI](../../libs/crowbar-actions/README.md#import-local-colors) with
 `--import ghostty`. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
 to see all sixteen terminal colors. Studio opens an unsaved draft and
-leaves Ghostty and your desktop alone.
+leaves Ghostty and your saved desktop alone.
 
 ![Harbor Light in Theme Studio with the cursor, selection and palette assignments below its preview.](docs/assets/ghostty-preview.webp)
 
@@ -288,8 +306,9 @@ offline without checking first.
 The trial stays in **Drafts** if you close Studio. Both choices work
 offline and leave the original file alone. If another window already
 made a choice, use [**Edit a copy**](docs/assets/agent-artwork-copy.webp)
-to keep your changes independently. Imported artwork stays private
-when you [export a theme](#export-a-theme).
+to keep your changes independently. The copy stays in Studio until you
+save it. Your next visual edit can then preview on the desktop. Imported
+artwork stays private when you [export a theme](#export-a-theme).
 
 ## Compare warmer versions
 
@@ -373,8 +392,9 @@ new palette on the same layout. **Use saved colors** switches back.
 They count toward the same 16-picture limit as imported images.
 
 The draft and personal theme keep the [settings and colors](../../docs/appearance/theme-spec.md#wallpaper-recipes)
-needed to draw each picture again. After saving the draft, use
-[Compare](#compare-drafts) to [try it on the desktop](docs/assets/wallpaper-desktop.webp).
+needed to draw each picture again. With **Desktop preview**, the
+wallpaper changes as you adjust the controls. After saving the draft,
+use [Compare](#compare-drafts) to [try it again](docs/assets/wallpaper-desktop.webp).
 A pinned photo stays in place until you choose **Follow theme wallpaper**.
 
 ## Edit colors
@@ -517,9 +537,10 @@ screen readers.
 Choose **Try A on desktop** or **Try B on desktop** (Ctrl+T). The shell
 and participating apps show the chosen tone for up to two minutes.
 The desktop keeps a pinned photo and honors your personal locks.
-An unsaved side stays in the simulator. In a narrow window the toolbar
-shows a save reminder in place of **Try**. Return to the editor and save
-the draft if you want to try it on the desktop.
+An unsaved side stays in the simulator while Compare is open. Return
+to the editor to see unsaved changes on the desktop. For artwork from
+the Agent, choose **Keep draft** before trying it on the desktop.
+In a narrow window the toolbar shows the next step in place of **Try**.
 
 ![A light draft on the desktop with Cancel desktop preview focused above the comparison.](docs/assets/compare-trial.webp)
 

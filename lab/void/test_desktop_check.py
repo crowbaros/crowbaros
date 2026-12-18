@@ -100,7 +100,9 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session.snapshot.return_value = {'clients': [{'class': 'foot'}], 'active': {'address': ''}}
         self.session.person.return_value = ('person', '/home/person')
         self.session.run.return_value = ''
-        self.session.wait.return_value = {'class': 'com.crowbaros.StudioSettings', 'theme': 'light'}
+        self.session.wait.return_value = {
+            'class': 'com.crowbaros.StudioSettings', 'theme': 'light', 'selected_background': 'hoarfrost.png',
+        }
 
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
@@ -183,7 +185,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def test_save_and_undo_wait_for_fresh_events_in_the_active_session(self):
         settings = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
         terminal = {'class': 'foot', 'address': 'terminal'}
-        saved = {'theme': 'light'}
+        saved = {'theme': 'light', 'selected_background': 'hoarfrost.png'}
         events = [
             'preview theme=Light studio=false', 'saved theme=Light studio=false',
             'preview theme=WarmPaper studio=false', 'undo',
@@ -207,7 +209,10 @@ class StudioSettingsNavigation(unittest.TestCase):
                 result = probe()
                 if event.startswith('saved '):
                     self.session.preferences.return_value = saved
-                    self.session.shell_log.return_value += 'SHELL appearance theme=Light\n'
+                elif event.startswith('preview theme=Light') or event == 'undo':
+                    self.session.shell_log.return_value += 'SHELL appearance theme=Light\nSHELL wallpaper=custom\n'
+                else:
+                    self.session.shell_log.return_value += 'SHELL appearance theme=WarmPaper\n'
             self.assertTrue(result, name)
             return result
 
@@ -244,7 +249,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
         opened = {'address': 'first', 'class': 'com.crowbaros.StudioSettings'}
         reopened = dict(opened, address='second')
-        saved = {'theme': 'light'}
+        saved = {'theme': 'light', 'selected_background': 'hoarfrost.png'}
         changed = dict(saved, theme_id='nullkeel-light', apps={
             'editor': {'choice': 'always-dark', 'theme_id': 'nullkeel-dark', 'available': True},
         })
@@ -271,9 +276,9 @@ class StudioSettingsNavigation(unittest.TestCase):
         unlock.assert_called_once_with(self.session)
         self.assertEqual(self.actions, [
             'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
-            'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'dark'),
+            'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'light'),
             'ctrl+s', ('03-saved-light', 'light', 'light'),
-            'tap right', ('04-preview-warm-paper', 'warm-paper', 'light'),
+            'tap right', ('04-preview-warm-paper', 'warm-paper', 'warm-paper'),
             'ctrl+z', ('05-undo', 'light', 'light'),
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
             'ctrl+shift+a', 'ret', 'down', 'ret', ('07-editor-dark-draft', 'light', 'light'),
@@ -288,7 +293,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def test_save_waits_for_settings_even_if_the_bar_and_dock_are_already_light(self):
         dark = bytes(desktop_session.CANVAS['dark']) * 1280
         light = bytes(desktop_session.CANVAS['light']) * 1280
-        preview = [dark] * 24 + [light] * 400 + [dark] * 536
+        preview = [light] * 24 + [light] * 400 + [dark] * 536
         stale = [light] * 24 + preview[24:-40] + [light] * 40
         saved = [*stale[:240], dark, *stale[241:]]
         self.session.work = Path('run')
@@ -303,7 +308,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         settings = {'address': 'settings'}
         frames = [preview, preview, stale, stale, saved, saved]
         with patch.object(guest, 'png_pixels', side_effect=[(1280, 960, rows) for rows in frames]):
-            gallery = apps.appearance_frame(self.session, settings, '02-preview-light', 'light', 'dark')
+            gallery = apps.appearance_frame(self.session, settings, '02-preview-light', 'light', 'light')
             apps.appearance_frame(self.session, settings, '03-saved-light', 'light', 'light', preview=gallery)
         self.assertTrue(self.session.check.call_args.args[1])
 
@@ -345,21 +350,21 @@ class StudioSettingsNavigation(unittest.TestCase):
 
         self.session.wait.side_effect = wait
         for bar, body, focus, passes in [
-            (dark, gallery, 'settings', True),
-            (light, gallery, 'settings', False),
-            (dark, [dark] * 936, 'settings', False),
-            (dark, [light] * 936, 'settings', False),
-            (dark, gallery, 'other', False),
+            (light, gallery, 'settings', True),
+            (dark, gallery, 'settings', False),
+            (light, [dark] * 936, 'settings', False),
+            (light, [light] * 936, 'settings', False),
+            (light, gallery, 'other', False),
         ]:
             rows = [bar] * 24 + body
             loading = [*rows[:-1], light]
             with self.subTest(bar=bar[:3], focus=focus, passes=passes), patch.object(
                     guest, 'png_pixels', side_effect=[(1280, 960, frame) for frame in [loading, rows, rows]]):
                 if not passes and focus == 'settings':
-                    with self.assertRaisesRegex(TimeoutError, 'light in Settings and dark in the bar'):
-                        apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                    with self.assertRaisesRegex(TimeoutError, 'light in Settings and light in the bar'):
+                        apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'light')
                 else:
-                    apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'dark')
+                    apps.appearance_frame(self.session, {'address': focus}, '02-preview-light', 'light', 'light')
                     self.assertEqual(self.session.check.call_args.args[1], passes)
 
 

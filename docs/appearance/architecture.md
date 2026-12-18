@@ -169,7 +169,9 @@ variant change belongs to the desktop edit in history. A missing variant
 falls back to the desktop without discarding the preference. Resolve the
 selected palette with its accent adjustment,
 the global lock, Studio Mode and accessibility. Keep the desktop's fonts
-and other settings. Editor follows desktop trials only in Follow desktop.
+and other settings. Editor joins theme trials in Follow desktop. Studio
+Settings also supplies the effective Editor palette while trying app
+choices and global adjustments together.
 A terminal opt-out survives recovery and prevents writes and reloads.
 
 The [Settings portal](../../base/portal/README.md) reads color scheme and
@@ -368,8 +370,8 @@ can fade normally.
 The launcher can announce a switcher preview before its reply reaches
 the shell. It marks that snapshot with `requires_receipt`. The shell
 waits for the matching [receipt](../../apps/shell/src/theme_catalog/previews.rs)
-before downloading the wallpaper or writing frame colors. If the notice
-came first, the receipt triggers a fresh read through the watch's lock
+before downloading the wallpaper or writing frame colors and style.
+If the notice came first, the receipt triggers a fresh read through the watch's lock
 report. A refused replacement leaves the displayed preview available.
 A rapid reversal can reuse a live receipt until the next request is on
 the wire. After that the switcher requests a fresh preview.
@@ -417,8 +419,9 @@ A different client cannot take over a personal trial.
 A terminal or Agent thread gets up to 30 seconds. A connected editor
 gets up to two minutes and loses its preview on disconnect. Locking,
 losing the shell's subscription or restarting the launcher ends all trials.
-Studio Mode, high contrast and reduced motion follow the latest saved
-switches. Theme defaults in the gallery still respect high contrast.
+Catalog and saved draft trials use the latest Studio Mode, high contrast
+and reduced motion switches. Theme defaults in the gallery still respect
+high contrast.
 Cancel reveals the latest committed choice, including intervening edits.
 A preview and its cancellation leave preferences, history, portal
 settings and external app files untouched.
@@ -443,8 +446,35 @@ with a [single-use invitation](../../base/launcher/README.md#desktop-previews).
 Only the invited editor can take the staged choice. The launcher retires
 the shell receipt and gives the editor a new receipt under the same
 deadline. Settings checks the base revision, design and artwork before
-adopting a local draft. Editing releases the live preview. A draft can
-outlast the preview and still has to pass the normal Save checks.
+adopting a local draft. The first edit releases the invitation's trial
+and starts a preview of the edited values.
+
+**Live edits.** Studio Settings and Theme Studio send an in-memory
+[edit](../../libs/crowbar-actions/src/appearance/trials/live.rs) on
+the person's existing preview connection protocol. Settings resolves
+the effective colors, fonts, icons, cursor, style, access switches and
+Editor palette for the displayed draft. Switching designs stages their
+remembered or first background unless a personal picture is pinned.
+An explicit pin carries normalized pixels. Releasing a pin stages the
+reviewed theme background or a built-in picture. The picture and the
+rest of the draft share one checked Save.
+
+Theme Studio previews the edited tone, including valid color input and
+wallpaper studies. Desktop locks, high contrast, Studio Mode and pinned
+art still apply. A saved private draft releases its preview. Compare
+uses the separate controls for trying a saved side. Unreviewed Agent
+artwork stays inside Theme Studio.
+
+One worker per editor prepares the latest request. Replacing an edit
+interrupts a pending transfer. The launcher accepts a bounded, path-free
+palette and optional wallpaper pixels. The same connected editor can
+reuse its last wallpaper by revision. The launcher, shell and native
+apps check the base revision. A save retires both a visible live edit
+and one still being prepared. Settings keeps the draft local until
+the next edit. After recovery, a new preview needs a fresh draft.
+An edit receipt cannot publish a revision. The normal Save or Apply action
+rechecks the draft under the writer lock. Expiry and disconnection leave
+the local draft available.
 
 **Project.** After publication, verify the active revision and write
 [managed files](../../libs/crowbar-theme/README.md#application-settings)
@@ -570,8 +600,9 @@ thumbnail. No timer requests new frames.
 A draft or catalog bundle stores the recipe bytes in place of an
 image. Its digest participates in the same checks as an imported
 picture. A wallpaper report reads verified recipes without rendering
-them or reading imported pictures. For a trial or Apply,
-the [appearance actions](../../libs/crowbar-actions/src/appearance/pictures.rs)
+them or reading imported pictures. A live study uses a 1280 × 720
+desktop preview. For a recipe in a draft, a saved Compare trial or
+Apply, the [appearance actions](../../libs/crowbar-actions/src/appearance/pictures.rs)
 render one 2560 × 1440 picture on a worker. The shell receives static
 RGBA pixels. A personal pin still takes precedence when switching designs.
 
@@ -805,7 +836,8 @@ representative use by role, including a specific token, button state or
 ANSI slot. The samples use readable display colors. Changing the simulated
 tone leaves the plan, selected tone in the editor and Undo stack alone.
 
-**Try on desktop** requires a saved side. The [draft action](../../libs/crowbar-actions/src/appearance/drafts/trial.rs)
+**Try on desktop** requires a saved side. Artwork awaiting Keep stays
+in the simulator. The [draft action](../../libs/crowbar-actions/src/appearance/drafts/trial.rs)
 binds its ID, revision and simulated tone to a SHA-256 fingerprint of the
 saved choices, color plan, original palette, ordered picture names and
 digests, and that tone. The launcher verifies the fingerprint, checks

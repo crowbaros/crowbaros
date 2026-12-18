@@ -145,7 +145,7 @@ impl Workspace {
         self.session.page == Page::Correction
     }
 
-    fn preview(&self, draft: &Draft, cx: &App) -> Draft {
+    pub(super) fn preview(&self, draft: &Draft, cx: &App) -> Draft {
         let mut preview = draft.clone();
         if self.correcting() {
             if let Some(proposal) = draft.correction() {

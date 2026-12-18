@@ -36,25 +36,42 @@ impl Client {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    OneShot,
+    Connected,
+    Edit,
+}
+
+impl Mode {
+    fn trial(connected: bool) -> Self {
+        if connected { Self::Connected } else { Self::OneShot }
+    }
+}
+
 #[derive(Clone)]
 struct Ticket {
     id: String,
     sequence: u64,
     client: Client,
-    connected: bool,
+    mode: Mode,
     until: Instant,
 }
 
 impl Ticket {
+    fn connected(&self) -> bool {
+        self.mode != Mode::OneShot
+    }
+
     fn owned_by(&self, client: &Client) -> bool {
         match (&self.client, client) {
-            (Client::Person { invocation: a, .. }, Client::Person { invocation: b, .. }) if !self.connected => a == b,
+            (Client::Person { invocation: a, .. }, Client::Person { invocation: b, .. }) if !self.connected() => a == b,
             (a, b) => a == b,
         }
     }
 
     fn replaceable_by(&self, client: &Client, connected: bool) -> bool {
-        self.owned_by(client) || (self.client.unattended(self.connected) && !client.unattended(connected))
+        self.owned_by(client) || (self.client.unattended(self.connected()) && !client.unattended(connected))
     }
 }
 
@@ -86,6 +103,7 @@ struct Session {
     unlocked: bool,
     next: u64,
     last_reset: u64,
+    last_saved: u64,
     applying: bool,
     pending: Option<Ticket>,
     visible: Option<Visible>,
@@ -127,7 +145,17 @@ impl Session {
         }
     }
 
-    fn reserve(&mut self, client: &Client, connected: bool, now: Instant, id: String) -> Result<Ticket, ActionError> {
+    fn observe_saved(&mut self, saved: &crowbar_theme::store::SavedAppearance) {
+        self.observe_reset(saved.last_reset());
+        if saved.revision() > self.last_saved {
+            self.last_saved = saved.revision();
+            self.pending.take_if(|ticket| ticket.mode == Mode::Edit);
+            self.visible.take_if(|shown| !shown.choice.applies_to(saved));
+        }
+    }
+
+    fn reserve(&mut self, client: &Client, mode: Mode, now: Instant, id: String) -> Result<Ticket, ActionError> {
+        let connected = mode != Mode::OneShot;
         self.expire(now);
         if self.applying {
             return Err(busy());
@@ -151,7 +179,7 @@ impl Session {
             sequence: self.next,
             id,
             client: client.clone(),
-            connected,
+            mode,
             until: now + if connected { CONNECTED_TRIAL } else { ONE_SHOT_TRIAL },
         };
         self.pending = Some(ticket.clone());
@@ -168,7 +196,9 @@ impl Session {
             return Err(stale());
         }
         self.pending = None;
-        if choice.base_revision() < self.last_reset {
+        if choice.base_revision() < self.last_reset
+            || choice.edit().is_some_and(|edit| edit.base_revision != self.last_saved)
+        {
             return Err(stale());
         }
         let shown = Visible {
@@ -252,7 +282,7 @@ impl Session {
             || self
                 .pending
                 .as_ref()
-                .is_some_and(|t| trial_id.is_some() || client.unattended(false) || !t.client.unattended(t.connected))
+                .is_some_and(|t| trial_id.is_some() || client.unattended(false) || !t.client.unattended(t.connected()))
         {
             return Err(busy());
         }
@@ -265,7 +295,7 @@ impl Session {
             }
             return Err(busy());
         }
-        if shown.choice.draft().is_some() {
+        if shown.choice.draft().is_some() || shown.choice.edit().is_some() {
             return Err(ActionError::conflict(
                 "Cancel the draft preview before applying a theme.",
             ));

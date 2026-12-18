@@ -149,6 +149,17 @@ opaque ID, the name **Draft preview** and a generic wallpaper name.
 This choice stays in memory. An owner must end the draft preview before
 applying a catalog theme.
 
+The person's socket also accepts `preview_edit` from a connected
+personal editor. The launcher reserves the trial before it accepts the
+palette. It tells the same owner which wallpaper revision it can reuse.
+The editor sends up to 8 KiB of JSON and, for a new picture, exactly
+the declared number of bytes in the desktop wallpaper format. The
+launcher checks the size, pixel record, palette, absence of paths and
+saved base revision before publishing the preview. A different process
+cannot reuse the picture. A new saved revision ends the preview.
+The editor saves through its normal action. The preview receipt cannot
+be applied.
+
 The shell asks [the catalog](src/person_state/browse.rs) for
 `browse_themes` and requests individual pictures with `theme_thumbnail`.
 The first reply lists up to 128 designs with their fingerprints,
@@ -203,9 +214,11 @@ seconds. Connected ones end on disconnect or after at most two minutes.
 On the person's socket, `watch_theme_trial` immediately sends the current
 palette and then any changes. Each line fits in 8 KiB and has a sequence
 and `active`, which is null when the overlay ends. The launcher sends
-readable trial colors. Apps apply the latest saved Studio Mode and high
-contrast settings themselves. Neither the shell snapshot nor the palette
-watch carries an owner, trial ID or personal path.
+readable trial colors. Apps combine catalog and saved draft trials with
+the latest saved Studio Mode and high contrast settings. Live edits
+include the reviewed base revision, motion preference and an optional
+Editor palette. The shell snapshot and palette watch omit the owner,
+trial ID and personal paths.
 
 ## What it serves the shell
 

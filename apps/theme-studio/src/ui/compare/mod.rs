@@ -179,6 +179,21 @@ impl Comparison {
         self.trial.is_some()
     }
 
+    fn needs_keep(&self) -> bool {
+        match self.design(self.active) {
+            Design::Working(draft) => draft.saved().is_some_and(|row| row.info.artwork),
+            Design::Saved(row) => row.info.artwork,
+        }
+    }
+
+    fn try_hint(&self) -> &'static str {
+        if self.needs_keep() {
+            "Keep the artwork before trying it on the desktop."
+        } else {
+            "Save draft to try it on the desktop."
+        }
+    }
+
     fn brief(&self) -> String {
         use crowbar_actions::ErrorKind;
         if let Some(live) = &self.trial {
@@ -199,6 +214,7 @@ impl Comparison {
                     "Preview refused."
                 }
             },
+            None if self.needs_keep() => "Keep artwork to try it.",
             None => "Save draft to try it.",
         }
         .into()
@@ -220,7 +236,7 @@ impl Comparison {
                 Some(Message::Canceled) => Some("Desktop preview canceled.".into()),
                 Some(Message::Ended) => Some("Desktop preview ended.".into()),
                 Some(Message::Error(e)) => Some(e.message.clone()),
-                None => (!self.enabled(Command::Try)).then(|| "Save draft to try it on the desktop.".into()),
+                None => (!self.enabled(Command::Try)).then(|| self.try_hint().into()),
             }
         }
     }
@@ -263,7 +279,7 @@ impl Comparison {
             return matches!(action, Command::Pick(_) | Command::Move(_) | Command::Back);
         }
         match action {
-            Command::Try => self.design(self.active).saved().is_some(),
+            Command::Try => self.design(self.active).saved().is_some_and(|row| !row.info.artwork),
             Command::Step(_) => !self.changes.is_empty(),
             Command::Pick(_) | Command::Move(_) | Command::Open => false,
             _ => true,

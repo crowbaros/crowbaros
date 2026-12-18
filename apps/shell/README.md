@@ -1604,6 +1604,9 @@ changed during the trial.
 
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
+Only one app can preview the desktop at a time. If another app has a
+preview open, finish it before trying a theme here. In Studio Settings,
+you can leave Appearance to release the desktop and keep your draft.
 Terminals and GTK apps wait for a save and may need reopening. A lock,
 dismissal or expiry brings back the latest saved desktop. If a preview
 does not reach the desktop within ten seconds of the launcher reply,

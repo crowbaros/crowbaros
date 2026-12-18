@@ -21,7 +21,7 @@ pub fn theme_catalog(paths: &AppearancePaths) -> ThemeCatalog {
     ThemeCatalog { themes, shadowed }
 }
 
-fn explicit_preset(theme: &Theme) -> bool {
+pub(super) fn explicit_preset(theme: &Theme) -> bool {
     theme.builtin && theme.root_dir.is_none() && *theme == Preset::from(theme.appearance).builtin()
 }
 
@@ -70,6 +70,7 @@ pub fn preview_wallpaper(
 /// background keeps a personal picture. An explicit one replaces it.
 #[derive(Clone, Copy)]
 pub struct CatalogEdit<'a> {
+    pub photo: Option<&'a super::PhotoEdit>,
     pub theme: &'a Theme,
     pub personalization: Option<&'a crowbar_theme::store::PersonalizationDraft>,
     pub expected_revision: Option<u64>,
@@ -93,16 +94,33 @@ pub fn save_catalog_checked(
     if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
         return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
     }
-    let prepared = PreparedTheme::prepare(
-        &store,
-        expected.clone(),
-        edit.theme.clone(),
-        edit.background,
-        Selection::Theme,
-    )?;
-    if edit
-        .digest
-        .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
+    let pin = match edit.photo {
+        Some(super::PhotoEdit::Pin(image)) => Some(image),
+        _ => None,
+    };
+    let mut prepared = if pin.is_some() {
+        PreparedTheme {
+            selection: Selection::KeepPhoto,
+            expected: expected.clone(),
+            theme: edit.theme.clone(),
+            background: None,
+        }
+    } else {
+        PreparedTheme::prepare(
+            &store,
+            expected.clone(),
+            edit.theme.clone(),
+            edit.background,
+            Selection::Theme,
+        )?
+    };
+    if edit.photo.is_some() && pin.is_none() && prepared.theme.backgrounds.is_empty() {
+        prepared.selection = Selection::Theme;
+    }
+    if pin.is_none()
+        && edit
+            .digest
+            .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
     {
         return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
     }
@@ -120,20 +138,26 @@ pub fn save_catalog_checked(
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, edit.personalization)?;
-    if let Some(bg) = &prepared.background
-        && preset
-    {
-        if !bg.matches(&store, edit.theme) {
-            return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
-        }
+    if preset {
         let mut saved = current.preferences().clone();
         saved.theme = edit.theme.appearance.into();
         saved.studio = edit.studio.unwrap_or(saved.studio);
         saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
         saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
-        with_motion(motion, saved.skip_transitions(), || {
-            lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
-        })?;
+        if let Some(pin) = pin {
+            with_motion(motion, saved.skip_transitions(), || {
+                lock.commit_builtin_pinned(&saved, edit.background, &pin.0)
+            })?;
+        } else {
+            let bg = prepared
+                .background
+                .as_ref()
+                .filter(|bg| bg.matches(&store, edit.theme))
+                .ok_or_else(|| ActionError::conflict("This wallpaper changed. Review it and choose it again."))?;
+            with_motion(motion, saved.skip_transitions(), || {
+                lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
+            })?;
+        }
         return Ok(finish(paths, lock));
     }
     prepared.verify(paths, &current)?;
@@ -147,11 +171,21 @@ pub fn save_catalog_checked(
             .map_err(revision::store_error)?;
         return Ok(finish(paths, lock));
     }
-    let (active, mut saved) = prepared.selection_for(paths, edit.studio)?;
+    let (active, mut saved) = if pin.is_some() {
+        store
+            .prepare_selection(&edit.theme.id, edit.background, edit.studio, None)
+            .map_err(ActionError::io)?
+    } else {
+        prepared.selection_for(paths, edit.studio)?
+    };
     saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
     saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
     with_motion(motion, saved.skip_transitions(), || {
-        lock.commit(&saved, Some(active), prepared.picture())
+        let picture = pin.map_or_else(
+            || prepared.picture(),
+            |image| crowbar_theme::store::WallpaperEdit::Replace(&image.0),
+        );
+        lock.commit(&saved, Some(active), picture)
     })?;
     Ok(finish(paths, lock))
 }

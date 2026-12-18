@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: MIT
 
 use super::Tools;
-use super::{AppearancePage, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
+use super::{AppearancePage, Palette, Settings, tab_focus};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
-    Follow,
+    FollowSaved,
+    FollowSelection,
 }
 
 impl Choice {
-    fn save(
+    fn stage(
         self,
         paths: &appearance::AppearancePaths,
         shown: Status,
-    ) -> Result<SavedAppearance, appearance::AppearanceError> {
+    ) -> Result<appearance::PhotoEdit, appearance::AppearanceError> {
         let expected = appearance::load_wallpaper_for_edit(paths, shown)?;
         match self {
-            Self::Pin(path) => appearance::pin_wallpaper(paths, &expected, &path),
-            Self::Follow => appearance::follow_theme_wallpaper(paths, &expected),
+            Self::Pin(path) => Ok(appearance::PhotoEdit::Pin(appearance::PersonalPicture::read(&path)?)),
+            Self::FollowSaved => appearance::PhotoEdit::follow(paths, &expected),
+            Self::FollowSelection => Ok(appearance::PhotoEdit::FollowSelection),
         }
-        .map(SavedAppearance::from)
     }
 }
 
@@ -57,8 +58,6 @@ impl Controls {
         let enabled = state.can_change_picture();
         let available = page.inspector.wallpaper_width(window);
         let compact = paged || available < 368.;
-        let required = if state.photo_lock() { 326. } else { 284. };
-        let show_reason = state.has_unsaved_edits() && available >= required + if paged { 120. } else { 0. };
         let heading = div()
             .flex()
             .items_center()
@@ -73,11 +72,7 @@ impl Controls {
                     .font_weight(p.interface.emphasis())
                     .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
             );
-        let hint = if state.has_unsaved_edits() {
-            "Save or undo your changes before choosing an image."
-        } else {
-            "Save a private copy and use it across themes. Ctrl+Shift+W"
-        };
+        let hint = "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W";
         heading
             .child(
                 tools
@@ -108,18 +103,6 @@ impl Controls {
                     .aria_description(hint)
                     .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
             )
-            .when(show_reason, |d| {
-                d.child(
-                    div()
-                        .id("wallpaper-prerequisite")
-                        .role(Role::Status)
-                        .aria_label("Save or undo first")
-                        .text_color(gpui::rgb(p.muted))
-                        .text_size(p.interface.px(12.))
-                        .whitespace_nowrap()
-                        .child("Save or undo first"),
-                )
-            })
             .when(state.photo_lock(), |d| {
                 d.child(
                     tools
@@ -131,17 +114,21 @@ impl Controls {
                             |this, window, cx| this.pages.appearance.change_picture(true, window, cx),
                         )
                         .aria_label("Unpin and follow theme wallpaper")
-                        .aria_description("Release the pin and restore the saved theme background. Ctrl Alt W"),
+                        .aria_description("Preview the theme wallpaper. Save changes to release the pin. Ctrl Alt W"),
                 )
             })
     }
 }
 
-pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bool, cx: &mut Context<Settings>) {
+pub(super) fn stage(state: &super::AppearanceState, shown: Status, follow: bool, cx: &mut Context<Settings>) {
+    let paths = state.paths.clone();
+    let preview_epoch = state.preview_epoch;
+    let staged = state.selection.theme || state.selection.wallpaper;
     let selection = (!follow).then(|| crowbar_ui::choose_file("Use across themes", cx));
     cx.spawn(async move |this, cx| {
         let choice = match selection {
-            None => Ok(Some(Choice::Follow)),
+            None if staged => Ok(Some(Choice::FollowSelection)),
+            None => Ok(Some(Choice::FollowSaved)),
             Some(picker) => match picker.await {
                 Ok(path) => Ok(path.map(Choice::Pin)),
                 Err(_) => Err(crowbar_actions::ActionError::unavailable(
@@ -152,7 +139,7 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
         let result = match choice {
             Ok(Some(choice)) => Some(
                 cx.background_executor()
-                    .spawn(async move { choice.save(&paths, shown) })
+                    .spawn(async move { choice.stage(&paths, shown) })
                     .await,
             ),
             Ok(None) => None,
@@ -160,9 +147,7 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
         };
         let _ = this.update(cx, |this, cx| {
             let page = &mut this.pages.appearance;
-            if page.state.finish_picture(result) {
-                page.refresh(cx);
-            }
+            page.state.finish_picture(result, preview_epoch);
             page.check_store(cx);
             cx.notify();
         });

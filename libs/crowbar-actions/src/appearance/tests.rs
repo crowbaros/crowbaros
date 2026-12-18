@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod applications;
+mod live;
 
 use super::*;
 use crate::dispatch::run_json;
@@ -1022,6 +1023,7 @@ fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
     let two = preview_background(&fx.paths, &builtin, name).unwrap();
     assert_ne!(one.digest, two.digest);
     let mut draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &builtin,
@@ -1060,6 +1062,7 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
     let store = fx.paths.theme_store();
     let theme = store.get_theme("fixture").unwrap();
     let edit = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1087,6 +1090,7 @@ fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
     let mut draft = base.choice().personalization().draft();
     draft.values.set_accent(&theme, Some("#ff8c42".parse().unwrap()));
     let edit = CatalogEdit {
+        photo: None,
         personalization: Some(&draft),
         expected_revision: None,
         theme: &theme,
@@ -1148,6 +1152,7 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     assert_eq!((picture.width, picture.height), (1, 1));
     assert!(!fx.paths.theme_store().appearance_directory().exists());
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1189,6 +1194,7 @@ fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() 
     let theme = store.get_theme("fixture").unwrap();
     let picture = preview_background(&fx.paths, &theme, "second.png").unwrap();
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -1242,6 +1248,7 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
     let base = revision(&fx);
     let theme = store.get_theme("fixture").unwrap();
     let mut draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -4276,6 +4283,7 @@ fn an_existing_catalog_picture_and_a_contrast_edit_share_a_revision() {
     let prior = apply_theme_result(&fx.paths, "fixture", Some("first.png")).unwrap();
     let theme = fx.paths.theme_store().get_theme("fixture").unwrap();
     let draft = CatalogEdit {
+        photo: None,
         personalization: None,
         expected_revision: None,
         theme: &theme,
@@ -4342,5 +4350,60 @@ fn an_agent_undo_review_reads_without_the_writer_and_rejects_a_stale_or_removed_
         };
         assert_eq!(undo(&fx.paths, &removed).unwrap_err().kind, ErrorKind::InvalidInput);
         assert_eq!(store.active_fingerprint(), head);
+    }
+}
+
+#[test]
+fn pinning_over_a_draft_keeps_the_selected_catalog_background_for_follow() {
+    let fx = Fixture::new("pin-over-draft");
+    save_own_themes(&fx);
+    let base = revision(&fx);
+    let theme = fx.paths.theme_store().get_theme("fixture").unwrap();
+    let picture = fx.root.join("photo.png");
+    fs::write(&picture, ONE_ORANGE_PIXEL_PNG).unwrap();
+    let pin = PhotoEdit::Pin(PersonalPicture::read(&picture).unwrap());
+    for name in ["second.png", "first.png"] {
+        let current = revision(&fx);
+        let edit = CatalogEdit {
+            photo: Some(&pin),
+            theme: &theme,
+            background: Some(name),
+            digest: None,
+            expected_revision: Some(current.choice().revision()),
+            personalization: None,
+            studio: None,
+            reduced_motion: None,
+            high_contrast: None,
+        };
+        let result = save_catalog_checked(&fx.paths, &current, edit, &NoAnimations).unwrap();
+        assert!(result.appearance.wallpaper_pinned);
+        assert_eq!(result.appearance.background.as_deref(), Some(name));
+        let followed = follow_theme_wallpaper(&fx.paths, &result.revision).unwrap();
+        assert_eq!(followed.appearance.selected_background.as_deref(), Some(name));
+    }
+    assert_eq!(revision(&fx).choice().revision(), base.choice().revision() + 4);
+}
+
+#[test]
+fn a_new_pin_keeps_the_edited_presets_explicit_or_default_picture() {
+    for (wallpaper, name) in [(None, "hoarfrost.png"), (Some(Wallpaper::Nightwatch), "nightwatch.png")] {
+        let fx = Fixture::new("pin-preset");
+        let base = revision(&fx);
+        let file = fx.root.join("photo.png");
+        fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
+        let draft = AppearancePreferences {
+            theme: Theme::Light,
+            wallpaper: wallpaper.unwrap_or_default(),
+            ..base.preferences().clone()
+        };
+        let changes = AppearanceEdits {
+            photo: Some(PhotoEdit::Pin(PersonalPicture::read(&file).unwrap())),
+            wallpaper: wallpaper.is_some(),
+            ..Default::default()
+        };
+        let result = save_checked(&fx.paths, &draft, &base, changes, &NoAnimations).unwrap();
+        assert!(result.appearance.wallpaper_pinned);
+        assert_eq!(result.appearance.background.as_deref(), Some(name));
+        assert_eq!(result.revision.choice().revision(), base.choice().revision() + 1);
     }
 }

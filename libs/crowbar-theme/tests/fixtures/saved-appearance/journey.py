@@ -187,6 +187,30 @@ class Account:
         assert self.cli("appearance", "history")["entries"] == []
         print("The first writer stopped inside its private staging directory. No history was published.")
 
+    def editing(self, shell, revision, committed):
+        for _ in range(64):
+            desktop = json.loads(shell.readline())
+            assert desktop["revision"] == revision - 1 and desktop["trial"], desktop
+            active = desktop["active"]
+            if active["theme_id"] == "harbor" and active.get("cursor") == cursor("harbor"):
+                break
+        else:
+            raise AssertionError("The shell did not receive the complete Settings draft")
+        assert active["typography"] == typography("harbor")
+        assert active["icons"] == icons("harbor")
+        assert active["visuals"] == {
+            **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large", "effects": "minimal",
+        }
+        assert desktop["motion"] == (revision == 1)
+        assert active["studio"] == (revision == 3)
+        assert (active["colors"] == self.colors) == (revision != 3)
+        assert active["background"] == "harbor-west.png" and desktop["pixels"] == self.west
+        assert self.cli("appearance", "get") == committed
+        if revision == 1:
+            assert self.cli("appearance", "history")["entries"] == []
+            assert not (self.config / "foot/theme.ini").exists()
+            assert not (self.config / "crowbaros/ghostty.conf").exists()
+
     def saved(self, shell, revision, theme, before=None):
         desktop = json.loads(shell.readline())
         if before is not None:
@@ -285,9 +309,12 @@ class Account:
             assert inventory(self.home) == self.before_preview
         print("Cancel and editor SIGKILL restored Harbor before expiry without changing account files or history.")
 
-    def assert_preview(self, shell, committed, receipt):
+    def assert_preview(self, shell, committed, receipt, *, via_dark=False):
         preview = json.loads(shell.readline())
-        assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
+        if via_dark and preview["trial"] and preview["active"]["theme_id"] == "nullkeel-dark":
+            assert preview["revision"] == committed["revision"]
+            preview = json.loads(shell.readline())
+        assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light", preview
         assert preview["revision"] == committed["revision"]
         assert preview["active"]["visuals"] == committed["visuals"]
         assert (preview["active"]["contrast"] == "high") == committed["high_contrast"]
@@ -336,13 +363,23 @@ class Account:
             initial = self.saved(shell, 0, "nullkeel-dark")
             self.defaults = initial["visuals"]
             self.default_fonts = initial["typography"]
+            current = initial
             with self.peer("settings") as settings:
                 for revision in range(1, 5):
+                    assert settings.readline() == f"preview {revision}\n".encode()
+                    self.editing(shell, revision, current)
+                    settings.write(b"+")
                     assert int(settings.readline()) == revision
                     current = self.saved(shell, revision, "harbor")
                     settings.write(b"+")
                 print("Settings retried a blocked first save. Style, density, dock icons and effects survived motion and Studio Mode changes.")
                 assert settings.readline() == b"draft\n"
+                self.before_preview = inventory(self.home)
+                self.assert_preview(shell, current, None, via_dark=True)
+                settings.write(b"+")
+                assert settings.readline() == b"away\n"
+                assert self.saved(shell, 4, "harbor") == current
+                print("The shell previewed settings and artwork before Save. Leaving Appearance restored Harbor.")
                 self.previews(shell, current)
                 self.run("crowbar", "theme", "apply", "missing-design", "--json", error="invalid-input")
                 assert self.cli("appearance", "get") == current

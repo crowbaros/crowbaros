@@ -257,7 +257,7 @@ impl Picture {
         ))
     }
 
-    pub(super) fn stage(&mut self, staging: &Path, target: &Path, index: usize) -> Result<Asset, ActionError> {
+    pub(in crate::appearance) fn verified_bytes(&self) -> Result<Vec<u8>, ActionError> {
         let bytes = match &self.source {
             Source::Stored { file, .. } => file.read().map_err(|_| changed())?,
             Source::Local(path) => images::read(path).map_err(|_| changed())?,
@@ -267,9 +267,14 @@ impl Picture {
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
             return Err(changed());
         }
+        Ok(bytes)
+    }
+
+    pub(super) fn stage(&mut self, staging: &Path, target: &Path, index: usize) -> Result<Asset, ActionError> {
+        let bytes = self.verified_bytes()?;
         let asset = Asset {
             name: self.name.clone(),
-            digest,
+            digest: self.preview.digest,
             generated_here: self.generated_here,
         };
         let relative = asset.relative(index);

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod live;
+
 use crate::{Account, InFlight, PersonServer, ShellServer, SystemRunner, WriteLocks, tests::Home};
 use crowbar_actions::appearance::{self, AppearancePaths, AppearanceSetArgs};
 use crowbar_ipc::line::write_json_line;

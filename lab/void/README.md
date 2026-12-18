@@ -141,9 +141,9 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Input after unlock | Frames | What to look for |
 | --- | --- | --- |
 | Super+Shift+A | 01 | Nullkeel Dark is active. The gallery and thumbnails have loaded. |
-| Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar stays dark. The saved name, Undo and Save changes are readable. |
+| Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar turns light and Hoarfrost appears. The saved name, Undo and Save changes are readable. |
 | Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
-| Right, then Ctrl+Z | 04 → 05 | Warm Paper stays local. Undo restores Light and clears the draft without moving focus out of Settings. |
+| Right, then Ctrl+Z | 04 → 05 | The window, bar and wallpaper preview Warm Paper. Undo restores Light and clears the draft without moving focus out of Settings. |
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
 | Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
 | Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |

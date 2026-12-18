@@ -689,20 +689,46 @@ impl AppearanceLock {
 
     /// Select the embedded palette even if a catalog entry shares its ID.
     pub fn commit_builtin(&mut self, prefs: &AppearancePreferences, wallpaper: WallpaperEdit<'_>) -> io::Result<()> {
+        self.select_builtin(prefs, wallpaper, None)
+    }
+
+    /// Remember the chosen preset background beneath a new personal picture.
+    pub fn commit_builtin_pinned(
+        &mut self,
+        prefs: &AppearancePreferences,
+        name: Option<&str>,
+        pixels: &[u8],
+    ) -> io::Result<()> {
+        self.select_builtin(prefs, WallpaperEdit::Replace(pixels), name)
+    }
+
+    fn select_builtin(
+        &mut self,
+        prefs: &AppearancePreferences,
+        wallpaper: WallpaperEdit<'_>,
+        background: Option<&str>,
+    ) -> io::Result<()> {
         let personalization = self.next_personalization();
         let builtin = prefs.theme.builtin();
         let keep = matches!(wallpaper, WallpaperEdit::Keep);
         let same = self.current.matches_theme(&builtin);
-        let name = if keep && (same || self.current.wallpaper_pinned()) {
+        let pinned = matches!(wallpaper, WallpaperEdit::Replace(_)) || (keep && self.current.wallpaper_pinned());
+        let name = if let Some(name) = background {
+            if !builtin.backgrounds.iter().any(|entry| entry == name) {
+                return Err(invalid("This background does not belong to the selected theme."));
+            }
+            Some(name)
+        } else if pinned && !same {
+            self.current
+                .background_for(&builtin)
+                .or_else(|| builtin.backgrounds.first().map(String::as_str))
+        } else if same && (keep || pinned) {
             self.current.background_for(&builtin)
         } else {
             None
         };
-        let mut active = ActiveTheme::from_theme(
-            builtin,
-            false,
-            Some(name.unwrap_or(prefs.wallpaper.background_filename()).to_owned()),
-        );
+        let background_name = name.unwrap_or(prefs.wallpaper.background_filename()).to_owned();
+        let mut active = ActiveTheme::from_theme(builtin, false, Some(background_name));
         active.generation = self.current.generation.saturating_add(1);
         if keep && same && self.current.background.filename == active.background {
             active.background_revision.clone_from(&self.current.background.revision);
