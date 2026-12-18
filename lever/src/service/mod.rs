@@ -291,11 +291,13 @@ mod tests {
         drop(db);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         assert_eq!(service.recover_recorded_thread("child", &mut log).len(), 1);
+        assert_eq!(service.journal.retry_wait(), Some(journal::UNSAVED_RETRY));
         let effects = service.wake(&mut log);
         assert!(effects.broadcasts.iter().any(|broadcast| matches!(
-            broadcast.message,
-            crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Task { .. })
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Task { .. })
         )));
+        assert_eq!(service.journal.retry_wait(), None);
         let db = rusqlite::Connection::open(&db_path).unwrap();
         assert!(
             db.query_row("SELECT ended_at IS NOT NULL FROM tasks WHERE id='task'", [], |row| row
@@ -367,8 +369,8 @@ mod tests {
         drop(db);
         let effects = service.wake(&mut log);
         assert!(effects.broadcasts.iter().any(|broadcast| matches!(
-            broadcast.message,
-            crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Subagent { .. })
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Subagent { .. })
         )));
         let db = rusqlite::Connection::open(&db_path).unwrap();
         assert_eq!(
@@ -424,14 +426,28 @@ mod tests {
         drop(db);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         assert_eq!(service.recover_recorded_thread("child", &mut log).len(), 1);
-        service.wake(&mut log);
+        assert_eq!(service.journal.retry_wait(), Some(journal::UNSAVED_RETRY));
+        let effects = service.wake(&mut log);
+        assert!(effects.broadcasts.iter().any(|broadcast| matches!(
+            &broadcast.message,
+            crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Task { .. })
+        )));
+        assert_eq!(service.journal.retry_wait(), None);
         let db = rusqlite::Connection::open(&db_path).unwrap();
-        assert!(
-            db.query_row("SELECT ended_at IS NOT NULL FROM tasks WHERE id='task'", [], |row| row
-                .get::<_, bool>(
-                0
-            ))
-            .unwrap()
+        assert_eq!(
+            db.query_row("SELECT state FROM subagents WHERE id='sub'", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "interrupted"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT state FROM tasks WHERE id='task' AND ended_at IS NOT NULL",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "done"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -469,8 +485,8 @@ mod tests {
         assert!(effects.broadcasts.iter().any(|broadcast| {
             broadcast.thread_id == "thread"
                 && matches!(
-                    broadcast.message,
-                    crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Activity { .. })
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Activity { .. })
                 )
         }));
         let _ = std::fs::remove_dir_all(dir);
@@ -529,8 +545,8 @@ mod tests {
             .iter()
             .position(|broadcast| {
                 matches!(
-                    broadcast.message,
-                    crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Activity { .. })
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::Activity { .. })
                 )
             })
             .unwrap();
@@ -539,8 +555,8 @@ mod tests {
             .iter()
             .position(|broadcast| {
                 matches!(
-                    broadcast.message,
-                    crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::ThreadUpdated { .. })
+                    &broadcast.message,
+                    crate::channel::EventFrame::Event(event) if matches!(**event, crowbar_protocol::lever::Event::ThreadUpdated { .. })
                 )
             })
             .unwrap();

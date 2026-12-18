@@ -175,7 +175,7 @@ fn ignores_non_agent_task_events() {
             "task_type": "local_agent",
             "task_id": "fallback-task",
             "description": "cd /tmp",
-            "prompt": "Review the project"
+            "prompt": "Review the project\n\nRead every module and report problems."
         }),
         &mut events,
     );
@@ -197,6 +197,21 @@ fn ignores_non_agent_task_events() {
     assert!(
         events.is_empty(),
         "a shell description must not replace a useful title: {events:?}"
+    );
+
+    events.clear();
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "fallback-task",
+            "description": "Review the settings screen"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, title: Some(title), .. } if harness_subagent_id == "fallback-task" && title == "Review the settings screen")),
+        "a usable progress description must update the title: {events:?}"
     );
 }
 

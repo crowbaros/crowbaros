@@ -1057,7 +1057,7 @@ impl ClaudeHarness {
                     .or_else(|| launch.as_ref().and_then(|l| l.prompt.clone()));
                 let title = usable_task_title(desc.as_deref())
                     .or_else(|| usable_task_title(launch.as_ref().and_then(|l| l.title.as_deref())))
-                    .or_else(|| usable_task_title(prompt.as_deref()))
+                    .or_else(|| usable_task_title(prompt.as_deref().and_then(|p| p.lines().next())))
                     .unwrap_or_else(|| "Subagent".to_string());
                 self.task_titles.insert(task_id.clone(), title.clone());
 

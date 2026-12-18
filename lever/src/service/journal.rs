@@ -6,7 +6,7 @@
 use super::wire::unix_now;
 use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -73,7 +73,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
     unsaved_request_ends: Vec<RequestEnd>,
-    task_endings: BTreeMap<String, u64>,
+    task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     stops: Vec<PendingStop>,
@@ -164,15 +164,15 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {
-        self.task_endings.contains_key(thread) || self.stop_pending(Some(thread))
+        self.task_endings.iter().any(|(t, _)| t == thread) || self.stop_pending(Some(thread))
     }
 
     pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
-        self.task_endings.entry(thread).or_insert(turn);
+        self.task_endings.insert((thread, turn));
         self.retry_tasks |= retry;
     }
 
-    pub(super) fn take_task_endings(&mut self) -> BTreeMap<String, u64> {
+    pub(super) fn take_task_endings(&mut self) -> BTreeSet<(String, u64)> {
         self.retry_tasks = false;
         std::mem::take(&mut self.task_endings)
     }
@@ -373,5 +373,18 @@ mod tests {
         );
         journal.keep_task_ending("thread".into(), 1, true);
         assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        journal.take_task_endings();
+        assert_eq!(journal.retry_wait(), None);
+    }
+
+    #[test]
+    fn task_endings_keep_every_turn_of_a_thread() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_task_ending("thread".into(), 1, false);
+        journal.keep_task_ending("thread".into(), 2, false);
+        assert_eq!(
+            journal.take_task_endings().into_iter().collect::<Vec<_>>(),
+            [("thread".into(), 1), ("thread".into(), 2)]
+        );
     }
 }

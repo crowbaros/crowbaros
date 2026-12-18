@@ -9,7 +9,7 @@ use crate::log::Log;
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
-        effects.broadcasts.extend(self.take_deferred_broadcasts());
+        let mut answered = wire::Effects::default();
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
                 let key = match &request {
@@ -18,10 +18,11 @@ impl Service {
                 };
                 let mut outcome = self.route_in_directory(client, request, log);
                 outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
-                effects.push_outcome(Some(client.peer_id), outcome);
+                answered.push_outcome(Some(client.peer_id), outcome);
             }
         }
         effects.broadcasts.extend(self.take_deferred_broadcasts());
+        effects.extend(answered);
         effects
     }
 
