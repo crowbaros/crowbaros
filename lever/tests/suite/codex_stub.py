@@ -343,7 +343,9 @@ for line in sys.stdin:
         send(method="thread/archived", params={"threadId": target})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
         if method == "thread/start" and forks and (
-            sid in read_lines(archived_file) or sid in read_lines(archive_attempted_file)
+            sid in read_lines(archived_file)
+            or sid in read_lines(archive_attempted_file)
+            or ((home / "distinct-start-id").exists() and history.exists())
         ):
             sid = f"native-{owner}-handoff"
             history = home / (sid + ".json")

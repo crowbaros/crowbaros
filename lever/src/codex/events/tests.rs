@@ -1225,3 +1225,118 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     finish_departing(Box::new(codex).stop());
     assert!(std::fs::read_to_string(&access_out).unwrap().is_empty());
 }
+
+#[test]
+fn resolve_fork_discard_preserves_original_discard_deadline() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-deadline-1".into(), "failed".into(), false);
+    let expected_1 = Instant::now() + Duration::from_millis(400);
+    codex.protocol.discarding_fork.as_mut().unwrap().deadline = expected_1;
+    codex.resolve_fork_discard("fork-deadline-1", true);
+    let discard_1 = codex.protocol.discarding_fork.as_ref().unwrap();
+    assert!(matches!(discard_1.phase, DiscardPhase::Archiving { .. }));
+    assert_eq!(discard_1.deadline, expected_1);
+    codex.protocol.clear_discard();
+
+    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        cwd: "/tmp".into(),
+        model: "fixture".into(),
+        effort: "high".into(),
+    }));
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.protocol.fork = Some(crate::harness::NativeFork {
+        session: "source-1".into(),
+        continuation_key: "key".into(),
+        turns: Vec::new(),
+        known_sessions: Some(vec!["source-1".into()]),
+    });
+    let open_id = codex.call("thread/fork", json!({}), Pending::Open);
+    codex.await_fork_reply_for_discard(open_id, "access violated".into());
+    let expected_2 = Instant::now() + Duration::from_millis(350);
+    codex.protocol.discarding_fork.as_mut().unwrap().deadline = expected_2;
+    codex.receive(Frame {
+        id: Some(json!(open_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({
+            "thread": {
+                "id": "fork-deadline-2",
+                "cwd": "/tmp",
+                "forkedFromId": "source-1",
+                "source": "appServer",
+                "ephemeral": false,
+                "turns": []
+            }
+        }),
+        error: None,
+    });
+    let discard_2 = codex.protocol.discarding_fork.as_ref().unwrap();
+    assert!(matches!(
+        discard_2.phase,
+        DiscardPhase::AwaitingApproval { ref session_id } if session_id == "fork-deadline-2"
+    ));
+    assert_eq!(discard_2.deadline, expected_2);
+    codex.resolve_fork_discard("fork-deadline-2", true);
+    let discard_2 = codex.protocol.discarding_fork.as_ref().unwrap();
+    assert!(matches!(discard_2.phase, DiscardPhase::Archiving { .. }));
+    assert_eq!(discard_2.deadline, expected_2);
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn archive_orphan_session_queues_background_archive_only_when_initialized_and_idle() {
+    let dir = TempDir::new("orphan-archive");
+    let out = dir.join("out.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&out));
+    codex.protocol.initialized = false;
+    assert!(!codex.archive_orphan_session("orphan-before-init"));
+    assert!(codex.protocol.background_archives.is_empty());
+
+    codex.protocol.initialized = true;
+    codex.request_fork_discard("fork-active".into(), "failed".into(), false);
+    assert!(!codex.archive_orphan_session("orphan-during-discard"));
+    codex.protocol.clear_discard();
+
+    assert!(codex.archive_orphan_session("orphan-1"));
+    assert!(codex.protocol.fork_archive_unflushed);
+    assert!(codex.own_session_ids().contains(&"orphan-1".to_string()));
+    let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
+    codex.protocol.turn = Some(1);
+    codex.protocol.work = Some(Work::Send {
+        message: "hello".into(),
+        input: json!([]),
+        require_review_access: false,
+    });
+    codex.receive(Frame {
+        id: Some(json!(bg_id)),
+        method: None,
+        params: Value::Null,
+        result: json!({}),
+        error: None,
+    });
+    assert!(!codex.own_session_ids().contains(&"orphan-1".to_string()));
+    assert_eq!(codex.protocol.turn, Some(1));
+    assert!(codex.protocol.work.is_some());
+
+    codex.push_exited();
+    assert!(!codex.archive_orphan_session("orphan-after-exit"));
+
+    finish_departing(Box::new(codex).stop());
+    let lines: Vec<Value> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["method"], "thread/archive");
+    assert_eq!(lines[0]["params"]["threadId"], "orphan-1");
+}

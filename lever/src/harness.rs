@@ -898,6 +898,11 @@ pub trait Harness {
     /// Approves or refuses archival of a pending unused forked session.
     fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}
 
+    /// Queues archival of an unused orphaned session on this harness, returning whether queued.
+    fn archive_orphan_session(&mut self, _session_id: &str) -> bool {
+        false
+    }
+
     fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {
         std::task::Poll::Ready(())
     }

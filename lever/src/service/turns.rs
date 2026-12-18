@@ -2813,6 +2813,7 @@ impl Service {
     }
 
     fn detach_session_for_move(&mut self, thread_id: &str, retired_turn: Option<u64>) {
+        self.resolve_pending_fork_discard(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }

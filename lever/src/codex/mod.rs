@@ -673,7 +673,6 @@ impl Harness for Codex {
                         session_id: session_id.to_string(),
                         request_id,
                     };
-                    discard.deadline = Instant::now() + FORK_ARCHIVE_TIMEOUT;
                 }
             } else {
                 self.finish_fork_discard(DiscardEnd::Refused);
@@ -696,6 +695,20 @@ impl Harness for Codex {
                     .insert(request_id, session_id.to_string());
             }
         }
+    }
+    fn archive_orphan_session(&mut self, session_id: &str) -> bool {
+        if !self.protocol.initialized
+            || self.process.stdin_fd().is_none()
+            || self.protocol.discarding_fork.is_some()
+            || matches!(self.protocol.events.last(), Some(Event::Exited))
+        {
+            return false;
+        }
+        let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
+        self.protocol
+            .background_archives
+            .insert(request_id, session_id.to_string());
+        true
     }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
         let p = &mut self.protocol;

@@ -436,6 +436,85 @@ fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_
 }
 
 #[test]
+fn failed_side_fork_during_competing_thread_start_archives_after_start_resolves() {
+    for (case, marker, collide, uppercase) in [
+        ("attached-orphan", "attached", false, false),
+        ("access-orphan", "changed-during-check", false, false),
+        ("attached-collision-exact", "attached", true, false),
+        ("attached-collision-upper", "attached", true, true),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut drawer, parent) = setup(&dir.0);
+        let mut person = handshake(&lever.person);
+        drawer
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        person
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let hold_start = dir.0.join("hold-start");
+        std::fs::write(&hold_start, "").unwrap();
+        let (fresh, fresh_turn) = send(&mut person, None, "competing fresh thread");
+        crate::common::wait_until("fresh thread held in thread/start", || {
+            dir.0.join(format!("start-held-{fresh}")).exists()
+        });
+
+        let fresh_sid = format!("native-{fresh}");
+        if collide {
+            let returned_id = if uppercase {
+                fresh_sid.to_uppercase()
+            } else {
+                fresh_sid.clone()
+            };
+            std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        }
+        std::fs::write(dir.0.join(marker), "").unwrap();
+
+        let child = ask(&mut drawer, &parent, 1, "Withheld question");
+        let events = turn_events(&mut drawer, &child, 1);
+        assert!(
+            matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
+            "{case} {events:?}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{case}");
+        assert!(archive_attempted(&dir.0).is_empty(), "{case}");
+        assert!(archived(&dir.0).is_empty(), "{case}");
+
+        if collide {
+            std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+        }
+        std::fs::remove_file(dir.0.join(marker)).unwrap();
+        std::fs::remove_file(&hold_start).unwrap();
+
+        let fresh_events = turn_events(&mut person, &fresh, fresh_turn);
+        assert_eq!(text_of(&fresh_events), "answered", "{case} {fresh_events:?}");
+
+        if collide {
+            let (_, next_fresh) = send(&mut person, Some(&fresh), "still alive");
+            assert_eq!(
+                text_of(&turn_events(&mut person, &fresh, next_fresh)),
+                "answered",
+                "{case}"
+            );
+            assert!(archive_attempted(&dir.0).is_empty(), "{case}");
+            assert!(archived(&dir.0).is_empty(), "{case}");
+        } else {
+            crate::common::wait_until("saved Side fork archived after competing start resolves", || {
+                archived(&dir.0) == vec![format!("native-{child}")]
+            });
+            assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")], "{case}");
+            let (_, next_fresh) = send(&mut person, Some(&fresh), "still alive");
+            assert_eq!(
+                text_of(&turn_events(&mut person, &fresh, next_fresh)),
+                "answered",
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_side_from_a_selection_is_titled_by_its_question_or_the_quoted_words() {
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);

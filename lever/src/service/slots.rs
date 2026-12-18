@@ -17,6 +17,20 @@ use std::time::{Duration, Instant};
 /// Maximum idle time for the short-lived probe harness used for non-thread
 /// catalog (`models`, `efforts`, `commands`) and idle-thread `delete` calls.
 const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_PENDING_ORPHAN_ARCHIVES: usize = 64;
+
+struct PendingOrphanArchive {
+    instance_id: String,
+    kind: Option<crowbar_protocol::lever::HarnessKind>,
+    session_id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForkDiscardCheck {
+    Allowed,
+    Deferred,
+    Refused,
+}
 
 struct ManagedHarness {
     review: Option<ReviewSession>,
@@ -108,6 +122,7 @@ pub(super) struct HarnessSlots {
     departures: Vec<Departure>,
     held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
+    pending_orphan_archives: Vec<PendingOrphanArchive>,
 }
 
 impl HarnessSlots {
@@ -242,6 +257,12 @@ impl HarnessSlots {
         if let Some(slot) = self.slots.get_mut(key) {
             slot.deferred_fork_discard = None;
         }
+    }
+
+    pub(super) fn take_deferred_fork_discard(&mut self, key: &HarnessKey) -> Option<String> {
+        self.slots
+            .get_mut(key)
+            .and_then(|slot| slot.deferred_fork_discard.take())
     }
 
     pub(super) fn deferred_fork_discards(&self) -> Vec<(HarnessKey, String)> {
@@ -707,16 +728,23 @@ impl Service {
             .map(|inst| inst.kind)
     }
 
-    fn has_competing_unresolved_session_open(&self, exclude: &HarnessKey) -> bool {
-        let kind = self.slot_kind(exclude);
+    fn has_unresolved_session_open_for_kind(
+        &self,
+        exclude: Option<&HarnessKey>,
+        kind: Option<crowbar_protocol::lever::HarnessKind>,
+    ) -> bool {
         self.harnesses.slots.iter().any(|(key, slot)| {
-            key != exclude
+            exclude != Some(key)
                 && slot.harness.has_unresolved_session_open()
                 && (kind.is_none()
                     || self
                         .instance_config(&slot.instance_id)
                         .is_none_or(|inst| Some(inst.kind) == kind))
         })
+    }
+
+    fn has_competing_unresolved_session_open(&self, exclude: &HarnessKey) -> bool {
+        self.has_unresolved_session_open_for_kind(Some(exclude), self.slot_kind(exclude))
     }
 
     pub(super) fn known_sessions_for_fork_excluding(&self, exclude: Option<&HarnessKey>) -> Option<Vec<String>> {
@@ -726,31 +754,139 @@ impl Service {
         Some(known.into_iter().collect())
     }
 
-    pub(super) fn can_discard_fork(&self, key: &HarnessKey, session_id: &str) -> bool {
-        if self.has_competing_unresolved_session_open(key) {
-            return false;
-        }
+    fn check_fork_discard_for_slot(&self, key: &HarnessKey, session_id: &str) -> ForkDiscardCheck {
         let Some(harness) = self.harnesses.harness(key) else {
-            return false;
+            return ForkDiscardCheck::Refused;
         };
         let Some(known) = self.known_sessions_for_fork_excluding(Some(key)) else {
-            return false;
+            return ForkDiscardCheck::Refused;
         };
-        !known.iter().any(|owned| harness.same_session_id(session_id, owned))
+        if known.iter().any(|owned| harness.same_session_id(session_id, owned)) {
+            return ForkDiscardCheck::Refused;
+        }
+        if self.has_competing_unresolved_session_open(key) {
+            return ForkDiscardCheck::Deferred;
+        }
+        ForkDiscardCheck::Allowed
+    }
+
+    fn park_orphan_archive(&mut self, key: &HarnessKey, session_id: &str) {
+        let Some(slot) = self.harnesses.slots.get(key) else {
+            return;
+        };
+        if slot
+            .review_store
+            .as_deref()
+            .is_some_and(crate::factory::private_review_store)
+        {
+            return;
+        }
+        let instance_id = slot.instance_id.clone();
+        let kind = self.slot_kind(key);
+        let duplicate = self.harnesses.pending_orphan_archives.iter().any(|entry| {
+            entry.instance_id == instance_id && slot.harness.same_session_id(&entry.session_id, session_id)
+        });
+        if duplicate {
+            return;
+        }
+        if self.harnesses.pending_orphan_archives.len() >= MAX_PENDING_ORPHAN_ARCHIVES {
+            self.harnesses.pending_orphan_archives.remove(0);
+        }
+        self.harnesses.pending_orphan_archives.push(PendingOrphanArchive {
+            instance_id,
+            kind,
+            session_id: session_id.to_string(),
+        });
+    }
+
+    fn orphan_archive_targets(&self, instance_id: &str) -> Vec<HarnessKey> {
+        let eligible = |slot: &ManagedHarness| {
+            slot.instance_id == instance_id
+                && slot.kill_wanted.is_none()
+                && slot.harness.is_initialized()
+                && !slot
+                    .review_store
+                    .as_deref()
+                    .is_some_and(crate::factory::private_review_store)
+        };
+        let mut keys: Vec<HarnessKey> = self
+            .harnesses
+            .slots
+            .iter()
+            .filter(|(_, slot)| eligible(slot) && slot.review.is_none())
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.extend(
+            self.harnesses
+                .slots
+                .iter()
+                .filter(|(_, slot)| eligible(slot) && slot.review.is_some())
+                .map(|(key, _)| key.clone()),
+        );
+        keys
+    }
+
+    fn drain_pending_orphan_archives(&mut self) {
+        if self.harnesses.pending_orphan_archives.is_empty() {
+            return;
+        }
+        let Some(mut known) = self.known_sessions_for_fork_excluding(None) else {
+            return;
+        };
+        let pending = std::mem::take(&mut self.harnesses.pending_orphan_archives);
+        let mut remaining = Vec::with_capacity(pending.len());
+        for entry in pending {
+            if self.has_unresolved_session_open_for_kind(None, entry.kind) {
+                remaining.push(entry);
+                continue;
+            }
+            let targets = self.orphan_archive_targets(&entry.instance_id);
+            if targets.is_empty() {
+                remaining.push(entry);
+                continue;
+            }
+            let colliding = self.harnesses.harness(&targets[0]).is_none_or(|harness| {
+                known
+                    .iter()
+                    .any(|owned| harness.same_session_id(&entry.session_id, owned))
+            });
+            if colliding {
+                continue;
+            }
+            let archived = targets.iter().any(|target_key| {
+                self.harnesses
+                    .harness_mut(target_key)
+                    .is_some_and(|harness| harness.archive_orphan_session(&entry.session_id))
+            });
+            if archived {
+                known.push(entry.session_id);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.harnesses.pending_orphan_archives = remaining;
     }
 
     pub(super) fn resolve_fork_discard(&mut self, key: &HarnessKey, thread_id: &str, session_id: &str) {
         if key.thread_id() != Some(thread_id) {
             return;
         }
-        if self.has_competing_unresolved_session_open(key) {
-            self.harnesses.defer_fork_discard(key, session_id);
-            return;
-        }
-        self.harnesses.clear_deferred_fork_discard(key);
-        let allowed = self.can_discard_fork(key, session_id);
-        if let Some(harness) = self.harnesses.harness_mut(key) {
-            harness.resolve_fork_discard(session_id, allowed);
+        match self.check_fork_discard_for_slot(key, session_id) {
+            ForkDiscardCheck::Deferred => {
+                self.harnesses.defer_fork_discard(key, session_id);
+            }
+            ForkDiscardCheck::Allowed => {
+                self.harnesses.clear_deferred_fork_discard(key);
+                if let Some(harness) = self.harnesses.harness_mut(key) {
+                    harness.resolve_fork_discard(session_id, true);
+                }
+            }
+            ForkDiscardCheck::Refused => {
+                self.harnesses.clear_deferred_fork_discard(key);
+                if let Some(harness) = self.harnesses.harness_mut(key) {
+                    harness.resolve_fork_discard(session_id, false);
+                }
+            }
         }
     }
 
@@ -760,30 +896,78 @@ impl Service {
                 self.harnesses.clear_deferred_fork_discard(&key);
                 continue;
             }
-            if self.has_competing_unresolved_session_open(&key) {
-                continue;
+            match self.check_fork_discard_for_slot(&key, &session_id) {
+                ForkDiscardCheck::Deferred => continue,
+                ForkDiscardCheck::Allowed => {
+                    self.harnesses.clear_deferred_fork_discard(&key);
+                    if let Some(harness) = self.harnesses.harness_mut(&key) {
+                        harness.resolve_fork_discard(&session_id, true);
+                    }
+                }
+                ForkDiscardCheck::Refused => {
+                    self.harnesses.clear_deferred_fork_discard(&key);
+                    if let Some(harness) = self.harnesses.harness_mut(&key) {
+                        harness.resolve_fork_discard(&session_id, false);
+                    }
+                }
             }
-            self.harnesses.clear_deferred_fork_discard(&key);
-            let allowed = self.can_discard_fork(&key, &session_id);
-            if let Some(harness) = self.harnesses.harness_mut(&key) {
-                harness.resolve_fork_discard(&session_id, allowed);
+        }
+        self.drain_pending_orphan_archives();
+    }
+
+    pub(super) fn resolve_pending_fork_discard(&mut self, key: &HarnessKey) {
+        let deferred = self.harnesses.take_deferred_fork_discard(key);
+        let pending = self
+            .harnesses
+            .harness(key)
+            .and_then(Harness::pending_fork_discard)
+            .map(str::to_string);
+        let Some(session_id) = pending.as_deref().or(deferred.as_deref()).map(str::to_string) else {
+            return;
+        };
+        match self.check_fork_discard_for_slot(key, &session_id) {
+            ForkDiscardCheck::Allowed => {
+                if pending.is_some() {
+                    if let Some(harness) = self.harnesses.harness_mut(key) {
+                        harness.resolve_fork_discard(&session_id, true);
+                    }
+                } else {
+                    self.park_orphan_archive(key, &session_id);
+                }
+            }
+            ForkDiscardCheck::Deferred => {
+                self.park_orphan_archive(key, &session_id);
+                if pending.is_some()
+                    && let Some(harness) = self.harnesses.harness_mut(key)
+                {
+                    harness.resolve_fork_discard(&session_id, false);
+                }
+            }
+            ForkDiscardCheck::Refused => {
+                if pending.is_some()
+                    && let Some(harness) = self.harnesses.harness_mut(key)
+                {
+                    harness.resolve_fork_discard(&session_id, false);
+                }
             }
         }
     }
 
-    pub(super) fn resolve_pending_fork_discard(&mut self, key: &HarnessKey) {
-        self.harnesses.clear_deferred_fork_discard(key);
-        let Some(session_id) = self
+    pub(super) fn park_pending_fork_discard(&mut self, key: &HarnessKey) {
+        let deferred = self.harnesses.take_deferred_fork_discard(key);
+        let pending = self
             .harnesses
             .harness(key)
             .and_then(Harness::pending_fork_discard)
-            .map(str::to_string)
-        else {
+            .map(str::to_string);
+        let Some(session_id) = pending.as_deref().or(deferred.as_deref()).map(str::to_string) else {
             return;
         };
-        let allowed = self.can_discard_fork(key, &session_id);
-        if let Some(harness) = self.harnesses.harness_mut(key) {
-            harness.resolve_fork_discard(&session_id, allowed);
+        if matches!(
+            self.check_fork_discard_for_slot(key, &session_id),
+            ForkDiscardCheck::Allowed | ForkDiscardCheck::Deferred
+        ) {
+            self.park_orphan_archive(key, &session_id);
         }
     }
 
@@ -1395,6 +1579,7 @@ impl Service {
     pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
         self.forget_hold(key);
         self.kill_departures_of(key, log);
+        self.park_pending_fork_discard(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {
@@ -1425,6 +1610,7 @@ impl Service {
     pub(super) fn end_thread_slot(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Option<String> {
         let key = HarnessKey::Thread(thread_id.to_string());
         self.kill_departures_of(&key, log);
+        self.park_pending_fork_discard(&key);
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(&key) {
@@ -1459,6 +1645,7 @@ impl Service {
     ) -> (Option<String>, Option<OffProtocol>) {
         self.forget_hold(key);
         self.kill_departures_of(key, log);
+        self.park_pending_fork_discard(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         let mut off_protocol = None;
