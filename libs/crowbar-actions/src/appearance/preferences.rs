@@ -236,5 +236,10 @@ fn commit_preferences(
         }
     })?;
     let sync_apps = sync_apps || lock.current().changed_app_choices();
-    Ok(saved(paths, lock, sync_apps.then_some(false)))
+    let projection = if selected {
+        super::projection::Projection::All
+    } else {
+        super::projection::Projection::Changes
+    };
+    Ok(saved(paths, lock, sync_apps.then_some(projection)))
 }

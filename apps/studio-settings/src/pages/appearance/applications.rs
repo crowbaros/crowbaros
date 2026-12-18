@@ -108,7 +108,7 @@ impl Controls {
                 p.muted,
             ));
         for tone in [AppChoice::AlwaysDark, AppChoice::AlwaysLight] {
-            if !self.options.modes.contains(&tone) {
+            if editor.state.latest_revision().is_some() && !self.options.modes.contains(&tone) {
                 panel = panel.child(status(
                     p,
                     gpui::SharedString::from(tone.to_string()),

@@ -234,9 +234,17 @@ impl ThemeStore {
     /// Built-in themes appear first in canonical order, followed by extra system themes
     /// and custom themes sorted alphabetically by name.
     pub fn list_themes(&self) -> Vec<Theme> {
+        self.themes_with_overrides().0
+    }
+
+    /// Return the ordinary catalog and the installed designs hidden by personal entries.
+    pub fn themes_with_overrides(&self) -> (Vec<Theme>, Vec<Theme>) {
         let mut by_id = self.installed();
+        let mut shadowed = Vec::new();
         for theme in scan_theme_dir(&self.user_themes_dir()) {
-            by_id.insert(theme.id.clone(), theme);
+            if let Some(installed) = by_id.insert(theme.id.clone(), theme) {
+                shadowed.push(installed);
+            }
         }
 
         let mut themes: Vec<Theme> = by_id.into_values().collect();
@@ -254,6 +262,13 @@ impl ThemeStore {
                     .then_with(|| a.id.cmp(&b.id)),
             }
         });
+        (themes, shadowed)
+    }
+
+    /// App preferences name the origin as well as the ID, so both editions are selectable.
+    pub fn app_themes(&self) -> Vec<Theme> {
+        let (mut themes, shadowed) = self.themes_with_overrides();
+        themes.extend(shadowed);
         themes
     }
 

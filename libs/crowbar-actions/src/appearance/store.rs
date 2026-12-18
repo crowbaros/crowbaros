@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::revision::{AppearanceRevision, read_locked, store_error};
 use super::types::{Appearance, AppearancePaths, Motion};
+use super::{
+    projection::Projection,
+    revision::{AppearanceRevision, snapshot, store_error},
+};
 use crate::error::ActionError;
 use crowbar_theme::{ActiveTheme, store::AppearanceLock};
 
@@ -30,7 +33,7 @@ pub fn get(paths: &AppearancePaths) -> Result<Appearance, ActionError> {
 pub fn reset(paths: &AppearancePaths) -> Result<SaveResult, ActionError> {
     let from_agent = crate::root_helper::thread_id_from_env().is_some();
     let lock = paths.theme_store().reset_appearance(from_agent).map_err(store_error)?;
-    Ok(saved(paths, lock, Some(true)))
+    Ok(saved(paths, lock, Some(Projection::Retry)))
 }
 
 /// Load the active [`ActiveTheme`] from `paths`'s `ThemeStore`.
@@ -38,10 +41,12 @@ pub fn load_active_theme(paths: &AppearancePaths) -> ActiveTheme {
     paths.theme_store().load_active()
 }
 
-pub(super) fn saved(paths: &AppearancePaths, lock: AppearanceLock, retry: Option<bool>) -> SaveResult {
-    let (revision, active_theme) = read_locked(paths, &lock);
-    let appearance = Appearance::from_saved(revision.choice(), &paths.theme_store());
-    let applications = retry.map(|retry| super::projection::project(paths, lock, retry));
+pub(super) fn saved(paths: &AppearancePaths, lock: AppearanceLock, mode: Option<Projection>) -> SaveResult {
+    let choice = lock.current().clone();
+    let applications = mode.map(|mode| super::projection::project(paths, lock, mode));
+    let store = paths.theme_store();
+    let (revision, active_theme) = snapshot(&store, choice);
+    let appearance = Appearance::from_saved(revision.choice(), &store);
     let theme_sync_warning = applications
         .and_then(super::AppReport::warning)
         .map(|message| format!("Appearance saved. {message}"));

@@ -180,7 +180,7 @@ pub struct AppAppearance {
 
 impl AppAppearance {
     fn choices(saved: &SavedAppearance, store: &ThemeStore) -> std::collections::BTreeMap<Application, Self> {
-        let catalog = store.list_themes();
+        let catalog = store.app_themes();
         let resolve = |choice: &AppChoice| saved.app_design(choice, None, &catalog);
         let dark_available = resolve(&AppChoice::AlwaysDark) != AppDesign::Unavailable;
         let light_available = resolve(&AppChoice::AlwaysLight) != AppDesign::Unavailable;

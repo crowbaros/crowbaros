@@ -12,8 +12,8 @@ pub(super) use catalog::PersonalDesign;
 pub use catalog::{ThemeRemoval, delete_custom_theme, delete_reviewed_theme, review_theme_removal, save_custom_theme};
 
 use super::{
-    Appearance, AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult,
-    ThemeEntry, ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
+    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult, ThemeEntry,
+    ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
 use crowbar_theme::store::{AppearanceLock, WallpaperEdit, releases::ReleaseRef};
@@ -344,9 +344,9 @@ impl PreparedTheme {
     }
 
     fn publish(&self, paths: &AppearancePaths, mut lock: AppearanceLock) -> Result<SaveResult, AppearanceError> {
-        let (current, before) = revision::read_locked(paths, &lock);
+        let (current, _) = revision::read_locked(paths, &lock);
         self.commit_locked(paths, &current, &mut lock)?;
-        Ok(finish(paths, lock, &before))
+        Ok(finish(paths, lock))
     }
 
     fn commit_locked(
@@ -417,16 +417,11 @@ impl PreparedTheme {
     }
 }
 
-fn finish(paths: &AppearancePaths, lock: AppearanceLock, before: &ActiveTheme) -> SaveResult {
-    let store = paths.theme_store();
-    let (revision, active_theme) = revision::read_locked(paths, &lock);
-    let appearance = Appearance::from_saved(revision.choice(), &store);
-    let report = super::projection::project(paths, lock, before.colors != active_theme.colors);
-    SaveResult {
-        appearance,
-        revision,
-        active_theme,
-        theme_sync_warning: report.warning().map(|message| format!("Theme applied. {message}")),
-        applications: Some(report),
-    }
+fn finish(paths: &AppearancePaths, lock: AppearanceLock) -> SaveResult {
+    let mut result = super::store::saved(paths, lock, Some(super::projection::Projection::All));
+    result.theme_sync_warning = result
+        .applications
+        .and_then(super::AppReport::warning)
+        .map(|message| format!("Theme applied. {message}"));
+    result
 }

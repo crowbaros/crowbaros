@@ -336,3 +336,67 @@ fn a_resolved_app_conflict_no_longer_keeps_an_unchanged_draft_open() {
         assert!(!draft.changed());
     }
 }
+
+#[test]
+fn a_personal_override_cannot_hide_an_installed_app_palette_or_a_tone_companion() {
+    let fx = Fixture::new("app-override");
+    let store = fx.paths.theme_store();
+    let installed = Theme::Dark.builtin();
+    let mut copy = installed.clone();
+    copy.colors = builtin::nord().colors;
+    let folder = store.user_themes_dir().join(&copy.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&copy).unwrap()).unwrap();
+    let personal = store.get_theme(&installed.id).unwrap();
+    assert!(!personal.builtin);
+    let mut args = edit([
+        (Editor, AppChoice::AlwaysDark),
+        (Ghostty, AppChoice::specific(&installed)),
+        (Foot, AppChoice::specific(&personal)),
+    ]);
+    args.theme = Some(Theme::Light);
+    let report = set(&fx.paths, &args).unwrap();
+    let saved = store.display_appearance().unwrap();
+    for app in [Editor, Ghostty, Foot] {
+        assert!(report.apps[&app].available && report.apps[&app].dark_available);
+        assert_eq!(
+            saved.app_theme(app).unwrap().colors.canvas,
+            if app == Foot {
+                personal.colors.canvas
+            } else {
+                installed.colors.canvas
+            }
+        );
+    }
+}
+
+#[test]
+fn switching_and_undoing_the_desktop_does_not_reload_an_unchanged_ghostty_palette() {
+    let fx = Fixture::new("independent-reload");
+    let dir = fx.paths.xdg_config_dir().join("ghostty");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config"), "config-file = ../crowbaros/ghostty.conf").unwrap();
+    let paths = fx
+        .paths
+        .clone()
+        .with_session_bus(format!("unix:path={}", fx.root.join("missing").display()));
+    let mut args = edit([(Ghostty, AppChoice::AlwaysDark)]);
+    args.theme = Some(Theme::Light);
+    set(&paths, &args).unwrap();
+    let result = apply_theme_result(&paths, "warm-paper", None).unwrap();
+    assert_eq!(result.applications.unwrap().ghostty, AppStatus::Unchanged);
+    let undo = undo(&paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(undo.appearance.theme, Theme::Light);
+    assert_eq!(undo.applications.unwrap().ghostty, AppStatus::Unchanged);
+    assert_eq!(sync_apps(&paths).unwrap().ghostty, AppStatus::ReloadFailed);
+}
+
+#[test]
+fn choosing_a_desktop_and_an_app_together_sets_up_the_other_apps_on_a_fresh_account() {
+    let fx = Fixture::new("app-first-desktop");
+    let mut args = edit([(Editor, AppChoice::AlwaysLight)]);
+    args.theme = Some(Theme::Dark);
+    let result = set_with_motion(&fx.paths, &args, &NoAnimations).unwrap();
+    assert_eq!(result.applications.unwrap().foot, AppStatus::RestartRequired);
+    assert!(fx.paths.xdg_config_dir().join("gtk-4.0/colors.css").is_file());
+}

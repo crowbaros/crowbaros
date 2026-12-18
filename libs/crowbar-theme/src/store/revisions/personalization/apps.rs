@@ -69,7 +69,7 @@ impl SavedAppearance {
     }
 
     pub(in crate::store::revisions) fn resolve_apps(&mut self, previous: &Self, store: &ThemeStore) -> io::Result<()> {
-        let catalog = std::cell::LazyCell::new(|| store.list_themes());
+        let catalog = std::cell::LazyCell::new(|| store.app_themes());
         for app in Application::ALL {
             let Some(selection) = self.personalization.apps.get(&app) else {
                 continue;

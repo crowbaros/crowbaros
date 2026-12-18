@@ -1317,7 +1317,8 @@ Use one `--app` per program or supply an `apps` object such as
 Only named choices change. The supported keys are `editor`, `foot` and
 `ghostty`. Choose `follow-desktop`, `always-dark`, `always-light`, or
 a specific design from `crowbar theme list` using `installed:ID` (including
-built-ins) or `personal:ID`. Terminals also accept `leave-unchanged`.
+built-ins) or `personal:ID`. Both origins remain selectable when a personal
+theme shares an ID with an installed one. Terminals also accept `leave-unchanged`.
 
 Each result gives the saved `choice`, resolved `theme_id` (null for
 opt-out), and `dark_available` and `light_available` for the desktop

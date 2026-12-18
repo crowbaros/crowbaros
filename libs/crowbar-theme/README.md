@@ -508,7 +508,9 @@ request. The same rule protects a personal `foot.ini` without its palette
 include. A private SHA-256 receipt identifies the last generated file.
 The store recognizes palettes from earlier releases by comparing their
 bytes with known generated output. An edit to a managed palette blocks
-replacement. Retry checks the latest files again.
+replacement. To resume updates, move the edited palette to a safe
+place, check the include in the entry file and run `crowbar appearance sync`.
+Retry checks the latest files again.
 
 **Leave unchanged** skips writes and reloads even during recovery or
 sync. Choosing another mode resumes updates for that terminal when

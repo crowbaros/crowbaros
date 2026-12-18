@@ -337,7 +337,6 @@ fn apply(
             )));
         }
     }
-    let before = lock.current().effective_colors();
     store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
     result.status = HistoryStatus::Applied;
     result.appearance = Appearance::from_saved(lock.current(), &store);
@@ -351,8 +350,7 @@ fn apply(
                 | AppearanceField::HighContrast
         )
     }) {
-        let changed = before != lock.current().effective_colors();
-        let report = super::projection::project(paths, lock, changed);
+        let report = super::projection::project(paths, lock, super::projection::Projection::Changes);
         result.warnings.extend(report.warning());
         result.warnings.extend(report.restart_notice());
         result.applications = Some(report);

@@ -146,6 +146,7 @@ pub(crate) struct AppearanceState {
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
     catalog: Vec<crowbar_theme::Theme>,
+    shadowed: Vec<Design>,
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     trial: Option<appearance::TrialWatch>,
@@ -284,6 +285,7 @@ impl AppearanceState {
             selection: AppearanceEdits::default(),
             live_theme,
             catalog: Vec::new(),
+            shadowed: Vec::new(),
             results: None,
             catalog_draft: None,
             trial: None,
@@ -304,7 +306,9 @@ impl AppearanceState {
         };
         let live_theme = theme::LiveTheme::from_active(active);
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
-        state.catalog = catalog::ordered(appearance::theme_catalog(&state.paths));
+        let (themes, shadowed) = state.paths.theme_store().themes_with_overrides();
+        state.catalog = catalog::ordered(themes);
+        state.shadowed = shadowed;
         match revision {
             Ok(revision) => state.adopt(revision),
             Err(error) => {
@@ -1177,11 +1181,12 @@ impl AppearancePage {
     pub(crate) fn observe(
         &mut self,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
-        catalog: Vec<crowbar_theme::Theme>,
+        (themes, shadowed): (Vec<Design>, Vec<Design>),
         cx: &mut Context<Settings>,
     ) {
         let previous = self.revision_number();
-        self.state.catalog = catalog::ordered(catalog);
+        self.state.catalog = catalog::ordered(themes);
+        self.state.shadowed = shadowed;
         self.state.results = None;
         self.pictures.invalidate();
         if self.state.read == ReadState::Ready
@@ -2018,6 +2023,12 @@ mod tests {
         store.apply_theme(&personal.id, None, None).unwrap();
         let mut state = AppearanceState::load(fx.paths.clone());
         assert_eq!(state.active_palette().canvas, personal.colors.canvas);
+        let origins: std::collections::BTreeSet<_> = state
+            .app_catalog()
+            .filter(|t| t.id == personal.id)
+            .map(|t| t.builtin)
+            .collect();
+        assert_eq!(origins, [false, true].into());
         assert!(!state.theme_selected(Theme::Dark));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         assert_eq!(state.active_palette().canvas, Theme::Dark.builtin().colors.canvas);

@@ -243,7 +243,7 @@ impl fmt::Display for AppearanceError {
 
 impl std::error::Error for AppearanceError {}
 
-fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision, ActiveTheme) {
+pub(super) fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision, ActiveTheme) {
     let active = choice.active(store);
     let preferences = choice.preferences();
     let shipped = choice.shipped_backgrounds(store);

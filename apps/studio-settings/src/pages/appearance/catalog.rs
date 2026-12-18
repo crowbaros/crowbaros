@@ -75,11 +75,15 @@ impl AppearanceState {
     }
 
     pub(super) fn app_catalog(&self) -> impl Iterator<Item = &Design> + Clone {
-        self.catalog.iter().enumerate().filter_map(|(index, entry)| {
-            let extra_preset =
-                index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
-            (!extra_preset).then_some(entry)
-        })
+        self.catalog
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let extra_preset =
+                    index < Theme::ALL.len() && self.catalog.iter().skip(Theme::ALL.len()).any(|t| t.id == entry.id);
+                (!extra_preset).then_some(entry)
+            })
+            .chain(&self.shadowed)
     }
 
     pub(super) fn app_design(&self, choice: &AppChoice) -> AppDesign<'_> {
@@ -127,6 +131,7 @@ impl AppearanceState {
         if self
             .catalog
             .iter()
+            .chain(&self.shadowed)
             .any(|entry| entry.name == design.name && entry != design)
         {
             format!("{} ({} · {})", design.name, origin(design), design.id)

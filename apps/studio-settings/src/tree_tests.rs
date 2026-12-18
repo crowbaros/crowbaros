@@ -507,13 +507,12 @@ pub(crate) mod tests {
         paths: &AppearancePaths,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
     ) {
-        use crowbar_actions::appearance;
         cx.update(|_, cx| {
             view.update(cx, |settings, cx| {
                 settings
                     .pages
                     .appearance
-                    .observe(snapshot, appearance::theme_catalog(paths), cx);
+                    .observe(snapshot, paths.theme_store().themes_with_overrides(), cx);
                 cx.notify();
             });
         });
