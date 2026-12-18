@@ -389,6 +389,7 @@ impl AppearanceState {
     pub(super) fn finish_picture(
         &mut self,
         result: Option<Result<appearance::PhotoEdit, appearance::AppearanceError>>,
+        preview_epoch: u64,
     ) {
         self.busy = false;
         self.status.clear();
@@ -404,7 +405,14 @@ impl AppearanceState {
                 {
                     self.error = Some("The desktop changed. Review the wallpaper and try again.".into());
                 } else {
+                    let had_draft = self.has_unsaved_edits();
                     self.stage_picture(Some(edit));
+                    if self.preview_epoch != preview_epoch {
+                        self.preview_paused = true;
+                        if had_draft {
+                            self.status = super::PREVIEW_ENDED.into();
+                        }
+                    }
                     return;
                 }
             }

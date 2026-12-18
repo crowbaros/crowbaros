@@ -85,7 +85,8 @@ the draft is visible only in Settings. It stays available for editing.
 Only one app can preview the desktop at a time. A preview lasts up to
 two minutes from the last edit. Undo, closing the editor or locking
 the screen releases it. Leaving Appearance keeps your draft in Settings
-and releases the desktop for other apps. When you return, the next edit
+and releases the desktop for other apps. A picture that finishes loading
+after you leave stays in the draft. When you return, the next edit
 starts a new preview. If another app saves a change, the new desktop
 stays visible until you make another edit. After desktop recovery, undo
 or reload the old draft before starting a new preview.

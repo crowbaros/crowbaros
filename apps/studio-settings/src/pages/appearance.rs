@@ -153,6 +153,7 @@ pub(crate) struct AppearanceState {
     trial: Option<appearance::TrialWatch>,
     desktop_preview: bool,
     preview_paused: bool,
+    preview_epoch: u64,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -295,6 +296,7 @@ impl AppearanceState {
             trial: None,
             desktop_preview: false,
             preview_paused: false,
+            preview_epoch: 0,
             previewing: false,
             load_error: false,
             error: None,
@@ -690,6 +692,7 @@ impl AppearanceState {
         self.trial = None;
         self.desktop_preview = false;
         self.preview_paused = true;
+        self.preview_epoch = self.preview_epoch.wrapping_add(1);
     }
 
     fn mark_changed(&mut self) {
@@ -1744,6 +1747,36 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_can_start_a_preview_only_if_no_pause_followed_the_request() {
+        let fx = TempAppearance::new("picture-preview");
+        let path = fx.root.join("sky.png");
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([14, 32, 68, 255]))
+            .save(&path)
+            .unwrap();
+        let picture = appearance::PhotoEdit::Pin(appearance::PersonalPicture::read(&path).unwrap());
+        for already_paused in [false, true] {
+            for leave in [false, true] {
+                let mut state = AppearanceState::load(fx.paths.clone());
+                if already_paused {
+                    state.pause_preview();
+                }
+                let epoch = state.preview_epoch;
+                state.busy = true;
+                if leave {
+                    state.pause_preview();
+                }
+                state.finish_picture(Some(Ok(picture.clone())), epoch);
+                assert!(state.photo_lock());
+                assert_eq!(state.live_edit().is_some(), !leave);
+                assert!(state.toggle(AppearanceToggle::ReducedMotion));
+                assert!(state.live_edit().is_some());
+                assert!(state.undo());
+                assert!(!state.photo_lock());
+            }
+        }
+    }
+
+    #[test]
     fn selecting_another_preset_does_not_claim_the_previous_designs_held_pixels() {
         let fx = TempAppearance::new("held-pixels");
         appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
@@ -2750,7 +2783,7 @@ mod tests {
         let replacement = publish_accent(&fx.paths, "#587dfb");
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), active);
-        state.finish_picture(Some(Err(failure)));
+        state.finish_picture(Some(Err(failure)), state.preview_epoch);
         assert_eq!(state.accent(), Some(replacement.accent));
         let paths = state.begin_store_check().unwrap();
         state.finish_store_check(appearance::load_for_edit(&paths));

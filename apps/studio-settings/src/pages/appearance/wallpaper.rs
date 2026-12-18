@@ -122,6 +122,7 @@ impl Controls {
 
 pub(super) fn stage(state: &super::AppearanceState, shown: Status, follow: bool, cx: &mut Context<Settings>) {
     let paths = state.paths.clone();
+    let preview_epoch = state.preview_epoch;
     let staged = state.selection.theme || state.selection.wallpaper;
     let selection = (!follow).then(|| crowbar_ui::choose_file("Use across themes", cx));
     cx.spawn(async move |this, cx| {
@@ -146,7 +147,7 @@ pub(super) fn stage(state: &super::AppearanceState, shown: Status, follow: bool,
         };
         let _ = this.update(cx, |this, cx| {
             let page = &mut this.pages.appearance;
-            page.state.finish_picture(result);
+            page.state.finish_picture(result, preview_epoch);
             page.check_store(cx);
             cx.notify();
         });

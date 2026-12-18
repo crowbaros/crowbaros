@@ -1114,7 +1114,7 @@ pub(crate) mod tests {
                 Some(crate::pages::appearance::PreviewScope::Desktop)
             )
         };
-        for action in ["ctrl-z", "expire", "leave", "ctrl-s"] {
+        for action in ["ctrl-z", "expire", "leave", "leave-picking", "return-picking", "ctrl-s"] {
             let peer = preview_fixture::receive(&listener);
             keypress(cx, "right");
             cx.condition(&view, |s, _| showing(s)).await;
@@ -1124,10 +1124,28 @@ pub(crate) mod tests {
             assert!(!shown.edit.keep_wallpaper);
             assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
             assert_eq!(store.display_appearance().unwrap(), before);
-            if action == "leave" {
+            if matches!(action, "leave" | "leave-picking" | "return-picking") {
+                let picking = action != "leave";
+                let photo = dir.path().join("photo.png");
+                if picking {
+                    image::RgbaImage::from_pixel(2, 1, image::Rgba([12, 34, 56, 255]))
+                        .save(&photo)
+                        .unwrap();
+                    keypress(cx, "ctrl-shift-w");
+                    assert!(cx.did_prompt_for_paths());
+                }
                 click_control(cx, Role::Tab, "Displays");
                 shown.assert_released();
-                click_control(cx, Role::Tab, "Appearance");
+                if action == "return-picking" {
+                    click_control(cx, Role::Tab, "Appearance");
+                }
+                if picking {
+                    cx.simulate_path_prompt_response(|_| Some(vec![photo]));
+                    cx.run_until_parked();
+                }
+                if action != "return-picking" {
+                    click_control(cx, Role::Tab, "Appearance");
+                }
                 cx.read(|cx| {
                     let page = &view.read(cx).pages.appearance;
                     assert!(page.has_unsaved_edits());
@@ -1139,6 +1157,10 @@ pub(crate) mod tests {
                 let next = peer.join().unwrap();
                 assert_ne!(next.edit.settings.reduced_motion, before.preferences().reduced_motion);
                 assert_eq!(next.edit.active.theme_id, "nullkeel-light");
+                if picking {
+                    let (_, pixels) = crowbar_theme::wallpaper::decode(&next.pixels).unwrap();
+                    assert_eq!(pixels, [12, 34, 56, 255].repeat(2));
+                }
                 keypress(cx, "ctrl-z");
                 next.assert_released();
             } else if action == "expire" {
