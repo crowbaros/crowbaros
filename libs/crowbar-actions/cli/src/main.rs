@@ -309,7 +309,12 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         if encoded.len() >= 256 * 1024
             && matches!(
                 id,
-                ActionId::AppearanceHistory | ActionId::AppearanceRestore | ActionId::ThemeUndo
+                ActionId::AppearanceHistory
+                    | ActionId::AppearanceRestore
+                    | ActionId::ThemeUndo
+                    | ActionId::TransferStatus
+                    | ActionId::TransferDevices
+                    | ActionId::TransferSet
             )
         {
             encoded = output.to_string();

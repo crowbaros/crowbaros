@@ -1,7 +1,7 @@
 # crowbar-protocol
 
 The desktop's wire contracts for CrowbarOS Rust components (`base/launcher`,
-`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
+`base/notify`, `base/transfer`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
 and `apps/lever-settings`): what each service and its clients say to one
 another, defined once so both ends share one definition.
 
@@ -170,6 +170,36 @@ links none of what is here (`xtask` checks it,
   hold it to Fulcrum's contract files in
   `compositor/tests/fixtures/settings-bridge/` and the capabilities exchange
   in `compositor/tests/fixtures/shell-control/`.
+
+- **`transfer`** carries requests, replies and events for the person's
+  [Transfer service](../../base/README.md#nearby-transfers). Both ends check
+  the peer UID with `SO_PEERCRED` on `/run/user/<uid>/crowbar-transfer/socket`.
+  Tests can set `CROWBAR_TRANSFER_SOCKET` to a private socket. Each line
+  contains one JSON object, at most 1 MiB including its newline. Readers
+  ignore additional fields and reject unknown operations and incomplete lines.
+
+  `exchange(&Request)` validates the request before connecting and returns
+  one `Reply`. The `op` field names `status`, `devices`, `set`, `send`, `recent`,
+  `accept`, `decline` or `cancel`. Settings include discoverability, the local
+  alias, the download folder and trusted certificate fingerprints. An
+  `accept` names a pending transfer by ID. Its optional `trust` flag asks
+  the service to remember a verified sender. A `send` names a fingerprint
+  or unique alias and up to 256 items. File and folder paths are absolute
+  and at most 4096 bytes. Each text or HTTP(S) URL can occupy up to 32 KiB
+  of UTF-8 within the line limit.
+
+  A `sent` reply identifies a queued send by ID. Follow that ID in the
+  `active` and `outgoing` arrays of `status`. Each finished send carries
+  its ID, alias, fingerprint, timestamp and `result` (`completed`, `failed`
+  or `cancelled`). A failure carries a `message`. The service keeps up to
+  64 outcomes in memory, newest first, within 128 KiB. The separate
+  `recent` array holds received items.
+
+  `subscribe()` sends `events`, reads `subscribed` and returns an iterator
+  over `Event` lines tagged by `kind`. Subscribe before reading `status` to
+  follow changes to settings, discovery, requests awaiting review, progress,
+  completion, cancellation and failures. Reconnect and refresh the snapshot
+  after a disconnect. File contents travel directly between LocalSend peers.
 
 ## Test
 

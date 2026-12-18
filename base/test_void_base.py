@@ -687,7 +687,7 @@ class Desktop(BuildFixture):
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
-            'crowbar-notify', 'crowbar'])
+            'crowbar-notify', 'crowbar', 'crowbar-transfer'])
         self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -1568,10 +1568,19 @@ class DesktopServicesCheck(unittest.TestCase):
             crowbar_launcher="fail: {}: unable to change to service directory: file does not exist")))
         self.assertFalse(self.passes(''))
 
+    def test_transfer_runs_with_the_persons_account_and_desktop_environment(self):
+        self.assertEqual(image.PROGRAMS['crowbar-transfer'], 'base/transfer')
+        run = (rootfs.HERE / 'desktop/transfer-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('exec chpst -u "$PERSON:', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-transfer'))
+        self.assertFalse(self.passes(self.status(crowbar_transfer='down: {}: 12s')))
+
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -1579,7 +1588,7 @@ class DesktopServicesCheck(unittest.TestCase):
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
-                        'crowbar-monitor-status', 'crowbar-apps'):
+                        'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):

@@ -10,6 +10,7 @@ mod releases;
 mod spelling;
 mod suggestions;
 mod theme;
+mod transfer;
 mod trials;
 
 use crowbar_actions::{
@@ -94,7 +95,7 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
     let out = home.run(&["describe"], None);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(
-        out.stdout.len() <= 256 * 1024,
+        out.stdout.len() <= crowbar_ipc::frames::DEFAULT_MAX_FRAME,
         "crowbar describe printed {} bytes",
         out.stdout.len()
     );

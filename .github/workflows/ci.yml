@@ -185,7 +185,7 @@ jobs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
-      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-spelling crowbar-theme crowbar-vendor-apps xtask"
+      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-spelling crowbar-theme crowbar-transfer crowbar-transfer-service crowbar-vendor-apps xtask"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

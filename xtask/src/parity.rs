@@ -174,6 +174,14 @@ impl std::fmt::Display for Bypass {
 /// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
+        surface: "Transfer",
+        actions: &["TransferStatus", "TransferSet", "TransferDevices", "TransferSend"],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["transfer.json", "/api/localsend/v2/"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
         required_calls: &[

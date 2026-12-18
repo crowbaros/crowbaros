@@ -201,7 +201,7 @@ def desktop_oom_scores(out):
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
-                    "crowbar-monitor-status", "crowbar-apps")
+                    "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -1592,7 +1592,7 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps")
+                   "lever", "pipewire", "monitor-status", "apps", "transfer")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"

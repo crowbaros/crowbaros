@@ -41,18 +41,17 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
 /// depend on which is decided here, by [`validate_graph`], and nowhere else.
 const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "ureq", "backhand", "liblzma", "ruzstd"];
 
-/// The vendor-app installer and the HTTP and archive crates it alone may
-/// bring: a workspace crate that resolves any of the latter must have got
-/// it through the installer.
 const INSTALLER: &str = "crowbar-vendor-apps";
+const TRANSFER: &str = "crowbar-transfer";
+const TRANSFER_SERVICE: &str = "crowbar-transfer-service";
 
 /// The apps that install vendor apps, and so the only apps that may link
 /// [`INSTALLER`].
 const INSTALLING_APPS: &[&str] = &["crowbaros-lever-settings", "crowbaros-software"];
-const INSTALLER_ONLY_CRATES: &[&str] = &["ureq", "backhand", "liblzma", "ruzstd"];
+const INSTALLER_DEPENDENCIES: &[&str] = &["ureq", "backhand", "liblzma", "ruzstd"];
 
 /// The `crowbar` command, which installs through [`INSTALLER`] and may name
-/// one of [`INSTALLER_ONLY_CRATES`] for its tests alone: they pack the
+/// one of [`INSTALLER_DEPENDENCIES`] for its tests alone: they pack the
 /// releases they install from.
 const COMMAND: &str = "crowbar-cli";
 
@@ -85,7 +84,9 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
         "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
-        "crowbar-spelling" | "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" => Some(Layer::Domain),
+        "crowbar-spelling" | "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" | TRANSFER => {
+            Some(Layer::Domain)
+        }
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"
         | "crowbaros-editor"
@@ -98,9 +99,8 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         | "crowbaros-theme-studio"
         | "crowbaros-viewer" => Some(Layer::App),
         "crowbar-cli" => Some(Layer::Command),
-        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" => {
-            Some(Layer::Base)
-        }
+        "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal"
+        | TRANSFER_SERVICE => Some(Layer::Base),
         "crowbar-lever" | "crowbar-agent" => Some(Layer::Lever),
         "xtask" => Some(Layer::Tooling),
         "fulcrum-codegen" => Some(Layer::CompositorCodegen),
@@ -124,7 +124,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         };
     };
 
-    if src_name == dep_name {
+    if src_name == dep_name || (dep_name == TRANSFER && src_name != TRANSFER_SERVICE) {
         return false;
     }
 
@@ -132,7 +132,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         Layer::Foundation => src_name == "crowbar-protocol" && dep_name == "crowbar-ipc",
         Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
         Layer::Domain => match src_name {
-            "crowbar-spelling" | "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-spelling" | "crowbar-theme" | TRANSFER => matches!(dst_layer, Layer::Foundation),
             "crowbar-actions" => {
                 matches!(dst_layer, Layer::Foundation)
                     || matches!(dep_name, "crowbar-theme" | "crowbar-spelling" | "fulcrum-wire")
@@ -150,6 +150,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
                 || (dep_name == "fulcrum-wire" && dep_kind == DepKind::Dev)
         }
         Layer::Base => match src_name {
+            TRANSFER_SERVICE => matches!(dst_layer, Layer::Foundation) || dep_name == TRANSFER,
             "crowbar-person" => matches!(dst_layer, Layer::Foundation),
             "crowbar-helpers" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-person",
             "crowbar-launcher" => {
@@ -237,7 +238,7 @@ pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
 
     if let Some(node) = graph.crates.get(COMMAND) {
         for dep in &node.deps {
-            if dep.kind != DepKind::Dev && INSTALLER_ONLY_CRATES.contains(&dep.name.as_str()) {
+            if dep.kind != DepKind::Dev && INSTALLER_DEPENDENCIES.contains(&dep.name.as_str()) {
                 errors.push(format!(
                     "`{COMMAND}` may name `{}` under `[dev-dependencies]` alone: its tests pack the releases they install from, and the command itself installs through `{INSTALLER}`",
                     dep.name
@@ -434,9 +435,6 @@ fn resolved_closure<'a>(resolved: &'a ResolvedGraph, root: &str) -> BTreeSet<&'a
         .collect()
 }
 
-/// Finds each root workspace crate that resolves one of
-/// [`INSTALLER_ONLY_CRATES`] without resolving [`INSTALLER`], through any
-/// chain of dependencies.
 pub(crate) fn installer_reach_errors(resolved: &ResolvedGraph, root_members: &BTreeSet<String>) -> Vec<String> {
     let mut errors = Vec::new();
     for member in root_members {
@@ -444,10 +442,18 @@ pub(crate) fn installer_reach_errors(resolved: &ResolvedGraph, root_members: &BT
         if member == INSTALLER || closure.contains(INSTALLER) {
             continue;
         }
-        for &heavy in INSTALLER_ONLY_CRATES {
+        for &heavy in INSTALLER_DEPENDENCIES {
+            if heavy == "ureq" && (member == TRANSFER || (member == TRANSFER_SERVICE && closure.contains(TRANSFER))) {
+                continue;
+            }
             if closure.contains(heavy) {
+                let allowed = if heavy == "ureq" {
+                    format!("`{INSTALLER}` or `{TRANSFER}`")
+                } else {
+                    format!("`{INSTALLER}`")
+                };
                 errors.push(format!(
-                    "`{member}` links `{heavy}`, which only a program that depends on `{INSTALLER}` may"
+                    "`{member}` links `{heavy}`, which may only come through {allowed}"
                 ));
             }
         }
@@ -613,6 +619,22 @@ mod tests {
                 vec![("crowbar-ipc", DepKind::Normal), ("serde", DepKind::Normal)],
             ),
             ("crowbar-spelling", vec![]),
+            (
+                TRANSFER,
+                vec![
+                    ("crowbar-protocol", DepKind::Normal),
+                    ("crowbar-fs", DepKind::Normal),
+                    ("ureq", DepKind::Normal),
+                ],
+            ),
+            (
+                TRANSFER_SERVICE,
+                vec![
+                    ("crowbar-ipc", DepKind::Normal),
+                    ("crowbar-protocol", DepKind::Normal),
+                    (TRANSFER, DepKind::Normal),
+                ],
+            ),
             ("crowbar-theme", vec![("crowbar-fs", DepKind::Normal)]),
             (
                 "crowbar-actions",
@@ -861,6 +883,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_transfer_service_links_the_localsend_engine() {
+        assert_edge_rejected("crowbar-actions", TRANSFER, DepKind::Normal);
+        assert_edge_rejected("crowbaros-editor", TRANSFER, DepKind::Normal);
+        assert_edge_rejected(COMMAND, TRANSFER, DepKind::Normal);
+        assert_edge_rejected("crowbar-launcher", TRANSFER, DepKind::Normal);
+        assert_edge_rejected(TRANSFER_SERVICE, INSTALLER, DepKind::Normal);
+        assert_edge_rejected(TRANSFER, "crowbar-actions", DepKind::Normal);
+        let members = [TRANSFER, TRANSFER_SERVICE, "crowbar-actions"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let mut graph = resolved(&[
+            (TRANSFER, &["ureq"]),
+            (TRANSFER_SERVICE, &[TRANSFER]),
+            ("crowbar-actions", &["serde"]),
+        ]);
+        assert!(installer_reach_errors(&graph, &members).is_empty());
+        link(&mut graph, TRANSFER, "ruzstd");
+        link(&mut graph, "serde", "ureq");
+        let errors = installer_reach_errors(&graph, &members);
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().any(|e| e.contains("`crowbar-actions` links `ureq`")));
+    }
+
+    #[test]
     fn the_crowbar_command_is_a_leaf_with_no_ui() {
         assert_edge_rejected("crowbar-cli", "crowbar-ui", DepKind::Normal);
         assert_edge_rejected("crowbar-cli", "gpui-pre", DepKind::Normal);
@@ -875,7 +922,7 @@ mod tests {
         let with = |kind: DepKind| {
             let mut graph = valid_baseline_graph();
             let command = graph.crates.get_mut(COMMAND).unwrap();
-            for &name in INSTALLER_ONLY_CRATES {
+            for &name in INSTALLER_DEPENDENCIES {
                 command.deps.push(DepEdge {
                     name: name.to_owned(),
                     kind,
@@ -886,8 +933,8 @@ mod tests {
         with(DepKind::Dev).unwrap();
         for kind in [DepKind::Normal, DepKind::Build] {
             let errors = with(kind).unwrap_err();
-            assert_eq!(errors.len(), INSTALLER_ONLY_CRATES.len(), "{errors:?}");
-            for (error, name) in errors.iter().zip(INSTALLER_ONLY_CRATES) {
+            assert_eq!(errors.len(), INSTALLER_DEPENDENCIES.len(), "{errors:?}");
+            for (error, name) in errors.iter().zip(INSTALLER_DEPENDENCIES) {
                 assert!(
                     error.starts_with(&format!(
                         "`crowbar-cli` may name `{name}` under `[dev-dependencies]` alone"
@@ -1105,15 +1152,15 @@ mod tests {
     fn deny_wrappers_must_match_the_layering() {
         let graph = valid_baseline_graph();
         let members = root_members(&graph);
-        let exact = deny_with_wrappers("ureq", &["crowbar-vendor-apps"]);
+        let exact = deny_with_wrappers("ureq", &[INSTALLER, TRANSFER]);
         let errors = deny_wrapper_errors(&exact, &graph, &members);
         assert!(!errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 
-        let too_wide = deny_with_wrappers("ureq", &["crowbar-vendor-apps", "crowbar-notify"]);
+        let too_wide = deny_with_wrappers("ureq", &[INSTALLER, TRANSFER, "crowbar-notify"]);
         let errors = deny_wrapper_errors(&too_wide, &graph, &members);
         assert!(errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 
-        let too_narrow = deny_with_wrappers("ureq", &[]);
+        let too_narrow = deny_with_wrappers("ureq", &[INSTALLER]);
         let errors = deny_wrapper_errors(&too_narrow, &graph, &members);
         assert!(errors.iter().any(|msg| msg.contains("`ureq`")), "{errors:?}");
 

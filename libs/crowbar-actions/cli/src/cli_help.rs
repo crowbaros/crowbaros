@@ -344,5 +344,18 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar vendor-apps update [<name>...] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::TransferStatus | ActionId::TransferDevices => format!(
+            "Usage: crowbar transfer {} [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
+        ActionId::TransferSet => format!(
+            "Usage: crowbar transfer set [--discoverable <true|false>] [--alias <name>] [--download-dir <folder>] [--revoke-peer <fingerprint>] [--json]\n       crowbar transfer set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::TransferSend => format!(
+            "Usage: crowbar transfer send <peer> [<path>...] [--text <text>] [--url <url>] [--json]\n       crowbar transfer send --input <json|-> [--json]\n\n{}\nSupply at least one path, text, or URL. JSON paths must be absolute.\n",
+            desc.description
+        ),
     }
 }

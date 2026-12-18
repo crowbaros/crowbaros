@@ -39,6 +39,7 @@ use crate::software::{
 };
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
+use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs,
     VendorAppsShowArgs, VendorAppsUpdateArgs,
@@ -163,6 +164,10 @@ pub fn run_json_streaming_in(
             | ActionId::AppearanceRemove
             | ActionId::AppearanceRestore
             | ActionId::ThemeUndo
+            | ActionId::TransferStatus
+            | ActionId::TransferSet
+            | ActionId::TransferDevices
+            | ActionId::TransferSend
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -422,6 +427,26 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for apps start: {e}")))?;
             let result = apps::start(&parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TransferStatus => {
+            let parsed: TransferStatusArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer status: {e}")))?;
+            serde_json::json!(transfer::status(&parsed)?)
+        }
+        ActionId::TransferSet => {
+            let parsed: TransferSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer set: {e}")))?;
+            serde_json::json!(transfer::set(&parsed)?)
+        }
+        ActionId::TransferDevices => {
+            let parsed: TransferDevicesArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer devices: {e}")))?;
+            serde_json::json!(transfer::devices(&parsed)?)
+        }
+        ActionId::TransferSend => {
+            let parsed: TransferSendArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer send: {e}")))?;
+            serde_json::json!(transfer::send(&parsed)?)
         }
         ActionId::InputGet => {
             let paths = ctx

@@ -51,6 +51,11 @@ _Avoid_: Update manifest, latest.json
 The compositor, the shell, and the apps running on Base: what the person sees and works in.
 _Avoid_: Alpha desktop, session
 
+**Transfer**:
+Sending or receiving files, folders, text or links between nearby devices
+using LocalSend. The person reviews each incoming transfer unless they have
+trusted the sending device and it proves its identity.
+
 **The person's account**:
 The one account on the machine that belongs to the person. It has their home, its password unlocks the desktop, and apps run as it.
 _Avoid_: `crowbar-person`, app user

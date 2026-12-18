@@ -1,4 +1,5 @@
 mod history;
+mod transfer;
 
 use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
 
@@ -469,6 +470,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::TransferStatus => transfer::status(output),
+        ActionId::TransferSet => transfer::config(output),
+        ActionId::TransferDevices => transfer::devices(output),
+        ActionId::TransferSend => format!(
+            "Started transfer {}",
+            output["id"].as_str().unwrap_or_default().escape_debug()
+        ),
         ActionId::SpellingGet | ActionId::SpellingSet => format!("Check spelling as I type: {}", output["enabled"]),
         ActionId::SpellingAdd => "The word is in your personal dictionary.".to_owned(),
         ActionId::SpellingRemove => "The word is absent from your personal dictionary.".to_owned(),

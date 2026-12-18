@@ -25,6 +25,8 @@ PEERS = {
     "editor": ("crowbar-launcher", "trials::connections"),
 }
 COMMANDS = {"crowbar-cli": "crowbar", "crowbaros-theme-studio": "crowbaros-theme-studio"}
+MAX_CATALOG_BYTES = 4 * 1024 * 1024
+MAX_ACTION_OUTPUT_BYTES = 256 * 1024
 INTERFACE = {"family": "inter", "size": "large", "weight": "regular"}
 MONOSPACE = {"family": "jetbrains-mono", "size": "medium", "weight": "semibold"}
 
@@ -335,7 +337,7 @@ class Account:
 
     def agent_undo(self):
         raw = self.run("crowbar", "describe")
-        assert len(raw.encode()) <= 256 * 1024
+        assert len(raw.encode()) <= MAX_CATALOG_BYTES
         actions = {(a["thing"], a["act"]): a for a in json.loads(raw)["actions"]}
 
         def invoke(key, arguments, mutates):
@@ -343,6 +345,7 @@ class Account:
             assert action["mutates"] == mutates and not action["needs_root"]
             assert arguments.keys() <= action["input_schema"]["properties"].keys()
             result = self.run("crowbar", *key, "--json", "--input", "-", data=json.dumps(arguments))
+            assert len(result.encode()) <= MAX_ACTION_OUTPUT_BYTES
             return json.loads(result)
 
         current = invoke(("appearance", "get"), {}, False)

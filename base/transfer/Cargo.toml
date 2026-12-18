@@ -1,0 +1,27 @@
+[package]
+name = "crowbar-transfer-service"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "CrowbarOS person's LocalSend transfer service"
+
+[[bin]]
+name = "crowbar-transfer"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+crowbar-transfer = { path = "../../libs/crowbar-transfer" }
+rustix = { workspace = true, features = ["event"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

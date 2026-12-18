@@ -2,7 +2,9 @@ use super::MAX_INPUT_BYTES;
 use crowbar_actions::appearance::{Theme, Wallpaper};
 use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
+use crowbar_actions::transfer::item_from_path;
 use crowbar_actions::{apps, input, power, software};
+use crowbar_protocol::transfer::TransferItem;
 use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::str::FromStr;
@@ -60,6 +62,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::SnapshotsList
         | ActionId::ServicesList
         | ActionId::WindowsList
+        | ActionId::TransferStatus
+        | ActionId::TransferDevices
         | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -70,6 +74,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
+        ActionId::TransferSet => parse_transfer_set_flags(flags),
+        ActionId::TransferSend => parse_transfer_send_flags(flags),
         ActionId::AppearanceHistory
         | ActionId::AppearancePin
         | ActionId::AppearanceRemove
@@ -630,6 +636,82 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
     }
+}
+
+fn transfer_path(value: &str) -> Result<String, ActionError> {
+    std::path::absolute(value)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .filter(|_| !value.is_empty())
+        .ok_or_else(|| ActionError::invalid_input("Provide a UTF-8 path to a file or folder."))
+}
+
+fn transfer_option<'a>(
+    flag: &str,
+    inline: Option<&'a str>,
+    args: &mut impl Iterator<Item = &'a str>,
+) -> Result<&'a str, ActionError> {
+    inline
+        .or_else(|| args.next().filter(|arg| !arg.starts_with("--")))
+        .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+}
+
+fn parse_transfer_set_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut result = Map::new();
+    let mut args = flags.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (flag, inline) = split_flag(arg);
+        let mut value = || transfer_option(flag, inline, &mut args);
+        let (key, setting) = match flag {
+            "--discoverable" => ("discoverable", json!(parse_bool(flag, value()?)?)),
+            "--alias" => ("alias", json!(value()?)),
+            "--download-dir" => ("download_dir", json!(transfer_path(value()?)?)),
+            "--revoke-peer" => ("revoke_peer", json!(value()?)),
+            _ => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{flag}' for transfer set."
+                )));
+            }
+        };
+        if result.insert(key.into(), setting).is_some() {
+            return Err(ActionError::invalid_input(format!(
+                "{flag} may only be specified once."
+            )));
+        }
+    }
+    Ok(Value::Object(result))
+}
+
+fn parse_transfer_send_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut args = flags.iter().map(String::as_str);
+    let Some(peer) = args.next().filter(|value| !value.starts_with('-')) else {
+        return Err(ActionError::invalid_input("Provide a device fingerprint or alias."));
+    };
+    let mut items = Vec::new();
+    let mut paths_only = false;
+    while let Some(arg) = args.next() {
+        if !paths_only && arg == "--" {
+            paths_only = true;
+        } else if paths_only || !arg.starts_with('-') {
+            items.push(item_from_path(&transfer_path(arg)?)?);
+        } else {
+            let (flag, inline) = split_flag(arg);
+            match flag {
+                "--text" => items.push(TransferItem::Text {
+                    text: transfer_option(flag, inline, &mut args)?.into(),
+                }),
+                "--url" => items.push(TransferItem::Url {
+                    url: transfer_option(flag, inline, &mut args)?.into(),
+                }),
+                _ => {
+                    return Err(ActionError::invalid_input(format!(
+                        "Unknown option '{flag}' for transfer send."
+                    )));
+                }
+            }
+        }
+    }
+    Ok(json!({"peer": peer, "items": items}))
 }
 
 fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
