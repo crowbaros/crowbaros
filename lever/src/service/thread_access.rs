@@ -309,6 +309,20 @@ impl PermissionCheck {
         }
     }
 
+    fn check_readiness(&mut self, service: &Service, permit: &ThreadPermit) -> Poll<Result<(), RequestOutcome>> {
+        match permit.instance_readiness(service) {
+            InstanceReadiness::Ready => Poll::Ready(Ok(())),
+            InstanceReadiness::Checking => {
+                self.folders = None;
+                self.allowances = None;
+                self.waiting_for_instances = true;
+                self.waited_for_instances = true;
+                Poll::Pending
+            }
+            InstanceReadiness::Unavailable(err) => Poll::Ready(Err(err)),
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         service: &mut Service,
@@ -336,15 +350,8 @@ impl PermissionCheck {
             return Poll::Ready(Err(unavailable()));
         }
         permit.verified.get_or_insert_with(|| verified.clone());
-        match permit.instance_readiness(service) {
-            InstanceReadiness::Ready => {}
-            InstanceReadiness::Checking => {
-                self.folders = None;
-                self.waiting_for_instances = true;
-                self.waited_for_instances = true;
-                return Poll::Pending;
-            }
-            InstanceReadiness::Unavailable(err) => return Poll::Ready(Err(err)),
+        if self.check_readiness(service, permit)?.is_pending() {
+            return Poll::Pending;
         }
         let denied = || {
             error_outcome(
@@ -364,22 +371,17 @@ impl PermissionCheck {
         if !allowed {
             return Poll::Ready(Err(denied()));
         }
-        match permit.instance_readiness(service) {
-            InstanceReadiness::Ready => {}
-            InstanceReadiness::Checking => {
-                self.folders = None;
-                self.allowances = None;
-                self.waiting_for_instances = true;
-                self.waited_for_instances = true;
-                return Poll::Pending;
-            }
-            InstanceReadiness::Unavailable(err) => return Poll::Ready(Err(err)),
+        if !permit.base_current(service) {
+            return Poll::Ready(Err(stale()));
         }
         if permit.send
             && !permit.instance.sensitive_env.is_empty()
             && service.resolve_harness_config(&permit.instance.id).is_err()
         {
             return Poll::Ready(Err(denied()));
+        }
+        if !permit.base_current(service) {
+            return Poll::Ready(Err(stale()));
         }
         Poll::Ready(Ok(()))
     }

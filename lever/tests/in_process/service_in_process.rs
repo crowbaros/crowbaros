@@ -2139,6 +2139,8 @@ struct ShareFulcrumState {
     root_grants: std::collections::HashSet<String>,
     allowance_checks: Vec<(String, String)>,
     stall_allowances: bool,
+    hold_allowances: bool,
+    held_allowances: Vec<(u32, bool)>,
     snapshot: serde_json::Value,
     clipboard: serde_json::Value,
     selection: serde_json::Value,
@@ -3289,6 +3291,8 @@ impl FakeShareFulcrum {
             root_grants: Default::default(),
             allowance_checks: Vec::new(),
             stall_allowances: false,
+            hold_allowances: false,
+            held_allowances: Vec::new(),
             snapshot: enriched_snapshot_a(),
             clipboard: json!({
                 "reply": "clipboard",
@@ -3366,6 +3370,19 @@ impl FakeShareFulcrum {
                             use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1;
                             let (bridge, queue, snap) = {
                                 let mut g = st_idle.lock().unwrap();
+                                if g.agent_manager != 0 && !g.hold_allowances && !g.held_allowances.is_empty() {
+                                    let manager = g.agent_manager;
+                                    for (serial, allowed) in std::mem::take(&mut g.held_allowances) {
+                                        fake_wl_send(
+                                            c,
+                                            manager,
+                                            crowbar_agent_manager_v1::Event::ThreadAllowances {
+                                                serial,
+                                                allowed: u32::from(allowed),
+                                            },
+                                        );
+                                    }
+                                }
                                 if g.agent_manager != 0
                                     && let Some(threads) = g.thread_asks.take()
                                 {
@@ -3574,7 +3591,9 @@ impl FakeShareFulcrum {
                                                                     .is_some_and(|v| v == "allowance")
                                                         })
                                                 });
-                                            if !g.stall_allowances {
+                                            if g.hold_allowances {
+                                                g.held_allowances.push((serial, allowed));
+                                            } else if !g.stall_allowances {
                                                 fake_wl_send(
                                                     &mut conn,
                                                     manager_id,

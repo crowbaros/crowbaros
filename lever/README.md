@@ -2587,7 +2587,11 @@ For both actions, Lever checks the caller, both folders and the harness
 restrictions in Lever Settings and enclosing folders. It rechecks them
 before delivery. If either session began before the project was registered
 and Lever cannot verify the running harness's folder, continue that thread
-from the drawer before trying again.
+from the drawer before trying again. Once the folders are verified,
+`send_thread` waits while Lever checks harness sign-in and refuses with the
+harness state if the target harness is not signed in, locked, switched off,
+not installed or an unsupported version; `stop_thread` does not wait for
+harness sign-in.
 
 Fulcrum's version 3 manager must confirm that the caller covers the
 destination's root and share allowances, including pending shares, or that

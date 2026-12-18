@@ -122,6 +122,8 @@ pub(super) struct Action {
     choice: Option<CatalogChoice>,
     stage: Stage,
     approved: bool,
+    initial_check: bool,
+    started_during_check: bool,
     deadline: Instant,
 }
 
@@ -218,6 +220,8 @@ impl Action {
             choice,
             stage: Stage::Checking(PermissionCheck::default()),
             approved: false,
+            initial_check: true,
+            started_during_check: service.checking_instances(),
             deadline: Instant::now() + Duration::from_secs(180),
         })
     }
@@ -390,8 +394,9 @@ impl Action {
 
 impl Action {
     fn waiting_for_instances(&self, service: &Service) -> bool {
-        matches!(&self.stage, Stage::Checking(check) if check.waiting_for_instances())
-            || (matches!(self.stage, Stage::Catalog) && service.checking_instances())
+        (matches!(&self.stage, Stage::Checking(check) if check.waiting_for_instances())
+            || matches!(self.stage, Stage::Catalog))
+            && service.checking_instances()
     }
 
     fn advance(
@@ -403,11 +408,16 @@ impl Action {
     ) -> Poll<Result<Option<ReplyFrame>, RequestOutcome>> {
         let thread = &self.permit.target;
         if Instant::now() >= self.deadline {
-            return Poll::Ready(Err(if self.waiting_for_instances(service) {
-                checking_instances()
-            } else {
-                stale()
-            }));
+            return Poll::Ready(Err(
+                if self.waiting_for_instances(service)
+                    && self.permit.base_current(service)
+                    && Target::read(service, thread).as_ref() == Some(&self.target)
+                {
+                    checking_instances()
+                } else {
+                    stale()
+                },
+            ));
         }
         if let Stage::Starting(turn) = self.stage {
             return service.action_prompt_sent(thread, turn).map(|sent| {
@@ -446,29 +456,25 @@ impl Action {
             }
             return Poll::Pending;
         }
+        let mut refresh_model = false;
         if let Stage::Checking(check) = &mut self.stage {
             if check.poll(service, &mut self.permit)?.is_pending() {
                 return Poll::Pending;
             }
-            if check.take_waited_for_instances()
-                && !self.approved
-                && self.choice.is_none()
-                && self.request.is_some()
-                && (self.target.meta.working_turn.is_none() || self.delivery == Delivery::Restart)
-            {
-                self.permit.model = service.model_for_message(
-                    &self.permit.instance.id,
-                    &self.target.meta.cwd,
-                    None,
-                    self.target.meta.model.clone(),
-                );
-            }
+            let initial = std::mem::take(&mut self.initial_check);
+            let waited = check.take_waited_for_instances();
+            refresh_model = initial && (self.started_during_check || waited);
         } else {
             if !self.permit.base_current(service) {
                 return Poll::Ready(Err(stale()));
             }
-            if let InstanceReadiness::Unavailable(err) = self.permit.instance_readiness(service) {
-                return Poll::Ready(Err(err));
+            match self.permit.instance_readiness(service) {
+                InstanceReadiness::Ready => {}
+                InstanceReadiness::Checking => return Poll::Pending,
+                InstanceReadiness::Unavailable(_) => {
+                    self.stage = Stage::Checking(PermissionCheck::default());
+                    return Poll::Pending;
+                }
             }
         }
         let thread = &self.permit.target;
@@ -483,6 +489,18 @@ impl Action {
         if let Some(request) = &mut self.request {
             service.select_catalog_folder(&self.permit.instance.id, &self.target.meta.cwd, folder);
             request.catalog_folder = Some(folder);
+        }
+        if refresh_model
+            && self.choice.is_none()
+            && self.request.is_some()
+            && (self.target.meta.working_turn.is_none() || self.delivery == Delivery::Restart)
+        {
+            self.permit.model = service.model_for_message(
+                &self.permit.instance.id,
+                &self.target.meta.cwd,
+                None,
+                self.target.meta.model.clone(),
+            );
         }
         self.check_send(service)?;
         if let Some(choice) = &mut self.choice {
@@ -674,6 +692,25 @@ impl Service {
 
     pub(in super::super) fn next_thread_action(&self) -> Option<Duration> {
         self.mcp.actions.values().map(|action| action.wait(self)).min()
+    }
+
+    /// Reports whether `peer`'s pending thread action is waiting on an instance probe.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn thread_action_waiting_for_instances_for_test(&self, peer: u64) -> bool {
+        self.mcp
+            .actions
+            .get(&peer)
+            .is_some_and(|action| action.waiting_for_instances(self))
+    }
+
+    /// Expires `peer`'s pending thread action deadline immediately.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_thread_action_for_test(&mut self, peer: u64) -> bool {
+        let Some(action) = self.mcp.actions.get_mut(&peer) else {
+            return false;
+        };
+        action.deadline = Instant::now();
+        true
     }
 
     pub(in super::super) fn advance_thread_actions(&mut self, effects: &mut Effects, log: &mut Log) {
