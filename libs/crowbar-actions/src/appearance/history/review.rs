@@ -21,7 +21,7 @@ impl UndoValue {
         }
         let palettes;
         let (from, to) = match self.field {
-            AppearanceField::App(app) => {
+            AppearanceField::App(app) if !current.personalization().same_app(app, proposed.personalization()) => {
                 palettes = (
                     current.personalization().app_palette(app),
                     proposed.personalization().app_palette(app),

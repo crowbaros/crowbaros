@@ -836,10 +836,10 @@ impl AppearanceLock {
             next.high_contrast = prefs.high_contrast;
             next
         };
-        if personalization.values != self.current.personalization {
+        self.apply_personalization(&mut next, personalization)?;
+        if next.personalization != self.current.personalization {
             next.generation = self.current.generation.saturating_add(1);
         }
-        self.apply_personalization(&mut next, personalization)?;
         next.artwork.wallpaper = prefs.wallpaper;
         let replacement = match wallpaper {
             WallpaperEdit::Keep => {

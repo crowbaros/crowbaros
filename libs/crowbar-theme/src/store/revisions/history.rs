@@ -438,6 +438,7 @@ impl Before {
         }
         let theme = self.design.is_some();
         if later.design.is_some() && theme {
+            self.apps.retain(|&app, _| !saved.before.automatic_tone(app, saved));
             self.design = None;
             self.background = None;
             conflicts.push(AppearanceField::Theme);

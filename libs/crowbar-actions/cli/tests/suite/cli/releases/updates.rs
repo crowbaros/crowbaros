@@ -579,6 +579,7 @@ fn repeating_a_tone_choice_adopts_a_newly_available_companion_only_on_request() 
     success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
     let choose = ["appearance", "set", "--app", "editor=always-light", "--json"];
     success(&home, &choose);
+    success(&home, &["theme", "apply", "nord", "--json"]);
     success(&home, &["theme", "apply", "harbor", "--json"]);
     let human = home.run(&["appearance", "get"], None);
     let message = String::from_utf8(human.stdout).unwrap();
@@ -599,7 +600,28 @@ fn repeating_a_tone_choice_adopts_a_newly_available_companion_only_on_request() 
         message.contains("Repeat the choice to use the new variant."),
         "{message}"
     );
+    assert_eq!(saved["revision"], 3);
+    let review = success(&home, &["theme", "undo", "2", "--review", "--json"]);
+    assert_eq!(review["fields"], json!([]));
+    let kept = success(
+        &home,
+        &[
+            "theme",
+            "undo",
+            "2",
+            "--overlap",
+            "keep",
+            "--expected-revision",
+            "3",
+            "--json",
+        ],
+    );
+    assert_eq!(kept["status"], "unchanged");
+    assert_eq!(success(&home, &["appearance", "get", "--json"]), saved);
+    let store = home.appearance_paths().theme_store();
+    let generation = store.load_active().generation;
     let repeated = success(&home, &choose);
+    assert_eq!(store.load_active().generation, generation + 1);
     assert_eq!(repeated["apps"]["editor"]["theme_id"], "harbor-day");
     assert_eq!(repeated["apps"]["editor"]["available"], true);
 }

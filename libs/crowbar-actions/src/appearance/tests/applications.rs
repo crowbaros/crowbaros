@@ -583,3 +583,24 @@ fn differing_canvas_colors_distinguish_two_editions_in_a_draft_conflict() {
         assert!(labels[0].contains(&format!("#{color:06x}")), "{labels:?}");
     }
 }
+
+#[test]
+fn an_identical_undo_overlap_reports_the_same_app_value() {
+    let fx = Fixture::new("app-same-overlap");
+    let first = edit([(Editor, AppChoice::specific(&builtin::nullkeel_light()))]);
+    set(&fx.paths, &first).unwrap();
+    let change = set(&fx.paths, &edit([(Editor, AppChoice::specific(&builtin::nord()))])).unwrap();
+    set(&fx.paths, &first).unwrap();
+    let review = undo(
+        &fx.paths,
+        &ThemeUndoArgs {
+            revision: Some(change.revision),
+            review: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(review.conflicts, [AppearanceField::App(Editor)]);
+    let label = review.undo_overlaps().next().unwrap();
+    assert!(label.ends_with("(same value)"), "{label}");
+}
