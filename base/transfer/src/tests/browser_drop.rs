@@ -165,6 +165,43 @@ fn owner_disconnect_and_idle_both_retire_the_private_link() {
 }
 
 #[test]
+fn connected_lan_addresses_come_first_without_offering_disconnected_or_duplicate_interfaces() {
+    use nix::ifaddrs::InterfaceAddress;
+    use nix::net::if_::InterfaceFlags as Flags;
+    use std::net::{IpAddr, Ipv6Addr};
+
+    let running = Flags::IFF_UP | Flags::IFF_RUNNING;
+    let adapter = |name: &str, address: IpAddr, flags| InterfaceAddress {
+        interface_name: name.into(),
+        flags,
+        address: Some(SocketAddr::new(address, 0).into()),
+        netmask: None,
+        broadcast: None,
+        destination: None,
+    };
+    let public = IpAddr::from([192, 0, 2, 1]);
+    let local = IpAddr::from([192, 168, 255, 254]);
+    let unique = IpAddr::from(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1));
+    let entries = [
+        adapter("public", public, running),
+        adapter("down", [192, 0, 2, 2].into(), Flags::IFF_UP),
+        adapter("lan6", unique, running),
+        adapter("lan", local, running),
+        adapter("duplicate", local, running),
+        adapter("loop", [192, 0, 2, 3].into(), running | Flags::IFF_LOOPBACK),
+    ];
+    let mut reverse = entries.clone();
+    reverse.reverse();
+    for order in [entries, reverse] {
+        let result = browser::connected_interfaces(order);
+        assert_eq!(
+            result.iter().map(|i| i.address).collect::<Vec<_>>(),
+            [local, unique, public]
+        );
+    }
+}
+
+#[test]
 fn the_public_request_requires_a_connected_non_loopback_interface() {
     let fixture = Fixture::new(local(), WAIT);
     for address in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST] {

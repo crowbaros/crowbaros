@@ -47,8 +47,10 @@ as the command for settings and sends.
 ## Browser Drop
 
 Use **Browser Drop** on a trusted network to share with someone who has
-only a browser. Choose a network address, then **Start sharing**. Scan
-the QR code or use **Copy link** on a device connected to that network.
+only a browser. Choose a network address, then **Start sharing**.
+Transfer lists private addresses first and keeps your selection when
+you refresh if the address is still connected. Scan the QR code or use
+**Copy link** on a device connected to that network.
 The connection uses plain HTTP. Anyone with the link can upload files and
 text and download the items you share. Keep the link private.
 

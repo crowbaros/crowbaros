@@ -7,7 +7,7 @@ use crowbar_protocol::transfer::{
 };
 use crowbar_transfer::browser::{BrowserDropCallbacks, BrowserDropConfig, BrowserDropServer};
 use crowbar_transfer::now_seconds;
-use nix::ifaddrs::getifaddrs;
+use nix::ifaddrs::{InterfaceAddress, getifaddrs};
 use nix::net::if_::InterfaceFlags;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -27,9 +27,15 @@ fn eligible(address: IpAddr) -> bool {
 }
 
 pub(super) fn interfaces() -> io::Result<Vec<BrowserInterface>> {
+    Ok(connected_interfaces(getifaddrs()?))
+}
+
+pub(super) fn connected_interfaces(entries: impl IntoIterator<Item = InterfaceAddress>) -> Vec<BrowserInterface> {
     let mut interfaces = Vec::new();
-    for interface in getifaddrs()? {
-        if !interface.flags.contains(InterfaceFlags::IFF_UP)
+    for interface in entries {
+        if !interface
+            .flags
+            .contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING)
             || interface.flags.contains(InterfaceFlags::IFF_LOOPBACK)
             || !valid_alias(&interface.interface_name)
         {
@@ -49,9 +55,15 @@ pub(super) fn interfaces() -> io::Result<Vec<BrowserInterface>> {
             });
         }
     }
-    interfaces.sort_by_key(|interface| interface.address);
+    interfaces.sort_by_key(|interface| {
+        let local = match interface.address {
+            IpAddr::V4(ip) => ip.is_private(),
+            IpAddr::V6(ip) => ip.is_unique_local(),
+        };
+        (!local, interface.address)
+    });
     interfaces.dedup_by_key(|interface| interface.address);
-    Ok(interfaces)
+    interfaces
 }
 
 fn callbacks(shared: &Arc<Shared>) -> BrowserDropCallbacks {
