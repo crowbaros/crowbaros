@@ -74,7 +74,7 @@ impl CommandSender {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
+            delegate: None,
         });
     }
 
@@ -307,7 +307,10 @@ fn review_targets_reply(
             key: key.clone(),
             targets,
         }),
-        Reply::Error { .. } => agent_event_of_reply(reply),
+        Reply::Error { message, .. } => Some(AgentEvent::ReviewTargetsError {
+            key: key.clone(),
+            message,
+        }),
         _ => None,
     }
 }
@@ -553,7 +556,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
-                    reviewer,
+                    delegate,
                 } => ClientRequest::Send {
                     draft_key,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
@@ -568,7 +571,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
-                    reviewer,
+                    delegate,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel {

@@ -209,12 +209,12 @@ pub(in super::super) enum ProjectCheck {
         cwd: String,
         reserved: Vec<Folder>,
     },
-    SendReviewer {
+    SendDelegate {
         client: SendClient,
         request: Box<ClientRequest>,
         folders: ReviewFolders,
     },
-    DrainReviewer {
+    DrainDelegate {
         thread: String,
         queued_id: String,
         person_retry: bool,
@@ -326,11 +326,11 @@ impl ProjectCheck {
                 },
                 DirectoryRequest::Send(send) => send.thread.as_deref(),
             },
-            Self::SendReviewer { request, .. } => match request.as_ref() {
+            Self::SendDelegate { request, .. } => match request.as_ref() {
                 ClientRequest::Send { thread, .. } => thread.as_deref(),
                 _ => None,
             },
-            Self::DrainReviewer { thread, .. } => Some(thread),
+            Self::DrainDelegate { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
             Self::Capture { thread, .. } => thread.as_deref(),
             Self::Review { thread, .. } => thread.as_deref(),
@@ -361,8 +361,8 @@ impl ProjectCheck {
             | Self::Assign { folders, .. }
             | Self::Prompt { folders, .. }
             | Self::Steer { folders, .. }
-            | Self::SendReviewer { folders, .. }
-            | Self::DrainReviewer { folders, .. } => (
+            | Self::SendDelegate { folders, .. }
+            | Self::DrainDelegate { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -693,7 +693,7 @@ impl Service {
     pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
         self.instances.projects.iter().any(|job| match &job.request {
             Some((_, ProjectCheck::Automatic { start, .. })) => start.thread == thread,
-            Some((_, ProjectCheck::DrainReviewer { thread: target, .. })) => target == thread,
+            Some((_, ProjectCheck::DrainDelegate { thread: target, .. })) => target == thread,
             _ => false,
         })
     }
@@ -774,7 +774,7 @@ impl Service {
             Some((_, ProjectCheck::Destination { request, .. })) => {
                 request.send_thread().and_then(Option::as_deref) == Some(thread)
             }
-            Some((_, ProjectCheck::SendReviewer { request, .. })) => matches!(
+            Some((_, ProjectCheck::SendDelegate { request, .. })) => matches!(
                 request.as_ref(),
                 ClientRequest::Send {
                     thread: Some(target),
@@ -802,7 +802,7 @@ impl Service {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
             if turn.is_none()
-                && let Some((Some(peer), ProjectCheck::SendReviewer { request, .. })) = &pending.request
+                && let Some((Some(peer), ProjectCheck::SendDelegate { request, .. })) = &pending.request
                 && let ClientRequest::Send {
                     thread: target,
                     draft_key,
@@ -824,7 +824,7 @@ impl Service {
                 continue;
             }
             if turn.is_none()
-                && let Some((_, ProjectCheck::DrainReviewer { thread: target, .. })) = &pending.request
+                && let Some((_, ProjectCheck::DrainDelegate { thread: target, .. })) = &pending.request
                 && thread.is_none_or(|id| target == id)
             {
                 pending.request = None;
@@ -931,7 +931,7 @@ impl Service {
         }
         let automatic = matches!(
             check,
-            ProjectCheck::Automatic { .. } | ProjectCheck::DrainReviewer { .. }
+            ProjectCheck::Automatic { .. } | ProjectCheck::DrainDelegate { .. }
         );
         let failed = || {
             error_outcome(
@@ -954,7 +954,7 @@ impl Service {
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
-            ProjectCheck::DrainReviewer {
+            ProjectCheck::DrainDelegate {
                 queued_id,
                 folders: ReviewFolders { cwd, .. },
                 ..
@@ -969,7 +969,7 @@ impl Service {
                 }
             }
             ProjectCheck::Review { cwd, .. }
-            | ProjectCheck::SendReviewer {
+            | ProjectCheck::SendDelegate {
                 folders: ReviewFolders { cwd, .. },
                 ..
             }

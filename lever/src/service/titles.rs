@@ -1030,7 +1030,7 @@ mod tests {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
+            delegate: None,
             answer: answer.into(),
             state: "done".into(),
             error: None,

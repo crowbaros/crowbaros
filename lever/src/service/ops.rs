@@ -6,7 +6,7 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::{ReviewDelivery, ReviewerCheck};
+use super::delegation::{DelegateCheck, ReviewDelivery};
 use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -58,7 +58,7 @@ enum StartFolder {
 pub(super) enum Drain<'a> {
     Automatic(&'a CheckedStarts),
     Person(Option<&'a [Folder]>),
-    Reviewer {
+    Delegate {
         queued_id: &'a str,
         person_retry: bool,
         folders: &'a ReviewFolders,
@@ -565,7 +565,7 @@ impl Service {
     pub(super) fn drain_queues_after(
         &mut self,
         checked: &CheckedStarts,
-        reviewer_drains_ran: bool,
+        delegate_drains_ran: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
@@ -573,7 +573,7 @@ impl Service {
             .turns
             .threads_wanting_drain()
             .filter(|(tid, delay)| {
-                (checked.is_empty() && !reviewer_drains_ran)
+                (checked.is_empty() && !delegate_drains_ran)
                     || delay.is_zero() && !self.turns.is_drain_stuck(tid)
                     || checked
                         .iter()
@@ -768,7 +768,7 @@ impl Service {
         }
     }
 
-    fn retry_reviewer_drain(&mut self, thread_id: &str, person_retry: bool) {
+    fn retry_delegate_drain(&mut self, thread_id: &str, person_retry: bool) {
         if person_retry {
             self.turns.want_drain(thread_id.to_owned());
         }
@@ -813,7 +813,7 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        let person_retry = matches!(drain, Drain::Person(_) | Drain::Reviewer { person_retry: true, .. });
+        let person_retry = matches!(drain, Drain::Person(_) | Drain::Delegate { person_retry: true, .. });
         if !person_retry || !queued.from_person {
             match self.queue_needs_person(thread_id) {
                 Ok(false) => {}
@@ -851,30 +851,30 @@ impl Service {
                 return;
             }
         }
-        let (folder, resolved_reviewer) = if let Some(reviewer) = &queued.reviewer {
-            let exact = crowbar_protocol::lever::SendReviewer::Exact {
-                instance: reviewer.instance.clone(),
-                model: reviewer.model.clone(),
-                effort: reviewer.effort.clone(),
+        let (folder, resolved_delegate) = if let Some(delegate) = &queued.delegate {
+            let exact = crowbar_protocol::lever::SendDelegate::Exact {
+                instance: delegate.instance.clone(),
+                model: delegate.model.clone(),
+                effort: delegate.effort.clone(),
             };
             let (folder, check_cwd, folders, result) = match drain {
-                Drain::Reviewer {
+                Drain::Delegate {
                     queued_id,
                     folders,
                     result,
                     ..
                 } if queued_id == queued.id => {
                     if self.delegation_settings().is_some() && !self.review_settings_current(folders.revision) {
-                        self.retry_reviewer_drain(thread_id, person_retry);
+                        self.retry_delegate_drain(thread_id, person_retry);
                         return;
                     }
                     let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
-                        self.retry_reviewer_drain(thread_id, person_retry);
+                        self.retry_delegate_drain(thread_id, person_retry);
                         return;
                     };
                     let folder = if person_retry {
                         if matches!(result.destination, Some(Err(ProjectError::Storage(_)))) {
-                            self.retry_reviewer_drain(thread_id, person_retry);
+                            self.retry_delegate_drain(thread_id, person_retry);
                             return;
                         }
                         let checked_folders = result
@@ -889,14 +889,14 @@ impl Service {
                         checked_folders.map(FolderFingerprint::checked)
                     } else {
                         let Ok(expected) = self.recorded().queued_folder(&queued.id) else {
-                            self.retry_reviewer_drain(thread_id, person_retry);
+                            self.retry_delegate_drain(thread_id, person_retry);
                             return;
                         };
                         if expected.is_none() && meta.cwd == default_cwd() {
                             None
                         } else if result.destination.is_some() {
                             let Some(instance) = self.resolve_thread_instance(&meta) else {
-                                self.retry_reviewer_drain(thread_id, person_retry);
+                                self.retry_delegate_drain(thread_id, person_retry);
                                 return;
                             };
                             match self.checked_automatic_folder(
@@ -909,7 +909,7 @@ impl Service {
                             ) {
                                 StartFolder::Ready(folder) => folder,
                                 StartFolder::Retry => {
-                                    self.retry_reviewer_drain(thread_id, person_retry);
+                                    self.retry_delegate_drain(thread_id, person_retry);
                                     return;
                                 }
                                 StartFolder::Changed | StartFolder::Checking => {
@@ -930,20 +930,20 @@ impl Service {
                     if self.checking_automatic_start(thread_id) {
                         return;
                     }
-                    let (query_cwd, needs_check) = match self.check_send_reviewer_preflight(Some(thread_id), None) {
+                    let (query_cwd, needs_check) = match self.check_send_delegate_preflight(Some(thread_id), None) {
                         Ok(checked) => checked,
                         Err(outcome) => {
                             if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code)
                                 == Some(&ErrorCode::StorageError)
                             {
-                                self.retry_reviewer_drain(thread_id, person_retry);
+                                self.retry_delegate_drain(thread_id, person_retry);
                                 return;
                             }
                             let reason = outcome
                                 .reply
                                 .as_ref()
                                 .and_then(ReplyFrame::refusal_message)
-                                .unwrap_or("The requested reviewer is no longer available.")
+                                .unwrap_or("The requested delegate is no longer available.")
                                 .to_owned();
                             self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
                             let note = format!("Queued message dropped: {reason}");
@@ -955,14 +955,14 @@ impl Service {
                         Ok(Some(QueuedFolder::Checked(_))) => true,
                         Ok(_) => false,
                         Err(_) => {
-                            self.retry_reviewer_drain(thread_id, person_retry);
+                            self.retry_delegate_drain(thread_id, person_retry);
                             return;
                         }
                     };
                     if needs_check || needs_checked_folder {
                         let outcome = self.start_project_check(
                             None,
-                            ProjectCheck::DrainReviewer {
+                            ProjectCheck::DrainDelegate {
                                 thread: thread_id.to_owned(),
                                 queued_id: queued.id.clone(),
                                 person_retry,
@@ -970,7 +970,7 @@ impl Service {
                             },
                         );
                         if outcome.reply.is_some() {
-                            self.retry_reviewer_drain(thread_id, person_retry);
+                            self.retry_delegate_drain(thread_id, person_retry);
                         }
                         return;
                     }
@@ -981,26 +981,26 @@ impl Service {
                     (None, query_cwd, None, None)
                 }
             };
-            match self.resolve_send_reviewer(&ReviewerCheck {
+            match self.resolve_send_delegate(&DelegateCheck {
                 thread: Some(thread_id),
                 cwd: &check_cwd,
                 parent_instance: None,
                 parent_mode: None,
-                reviewer: &exact,
+                delegate: &exact,
                 folders,
                 result,
             }) {
                 Ok(resolved) => (folder, Some(resolved)),
                 Err(outcome) => {
                     if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) {
-                        self.retry_reviewer_drain(thread_id, person_retry);
+                        self.retry_delegate_drain(thread_id, person_retry);
                         return;
                     }
                     let reason = outcome
                         .reply
                         .as_ref()
                         .and_then(ReplyFrame::refusal_message)
-                        .unwrap_or("The requested reviewer is no longer available.")
+                        .unwrap_or("The requested delegate is no longer available.")
                         .to_owned();
                     self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
                     let note = format!("Queued message dropped: {reason}");
@@ -1036,7 +1036,7 @@ impl Service {
                         }
                     }
                 }
-                (None, Drain::Reviewer { .. }) => return,
+                (None, Drain::Delegate { .. }) => return,
             };
             (folder, None)
         };
@@ -1075,7 +1075,7 @@ impl Service {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
-                request.resolved_reviewer = resolved_reviewer;
+                request.resolved_delegate = resolved_delegate;
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -1509,7 +1509,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         if let ClientRequest::Send {
-            reviewer: Some(_),
+            delegate: Some(_),
             ref thread,
             ref cwd,
             ref draft_key,
@@ -1519,7 +1519,7 @@ impl Service {
             if client.caller != SendCaller::Person {
                 return error_outcome(
                     ErrorCode::Unauthorized,
-                    "Only the person can name a reviewer target on a message.",
+                    "Only the person can name a delegate target on a message.",
                 );
             }
             if let Some(key) = draft_key.as_deref() {
@@ -1529,7 +1529,7 @@ impl Service {
                     Ok(false) => {}
                 }
             }
-            let (query_cwd, needs_check) = match self.check_send_reviewer_preflight(thread.as_deref(), cwd.as_deref()) {
+            let (query_cwd, needs_check) = match self.check_send_delegate_preflight(thread.as_deref(), cwd.as_deref()) {
                 Ok(checked) => checked,
                 Err(outcome) => return outcome,
             };
@@ -1540,7 +1540,7 @@ impl Service {
             if needs_check {
                 return self.check_project_folders(
                     client.peer_id,
-                    ProjectCheck::SendReviewer {
+                    ProjectCheck::SendDelegate {
                         client,
                         request: Box::new(request),
                         folders: self.review_folders(query_cwd),
@@ -1710,7 +1710,7 @@ impl Service {
         }
     }
 
-    pub(super) fn checked_send_reviewer(
+    pub(super) fn checked_send_delegate(
         &mut self,
         client: SendClient,
         request: ClientRequest,
@@ -1834,13 +1834,13 @@ impl Service {
                 shares,
                 images,
                 documents,
-                reviewer,
+                delegate,
             } => {
-                let resolved_reviewer = if let Some(ref send_reviewer) = reviewer {
+                let resolved_delegate = if let Some(ref send_delegate) = delegate {
                     if client.caller != SendCaller::Person {
                         return error_outcome(
                             ErrorCode::Unauthorized,
-                            "Only the person can name a reviewer target on a message.",
+                            "Only the person can name a delegate target on a message.",
                         );
                     }
                     let effective_cwd = cwd.clone().unwrap_or_else(default_cwd);
@@ -1856,12 +1856,12 @@ impl Service {
                         });
                         (parent_instance, parent_mode)
                     };
-                    match self.resolve_send_reviewer(&ReviewerCheck {
+                    match self.resolve_send_delegate(&DelegateCheck {
                         thread: thread.as_deref(),
                         cwd: &effective_cwd,
                         parent_instance,
                         parent_mode,
-                        reviewer: send_reviewer,
+                        delegate: send_delegate,
                         folders: review_check.map(|(f, _)| f),
                         result: review_check.map(|(_, r)| r),
                     }) {
@@ -1891,8 +1891,8 @@ impl Service {
                     shares,
                     images,
                     documents,
-                    reviewer,
-                    resolved_reviewer,
+                    delegate,
+                    resolved_delegate,
                     pre_saved_images: Vec::new(),
                     pre_saved_documents: Vec::new(),
                 };
@@ -1974,7 +1974,7 @@ impl Service {
                         Ok(_) => {}
                     }
                 }
-                if request.reviewer.is_some() || request.resolved_reviewer.is_some() {
+                if request.delegate.is_some() || request.resolved_delegate.is_some() {
                     return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
                 }
                 if !request.images.is_empty()
@@ -2919,7 +2919,7 @@ impl Service {
         if busy {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
-                && request.resolved_reviewer.is_none()
+                && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
@@ -3447,10 +3447,10 @@ impl Service {
         let documents_json = (!files.documents.is_empty())
             .then(|| serde_json::to_string(&files.documents).ok())
             .flatten();
-        let reviewer_json = request
-            .resolved_reviewer
+        let delegate_json = request
+            .resolved_delegate
             .as_ref()
-            .and_then(|reviewer| serde_json::to_string(reviewer).ok());
+            .and_then(|delegate| serde_json::to_string(delegate).ok());
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
             SendOrigin::TaskResult(group) => self
@@ -3466,7 +3466,7 @@ impl Service {
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
-                    reviewer: reviewer_json.as_deref(),
+                    delegate: delegate_json.as_deref(),
                 },
                 prepared.started_at,
             ),
@@ -3970,7 +3970,7 @@ impl Service {
                 },
                 images: files.images.clone(),
                 documents: files.documents.clone(),
-                reviewer: request.resolved_reviewer.clone(),
+                delegate: request.resolved_delegate.clone(),
             }
             .into(),
         };
@@ -4105,7 +4105,7 @@ impl Service {
                 share_audits: attached.audits,
                 user_images: files.images,
                 user_documents: files.documents,
-                reviewer: request.resolved_reviewer.clone(),
+                delegate: request.resolved_delegate.clone(),
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 model_inherited: target.new_thread

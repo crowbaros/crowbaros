@@ -1013,8 +1013,8 @@ pub(crate) enum AgentIntent {
     RemoveStagedImage(u64),
     /// Remove a single staged draft document chip from the current thread.
     RemoveStagedDocument(u64),
-    /// Remove the staged reviewer target chip from the current thread.
-    RemoveStagedReviewer,
+    /// Remove the staged delegate target chip from the current thread.
+    RemoveStagedDelegate,
     /// Remove all staged draft images and documents from the current thread.
     ClearAttachments,
     /// Dismiss any inline attachment notice banner.

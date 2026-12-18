@@ -182,7 +182,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
-        reviewer: None,
+        delegate: None,
         acts: Vec::new(),
         thoughts: Vec::new(),
         compactions: Vec::new(),
@@ -504,7 +504,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         state: "queued".into(),
         images: Vec::new(),
         documents: Vec::new(),
-        reviewer: None,
+        delegate: None,
     }];
     second.steered = vec![Steer {
         text: "It runs from cron, not as a service.".into(),

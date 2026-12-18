@@ -993,12 +993,12 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn turn_reviewer(
+    pub(super) fn turn_delegate(
         &self,
         thread_id: &str,
         turn_number: u64,
-    ) -> Result<Option<crowbar_protocol::lever::TurnReviewer>, String> {
-        self.store.turn_reviewer(thread_id, turn_number)
+    ) -> Result<Option<crowbar_protocol::lever::TurnDelegate>, String> {
+        self.store.turn_delegate(thread_id, turn_number)
     }
 
     pub(super) fn turn_has_other_review(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {

@@ -1080,14 +1080,14 @@ class Desktop(BuildFixture):
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
         for phrase in (
-            'One named reviewer target on a message',
+            'One named delegation target on a message',
             'ask the person first',
             'Applies:',
             'Stays idle:',
             'Hone',
         ):
             self.assertIn(phrase, delegation)
-        self.assertIn('reviewer target', entry)
+        self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
     def test_installed_guides_name_the_calling_harness_on_both_artwork_commands(self):

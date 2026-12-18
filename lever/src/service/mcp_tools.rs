@@ -443,7 +443,7 @@ impl Service {
                     };
                 let (title, detail) = match review_ask {
                     reviews::ReviewAsk::Substitution { requested, proposed } => (
-                        "Replace requested reviewer",
+                        "Replace requested delegate",
                         format!("Requested: {}\nProposed: {proposed}\n\n{arguments}", requested.label()),
                     ),
                     reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => (tool, arguments.to_string()),

@@ -181,13 +181,13 @@ impl Service {
         }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
-        let mut reviewer_drains = Vec::new();
+        let mut delegate_drains = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
-                ProjectCheck::SendReviewer {
+                ProjectCheck::SendDelegate {
                     client,
                     request,
                     folders,
@@ -196,17 +196,17 @@ impl Service {
                         crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
                         _ => None,
                     };
-                    let mut outcome = self.checked_send_reviewer(client, *request, &folders, &result, log);
+                    let mut outcome = self.checked_send_delegate(client, *request, &folders, &result, log);
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(draft));
                     outcome
                 }
-                ProjectCheck::DrainReviewer {
+                ProjectCheck::DrainDelegate {
                     thread,
                     queued_id,
                     person_retry,
                     folders,
                 } => {
-                    reviewer_drains.push((thread, queued_id, person_retry, folders, result));
+                    delegate_drains.push((thread, queued_id, person_retry, folders, result));
                     continue;
                 }
                 ProjectCheck::Destination {
@@ -403,11 +403,11 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.finish_tasks(log));
-        let had_reviewer_drains = !reviewer_drains.is_empty();
-        for (thread_id, queued_id, person_retry, folders, result) in reviewer_drains {
+        let had_delegate_drains = !delegate_drains.is_empty();
+        for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {
             self.drain_queue(
                 &thread_id,
-                super::ops::Drain::Reviewer {
+                super::ops::Drain::Delegate {
                     queued_id: &queued_id,
                     person_retry,
                     folders: &folders,
@@ -419,7 +419,7 @@ impl Service {
         }
         effects
             .broadcasts
-            .extend(self.drain_queues_after(&starts, had_reviewer_drains, log));
+            .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects
             .broadcasts

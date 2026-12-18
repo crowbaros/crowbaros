@@ -364,6 +364,10 @@ impl CatalogFetches {
     pub(super) fn forget_commands(&mut self) {
         self.asked_commands = None;
     }
+
+    pub(super) fn forget_review_targets(&mut self) {
+        self.asked_review_targets = None;
+    }
 }
 
 /// Whether closing `closed` should reset `asked_offer`.

@@ -31,7 +31,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) removed_quotes: usize,
     pub(crate) staged_images: Vec<StagedImage>,
     pub(crate) staged_documents: Vec<StagedDocument>,
-    pub(crate) staged_reviewer: Option<crowbar_protocol::lever::TurnReviewer>,
+    pub(crate) staged_delegate: Option<crowbar_protocol::lever::TurnDelegate>,
     pub(crate) attachment_notice: Option<String>,
     pub(crate) draft_threads: HashSet<String>,
     pub(crate) unsent_threads: Vec<UnsentThreadDraft>,
@@ -142,7 +142,7 @@ impl AgentController {
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
-            staged_reviewer: self.composer.current_reviewer(&self.state),
+            staged_delegate: self.composer.current_delegate(&self.state),
             attachment_notice: if self.composer.save_failed {
                 Some("Drafts could not be saved. Keep the shell open and check local storage.".into())
             } else {

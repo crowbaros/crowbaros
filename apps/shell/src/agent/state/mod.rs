@@ -110,6 +110,7 @@ pub(crate) use super::types::ReviewTargetsKey;
 struct ReviewTargetsCache {
     key: ReviewTargetsKey,
     targets: Vec<LeverReviewTarget>,
+    error: Option<String>,
     known: bool,
 }
 
@@ -139,20 +140,42 @@ impl InstanceCatalog {
 
     fn clear_review_targets(&mut self) {
         self.review_targets.targets.clear();
+        self.review_targets.error = None;
         self.review_targets.known = false;
     }
 
     fn set_review_targets(&mut self, key: ReviewTargetsKey, targets: Vec<LeverReviewTarget>) -> bool {
-        let changed =
-            !self.review_targets.known || self.review_targets.key != key || self.review_targets.targets != targets;
+        let changed = !self.review_targets.known
+            || self.review_targets.key != key
+            || self.review_targets.targets != targets
+            || self.review_targets.error.is_some();
         self.review_targets.key = key;
         self.review_targets.targets = targets;
+        self.review_targets.error = None;
         self.review_targets.known = true;
+        changed
+    }
+
+    fn set_review_targets_error(&mut self, key: ReviewTargetsKey, message: String) -> bool {
+        let changed = self.review_targets.key != key
+            || self.review_targets.error.as_deref() != Some(message.as_str())
+            || !self.review_targets.targets.is_empty()
+            || self.review_targets.known;
+        self.review_targets.key = key;
+        self.review_targets.targets.clear();
+        self.review_targets.error = Some(message);
+        self.review_targets.known = false;
         changed
     }
 
     fn review_targets_for(&self, key: &ReviewTargetsKey) -> Option<&[LeverReviewTarget]> {
         (self.review_targets.known && &self.review_targets.key == key).then_some(self.review_targets.targets.as_slice())
+    }
+
+    fn review_targets_error_for(&self, key: &ReviewTargetsKey) -> Option<&str> {
+        (&self.review_targets.key == key)
+            .then_some(self.review_targets.error.as_deref())
+            .flatten()
     }
 
     fn as_slice(&self) -> &[HarnessInstanceStatus] {
@@ -1039,6 +1062,11 @@ impl AgentState {
     /// Whether the cached `review_targets` match the current thread/draft context.
     pub(crate) fn review_targets_known(&self) -> bool {
         self.instances.review_targets_for(&self.review_targets_key()).is_some()
+    }
+
+    /// Error returned by `review_targets` for the current thread/draft context, if any.
+    pub(crate) fn review_targets_error(&self) -> Option<&str> {
+        self.instances.review_targets_error_for(&self.review_targets_key())
     }
 
     /// Cached `review_targets` for the current thread/draft context, if loaded.

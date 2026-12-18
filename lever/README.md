@@ -4037,7 +4037,7 @@ Request:
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a
   `thread-updated` event before the turn's `message`.
-- `reviewer`: optional single reviewer target attached by the person from the
+- `delegate`: optional single delegation target attached by the person from the
   composer (`{"kind":"exact","instance":"...","model":"...","effort":"..."}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
   against the same live `review-targets` list, access, folder limit and
@@ -4047,7 +4047,7 @@ Request:
   persisted on the turn (and queued message) and shown identically on
   `message`, `queued` and `resume`. If the parent later calls `delegate`
   with another target or more than one assignment on that turn, Lever asks
-  the person to confirm before replacing the requested reviewer.
+  the person to confirm before replacing the requested delegate.
 
 Reply:
 

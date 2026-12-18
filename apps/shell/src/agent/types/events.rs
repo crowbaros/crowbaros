@@ -8,8 +8,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
-    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendReviewer,
-    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnReviewer, WaitWire,
+    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage,
+    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +176,7 @@ pub(crate) enum AgentEvent {
         origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
-        reviewer: Option<TurnReviewer>,
+        delegate: Option<TurnDelegate>,
     },
     Attachment {
         id: String,
@@ -336,6 +336,10 @@ pub(crate) enum AgentEvent {
     ReviewTargets {
         key: ReviewTargetsKey,
         targets: Vec<LeverReviewTarget>,
+    },
+    ReviewTargetsError {
+        key: ReviewTargetsKey,
+        message: String,
     },
     ModelSet {
         thread: String,
@@ -521,7 +525,7 @@ pub(crate) enum AgentCommand {
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
-        reviewer: Option<SendReviewer>,
+        delegate: Option<SendDelegate>,
     },
     ReadAttachment {
         thread: String,

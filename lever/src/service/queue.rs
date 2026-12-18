@@ -12,7 +12,7 @@ use crate::log::Log;
 use crate::store::{QueuedFolder, QueuedRecord};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
-    SteerWire, TurnReviewer, share_kind_is_use,
+    SteerWire, TurnDelegate, share_kind_is_use,
 };
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,
-    pub(super) reviewer: Option<TurnReviewer>,
+    pub(super) delegate: Option<TurnDelegate>,
 }
 
 impl PendingSteer {
@@ -195,7 +195,7 @@ impl Service {
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
-            reviewer: None,
+            delegate: None,
             state: if requires_confirmation {
                 QueuedState::Confirming
             } else {
@@ -437,7 +437,7 @@ impl Service {
                 attached_shares: attached,
                 images: wire_images,
                 documents: wire_documents,
-                reviewer: request.resolved_reviewer.clone(),
+                delegate: request.resolved_delegate.clone(),
             },
             log,
         );
@@ -678,7 +678,7 @@ impl Service {
             attached_shares,
             images,
             documents,
-            reviewer,
+            delegate,
         } = msg;
         let had_shares = attached_shares
             .as_ref()
@@ -693,7 +693,7 @@ impl Service {
         let documents_json = (!documents.is_empty())
             .then(|| serde_json::to_string(&documents).ok())
             .flatten();
-        let reviewer_json = reviewer.as_ref().and_then(|target| serde_json::to_string(target).ok());
+        let delegate_json = delegate.as_ref().and_then(|target| serde_json::to_string(target).ok());
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             catalog_folder,
@@ -705,7 +705,7 @@ impl Service {
             had_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
-            reviewer: reviewer_json.as_deref(),
+            delegate: delegate_json.as_deref(),
             state: QueuedState::Queued,
             now: unix_now(),
         }) {

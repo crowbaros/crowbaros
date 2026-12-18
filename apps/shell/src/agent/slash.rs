@@ -9,7 +9,7 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewStatus, TurnReviewer};
+use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewStatus, TurnDelegate};
 
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +235,7 @@ pub(crate) enum Run {
     Delete,
     Side(String),
     ReferenceFiles { prefix: String },
-    PickReviewer { prefix: String, reviewer: TurnReviewer },
+    PickDelegate { prefix: String, delegate: TurnDelegate },
 }
 
 /// One row of a list.
@@ -369,7 +369,7 @@ pub(crate) fn is_drawer_command(text: &str) -> bool {
     }
 }
 
-/// Reads an `@` token at the end of `text` for the composer's reviewer and
+/// Reads an `@` token at the end of `text` for the composer's delegate and
 /// file-reference menu. File references (`@"/path"`) and embedded `@` signs
 /// (like email addresses) return `None`.
 pub(crate) fn mention(text: &str) -> Option<(&str, &str)> {
@@ -420,14 +420,14 @@ fn target_status_refusal(name: &str, status: &ReviewStatus) -> String {
         ReviewStatus::DelegationOff => format!("{name} is disabled for delegation in Lever Settings."),
         ReviewStatus::ProjectRestricted => format!("{name} is blocked by this folder's delegation limit."),
         ReviewStatus::IncompatibleAccess => {
-            format!("{name} needs broader parent access before it can run a read-only review.")
+            format!("{name} needs broader parent access before it can run a read-only assignment.")
         }
         _ => format!("{name} is unavailable ({}).", status.label()),
     }
 }
 
 fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
-    let mut menu = Menu::of(MenuKind::Targets, "Reviewers & files");
+    let mut menu = Menu::of(MenuKind::Targets, "Delegates & files");
     let file_entry = vec![(
         Item {
             id: "target:files".into(),
@@ -449,11 +449,16 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         menu.note = Some("The Agent is not reachable right now.".into());
         return menu;
     }
+    if let Some(err) = state.review_targets_error() {
+        menu.items = file_items;
+        menu.note = Some(err.to_string());
+        return menu;
+    }
     if !state.review_targets_known() {
         menu.items = file_items;
         menu.wants = Some(Wants::ReviewTargets);
         if !state.no_harness() {
-            menu.note = Some("Checking available reviewers…".into());
+            menu.note = Some("Checking available targets…".into());
         }
         return menu;
     }
@@ -469,13 +474,13 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         if target.status == ReviewStatus::Available {
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
-                    let reviewer = TurnReviewer {
+                    let delegate = TurnDelegate {
                         instance: target.instance.clone(),
                         name: display.to_owned(),
                         model: model.id.clone(),
                         effort: effort.clone(),
                     };
-                    let label = reviewer.label();
+                    let label = delegate.label();
                     let detail = target.instance.clone();
                     let search = format!("{} {} {} {}", target.instance, display, model.id, effort);
                     available.push((
@@ -483,12 +488,12 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                             id: format!("target:{}:{}:{}", target.instance, model.id, effort),
                             label,
                             detail,
-                            tag: Some("Reviewer".into()),
+                            tag: Some("Delegate".into()),
                             current: false,
                             refusal: None,
-                            take: Take::Run(Run::PickReviewer {
+                            take: Take::Run(Run::PickDelegate {
                                 prefix: prefix.to_owned(),
-                                reviewer,
+                                delegate,
                             }),
                         },
                         search,
@@ -518,9 +523,9 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     items.extend(narrowed(unavailable, query, false));
     if items.is_empty() {
         menu.note = Some(if query.is_empty() {
-            "No reviewers available for this folder.".into()
+            "No eligible targets available for this folder.".into()
         } else {
-            "No matching reviewer or file reference.".into()
+            "No matching target or file reference.".into()
         });
     }
     menu.items = items;

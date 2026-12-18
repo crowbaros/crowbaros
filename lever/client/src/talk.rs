@@ -5,12 +5,12 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
-    Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
-    show_queued, show_request, show_reviewer, show_subagent, show_subagent_act, task_origin, write_answer,
+    Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_delegate, show_move, show_note,
+    show_pending_move, show_queued, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
 };
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
-    SendReviewer, ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
+    SendDelegate, ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -118,7 +118,7 @@ fn build_send_request(
     thread: Option<&str>,
     cwd: Option<String>,
     selection: &Selection<'_>,
-    reviewer: Option<SendReviewer>,
+    delegate: Option<SendDelegate>,
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
@@ -139,7 +139,7 @@ fn build_send_request(
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
-        reviewer,
+        delegate,
     }
 }
 
@@ -150,7 +150,7 @@ fn turn(
     lever: &mut Connection,
     thread: &mut Option<String>,
     selection: &Selection<'_>,
-    reviewer: Option<SendReviewer>,
+    delegate: Option<SendDelegate>,
     message: &str,
     activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
@@ -158,7 +158,7 @@ fn turn(
         thread.as_deref(),
         thread.is_none().then(crate::connection::current_cwd).transpose()?,
         selection,
-        reviewer,
+        delegate,
         message,
     );
     let reply = lever.request(&req).inspect_err(|error| {
@@ -658,7 +658,7 @@ fn watch(
             turn: msg_turn,
             text,
             origin,
-            reviewer,
+            delegate,
             ..
         } = &event
         {
@@ -677,15 +677,15 @@ fn watch(
             {
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
-                if let Some(reviewer) = reviewer {
-                    show_reviewer(&mut answer, reviewer)?;
+                if let Some(delegate) = delegate {
+                    show_delegate(&mut answer, delegate)?;
                 }
                 turn = Some(*msg_turn);
                 ended = None;
             } else if Some(*msg_turn) == turn
-                && let Some(reviewer) = reviewer
+                && let Some(delegate) = delegate
             {
-                show_reviewer(&mut answer, reviewer)?;
+                show_delegate(&mut answer, delegate)?;
             }
             continue;
         }
@@ -925,8 +925,8 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
             ResumedItem::PendingMove(pending) => show_pending_move(&mut answer, pending)?,
             ResumedItem::Turn(turn) => {
                 answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
-                if let Some(reviewer) = &turn.reviewer {
-                    show_reviewer(&mut answer, reviewer)?;
+                if let Some(delegate) = &turn.delegate {
+                    show_delegate(&mut answer, delegate)?;
                 }
                 for act in &turn.acts {
                     show_act(&mut answer, act)?;
@@ -1012,14 +1012,14 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
     }))
 }
 
-/// `crowbar-agent [--resume ID] [--harness ID] [--model M] [--reviewer TARGET] "<request>"`: one turn, and out.
+/// `crowbar-agent [--resume ID] [--harness ID] [--model M] [--delegate TARGET] "<request>"`: one turn, and out.
 pub(crate) fn once(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,
     model: Option<&str>,
     mode: Option<&str>,
-    reviewer: Option<&str>,
+    delegate: Option<&str>,
     message: &str,
 ) -> Result<Ended> {
     // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
@@ -1037,7 +1037,7 @@ pub(crate) fn once(
         onboarding::show_access(id);
     }
     let mut thread = resumed.map(str::to_string);
-    let target = reviewer.map(|name| SendReviewer::Named { name: name.to_string() });
+    let target = delegate.map(|name| SendDelegate::Named { name: name.to_string() });
     turn(
         lever,
         &mut thread,
@@ -1143,13 +1143,13 @@ pub(crate) fn repl(
                                 turn: msg_turn,
                                 text,
                                 origin,
-                                reviewer,
+                                delegate,
                                 ..
                             } => {
                                 answer.end()?;
                                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
-                                if let Some(reviewer) = &reviewer {
-                                    show_reviewer(&mut answer, reviewer)?;
+                                if let Some(delegate) = &delegate {
+                                    show_delegate(&mut answer, delegate)?;
                                 }
                                 let watched = watch(
                                     lever,
@@ -1359,7 +1359,7 @@ mod tests {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
+            delegate: None,
             acts: Vec::new(),
             thoughts: Vec::new(),
             compactions: Vec::new(),
@@ -1530,7 +1530,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: None,
+                delegate: None,
             }
         );
 
@@ -1544,7 +1544,7 @@ mod tests {
                     mode: Some("plan"),
                     project: None
                 },
-                Some(SendReviewer::Named {
+                Some(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
                 }),
                 "start",
@@ -1563,7 +1563,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: Some(SendReviewer::Named {
+                delegate: Some(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
                 }),
             }
@@ -1638,7 +1638,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: None,
+                delegate: None,
             }]
         );
     }
@@ -1698,12 +1698,12 @@ mod tests {
     }
 
     #[test]
-    fn once_passes_named_reviewer_and_resumed_turn_keeps_matching_reviewer_label() {
+    fn once_passes_named_delegate_and_resumed_turn_keeps_matching_delegate_label() {
         let (mut lever, handle, _quiet) = crate::connection::mock_lever(
             1,
             vec![
                 r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
-                r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","reviewer":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}"#.to_string(),
+                r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}"#.to_string(),
                 r#"{"event":"text","thread":"t-1","turn":2,"text":"All good."}"#.to_string(),
                 r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
             ],
@@ -1736,7 +1736,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: Some(SendReviewer::Named {
+                delegate: Some(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
                 }),
             }]
@@ -1745,7 +1745,7 @@ mod tests {
         let (mut lever, handle, _quiet) = crate::connection::mock_lever(
             1,
             vec![
-                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","reviewer":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}]}"#.to_string(),
+                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}]}"#.to_string(),
             ],
         );
         let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())

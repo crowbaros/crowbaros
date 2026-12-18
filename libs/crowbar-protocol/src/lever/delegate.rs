@@ -3,12 +3,12 @@
 use super::harness::{ReviewStatus, ReviewTarget};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_REVIEWER_NAME_BYTES: usize = 256;
+pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
 
-/// Reviewer target requested by the person on a `send` message for one assignment.
+/// Delegation target requested by the person on a `send` message for one assignment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum SendReviewer {
+pub enum SendDelegate {
     /// Exact harness instance, Model and effort selected from `review_targets`.
     Exact {
         instance: String,
@@ -19,10 +19,10 @@ pub enum SendReviewer {
     Named { name: String },
 }
 
-/// Resolved reviewer target persisted with a person's message for one assignment.
+/// Resolved delegate target persisted with a person's message for one assignment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TurnReviewer {
+pub struct TurnDelegate {
     pub instance: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -30,7 +30,7 @@ pub struct TurnReviewer {
     pub effort: String,
 }
 
-impl TurnReviewer {
+impl TurnDelegate {
     /// Display name for the harness instance, falling back to its ID.
     pub fn harness_label(&self) -> &str {
         if self.name.trim().is_empty() {
@@ -62,7 +62,7 @@ impl TurnReviewer {
 fn valid_token(value: &str) -> bool {
     !value.is_empty()
         && value == value.trim()
-        && value.len() <= MAX_REVIEWER_NAME_BYTES
+        && value.len() <= MAX_DELEGATE_NAME_BYTES
         && !value.chars().any(char::is_control)
 }
 
@@ -126,13 +126,16 @@ fn matches_inst(target: &ReviewTarget, query: &str) -> bool {
 }
 
 fn strip_inst_prefix<'a>(query: &'a str, target: &ReviewTarget) -> Option<&'a str> {
-    strip_prefix_ci(query, &target.instance).or_else(|| {
-        let name = target.name.trim();
-        (!name.is_empty()).then(|| strip_prefix_ci(query, name)).flatten()
-    })
+    let by_id = strip_prefix_ci(query, &target.instance);
+    let name = target.name.trim();
+    let by_name = (!name.is_empty()).then(|| strip_prefix_ci(query, name)).flatten();
+    match (by_id, by_name) {
+        (Some(a), Some(b)) => Some(if b.len() < a.len() { b } else { a }),
+        (a, b) => a.or(b),
+    }
 }
 
-fn format_candidates(candidates: &[TurnReviewer]) -> String {
+fn format_candidates(candidates: &[TurnDelegate]) -> String {
     let duplicate_labels = candidates
         .iter()
         .enumerate()
@@ -155,31 +158,31 @@ fn format_candidates(candidates: &[TurnReviewer]) -> String {
     }
 }
 
-fn push_unique(out: &mut Vec<TurnReviewer>, candidate: TurnReviewer) {
+fn push_unique(out: &mut Vec<TurnDelegate>, candidate: TurnDelegate) {
     if !out.contains(&candidate) {
         out.push(candidate);
     }
 }
 
-/// Resolves a requested reviewer target against the live `review_targets` list.
+/// Resolves a requested delegate target against the live `review_targets` list.
 ///
 /// Refuses unknown, disabled, stale, or ambiguous targets with a specific reason.
-pub fn resolve_review_target(targets: &[ReviewTarget], request: &SendReviewer) -> Result<TurnReviewer, String> {
+pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate) -> Result<TurnDelegate, String> {
     match request {
-        SendReviewer::Exact {
+        SendDelegate::Exact {
             instance,
             model,
             effort,
         } => {
             if !valid_token(instance) || !valid_token(model) || !valid_token(effort) {
-                return Err("Choose an exact reviewer harness, Model and effort from review_targets.".into());
+                return Err("Choose an exact harness, Model and effort from review_targets.".into());
             }
             let Some(target) = targets.iter().find(|t| t.instance == *instance) else {
-                return Err(format!("No reviewer harness named “{instance}” is configured."));
+                return Err(format!("No harness named “{instance}” is configured."));
             };
             if target.status != ReviewStatus::Available {
                 return Err(format!(
-                    "{} ({}) cannot review right now: {}.",
+                    "{} ({}) cannot take a delegated assignment right now: {}.",
                     target_display(target),
                     target.instance,
                     target.status.label()
@@ -187,7 +190,7 @@ pub fn resolve_review_target(targets: &[ReviewTarget], request: &SendReviewer) -
             }
             let Some(offered) = target.models.iter().find(|m| m.id == *model) else {
                 return Err(format!(
-                    "{} ({}) does not offer Model “{model}” for a review in this folder.",
+                    "{} ({}) does not offer Model “{model}” for delegation in this folder.",
                     target_display(target),
                     target.instance
                 ));
@@ -203,34 +206,34 @@ pub fn resolve_review_target(targets: &[ReviewTarget], request: &SendReviewer) -
                     target.instance
                 ));
             }
-            Ok(TurnReviewer {
+            Ok(TurnDelegate {
                 instance: target.instance.clone(),
                 name: target_display(target).to_string(),
                 model: offered.id.clone(),
                 effort: effort.clone(),
             })
         }
-        SendReviewer::Named { name } => resolve_named_target(targets, name),
+        SendDelegate::Named { name } => resolve_named_target(targets, name),
     }
 }
 
-fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<TurnReviewer, String> {
-    if raw_name.len() > MAX_REVIEWER_NAME_BYTES || raw_name.chars().any(char::is_control) {
-        return Err("Choose a reviewer from review_targets.".into());
+fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<TurnDelegate, String> {
+    if raw_name.len() > MAX_DELEGATE_NAME_BYTES || raw_name.chars().any(char::is_control) {
+        return Err("Choose a delegation target from review_targets.".into());
     }
     let raw = raw_name.trim();
     if raw.is_empty() {
-        return Err("Choose a reviewer from review_targets.".into());
+        return Err("Choose a delegation target from review_targets.".into());
     }
     if raw.starts_with("@\"") || raw.starts_with('"') {
         return Err(
-            "That looks like a file reference, not a reviewer target. Keep file references in the message text and choose a reviewer from review_targets."
+            "That looks like a file reference, not a delegation target. Keep file references in the message text and choose a target from review_targets."
                 .into(),
         );
     }
     let query = raw.strip_prefix('@').unwrap_or(raw).trim();
     if query.is_empty() {
-        return Err("Choose a reviewer from review_targets.".into());
+        return Err("Choose a delegation target from review_targets.".into());
     }
 
     let available: Vec<(&ReviewTarget, &str, &str)> = targets
@@ -255,7 +258,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         {
             push_unique(
                 &mut exact,
-                TurnReviewer {
+                TurnDelegate {
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -269,7 +272,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     }
     if exact.len() > 1 {
         return Err(format!(
-            "“{raw}” is ambiguous and matches multiple reviewers ({}). Name the exact harness, Model and effort.",
+            "“{raw}” is ambiguous and matches multiple targets ({}). Name the exact harness, Model and effort.",
             format_candidates(&exact)
         ));
     }
@@ -283,7 +286,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         if matched {
             push_unique(
                 &mut partial,
-                TurnReviewer {
+                TurnDelegate {
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -297,7 +300,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     }
     if partial.len() > 1 {
         return Err(format!(
-            "“{raw}” is ambiguous and matches multiple reviewers ({}). Name the exact harness, Model and effort.",
+            "“{raw}” is ambiguous and matches multiple targets ({}). Name the exact harness, Model and effort.",
             format_candidates(&partial)
         ));
     }
@@ -316,7 +319,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     if unavailable.len() == 1 {
         let target = unavailable[0];
         return Err(format!(
-            "{} ({}) cannot review right now: {}.",
+            "{} ({}) cannot take a delegated assignment right now: {}.",
             target_display(target),
             target.instance,
             target.status.label()
@@ -329,7 +332,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             .map(|t| format!("{} ({}): {}", target_display(t), t.instance, t.status.label()))
             .collect();
         return Err(format!(
-            "“{raw}” matches multiple unavailable reviewers: {}.",
+            "“{raw}” matches multiple unavailable targets: {}.",
             names.join("; ")
         ));
     }
@@ -353,7 +356,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             ));
         }
         return Err(format!(
-            "{} ({}) does not offer “{rest}” for a review in this folder.",
+            "{} ({}) does not offer “{rest}” for delegation in this folder.",
             target_display(target),
             target.instance
         ));
@@ -371,7 +374,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     }
 
     Err(format!(
-        "No reviewer matches “{raw}” in this folder. Check the available choices with review_targets."
+        "No eligible target matches “{raw}” in this folder. Check the available choices with review_targets."
     ))
 }
 
@@ -408,9 +411,9 @@ mod tests {
             target("codex", "Codex", ReviewStatus::DelegationOff, &[("gpt-5", &["high"])]),
         ];
 
-        let ok = resolve_review_target(
+        let ok = resolve_delegate_target(
             &targets,
-            &SendReviewer::Exact {
+            &SendDelegate::Exact {
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -419,7 +422,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             ok,
-            TurnReviewer {
+            TurnDelegate {
                 instance: "claude-code".into(),
                 name: "Claude Code".into(),
                 model: "claude-opus-4-6".into(),
@@ -430,9 +433,27 @@ mod tests {
         assert!(ok.matches_assignment("claude-code", "claude-opus-4-6", "high"));
         assert!(!ok.matches_assignment("claude-code", "claude-opus-4-6", "medium"));
 
-        let unknown_inst = resolve_review_target(
+        let prefixed_name_targets = vec![target(
+            "codex",
+            "Codex Work",
+            ReviewStatus::Available,
+            &[("gpt-5.4", &["low", "high"])],
+        )];
+        let by_full_name = resolve_delegate_target(
+            &prefixed_name_targets,
+            &SendDelegate::Named {
+                name: "Codex Work · gpt-5.4 · high".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(by_full_name.instance, "codex");
+        assert_eq!(by_full_name.name, "Codex Work");
+        assert_eq!(by_full_name.model, "gpt-5.4");
+        assert_eq!(by_full_name.effort, "high");
+
+        let unknown_inst = resolve_delegate_target(
             &targets,
-            &SendReviewer::Exact {
+            &SendDelegate::Exact {
                 instance: "ghost".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -441,9 +462,9 @@ mod tests {
         .unwrap_err();
         assert!(unknown_inst.contains("ghost"), "{unknown_inst}");
 
-        let disabled = resolve_review_target(
+        let disabled = resolve_delegate_target(
             &targets,
-            &SendReviewer::Exact {
+            &SendDelegate::Exact {
                 instance: "codex".into(),
                 model: "gpt-5".into(),
                 effort: "high".into(),
@@ -452,9 +473,9 @@ mod tests {
         .unwrap_err();
         assert!(disabled.contains(ReviewStatus::DelegationOff.label()), "{disabled}");
 
-        let stale_model = resolve_review_target(
+        let stale_model = resolve_delegate_target(
             &targets,
-            &SendReviewer::Exact {
+            &SendDelegate::Exact {
                 instance: "claude-code".into(),
                 model: "claude-sonnet-4".into(),
                 effort: "high".into(),
@@ -463,9 +484,9 @@ mod tests {
         .unwrap_err();
         assert!(stale_model.contains("claude-sonnet-4"), "{stale_model}");
 
-        let stale_effort = resolve_review_target(
+        let stale_effort = resolve_delegate_target(
             &targets,
-            &SendReviewer::Exact {
+            &SendDelegate::Exact {
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "max".into(),
@@ -496,17 +517,17 @@ mod tests {
         for status in statuses {
             let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
             for req in [
-                SendReviewer::Exact {
+                SendDelegate::Exact {
                     instance: "rev".into(),
                     model: "m".into(),
                     effort: "high".into(),
                 },
-                SendReviewer::Named { name: "rev".into() },
-                SendReviewer::Named {
+                SendDelegate::Named { name: "rev".into() },
+                SendDelegate::Named {
                     name: "rev/m/high".into(),
                 },
             ] {
-                let err = resolve_review_target(&targets, &req).unwrap_err();
+                let err = resolve_delegate_target(&targets, &req).unwrap_err();
                 assert!(err.contains(status.label()), "status {status:?} req {req:?}: {err}");
             }
         }
@@ -535,9 +556,9 @@ mod tests {
             ),
         ];
 
-        let slash_model = resolve_review_target(
+        let slash_model = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: "@opencode/anthropic/claude-opus-4-6/high".into(),
             },
         )
@@ -546,18 +567,18 @@ mod tests {
         assert_eq!(slash_model.model, "anthropic/claude-opus-4-6");
         assert_eq!(slash_model.effort, "high");
 
-        let unique_inst = resolve_review_target(
+        let unique_inst = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: "opencode".into(),
             },
         )
         .unwrap();
         assert_eq!(unique_inst, slash_model);
 
-        let ambiguous_name = resolve_review_target(
+        let ambiguous_name = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: "Claude Code".into(),
             },
         )
@@ -566,9 +587,9 @@ mod tests {
         assert!(ambiguous_name.contains("claude-a"), "{ambiguous_name}");
         assert!(ambiguous_name.contains("claude-b"), "{ambiguous_name}");
 
-        let ambiguous_efforts = resolve_review_target(
+        let ambiguous_efforts = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: "claude-a/opus".into(),
             },
         )
@@ -577,18 +598,18 @@ mod tests {
         assert!(ambiguous_efforts.contains("medium"), "{ambiguous_efforts}");
         assert!(ambiguous_efforts.contains("high"), "{ambiguous_efforts}");
 
-        let file_ref = resolve_review_target(
+        let file_ref = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: r#"@"/tmp/src/main.rs""#.into(),
             },
         )
         .unwrap_err();
         assert!(file_ref.contains("file reference"), "{file_ref}");
 
-        let unicode_no_panic = resolve_review_target(
+        let unicode_no_panic = resolve_delegate_target(
             &targets,
-            &SendReviewer::Named {
+            &SendDelegate::Named {
                 name: "İ/ß/Ö".into()
             },
         );
@@ -596,8 +617,8 @@ mod tests {
     }
 
     #[test]
-    fn wire_frames_roundtrip_reviewer_and_stay_backwards_compatible() {
-        let reviewer = TurnReviewer {
+    fn wire_frames_roundtrip_delegate_and_stay_backwards_compatible() {
+        let delegate = TurnDelegate {
             instance: "claude-code".into(),
             name: "Claude Code".into(),
             model: "claude-opus-4-6".into(),
@@ -607,7 +628,7 @@ mod tests {
             "op": "send",
             "thread": "t-1",
             "text": "Review @\"src/lib.rs\"",
-            "reviewer": {"kind": "exact", "instance": "claude-code", "model": "claude-opus-4-6", "effort": "high"}
+            "delegate": {"kind": "exact", "instance": "claude-code", "model": "claude-opus-4-6", "effort": "high"}
         }))
         .unwrap();
         let encoded = serde_json::to_value(&send).unwrap();
@@ -629,33 +650,33 @@ mod tests {
             "thread": "t-1",
             "turn": 1,
             "text": "Check this",
-            "reviewer": reviewer,
+            "delegate": delegate,
         }))
         .unwrap();
         let Event::Message {
-            reviewer: parsed_reviewer,
+            delegate: parsed_delegate,
             ..
         } = msg
         else {
             panic!("expected message event");
         };
-        assert_eq!(parsed_reviewer, Some(reviewer.clone()));
+        assert_eq!(parsed_delegate, Some(delegate.clone()));
 
         let turn: TurnWire = serde_json::from_value(json!({
             "turn": 1,
             "message": "Check @\"src/lib.rs\"",
-            "reviewer": reviewer,
+            "delegate": delegate,
         }))
         .unwrap();
-        assert_eq!(turn.reviewer, Some(reviewer.clone()));
+        assert_eq!(turn.delegate, Some(delegate.clone()));
 
         let queued: QueuedWire = serde_json::from_value(json!({
             "queued": "q-1",
             "text": "Later",
             "state": "queued",
-            "reviewer": reviewer,
+            "delegate": delegate,
         }))
         .unwrap();
-        assert_eq!(queued.reviewer, Some(reviewer));
+        assert_eq!(queued.delegate, Some(delegate));
     }
 }

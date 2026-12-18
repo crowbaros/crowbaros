@@ -3,6 +3,7 @@
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
+use super::delegate::{SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -10,7 +11,6 @@ use super::harness::{
     InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewTarget, SecretValue, StatusInfo,
     TitleModel,
 };
-use super::reviewer::{SendReviewer, TurnReviewer};
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
     deserialize_double_option, deserialize_lenient_vec, is_false,
@@ -107,7 +107,7 @@ pub struct ReviewMember {
 pub const MAX_ACTIVE_REVIEWS: usize = 3;
 pub const MAX_REVIEW_PURPOSE_CHARS: usize = 96;
 
-/// One independently selected reviewer and the brief sent to its session.
+/// One independently selected delegate and the brief sent to its session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewAssignment {
@@ -268,7 +268,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        reviewer: Option<SendReviewer>,
+        delegate: Option<SendDelegate>,
     },
     ReadAttachment {
         thread: String,
@@ -949,7 +949,7 @@ pub enum Event {
         )]
         documents: Vec<DocumentAttachmentWire>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        reviewer: Option<TurnReviewer>,
+        delegate: Option<TurnDelegate>,
     },
     TurnShares {
         thread: String,

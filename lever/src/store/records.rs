@@ -3,7 +3,7 @@
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnOrigin, TurnReviewer, TurnState,
+    SubagentState, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 
 #[derive(serde::Deserialize)]
@@ -596,8 +596,8 @@ pub struct TurnRecord {
     pub images: Vec<ImageAttachmentWire>,
     /// Persisted document attachments sent by the person with this turn.
     pub documents: Vec<DocumentAttachmentWire>,
-    /// Persisted reviewer target named by the person on this turn.
-    pub reviewer: Option<TurnReviewer>,
+    /// Persisted delegate target named by the person on this turn.
+    pub delegate: Option<TurnDelegate>,
     pub answer: String,
     pub state: TurnState,
     pub error: Option<String>,
@@ -651,8 +651,8 @@ pub struct QueuedRecord {
     pub images: Vec<ImageAttachmentWire>,
     /// Persisted document attachments queued with this message.
     pub documents: Vec<DocumentAttachmentWire>,
-    /// Persisted reviewer target queued with this message.
-    pub reviewer: Option<TurnReviewer>,
+    /// Persisted delegate target queued with this message.
+    pub delegate: Option<TurnDelegate>,
 }
 
 /// A message the harness took into a turn under way.

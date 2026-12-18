@@ -6,13 +6,13 @@
 
 mod access;
 mod copies;
+mod delegate;
 mod desktop;
 mod directory;
 mod harness;
 mod launch;
 mod messages;
 mod project_actions;
-mod reviewer;
 mod serde_helpers;
 mod share_kind;
 mod starts;
@@ -27,13 +27,13 @@ mod tests;
 
 pub use access::*;
 pub use copies::*;
+pub use delegate::*;
 pub use desktop::*;
 pub use directory::DirectoryIdentity;
 pub use harness::*;
 pub use launch::*;
 pub use messages::*;
 pub use project_actions::*;
-pub use reviewer::*;
 pub use share_kind::*;
 pub use starts::*;
 pub use thread::*;

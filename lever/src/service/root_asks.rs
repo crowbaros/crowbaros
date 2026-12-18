@@ -686,7 +686,7 @@ impl Service {
                 attached_shares: None,
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: None,
+                delegate: None,
             },
             log,
         )

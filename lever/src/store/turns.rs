@@ -7,7 +7,7 @@ use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnOrigin, TurnReviewer, TurnState,
+    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnDelegate, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -43,7 +43,7 @@ pub struct TurnAttachments<'a> {
     pub draft_key: Option<&'a str>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
-    pub reviewer: Option<&'a str>,
+    pub delegate: Option<&'a str>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -74,7 +74,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) had_shares: bool,
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
-    pub(crate) reviewer: Option<&'a str>,
+    pub(crate) delegate: Option<&'a str>,
     pub(crate) state: QueuedState,
     pub(crate) now: i64,
 }
@@ -212,8 +212,8 @@ impl Store {
         if let Some(documents) = attachments.documents {
             self.set_turn_documents(thread_id, turn, documents)?;
         }
-        if let Some(reviewer) = attachments.reviewer {
-            self.set_turn_reviewer(thread_id, turn, reviewer)?;
+        if let Some(delegate) = attachments.delegate {
+            self.set_turn_delegate(thread_id, turn, delegate)?;
         }
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
@@ -382,28 +382,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_turn_reviewer(&self, thread_id: &str, turn_number: u64, reviewer: &str) -> Result<(), String> {
+    pub fn set_turn_delegate(&self, thread_id: &str, turn_number: u64, delegate: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE turns SET reviewer = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
-                params![reviewer, thread_id, turn_number as i64],
+                "UPDATE turns SET delegate = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![delegate, thread_id, turn_number as i64],
             )
-            .map_err(|e| format!("could not save turn reviewer: {e}"))?;
+            .map_err(|e| format!("could not save turn delegate: {e}"))?;
         Ok(())
     }
 
-    pub fn turn_reviewer(&self, thread_id: &str, turn_number: u64) -> Result<Option<TurnReviewer>, String> {
+    pub fn turn_delegate(&self, thread_id: &str, turn_number: u64) -> Result<Option<TurnDelegate>, String> {
         let raw: Option<String> = self
             .conn
             .query_row(
-                "SELECT reviewer FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                "SELECT delegate FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
                 params![thread_id, turn_number as i64],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| format!("could not read turn reviewer: {e}"))?
+            .map_err(|e| format!("could not read turn delegate: {e}"))?
             .flatten();
-        raw.map(|s| serde_json::from_str(&s).map_err(|e| format!("could not decode turn reviewer: {e}")))
+        raw.map(|s| serde_json::from_str(&s).map_err(|e| format!("could not decode turn delegate: {e}")))
             .transpose()
     }
 
@@ -1249,7 +1249,7 @@ impl Store {
             had_shares,
             images,
             documents,
-            reviewer,
+            delegate,
             state,
             now,
         } = queued;
@@ -1258,7 +1258,7 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, reviewer, state, created_at, from_person, requires_caller) \
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         id,
@@ -1270,7 +1270,7 @@ impl Store {
                         i64::from(had_shares),
                         images,
                         documents,
-                        reviewer,
+                        delegate,
                         state.as_str(),
                         now,
                         from_person,
@@ -1297,7 +1297,7 @@ impl Store {
             state,
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
-            reviewer: reviewer.and_then(|s| serde_json::from_str(s).ok()),
+            delegate: delegate.and_then(|s| serde_json::from_str(s).ok()),
         })
     }
 
@@ -1339,7 +1339,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, reviewer FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate FROM queued \
                  WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1348,7 +1348,7 @@ impl Store {
                 let raw_context: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(7)?;
                 let raw_documents: Option<String> = r.get(8)?;
-                let raw_reviewer: Option<String> = r.get(11)?;
+                let raw_delegate: Option<String> = r.get(11)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
@@ -1366,7 +1366,7 @@ impl Store {
                         documents: raw_documents
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
-                        reviewer: raw_reviewer.and_then(|s| serde_json::from_str(&s).ok()),
+                        delegate: raw_delegate.and_then(|s| serde_json::from_str(&s).ok()),
                     },
                 ))
             })

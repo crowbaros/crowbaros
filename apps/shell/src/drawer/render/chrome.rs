@@ -2472,7 +2472,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let total = controller.staged_images.len() + controller.staged_documents.len();
-        if total == 0 && controller.staged_reviewer.is_none() && controller.attachment_notice.is_none() {
+        if total == 0 && controller.staged_delegate.is_none() && controller.attachment_notice.is_none() {
             return None;
         }
         let hover_bg = style::hover_fill(p);
@@ -2485,16 +2485,16 @@ impl AgentSurface {
             .flex_col()
             .gap(px(6.));
 
-        if total > 0 || controller.staged_reviewer.is_some() {
+        if total > 0 || controller.staged_delegate.is_some() {
             let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
-            if let Some(reviewer) = &controller.staged_reviewer {
-                let label = reviewer.label();
-                let aria = format!("Reviewer target: {label}");
+            if let Some(delegate) = &controller.staged_delegate {
+                let label = delegate.label();
+                let aria = format!("Delegation target: {label}");
                 let bg = style::mix(p.surface, p.focus, 0.12);
                 let border = style::mix(p.line, p.focus, 0.45);
                 row = row.child(
                     div()
-                        .id("staged-reviewer")
+                        .id("staged-delegate")
                         .role(Role::Group)
                         .aria_label(aria)
                         .relative()
@@ -2515,7 +2515,7 @@ impl AgentSurface {
                                 .text_size(px(style::META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.focus))
-                                .child("Reviewer"),
+                                .child("Delegate"),
                         )
                         .child(
                             div()
@@ -2527,9 +2527,9 @@ impl AgentSurface {
                         )
                         .child(
                             div()
-                                .id("staged-reviewer-rm")
+                                .id("staged-delegate-rm")
                                 .role(Role::Button)
-                                .aria_label("Remove reviewer target")
+                                .aria_label("Remove delegate target")
                                 .relative()
                                 .size(px(18.))
                                 .rounded(px(4.))
@@ -2539,10 +2539,10 @@ impl AgentSurface {
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(p.canvas)))
                                 .child(icon("close", p.muted, 11.))
-                                .child(tracked(&self.frame, "remove-staged-reviewer".into(), false))
+                                .child(tracked(&self.frame, "remove-staged-delegate".into(), false))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     cx.stop_propagation();
-                                    this.dispatch_intent(AgentIntent::RemoveStagedReviewer, w, cx);
+                                    this.dispatch_intent(AgentIntent::RemoveStagedDelegate, w, cx);
                                 })),
                         ),
                 );

@@ -553,7 +553,7 @@ mod tests {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
-                    reviewer: None,
+                    delegate: None,
                 })
                 .unwrap(),
             Reply::Sent {
@@ -593,7 +593,7 @@ mod tests {
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
-                    reviewer: None,
+                    delegate: None,
                 })
                 .unwrap(),
             Reply::Sent {

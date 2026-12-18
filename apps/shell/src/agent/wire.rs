@@ -386,7 +386,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             origin,
             images,
             documents,
-            reviewer,
+            delegate,
         } => Some(AgentEvent::Message {
             thread,
             turn,
@@ -394,7 +394,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             origin,
             images,
             documents,
-            reviewer,
+            delegate,
         }),
         WireEvent::TurnChanges { thread, turn, changes } => Some(AgentEvent::TurnChanges { thread, turn, changes }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
@@ -521,7 +521,7 @@ fn queued_from_wire(q: QueuedWire) -> Queued {
         state: q.state,
         images: q.images,
         documents: q.documents,
-        reviewer: q.reviewer,
+        delegate: q.delegate,
     }
 }
 
@@ -713,7 +713,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         shares: t.shares,
         images: t.images,
         documents: t.documents,
-        reviewer: t.reviewer,
+        delegate: t.delegate,
         acts: t
             .acts
             .into_iter()

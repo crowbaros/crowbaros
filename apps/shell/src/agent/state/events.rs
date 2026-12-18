@@ -419,7 +419,7 @@ impl AgentState {
                 origin,
                 images,
                 documents,
-                reviewer,
+                delegate,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -444,8 +444,8 @@ impl AgentState {
                     if !documents.is_empty() {
                         existing.documents = documents;
                     }
-                    if reviewer.is_some() {
-                        existing.reviewer = reviewer;
+                    if delegate.is_some() {
+                        existing.delegate = delegate;
                     }
                     if from_harness {
                         existing.from_harness = true;
@@ -459,7 +459,7 @@ impl AgentState {
                         shares: Vec::new(),
                         images,
                         documents,
-                        reviewer,
+                        delegate,
                         acts: Vec::new(),
                         thoughts: Vec::new(),
                         compactions: Vec::new(),
@@ -1234,6 +1234,12 @@ impl AgentState {
                     return false;
                 }
                 self.instances.set_review_targets(key, targets)
+            }
+            AgentEvent::ReviewTargetsError { key, message } => {
+                if key != self.review_targets_key() {
+                    return false;
+                }
+                self.instances.set_review_targets_error(key, message)
             }
             AgentEvent::ModelSet {
                 thread,

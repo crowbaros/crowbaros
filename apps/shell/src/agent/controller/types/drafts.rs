@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft};
-use crowbar_protocol::lever::TurnReviewer;
+use crowbar_protocol::lever::TurnDelegate;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +13,7 @@ pub(crate) struct Submission {
     pub(crate) images: Vec<u64>,
     pub(crate) documents: Vec<u64>,
     #[serde(default)]
-    pub(crate) reviewer: Option<TurnReviewer>,
+    pub(crate) delegate: Option<TurnDelegate>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +29,7 @@ pub(crate) struct DraftArchive {
     pub(crate) images: HashMap<String, Vec<StagedImage>>,
     pub(crate) documents: HashMap<String, Vec<StagedDocument>>,
     #[serde(default)]
-    pub(crate) reviewers: HashMap<String, TurnReviewer>,
+    pub(crate) delegates: HashMap<String, TurnDelegate>,
     pub(crate) pending: Option<Submission>,
     pub(crate) last_draft: u64,
     pub(crate) last_quote: u64,
@@ -105,8 +105,8 @@ impl DraftArchive {
                         .all(|doc| (1..=self.last_document).contains(&doc.id) && documents.insert(doc.id))
             })
             && self
-                .reviewers
+                .delegates
                 .iter()
-                .all(|(key, reviewer)| owners.contains(key) && reviewer.is_valid())
+                .all(|(key, delegate)| owners.contains(key) && delegate.is_valid())
     }
 }

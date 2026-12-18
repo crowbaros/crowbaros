@@ -12,8 +12,8 @@ pub(crate) use crowbar_protocol::lever::{
     CommandInfo, DesktopContext, DirEntry, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode,
     ImageAttachmentWire, InstancesSnapshot, LastPick, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, ModeInfo, ModelInfo,
     NewThreadStart, Offer, PendingMoveWire, QueuedState, RequestAnswer, RequestQuestion,
-    ReviewTarget as LeverReviewTarget, SendDocument, SendImage, SendReviewer, SendShare, ShareAudit, SubagentMessage,
-    ThreadMoveWire, ThreadSummary, TurnReviewer, WaitWire, answer_label, mode_name,
+    ReviewTarget as LeverReviewTarget, SendDelegate, SendDocument, SendImage, SendShare, ShareAudit, SubagentMessage,
+    ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire, answer_label, mode_name,
 };
 
 mod events;

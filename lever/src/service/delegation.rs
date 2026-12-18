@@ -9,7 +9,7 @@ use crate::project::{FolderFingerprint, ProjectError};
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
-    Reply, ReviewModel, ReviewStatus, ReviewTarget, SendReviewer, TurnReviewer, resolve_review_target,
+    Reply, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TurnDelegate, resolve_delegate_target,
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
@@ -20,12 +20,12 @@ pub(super) struct ReviewTargetsQuery<'a> {
     pub(super) instance: Option<&'a str>,
 }
 
-pub(super) struct ReviewerCheck<'a> {
+pub(super) struct DelegateCheck<'a> {
     pub(super) thread: Option<&'a str>,
     pub(super) cwd: &'a str,
     pub(super) parent_instance: Option<&'a str>,
     pub(super) parent_mode: Option<&'a str>,
-    pub(super) reviewer: &'a SendReviewer,
+    pub(super) delegate: &'a SendDelegate,
     pub(super) folders: Option<&'a ReviewFolders>,
     pub(super) result: Option<&'a ProjectResult>,
 }
@@ -999,7 +999,7 @@ impl Service {
         )
     }
 
-    pub(super) fn check_send_reviewer_preflight(
+    pub(super) fn check_send_delegate_preflight(
         &self,
         thread: Option<&str>,
         cwd: Option<&str>,
@@ -1031,7 +1031,7 @@ impl Service {
         Ok((query_cwd, needs_check))
     }
 
-    pub(super) fn resolve_send_reviewer(&self, check: &ReviewerCheck<'_>) -> Result<TurnReviewer, RequestOutcome> {
+    pub(super) fn resolve_send_delegate(&self, check: &DelegateCheck<'_>) -> Result<TurnDelegate, RequestOutcome> {
         let (parent, effective_cwd) = match check.thread {
             Some(tid) => {
                 let parent = self.review_parent(tid)?;
@@ -1098,7 +1098,7 @@ impl Service {
             .iter()
             .map(|inst| self.review_target(inst, directory, compatible, limits_owned.as_deref()))
             .collect();
-        resolve_review_target(&targets, check.reviewer).map_err(|reason| refused(&reason))
+        resolve_delegate_target(&targets, check.delegate).map_err(|reason| refused(&reason))
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {

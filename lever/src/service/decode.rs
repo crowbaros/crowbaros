@@ -8,9 +8,9 @@ use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_w
 use crate::settings;
 use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_REVIEWER_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
+    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
     NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, SecretValue, SendDocument, SendImage, SendReviewer, SendShare, TitleModel, TurnReviewer,
+    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendShare, TitleModel, TurnDelegate,
     TurnText,
 };
 use serde_json::Value;
@@ -80,8 +80,8 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
-    pub(super) reviewer: Option<SendReviewer>,
-    pub(super) resolved_reviewer: Option<TurnReviewer>,
+    pub(super) delegate: Option<SendDelegate>,
+    pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
     pub(super) pre_saved_documents: Vec<DocumentAttachmentWire>,
 }
@@ -106,7 +106,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
+            delegate: None,
         });
         let mut request = send(&frame).map_err(|outcome| *outcome)?;
         request.catalog_folder = catalog_folder;
@@ -130,7 +130,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
+            delegate: None,
         });
         send(&frame).map_err(|outcome| *outcome)
     }
@@ -165,8 +165,8 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            reviewer: None,
-            resolved_reviewer: None,
+            delegate: None,
+            resolved_delegate: None,
             pre_saved_images,
             pre_saved_documents,
         })
@@ -192,7 +192,7 @@ impl From<SendRequest> for ClientRequest {
             shares: request.shares,
             images: request.images,
             documents: request.documents,
-            reviewer: request.reviewer,
+            delegate: request.delegate,
         }
     }
 }
@@ -1119,11 +1119,11 @@ pub(super) fn draft_key(value: &Value) -> Decoded<String> {
 fn send(value: &Value) -> Decoded<SendRequest> {
     let images = send_images(value)?;
     let documents = send_documents(value)?;
-    let reviewer = send_reviewer(value)?;
+    let delegate = send_delegate(value)?;
     let text = match value.get("text").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() || (reviewer.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
-        Some(_) if reviewer.is_some() => {
-            return refused("Write a message describing what to ask the reviewer.");
+        Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
+        Some(_) if delegate.is_some() => {
+            return refused("Write a message describing what to delegate.");
         }
         _ => return refused("Expected a non-empty string text field."),
     };
@@ -1188,40 +1188,40 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         shares,
         images,
         documents,
-        reviewer,
-        resolved_reviewer: None,
+        delegate,
+        resolved_delegate: None,
         pre_saved_images: Vec::new(),
         pre_saved_documents: Vec::new(),
     })
 }
 
-fn send_reviewer(value: &Value) -> Decoded<Option<SendReviewer>> {
-    let Some(raw) = value.get("reviewer") else {
+fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
+    let Some(raw) = value.get("delegate") else {
         return Ok(None);
     };
     if raw.is_null() {
         return Ok(None);
     }
-    let Ok(reviewer) = serde_json::from_value::<SendReviewer>(raw.clone()) else {
-        return refused("Choose a reviewer target with exact instance, Model and effort, or a name.");
+    let Ok(delegate) = serde_json::from_value::<SendDelegate>(raw.clone()) else {
+        return refused("Choose a delegation target with exact instance, Model and effort, or a name.");
     };
     let valid_part = |s: &str| {
-        !s.is_empty() && s == s.trim() && s.len() <= MAX_REVIEWER_NAME_BYTES && !s.chars().any(char::is_control)
+        !s.is_empty() && s == s.trim() && s.len() <= MAX_DELEGATE_NAME_BYTES && !s.chars().any(char::is_control)
     };
-    match &reviewer {
-        SendReviewer::Exact {
+    match &delegate {
+        SendDelegate::Exact {
             instance,
             model,
             effort,
-        } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(reviewer)),
-        SendReviewer::Named { name }
+        } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
+        SendDelegate::Named { name }
             if !name.trim().is_empty()
-                && name.len() <= MAX_REVIEWER_NAME_BYTES
+                && name.len() <= MAX_DELEGATE_NAME_BYTES
                 && !name.chars().any(char::is_control) =>
         {
-            Ok(Some(reviewer))
+            Ok(Some(delegate))
         }
-        _ => refused("Choose a reviewer target with valid non-empty fields."),
+        _ => refused("Choose a delegation target with valid non-empty fields."),
     }
 }
 
@@ -1481,7 +1481,7 @@ mod tests {
                     path: "/tmp/notes.pdf".into(),
                     name: some("notes.pdf"),
                 }],
-                reviewer: Some(crowbar_protocol::lever::SendReviewer::Exact {
+                delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
@@ -1513,7 +1513,7 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                reviewer: None,
+                delegate: None,
             },
             ClientRequest::ReadAttachment {
                 thread: thread(),

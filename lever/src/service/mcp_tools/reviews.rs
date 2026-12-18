@@ -48,7 +48,7 @@ pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
     Substitution {
-        requested: crowbar_protocol::lever::TurnReviewer,
+        requested: crowbar_protocol::lever::TurnDelegate,
         proposed: String,
     },
 }
@@ -241,7 +241,7 @@ impl Service {
         let ReviewTool::Give(request) = tool else {
             return ReviewAsk::No;
         };
-        match self.recorded().turn_reviewer(thread, request.turn) {
+        match self.recorded().turn_delegate(thread, request.turn) {
             Ok(Some(requested)) => {
                 let exact_match = request.assignments.len() == 1
                     && request

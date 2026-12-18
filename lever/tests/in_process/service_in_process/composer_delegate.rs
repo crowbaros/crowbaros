@@ -191,7 +191,7 @@ fn task_count(db: &rusqlite::Connection) -> i64 {
 }
 
 #[test]
-fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_starting_a_turn() {
+fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_starting_a_turn() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
     let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
@@ -239,7 +239,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
     let turns_before = turn_count(&db, &thread);
     handle.take_calls();
 
-    for (label, reviewer) in [
+    for (label, delegate) in [
         ("unknown", json!({"kind":"named","name":"missing/model/high"})),
         ("ambiguous", json!({"kind":"named","name":"review-codex"})),
         ("ambiguous-model", json!({"kind":"named","name":"review-codex/gpt-5.4"})),
@@ -258,7 +258,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
                 1,
                 true,
                 false,
-                &json!({"op":"send","thread":thread,"text":"Review this","reviewer":reviewer}),
+                &json!({"op":"send","thread":thread,"text":"Review this","delegate":delegate}),
                 &mut log,
             )
             .reply
@@ -294,7 +294,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
                 "op": "send",
                 "thread": thread,
                 "text": "Review this",
-                "reviewer": {"kind":"named","name":"review-codex/gpt-5.4-mini/high"}
+                "delegate": {"kind":"named","name":"review-codex/gpt-5.4-mini/high"}
             }),
             &mut log,
         )
@@ -332,7 +332,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
             "op": "send",
             "thread": thread,
             "text": text_with_file_ref,
-            "reviewer": {"kind":"named","name":"review-codex/gpt-5.4-mini/high"}
+            "delegate": {"kind":"named","name":"review-codex/gpt-5.4-mini/high"}
         }),
         &mut log,
     );
@@ -345,7 +345,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
         .unwrap();
     assert_eq!(msg_event.message["text"], text_with_file_ref);
     assert_eq!(
-        msg_event.message["reviewer"],
+        msg_event.message["delegate"],
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
@@ -361,7 +361,7 @@ fn composer_reviewer_resolves_live_targets_and_refuses_bad_names_without_startin
     let stored = resumed["turns"].as_array().unwrap().last().unwrap();
     assert_eq!(stored["message"], text_with_file_ref);
     assert_eq!(
-        stored["reviewer"],
+        stored["delegate"],
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
@@ -411,7 +411,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
                 "op": "send",
                 "thread": thread,
                 "text": "Review the parser",
-                "reviewer": {
+                "delegate": {
                     "kind": "exact",
                     "instance": "review-codex",
                     "model": "gpt-5.4",
@@ -427,7 +427,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
 
     let ctx = drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2)
         .expect("prompt context should carry reviewer target");
-    assert!(ctx.contains("<reviewer-target>"), "{ctx}");
+    assert!(ctx.contains("<delegation-target>"), "{ctx}");
     assert!(ctx.contains("review-codex"), "{ctx}");
     assert!(ctx.contains("gpt-5.4"), "{ctx}");
 
@@ -452,7 +452,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("substituting reviewer must ask person first");
-    assert_eq!(req.message["title"], "Replace requested reviewer", "{}", req.message);
+    assert_eq!(req.message["title"], "Replace requested delegate", "{}", req.message);
     let detail = req.message["detail"].as_str().unwrap();
     assert!(detail.contains("Review Codex · gpt-5.4 · high"), "{detail}");
     assert!(detail.contains("review-codex · gpt-5.4 · low"), "{detail}");
@@ -488,7 +488,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("expanding to a group must ask person first");
-    assert_eq!(group_req.message["title"], "Replace requested reviewer");
+    assert_eq!(group_req.message["title"], "Replace requested delegate");
     let group_req_id = group_req.message["request"].as_str().unwrap().to_owned();
     assert_eq!(
         svc.handle_request(
@@ -543,7 +543,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("confirmation request expected for second assignment on the same turn");
-    assert_eq!(widen_req.message["title"], "Replace requested reviewer");
+    assert_eq!(widen_req.message["title"], "Replace requested delegate");
     assert!(
         widen_req.message["detail"]
             .as_str()
@@ -593,7 +593,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
 }
 
 #[test]
-fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_capacity() {
+fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_capacity() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
     let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
@@ -622,7 +622,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review under ask-before-delegating",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -685,7 +685,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": narrow_thread,
                 "text": "Review from narrow parent",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -705,7 +705,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "thread": thread,
                 "mode": "ask-first",
                 "text": "Downgrade mode while naming reviewer",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -723,7 +723,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Non-person reviewer attempt",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -732,7 +732,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
     assert_eq!(refused_thread_caller["code"], "unauthorized", "{refused_thread_caller}");
     assert_eq!(
         refused_thread_caller["message"],
-        "Only the person can name a reviewer target on a message."
+        "Only the person can name a delegate target on a message."
     );
     assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
 
@@ -758,7 +758,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review blocked by folder limit",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -813,7 +813,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review at capacity",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -825,7 +825,7 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
 }
 
 #[test]
-fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_delivery() {
+fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_delivery() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
 
@@ -856,7 +856,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -875,7 +875,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -895,7 +895,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "op": "send",
                 "thread": thread,
                 "text": "Review persistence",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -982,7 +982,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
     let turns = resumed["turns"].as_array().unwrap();
     let turn2 = turns.iter().find(|t| t["turn"] == 2).expect("turn 2 persisted");
     assert_eq!(
-        turn2["reviewer"],
+        turn2["delegate"],
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
@@ -1012,7 +1012,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
 }
 
 #[test]
-fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowed() {
+fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowed() {
     let dir = TempDir::new();
     let other_dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
@@ -1069,7 +1069,7 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review after busy turn",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1101,7 +1101,7 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
         }
     }
     let ctx = context.unwrap();
-    assert!(ctx.contains("<reviewer-target>"), "{ctx}");
+    assert!(ctx.contains("<delegation-target>"), "{ctx}");
     assert!(ctx.contains("review-codex"), "{ctx}");
 
     let resumed = svc
@@ -1114,7 +1114,7 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
         .iter()
         .find(|t| t["turn"] == 3)
         .expect("turn 3 persisted");
-    assert_eq!(turn3["reviewer"]["instance"], "review-codex");
+    assert_eq!(turn3["delegate"]["instance"], "review-codex");
 
     let queued_blocked = svc
         .handle_request(
@@ -1125,7 +1125,7 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review that becomes disallowed",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1168,7 +1168,7 @@ fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowe
 }
 
 #[test]
-fn retryable_reviewer_drain_defers_with_backoff_instead_of_spinning() {
+fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
     let dir = TempDir::new();
     let other_dir = TempDir::new();
     let other_cwd = other_dir.0.to_str().unwrap().to_owned();
@@ -1222,7 +1222,7 @@ fn retryable_reviewer_drain_defers_with_backoff_instead_of_spinning() {
                 "op": "send",
                 "thread": thread,
                 "text": "Retryable queued review",
-                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1239,12 +1239,12 @@ fn retryable_reviewer_drain_defers_with_backoff_instead_of_spinning() {
     assert_eq!(
         svc.wait_poll_fds().len(),
         baseline_fds + 1,
-        "DrainReviewer project check should be in flight"
+        "DrainDelegate project check should be in flight"
     );
 
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
-        assert!(std::time::Instant::now() < deadline, "DrainReviewer never completed");
+        assert!(std::time::Instant::now() < deadline, "DrainDelegate never completed");
         let _ = svc.on_wake(&mut log);
         if svc.wait_poll_fds().len() == baseline_fds {
             break;
@@ -1254,7 +1254,7 @@ fn retryable_reviewer_drain_defers_with_backoff_instead_of_spinning() {
     assert_eq!(
         svc.wait_poll_fds().len(),
         baseline_fds,
-        "retryable Drain::Reviewer must not immediately spawn another DrainReviewer"
+        "retryable Drain::Delegate must not immediately spawn another DrainDelegate"
     );
     let timeout = svc.poll_timeout_ms();
     assert!(

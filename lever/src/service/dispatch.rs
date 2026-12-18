@@ -286,10 +286,10 @@ impl Service {
                 "Only the person can choose project preferences.",
             );
         }
-        if from_thread && matches!(request, ClientRequest::Send { reviewer: Some(_), .. }) {
+        if from_thread && matches!(request, ClientRequest::Send { delegate: Some(_), .. }) {
             return error_outcome(
                 ErrorCode::Unauthorized,
-                "Only the person can name a reviewer target on a message.",
+                "Only the person can name a delegate target on a message.",
             );
         }
         if from_thread
