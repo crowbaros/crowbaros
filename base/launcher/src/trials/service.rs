@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Client, Session, Ticket, stale};
+use super::{Client, Mode, Session, Ticket, stale};
 use crate::{InFlight, WriteLocks, disconnected, person_state, sys::Account};
 use crowbar_actions::{
     ActionError, ErrorKind,
@@ -204,21 +204,14 @@ impl Trials {
     }
 
     pub(crate) fn observe_saved(&self, saved: &crowbar_theme::store::SavedAppearance) {
-        self.with(|s, _| {
-            s.observe_reset(saved.last_reset());
-            if s.visible()
-                .is_some_and(|shown| shown.choice.edit().is_some() && shown.choice.base_revision() < saved.revision())
-            {
-                s.visible = None;
-            }
-        });
+        self.with(|s, _| s.observe_saved(saved));
     }
 
     pub(crate) fn current(&self) -> Option<person_state::Overlay> {
         self.with(|s, _| {
             s.visible().map(|v| person_state::Overlay {
                 sequence: v.ticket.sequence,
-                requires_receipt: v.ticket.client == Client::Shell && v.ticket.connected,
+                requires_receipt: v.ticket.client == Client::Shell && v.ticket.connected(),
                 choice: v.choice.clone(),
             })
         })
@@ -277,20 +270,23 @@ impl Trials {
         stream: &UnixStream,
         paths: &AppearancePaths,
         client: &Client,
-        connected: bool,
+        mode: Mode,
         prepare: impl FnOnce() -> Result<ThemeTrial, ActionError>,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         let token = super::trial_id()?;
-        let saved = paths
-            .theme_store()
-            .display_appearance()
-            .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))?;
+        let read_saved = || {
+            paths
+                .theme_store()
+                .display_appearance()
+                .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))
+        };
+        let saved = read_saved()?;
         let ticket = self.with(|s, now| {
             if disconnected(stream) {
                 return Err(stale());
             }
-            s.observe_reset(saved.last_reset());
-            s.reserve(client, connected, now, token)
+            s.observe_saved(&saved);
+            s.reserve(client, mode, now, token)
         })?;
         let _slot = self.acquire(&ticket, stream)?;
         let result = prepare().and_then(|choice| {
@@ -298,6 +294,9 @@ impl Trials {
                 return Err(ActionError::conflict(
                     "Follow the theme wallpaper before previewing a different picture.",
                 ));
+            }
+            if choice.edit().is_some() {
+                self.observe_saved(&read_saved()?);
             }
             Ok(choice)
         });
@@ -314,9 +313,9 @@ impl Trials {
     pub(crate) fn shell_edit(&self, write: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
         self.with(|s, _| {
             if s.applying
-                || s.pending.as_ref().is_some_and(|t| !t.client.unattended(t.connected))
+                || s.pending.as_ref().is_some_and(|t| !t.client.unattended(t.connected()))
                 || s.visible()
-                    .is_some_and(|v| !v.ticket.client.unattended(v.ticket.connected))
+                    .is_some_and(|v| !v.ticket.client.unattended(v.ticket.connected()))
             {
                 return Err("Finish the current appearance preview first.".to_string());
             }
@@ -433,7 +432,7 @@ impl Trials {
                 background,
                 connected,
             } => {
-                return self.stage(stream, paths, client, connected, || {
+                return self.stage(stream, paths, client, Mode::trial(connected), || {
                     ThemeTrial::stage(paths, &id, background.as_deref()).map_err(safe_error)
                 });
             }
@@ -443,13 +442,15 @@ impl Trials {
                         "A desktop edit needs a personal editor connection.",
                     ));
                 }
-                return self.stage(stream, paths, client, true, || self.read_edit(paths, client, stream));
+                return self.stage(stream, paths, client, Mode::Edit, || {
+                    self.read_edit(paths, client, stream)
+                });
             }
             TrialCommand::PreviewDraft { review, connected } => {
                 if *client == Client::Shell {
                     return Err(stale());
                 }
-                return self.stage(stream, paths, client, connected, || {
+                return self.stage(stream, paths, client, Mode::trial(connected), || {
                     ThemeTrial::stage_draft(paths, &review).map_err(draft_error)
                 });
             }
@@ -457,7 +458,7 @@ impl Trials {
                 if *client != Client::Shell {
                     return Err(stale());
                 }
-                return self.stage(stream, paths, client, true, || {
+                return self.stage(stream, paths, client, Mode::Connected, || {
                     reviewed_tile(paths, &id, background.as_deref(), review)
                 });
             }
@@ -529,7 +530,7 @@ impl Trials {
         };
         let delivered = write_json_line(&mut stream, &response).is_ok();
         let Some(ticket) = ticket else { return };
-        if delivered && !ticket.connected {
+        if delivered && !ticket.connected() {
             return;
         }
         if delivered && let Ok(listener) = self.listen() {
@@ -554,7 +555,7 @@ mod tests {
         service.set_locked(false);
         let reserve = || {
             service.with(|s, now| {
-                s.reserve(&Client::Shell, true, now, super::super::trial_id().unwrap())
+                s.reserve(&Client::Shell, Mode::Connected, now, super::super::trial_id().unwrap())
                     .unwrap()
             })
         };
@@ -597,7 +598,7 @@ mod tests {
             let service = &service;
             let paths = &paths;
             let old = scope.spawn(move || {
-                service.stage(&socket, paths, &Client::Shell, true, || {
+                service.stage(&socket, paths, &Client::Shell, Mode::Connected, || {
                     started.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(4)).unwrap();
                     Err(stale())
@@ -607,7 +608,7 @@ mod tests {
             drop(first);
             let (entered, check) = mpsc::channel();
             let new = scope.spawn(move || {
-                service.stage(&replacement, paths, &Client::Shell, true, || {
+                service.stage(&replacement, paths, &Client::Shell, Mode::Connected, || {
                     entered.send(()).unwrap();
                     Err(stale())
                 })
@@ -627,7 +628,7 @@ mod tests {
         let service = Trials::default();
         service.set_locked(false);
         let newest = service.with(|s, now| {
-            s.reserve(&Client::Shell, true, now, super::super::trial_id().unwrap())
+            s.reserve(&Client::Shell, Mode::Connected, now, super::super::trial_id().unwrap())
                 .unwrap()
         });
         let (peer, socket) = UnixStream::pair().unwrap();
@@ -645,6 +646,107 @@ mod tests {
         assert!(reply.is_err());
         assert!(service.with(|s, _| s.preparing(&newest)));
         assert!(service.current().is_none());
+    }
+
+    fn edit(paths: &AppearancePaths) -> ThemeTrial {
+        let saved = paths.theme_store().display_appearance().unwrap();
+        let edit = EditPreview {
+            active: saved.active_without_path(),
+            settings: crowbar_protocol::launcher::EditSettings {
+                base_revision: saved.revision(),
+                reduced_motion: false,
+                editor: None,
+            },
+            keep_wallpaper: true,
+            wallpaper_bytes: 0,
+        };
+        ThemeTrial::stage_edit(paths, edit, None).unwrap()
+    }
+
+    fn editor() -> Client {
+        Client::Person {
+            invocation: crowbar_ipc::process::Invocation::Terminal { leader: 2, started: 31 },
+            pid: 3,
+        }
+    }
+
+    #[test]
+    fn another_client_can_preview_after_a_save_before_the_watcher_reports_it() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        service
+            .stage(&socket, &paths, &editor(), Mode::Edit, || Ok(edit(&paths)))
+            .unwrap();
+        assert!(service.current().is_some());
+        appearance::apply_theme(&paths, "nord", None).unwrap();
+        let (reply, _) = service
+            .command(
+                &paths,
+                &Client::Shell,
+                &socket,
+                TrialCommand::Preview {
+                    id: "nullkeel-light".into(),
+                    background: None,
+                    connected: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(reply["base_revision"], 1);
+        assert_eq!(reply["theme_id"], "nullkeel-light");
+    }
+
+    #[test]
+    fn a_save_during_preparation_prevents_publishing_the_old_edit() {
+        for notify in [false, true] {
+            let home = crate::tests::Home::new();
+            let paths = AppearancePaths::from(&home.store());
+            let service = Trials::default();
+            service.set_locked(false);
+            let (_peer, socket) = UnixStream::pair().unwrap();
+            let result = service.stage(&socket, &paths, &editor(), Mode::Edit, || {
+                let stale = edit(&paths);
+                appearance::apply_theme(&paths, "nord", None).unwrap();
+                if notify {
+                    service.observe_saved(&paths.theme_store().display_appearance().unwrap());
+                }
+                Ok(stale)
+            });
+            assert!(matches!(result, Err(error) if error.kind == ErrorKind::Conflict));
+            assert!(service.current().is_none());
+            assert!(service.with(|s, _| s.pending.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_pending_edit_cannot_hold_the_desktop_after_an_external_save() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        let (_other, next) = UnixStream::pair().unwrap();
+        let result = service.stage(&socket, &paths, &editor(), Mode::Edit, || {
+            let old = edit(&paths);
+            appearance::apply_theme(&paths, "nord", None).unwrap();
+            service
+                .command(
+                    &paths,
+                    &Client::Shell,
+                    &next,
+                    TrialCommand::Preview {
+                        id: "nullkeel-dark".into(),
+                        background: None,
+                        connected: true,
+                    },
+                )
+                .unwrap();
+            Ok(old)
+        });
+        assert!(matches!(result, Err(error) if error.kind == ErrorKind::Conflict));
+        assert_eq!(service.current().unwrap().choice.base_revision(), 1);
     }
 
     #[test]
