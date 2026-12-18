@@ -225,6 +225,10 @@ impl AppearanceState {
             .is_some_and(crowbar_theme::wallpaper::Status::pinned)
     }
 
+    fn follows_selection(&self) -> bool {
+        matches!(self.selection.photo, Some(appearance::PhotoEdit::FollowSelection))
+    }
+
     pub(super) fn can_reset(&self) -> bool {
         !self.in_flight()
             && !self.load_error
@@ -250,10 +254,11 @@ impl AppearanceState {
         });
         let locked = self.photo_lock();
         let first = theme.backgrounds.first();
-        let at_default = self
-            .revision
-            .as_ref()
-            .is_some_and(|base| base.choice().matches_theme(&theme))
+        let at_default = !self.follows_selection()
+            && self
+                .revision
+                .as_ref()
+                .is_some_and(|base| base.choice().matches_theme(&theme))
             && self.latest_revision().is_some_and(|current| {
                 current.choice().matches_theme(&theme)
                     && (locked || current.selected_background() == first.map(String::as_str))
@@ -321,7 +326,7 @@ impl AppearanceState {
             let remembered = self
                 .latest_revision()
                 .map(appearance::AppearanceRevision::choice)
-                .filter(|saved| !self.photo_lock() && !saved.matches_theme(&theme))
+                .filter(|saved| !self.photo_lock() && (self.follows_selection() || !saved.matches_theme(&theme)))
                 .and_then(|saved| {
                     saved
                         .background_for(&theme)
@@ -342,9 +347,10 @@ impl AppearanceState {
                 .map(str::to_owned)
                 .or_else(|| theme.backgrounds.first().cloned())
         };
-        if self
-            .latest_revision()
-            .is_some_and(|rev| rev.choice().matches_theme(&theme))
+        if !self.follows_selection()
+            && self
+                .latest_revision()
+                .is_some_and(|rev| rev.choice().matches_theme(&theme))
             && self
                 .revision
                 .as_ref()

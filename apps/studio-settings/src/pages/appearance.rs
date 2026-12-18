@@ -693,11 +693,6 @@ impl AppearanceState {
     }
 
     fn mark_changed(&mut self) {
-        if !self.selection.theme && !self.selection.wallpaper {
-            self.selection
-                .photo
-                .take_if(|edit| matches!(edit, appearance::PhotoEdit::FollowSelection));
-        }
         self.trial = None;
         self.preview_paused = false;
         self.previewing = self.has_unsaved_edits();
@@ -2378,6 +2373,29 @@ mod tests {
 
     fn catalog_index(state: &AppearanceState, id: &str) -> usize {
         state.catalog.iter().position(|entry| entry.id == id).unwrap()
+    }
+
+    #[test]
+    fn unpinning_follows_the_remembered_picture_when_returning_to_the_saved_design() {
+        for (id, picture) in [("nullkeel-dark", "nightwatch.png"), ("harbor", "harbor-west.png")] {
+            let fx = TempAppearance::new("unpin-round-trip");
+            crate::tree_tests::add_harbor(&fx.paths);
+            appearance::apply_theme(&fx.paths, id, Some(picture)).unwrap();
+            let (base, _) = appearance::load_for_edit(&fx.paths).unwrap();
+            appearance::set_personal_wallpaper(&fx.paths, &base, 1, 1, &[42; 4]).unwrap();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+            state.stage_picture(Some(appearance::PhotoEdit::FollowSelection));
+            assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+            assert!(state.choose_design(catalog_index(&state, id)));
+            assert!(!state.photo_lock(), "{id}");
+            assert_eq!(state.selected_picture(), Some(picture));
+            assert!(fx.paths.theme_store().display_appearance().unwrap().wallpaper_pinned());
+            save_and_reload(&mut state);
+            assert!(!state.photo_lock());
+            assert_eq!(state.selected_picture(), Some(picture));
+            assert_eq!(state.latest_revision().unwrap().theme_id(), id);
+        }
     }
 
     #[test]
