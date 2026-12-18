@@ -192,13 +192,7 @@ pub(super) fn desktop_picture<T>(
     let Some(Overlay { choice, .. }) =
         trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved))
     else {
-        return wallpaper_data_in(
-            home,
-            uid,
-            revision,
-            Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR),
-            send,
-        );
+        return saved_picture(&store, &saved, revision, send);
     };
     let info = choice
         .wallpaper()
@@ -208,27 +202,24 @@ pub(super) fn desktop_picture<T>(
     picture(&store, choice.active(false), info, bytes, send)
 }
 
-fn wallpaper_data_in<T>(
-    home: &Path,
-    uid: u32,
+fn saved_picture<T>(
+    store: &ThemeStore,
+    saved: &SavedAppearance,
     revision: &str,
-    system: &Path,
     send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
-    let store = ThemeStore::new(person_config_dir(home), system.to_owned());
-    let saved = read_appearance(&store, uid)?;
     let info = saved.wallpaper_info().ok_or("No custom wallpaper is saved")?;
     if info.revision != revision {
         return Err("Wallpaper changed; read its revision again".into());
     }
     let bytes = saved
-        .wallpaper_bytes(&store)
+        .wallpaper_bytes(store)
         .map_err(|_| "The saved wallpaper is missing or damaged.")?
         .ok_or("No custom wallpaper is saved")?;
-    picture(&store, saved.active(&store), info, &bytes, send)
+    picture(store, saved.active(store), info, &bytes, send)
 }
 
 fn picture<T>(
@@ -546,14 +537,15 @@ mod tests {
         let active = apply_theme(&paths, "ember-daylight", None).unwrap();
         let uid = crate::sys::uid();
         let revision = active.background_revision.unwrap();
+        let store = paths.theme_store();
         let original = |revision: &str| {
-            wallpaper_data_in(home.path(), uid, revision, &system, |header, _| json!(header.original)).unwrap()
+            let saved = read_appearance(&store, uid).unwrap();
+            saved_picture(&store, &saved, revision, |header, _| json!(header.original)).unwrap()
         };
         assert_eq!(
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
         );
-        let store = paths.theme_store();
         let saved = store.saved_appearance().unwrap().unwrap();
         let mut bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
         let publish = |data: &[u8]| {
