@@ -308,11 +308,12 @@ pub(super) struct TurnTracker {
     text_redactors: HashMap<(String, String), StreamingPngRedactor>,
     thought_redactors: HashMap<(String, String), StreamingPngRedactor>,
     act_output_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    act_output_fences: HashMap<(String, String), crate::fulcrum::StreamingShareFenceStripper>,
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
     live_act_output: HashMap<(String, String), String>,
     pending_act_output: HashMap<(String, String), String>,
     last_task_activity: HashMap<String, Option<String>>,
-    child_thought_chars: HashMap<String, usize>,
+    child_thought_bytes: HashMap<String, usize>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
@@ -371,11 +372,12 @@ impl TurnTracker {
         self.text_redactors.retain(|(tid, _), _| tid != thread_id);
         self.thought_redactors.retain(|(tid, _), _| tid != thread_id);
         self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.act_output_fences.retain(|(tid, _), _| tid != thread_id);
         self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
         self.live_act_output.retain(|(tid, _), _| tid != thread_id);
         self.pending_act_output.retain(|(tid, _), _| tid != thread_id);
         self.last_task_activity.remove(thread_id);
-        self.child_thought_chars.remove(thread_id);
+        self.child_thought_bytes.remove(thread_id);
     }
 
     pub(super) fn thought_redactor(&mut self, thread_id: &str, key: &str) -> &mut StreamingPngRedactor {
@@ -408,6 +410,25 @@ impl TurnTracker {
 
     pub(super) fn take_act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> Option<StreamingPngRedactor> {
         self.act_output_redactors
+            .remove(&(thread_id.to_string(), act_id.to_string()))
+    }
+
+    pub(super) fn act_output_fence_stripper(
+        &mut self,
+        thread_id: &str,
+        act_id: &str,
+    ) -> &mut crate::fulcrum::StreamingShareFenceStripper {
+        self.act_output_fences
+            .entry((thread_id.to_string(), act_id.to_string()))
+            .or_default()
+    }
+
+    pub(super) fn take_act_output_fence_stripper(
+        &mut self,
+        thread_id: &str,
+        act_id: &str,
+    ) -> Option<crate::fulcrum::StreamingShareFenceStripper> {
+        self.act_output_fences
             .remove(&(thread_id.to_string(), act_id.to_string()))
     }
 
@@ -492,7 +513,7 @@ impl TurnTracker {
         if already_full {
             return false;
         }
-        let counter = self.child_thought_chars.entry(child_thread.to_string()).or_default();
+        let counter = self.child_thought_bytes.entry(child_thread.to_string()).or_default();
         *counter = counter.saturating_add(added_bytes);
         if *counter >= 32 {
             *counter = 0;
@@ -511,7 +532,7 @@ impl TurnTracker {
             return false;
         }
         self.last_task_activity.insert(child_thread.to_string(), next);
-        self.child_thought_chars.insert(child_thread.to_string(), 0);
+        self.child_thought_bytes.insert(child_thread.to_string(), 0);
         true
     }
 
@@ -545,10 +566,11 @@ impl TurnTracker {
     pub(super) fn take_working_turn(&mut self, thread_id: &str) -> Option<WorkingTurn> {
         self.active_thoughts.retain(|(tid, _), _| tid != thread_id);
         self.act_output_redactors.retain(|(tid, _), _| tid != thread_id);
+        self.act_output_fences.retain(|(tid, _), _| tid != thread_id);
         self.live_act_output.retain(|(tid, _), _| tid != thread_id);
         self.pending_act_output.retain(|(tid, _), _| tid != thread_id);
         self.last_task_activity.remove(thread_id);
-        self.child_thought_chars.remove(thread_id);
+        self.child_thought_bytes.remove(thread_id);
         self.working_turns.remove(thread_id)
     }
 
@@ -2477,7 +2499,11 @@ impl Service {
             TurnState::Failed => CompactionState::Failed,
             _ => CompactionState::Cancelled,
         };
-        broadcasts.extend(self.record().settle_compactions(thread_id, turn, &compaction_end, log));
+        let settled_compactions = self.record().settle_compactions(thread_id, turn, &compaction_end, log);
+        if !settled_compactions.is_empty() {
+            self.cancel_compaction(&HarnessKey::Thread(thread_id.to_owned()));
+            broadcasts.extend(settled_compactions);
+        }
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
             let identities = self.registered_identities(log);

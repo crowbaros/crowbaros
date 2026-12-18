@@ -1752,6 +1752,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn discard_live_act_output_for_call(&mut self, thread_id: &str, turn: u64, harness_call_id: &str) {
         if let Ok(Some((act_id, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
             let _ = self.turns.take_pending_act_output(thread_id, &act_id);
             let _ = self.turns.take_live_act_output(thread_id, &act_id);
         }
@@ -1777,18 +1778,20 @@ impl<'a> Recorder<'a> {
             .take_act_output_redactor(thread_id, &act_id)
             .map(|mut r| r.flush())
             .filter(|s| !s.is_empty());
+        let mut fence_stripper = self
+            .turns
+            .take_act_output_fence_stripper(thread_id, &act_id)
+            .unwrap_or_default();
         let mut suffix = String::new();
         if let Some(p) = pending {
             suffix.push_str(&p);
         }
         if let Some(t) = redactor_tail {
-            suffix.push_str(&t);
+            suffix.push_str(&fence_stripper.push(&t));
         }
+        suffix.push_str(&fence_stripper.flush());
         if !suffix.is_empty() && !blocked {
-            let stripped = crate::fulcrum::strip_share_fences(&suffix);
-            if !stripped.is_empty() {
-                self.turns.append_live_act_output(thread_id, &act_id, &stripped);
-            }
+            self.turns.append_live_act_output(thread_id, &act_id, &suffix);
         }
         let live_tail = self.turns.take_live_act_output(thread_id, &act_id);
         (!blocked).then_some(live_tail).flatten()
@@ -1816,6 +1819,7 @@ impl<'a> Recorder<'a> {
             .act_output_blocked(thread_id, turn, harness_call_id, &title)
         {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+            let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
             let _ = self.turns.take_pending_act_output(thread_id, &act_id);
             let _ = self.turns.take_live_act_output(thread_id, &act_id);
             return None;
@@ -1824,7 +1828,10 @@ impl<'a> Recorder<'a> {
         if safe_text.is_empty() {
             return None;
         }
-        let safe_text = crate::fulcrum::strip_share_fences(&safe_text);
+        let safe_text = self
+            .turns
+            .act_output_fence_stripper(thread_id, &act_id)
+            .push(&safe_text);
         if safe_text.is_empty() {
             return None;
         }
@@ -1844,6 +1851,7 @@ impl<'a> Recorder<'a> {
                     .shares_mut()
                     .taint_act_output_share(thread_id, turn, harness_call_id, kind);
                 let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
+                let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
                 let _ = self.turns.take_pending_act_output(thread_id, &act_id);
                 let _ = self.turns.take_live_act_output(thread_id, &act_id);
                 return None;

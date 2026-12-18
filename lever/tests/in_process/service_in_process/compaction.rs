@@ -1259,3 +1259,77 @@ fn idle_reaped_harness_slot_cancels_in_progress_idle_compaction() {
         .unwrap();
     assert_eq!(resumed["turns"][0]["compactions"][0]["state"], "cancelled");
 }
+
+#[test]
+fn act_output_strips_multi_chunk_share_fences_across_deltas_and_completion() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, fake_config());
+    let sent = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Check fences"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "fence-1".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("cat log".into()),
+            state: Some("working".into()),
+            detail: None,
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "fence-1".into(),
+            text: "prefix <shared-clip".into(),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "fence-1".into(),
+            text: "board>CHUNK_ONE_SECRET\n".into(),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "fence-1".into(),
+            text: "CHUNK_TWO_SECRET_BEYOND_4096</shared-clip".into(),
+        },
+        HarnessEvent::ActOutput {
+            thread_id: thread.clone(),
+            harness_call_id: "fence-1".into(),
+            text: "board>\n\nsuffix".into(),
+        },
+    ]);
+    let mid = svc.on_harness_readable(&mut log);
+    let mid_out: String = mid
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "act-output")
+        .map(|b| b.message["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(mid_out, "prefix suffix");
+
+    let mid_resume = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(mid_resume["turns"][0]["acts"][0]["detail"], "prefix suffix");
+
+    handle.push_event(HarnessEvent::Act {
+        thread_id: thread.clone(),
+        harness_call_id: "fence-1".into(),
+        is_new: false,
+        kind: None,
+        title: None,
+        state: Some("done".into()),
+        detail: None,
+    });
+    svc.on_harness_readable(&mut log);
+    let done_resume = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(done_resume["turns"][0]["acts"][0]["detail"], "prefix suffix");
+}
