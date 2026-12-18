@@ -243,12 +243,22 @@ pub struct ThemeSubscription {
 impl ThemeSubscription {
     /// Subscribe before taking the initial snapshot.
     pub fn new(store: ThemeStore) -> io::Result<Self> {
-        let mut watcher = ThemeWatcher::new(&store)?;
+        let watcher = ThemeWatcher::new(&store)?;
+        Ok(Self::from_watcher(store, watcher))
+    }
+
+    /// Include catalog changes when an app may use a different design from the desktop.
+    pub fn with_catalog(store: ThemeStore) -> io::Result<Self> {
+        let watcher = ThemeWatcher::with_catalog(store.clone())?;
+        Ok(Self::from_watcher(store, watcher))
+    }
+
+    fn from_watcher(store: ThemeStore, mut watcher: ThemeWatcher) -> Self {
         let saved = store.display_appearance().ok();
         if let Some(saved) = &saved {
             watcher.observe(saved);
         }
-        Ok(Self { store, watcher, saved })
+        Self { store, watcher, saved }
     }
 
     /// Subscribe to the person's saved appearance.
@@ -263,6 +273,11 @@ impl ThemeSubscription {
     /// The observed revision, zero for a fresh account or absent on damage.
     pub fn revision(&self) -> Option<u64> {
         self.saved.as_ref().map(SavedAppearance::revision)
+    }
+
+    /// The verified snapshot the subscription will follow, including app preferences.
+    pub fn saved(&self) -> Option<&SavedAppearance> {
+        self.saved.as_ref()
     }
 
     /// Read the wallpaper source from the same snapshot as the palette.
@@ -294,27 +309,37 @@ impl ThemeSubscription {
         self.watch_in_thread("crowbar-theme-watch", on_change)
     }
 
-    /// Pair each palette with the saved wallpaper status. Damage has no verified status.
-    pub fn spawn_with_wallpaper<F>(self, on_change: F) -> io::Result<WatchHandle>
+    /// Deliver the saved choice to a worker that resolves a program's palette and wallpaper together.
+    pub fn spawn_with_choice<F>(self, on_change: F) -> io::Result<WatchHandle>
     where
-        F: FnMut((Option<crate::wallpaper::Status>, ActiveTheme)) -> bool + Send + 'static,
+        F: FnMut(Option<SavedAppearance>) -> bool + Send + 'static,
     {
         Revisioned(self).watch_in_thread("crowbar-theme-watch", on_change)
+    }
+
+    fn refresh(&mut self) -> bool {
+        let next = self.store.display_appearance().ok();
+        if (!self.watcher.catalog && self.saved == next)
+            || next.as_ref().is_some_and(|saved| !self.watcher.observe(saved))
+        {
+            return false;
+        }
+        self.saved = next;
+        true
     }
 }
 
 struct Revisioned(ThemeSubscription);
 
 impl SnapshotWatcher for Revisioned {
-    type Snapshot = (Option<crate::wallpaper::Status>, ActiveTheme);
+    type Snapshot = Option<SavedAppearance>;
 
     fn watcher_mut(&mut self) -> &mut impl ChangeSource {
         self.0.watcher_mut()
     }
 
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
-        let active = self.0.capture_if_changed()?;
-        Some((self.0.wallpaper_status(), active))
+        self.0.refresh().then(|| self.0.saved.clone())
     }
 }
 
@@ -326,12 +351,7 @@ impl SnapshotWatcher for ThemeSubscription {
     }
 
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
-        let next = self.store.display_appearance().ok();
-        if self.saved == next || next.as_ref().is_some_and(|saved| !self.watcher.observe(saved)) {
-            return None;
-        }
-        self.saved = next;
-        Some(self.current())
+        self.refresh().then(|| self.current())
     }
 }
 

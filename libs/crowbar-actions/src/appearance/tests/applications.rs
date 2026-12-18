@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crowbar_theme::{
+    applications::{
+        AppChoice, Application,
+        Application::{Editor, Foot, Ghostty},
+    },
+    builtin,
+    store::AppSupport,
+};
+use std::os::unix::fs::{MetadataExt, symlink};
+
+fn edit<const N: usize>(apps: [(Application, AppChoice); N]) -> AppearanceSetArgs {
+    AppearanceSetArgs {
+        apps: apps.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn independent_app_edits_change_only_the_requested_palettes() {
+    let fx = Fixture::new("app-palettes");
+    let dir = fx.paths.xdg_config_dir();
+    for choice in [AppChoice::FollowDesktop, AppChoice::AlwaysLight] {
+        let args = edit([(Editor, choice)]);
+        set(&fx.paths, &args).unwrap();
+        let repeat = set_with_motion(&fx.paths, &args, &NoAnimations).unwrap();
+        assert_eq!(repeat.applications, None);
+    }
+    let result = get(&fx.paths).unwrap();
+    assert_eq!(result.theme, Theme::Dark);
+    assert_eq!(result.apps[&Editor].theme_id.as_deref(), Some("nullkeel-light"));
+    assert_eq!(result.apps[&Foot].choice, AppChoice::FollowDesktop);
+    for file in ["foot", "crowbaros/ghostty.conf", "gtk-3.0", "gtk-4.0"] {
+        assert!(!dir.join(file).exists(), "{file}");
+    }
+    let saved = set_with_motion(&fx.paths, &edit([(Foot, AppChoice::AlwaysLight)]), &NoAnimations).unwrap();
+    let report = saved.applications.unwrap();
+    assert_eq!(report.foot, AppStatus::RestartRequired);
+    assert_eq!(report.ghostty, AppStatus::Unchanged);
+    assert!(!dir.join("gtk-4.0").exists());
+    let palette = dir.join("foot/theme.ini");
+    let light = fs::read_to_string(&palette).unwrap();
+    let expected = crowbar_theme::ActiveTheme::from_theme(builtin::nullkeel_light(), false, None);
+    assert_eq!(light, crowbar_theme::render_foot_ini(&expected));
+    let inode = fs::metadata(&palette).unwrap().ino();
+    let mut changes = edit([
+        (Editor, AppChoice::AlwaysDark),
+        (Ghostty, AppChoice::specific(&builtin::nord())),
+    ]);
+    changes.theme = Some(Theme::Light);
+    let result = set(&fx.paths, &changes).unwrap();
+    assert_eq!(result.theme, Theme::Light);
+    assert_eq!(result.apps[&Editor].theme_id.as_deref(), Some("nullkeel-dark"));
+    assert_eq!(result.apps[&Ghostty].theme_id.as_deref(), Some("nord"));
+    assert_eq!(fs::metadata(&palette).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&palette).unwrap(), light);
+    assert_eq!(get(&fx.paths).unwrap(), result);
+}
+
+#[test]
+fn missing_variants_are_refused_on_selection_and_follow_the_desktop_if_a_later_theme_lacks_one() {
+    let fx = Fixture::new("app-variant");
+    let first = set(&fx.paths, &edit([(Foot, AppChoice::AlwaysLight)])).unwrap();
+    assert!(first.apps[&Foot].available);
+    apply_theme(&fx.paths, "nord", None).unwrap();
+    let missing = get(&fx.paths).unwrap();
+    let foot = &missing.apps[&Foot];
+    assert!(!foot.available && !foot.light_available && foot.dark_available);
+    assert_eq!(foot.theme_id.as_deref(), Some("nord"));
+    assert_eq!(foot.choice, AppChoice::AlwaysLight);
+    let path = fx.paths.xdg_config_dir().join("foot/theme.ini");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        crowbar_theme::render_foot_ini(&load_active_theme(&fx.paths))
+    );
+    for choice in [
+        AppChoice::AlwaysLight,
+        AppChoice::Specific {
+            id: "absent".into(),
+            personal: true,
+        },
+        AppChoice::LeaveUnchanged,
+    ] {
+        let error = set(&fx.paths, &edit([(Editor, choice)])).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert_eq!(get(&fx.paths).unwrap(), missing);
+    }
+    apply_theme(&fx.paths, "nullkeel-dark", None).unwrap();
+    let returned = get(&fx.paths).unwrap();
+    assert_eq!(returned.apps[&Foot], first.apps[&Foot]);
+}
+
+#[test]
+fn personal_entry_files_never_enroll_a_terminal_or_start_a_reload() {
+    let fx = Fixture::new("app-personal");
+    let dir = fx.paths.xdg_config_dir();
+    let files = [
+        ("foot/foot.ini", "font=monospace:size=13\n"),
+        ("ghostty/config.ghostty", "theme = my-own\n"),
+    ];
+    for (path, text) in files {
+        fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        fs::write(dir.join(path), text).unwrap();
+    }
+    let initial = get(&fx.paths).unwrap();
+    for app in [Foot, Ghostty] {
+        assert_eq!(initial.apps[&app].support, AppSupport::PersonalConfig);
+    }
+    let choices = edit([(Foot, AppChoice::AlwaysDark), (Ghostty, AppChoice::AlwaysLight)]);
+    let result = set_with_motion(&fx.paths, &choices, &NoAnimations).unwrap();
+    for report in [result.applications.unwrap(), sync_apps(&fx.paths).unwrap()] {
+        assert_eq!(report.foot, AppStatus::PersonalConfig);
+        assert_eq!(report.ghostty, AppStatus::PersonalConfig);
+    }
+    for (path, text) in files {
+        assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
+    }
+    assert!(!dir.join("foot/theme.ini").exists());
+    assert!(!dir.join("crowbaros/ghostty.conf").exists());
+}
+
+#[test]
+fn changes_to_generated_files_stop_projection_even_when_the_entry_still_includes_them() {
+    let fx = Fixture::new("edited-palette");
+    let dir = fx.paths.xdg_config_dir();
+    let paths = fx
+        .paths
+        .clone()
+        .with_session_bus(format!("unix:path={}", fx.root.join("missing").display()));
+    fs::create_dir_all(dir.join("ghostty")).unwrap();
+    fs::write(
+        dir.join("ghostty/config"),
+        "config-file = ../crowbaros/ghostty.conf\nfont-size = 13\n",
+    )
+    .unwrap();
+    let first = apply_theme_result(&paths, "nord", None).unwrap();
+    assert_eq!(first.applications.unwrap().ghostty, AppStatus::ReloadFailed);
+    let palette = [dir.join("foot/theme.ini"), dir.join("crowbaros/ghostty.conf")];
+    for path in &palette {
+        fs::write(path, "my colors\n").unwrap();
+    }
+    let result = apply_theme_result(&paths, "nullkeel-light", None).unwrap();
+    for report in [result.applications.unwrap(), sync_apps(&paths).unwrap()] {
+        assert_eq!(report.ghostty, AppStatus::PersonalConfig);
+        assert_eq!(report.foot, AppStatus::PersonalConfig);
+    }
+    for path in &palette {
+        assert_eq!(fs::read_to_string(path).unwrap(), "my colors\n");
+    }
+    fs::remove_file(&palette[0]).unwrap();
+    symlink(&palette[1], &palette[0]).unwrap();
+    assert_eq!(sync_apps(&paths).unwrap().foot, AppStatus::WriteFailed);
+    assert_eq!(fs::read_to_string(&palette[1]).unwrap(), "my colors\n");
+}
+
+#[test]
+fn opting_out_freezes_both_palettes_through_sync_a_desktop_switch_and_recovery() {
+    let fx = Fixture::new("opt-out");
+    let dir = fx.paths.xdg_config_dir();
+    let paths = fx
+        .paths
+        .clone()
+        .with_session_bus(format!("unix:path={}", fx.root.join("missing").display()));
+    fs::create_dir_all(dir.join("ghostty")).unwrap();
+    let ghostty = "font-size = 16\nconfig-file = ../crowbaros/ghostty.conf\n";
+    fs::write(dir.join("ghostty/config"), ghostty).unwrap();
+    let first = apply_theme_result(&paths, "nord", None).unwrap();
+    assert_eq!(first.applications.unwrap().ghostty, AppStatus::ReloadFailed);
+    let foot = format!(
+        "font=monospace:size=12\ninclude={}\n",
+        dir.join("foot/theme.ini").display()
+    );
+    fs::write(dir.join("foot/foot.ini"), foot).unwrap();
+    let files = || {
+        [
+            "foot/theme.ini",
+            "foot/foot.ini",
+            "crowbaros/ghostty.conf",
+            "ghostty/config",
+        ]
+        .map(|name| {
+            let path = dir.join(name);
+            (fs::metadata(&path).unwrap().ino(), fs::read(path).unwrap())
+        })
+    };
+    let initial = files();
+    let opts = edit([(Foot, AppChoice::LeaveUnchanged), (Ghostty, AppChoice::LeaveUnchanged)]);
+    let result = set_with_motion(&paths, &opts, &NoAnimations).unwrap();
+    assert_eq!(result.appearance.apps[&Foot].theme_id, None);
+    for report in [
+        result.applications.unwrap(),
+        sync_apps(&paths).unwrap(),
+        apply_theme_result(&paths, "nullkeel-light", None)
+            .unwrap()
+            .applications
+            .unwrap(),
+        reset(&paths).unwrap().applications.unwrap(),
+        sync_apps(&paths).unwrap(),
+    ] {
+        assert_eq!(report.foot, AppStatus::OptedOut);
+        assert_eq!(report.ghostty, AppStatus::OptedOut);
+    }
+    assert_eq!(files(), initial);
+    let result = set_with_motion(&paths, &edit([(Foot, AppChoice::FollowDesktop)]), &NoAnimations).unwrap();
+    assert_eq!(result.applications.unwrap().foot, AppStatus::RestartRequired);
+    assert_eq!(result.appearance.apps[&Ghostty].choice, AppChoice::LeaveUnchanged);
+    let resumed = files();
+    assert_ne!(resumed[0].1, initial[0].1);
+    assert_eq!(resumed[1..], initial[1..]);
+}
+
+#[test]
+fn independent_drafts_merge_but_a_later_edit_to_the_same_app_requires_review() {
+    let fx = Fixture::new("app-draft");
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let save = |app, choice| {
+        let mut draft = base.choice().personalization().draft();
+        draft.values.set_app(app, choice);
+        let edits = AppearanceEdits {
+            personalization: Some(draft),
+            ..Default::default()
+        };
+        save_checked(&fx.paths, base.preferences(), &base, edits, &NoAnimations)
+    };
+    save(Editor, AppChoice::AlwaysLight).unwrap();
+    let merged = save(Foot, AppChoice::specific(&builtin::nord())).unwrap();
+    assert_eq!(merged.appearance.apps[&Editor].choice, AppChoice::AlwaysLight);
+    let error = save(Editor, AppChoice::AlwaysDark).unwrap_err();
+    let AppearanceError::Conflict { fields, latest } = error else {
+        panic!("{error}")
+    };
+    assert_eq!(fields, [AppearanceField::App(Editor)]);
+    assert_eq!(latest.choice().revision(), merged.appearance.revision);
+    assert_eq!(get(&fx.paths).unwrap(), merged.appearance);
+}
+
+#[test]
+fn undo_and_restore_treat_each_app_as_a_separate_choice() {
+    let fx = Fixture::new("app-history");
+    let original = set(
+        &fx.paths,
+        &edit([(Editor, AppChoice::AlwaysLight), (Foot, AppChoice::AlwaysDark)]),
+    )
+    .unwrap();
+    let later = set(
+        &fx.paths,
+        &edit([(Editor, AppChoice::AlwaysDark), (Ghostty, AppChoice::LeaveUnchanged)]),
+    )
+    .unwrap();
+    let request = ThemeUndoArgs {
+        revision: Some(original.revision),
+        expected_revision: Some(later.revision),
+        ..Default::default()
+    };
+    let review = undo(&fx.paths, &request).unwrap();
+    assert_eq!(review.status, HistoryStatus::NeedsDecision);
+    assert_eq!(review.fields, [AppearanceField::App(Foot)]);
+    assert_eq!(review.conflicts, [AppearanceField::App(Editor)]);
+    assert!(review.values.iter().any(|v| v.field == AppearanceField::App(Foot)
+        && v.current == "Always dark"
+        && v.proposed == "Follow desktop"));
+    assert_eq!(get(&fx.paths).unwrap(), later);
+    let applied = undo(
+        &fx.paths,
+        &ThemeUndoArgs {
+            overlap: Some(Overlap::Keep),
+            ..request
+        },
+    )
+    .unwrap();
+    assert_eq!(applied.appearance.apps[&Foot].choice, AppChoice::FollowDesktop);
+    for app in [Editor, Ghostty] {
+        assert_eq!(applied.appearance.apps[&app], later.apps[&app]);
+    }
+    let restored = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: original.revision,
+            expected_revision: Some(applied.appearance.revision),
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.appearance.apps, original.apps);
+    assert_eq!(get(&fx.paths).unwrap(), restored.appearance);
+}

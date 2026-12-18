@@ -11,6 +11,7 @@ pub enum AppStatus {
     Unchanged,
     RestartRequired,
     NotConfigured,
+    OptedOut,
     NotRunning,
     ReloadRequested,
     PersonalConfig,
@@ -23,6 +24,7 @@ impl From<FileStatus> for AppStatus {
         match status {
             FileStatus::Written => Self::RestartRequired,
             FileStatus::Unchanged => Self::Unchanged,
+            FileStatus::OptedOut => Self::OptedOut,
             FileStatus::NotConfigured => Self::NotConfigured,
             FileStatus::Personal => Self::PersonalConfig,
             FileStatus::Failed => Self::WriteFailed,
@@ -35,6 +37,7 @@ impl AppStatus {
         match self {
             Self::Unchanged => "settings unchanged",
             Self::RestartRequired => "reopen running apps to use the new colors",
+            Self::OptedOut => "left unchanged by choice",
             Self::NotConfigured => "palette ready, no app configuration found",
             Self::NotRunning => "palette ready for next launch",
             Self::ReloadRequested => "reload requested",

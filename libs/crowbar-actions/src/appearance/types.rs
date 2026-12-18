@@ -6,10 +6,11 @@ use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{
     ThemeStore,
+    applications::{AppChoice, AppChoices, AppDesign, Application},
     cursor::{Choices, Cursor, CursorEdits, Family, Size},
     icons::{Adjustments, FolderColor, IconEdits, Icons, Treatment},
     personalization::{Accent, Resolved, Source},
-    store::{PersonalizationDraft, SavedAppearance},
+    store::{AppSupport, PersonalizationDraft, SavedAppearance},
     style::{StyleEdits, StyleSettings},
     typography::{Font, FontEdits, Interface, Monospace, Typography},
     wallpaper::Origin,
@@ -166,10 +167,55 @@ impl CursorChoices {
     }
 }
 
+/// The requested palette, the resolved design and the program's integration limits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAppearance {
+    pub choice: AppChoice,
+    pub theme_id: Option<String>,
+    pub available: bool,
+    pub dark_available: bool,
+    pub light_available: bool,
+    pub support: AppSupport,
+}
+
+impl AppAppearance {
+    fn choices(saved: &SavedAppearance, store: &ThemeStore) -> std::collections::BTreeMap<Application, Self> {
+        let catalog = store.list_themes();
+        let resolve = |choice: &AppChoice| saved.app_design(choice, None, &catalog);
+        let dark_available = resolve(&AppChoice::AlwaysDark) != AppDesign::Unavailable;
+        let light_available = resolve(&AppChoice::AlwaysLight) != AppDesign::Unavailable;
+        Application::ALL
+            .into_iter()
+            .map(|app| {
+                let choice = saved.personalization().app(app).clone();
+                let design = resolve(&choice);
+                let theme_id = match design {
+                    AppDesign::Desktop | AppDesign::Unavailable => Some(saved.theme_id().to_owned()),
+                    AppDesign::Selected(theme) => Some(theme.id.clone()),
+                    AppDesign::Unchanged => None,
+                };
+                (
+                    app,
+                    Self {
+                        choice,
+                        theme_id,
+                        available: design != AppDesign::Unavailable,
+                        dark_available,
+                        light_available,
+                        support: AppSupport::inspect(store, saved, app),
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
 /// The saved catalog choice and wallpaper, even while Studio Mode masks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub revision: u64,
+    #[serde(default)]
+    pub apps: std::collections::BTreeMap<Application, AppAppearance>,
     #[serde(default)]
     pub visuals: StyleSettings,
     #[serde(default)]
@@ -207,6 +253,7 @@ impl Appearance {
         let pixels = saved.wallpaper_info();
         Self {
             revision: saved.revision(),
+            apps: AppAppearance::choices(saved, store),
             visuals: saved.personalization().visuals,
             typography: saved.typography().into(),
             icons: IconChoices::from_icons(saved.icons(), prefs.studio),
@@ -401,10 +448,26 @@ fn settings_edits<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwn
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
+fn app_edits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<AppChoices, D::Error> {
+    let apps: AppChoices = settings_edits(deserializer)?;
+    if apps.get(&Application::Editor) == Some(&AppChoice::LeaveUnchanged) {
+        return Err(serde::de::Error::custom(
+            "Editor has no separate configuration. Choose Follow desktop or a palette.",
+        ));
+    }
+    Ok(apps)
+}
+
 /// Typed arguments for `appearance set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceSetArgs {
+    #[serde(
+        default,
+        skip_serializing_if = "AppChoices::is_empty",
+        deserialize_with = "app_edits"
+    )]
+    pub apps: AppChoices,
     #[serde(
         default,
         skip_serializing_if = "StyleEdits::is_empty",
@@ -465,7 +528,8 @@ pub struct AppearanceSetArgs {
 
 impl AppearanceSetArgs {
     pub fn is_empty(&self) -> bool {
-        self.visuals.is_empty()
+        self.apps.is_empty()
+            && self.visuals.is_empty()
             && self.typography.is_empty()
             && self.icons.is_empty()
             && self.cursor.is_empty()

@@ -38,6 +38,7 @@ impl UndoValue {
 pub(crate) fn history_label(values: &HistoryValues, field: AppearanceField) -> String {
     let toggle = |enabled| if enabled { "on" } else { "off" };
     let value = match field {
+        AppearanceField::App(app) => return values.apps.get(&app).cloned().unwrap_or_default().to_string(),
         AppearanceField::Theme => &values.theme_id,
         AppearanceField::Visual(field) => field.value(values.visuals),
         AppearanceField::InterfaceFont => return values.typography.requested().interface.choice.to_string(),
@@ -135,7 +136,8 @@ impl HistoryResult {
         for &field in result.fields.iter().chain(&result.conflicts) {
             if matches!(
                 field,
-                AppearanceField::Theme
+                AppearanceField::App(_)
+                    | AppearanceField::Theme
                     | AppearanceField::Wallpaper
                     | AppearanceField::Visual(_)
                     | AppearanceField::Studio

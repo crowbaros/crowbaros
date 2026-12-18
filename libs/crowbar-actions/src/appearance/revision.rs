@@ -65,11 +65,19 @@ pub(super) fn check_revision(current: &SavedAppearance, expected: Option<u64>) -
 pub struct AppearanceRevision {
     preferences: AppearancePreferences,
     choice: SavedAppearance,
+    app_support: std::collections::BTreeMap<crowbar_theme::applications::Application, crowbar_theme::store::AppSupport>,
     builtin_wallpaper: bool,
     selected_background: Option<String>,
 }
 
 impl AppearanceRevision {
+    pub fn app_support(&self, app: crowbar_theme::applications::Application) -> crowbar_theme::store::AppSupport {
+        self.app_support
+            .get(&app)
+            .copied()
+            .unwrap_or(crowbar_theme::store::AppSupport::Unavailable)
+    }
+
     pub fn preferences(&self) -> &AppearancePreferences {
         &self.preferences
     }
@@ -129,6 +137,9 @@ impl AppearanceRevision {
             .iter()
             .copied()
             .filter(|field| match field {
+                AppearanceField::App(app) => {
+                    self.choice.personalization().app(*app) != current.choice.personalization().app(*app)
+                }
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
                 AppearanceField::InterfaceFont => {
@@ -243,6 +254,9 @@ fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision,
             && shipped.iter().any(|name| Some(name) == selected_background.as_ref()));
     (
         AppearanceRevision {
+            app_support: crowbar_theme::applications::Application::ALL
+                .map(|app| (app, crowbar_theme::store::AppSupport::inspect(store, &choice, app)))
+                .into(),
             choice,
             preferences,
             builtin_wallpaper,

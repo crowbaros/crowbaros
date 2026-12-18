@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceLock, MAX_JSON_BYTES};
-use crate::{
-    ActiveTheme,
-    generators::{render_foot_ini, render_ghostty, render_gtk_css, render_gtk_settings},
-};
+mod terminal;
+
+use super::{AppearanceLock, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
+use crate::applications::{AppChoice, Application};
+use crate::generators::{render_gtk_css, render_gtk_settings};
 use crowbar_fs::{ReadError, WriteOptions};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::Permissions,
     io::{self, Read, Write},
     path::Path,
 };
+use terminal::Terminal;
 
 const OPTIONS: WriteOptions = WriteOptions::private().with_refuse_symlink_ancestors(true);
 
@@ -20,8 +22,48 @@ pub enum FileStatus {
     Unchanged,
     Written,
     NotConfigured,
+    OptedOut,
     Personal,
     Failed,
+}
+
+/// What a saved palette can change in the program's current configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppSupport {
+    Live,
+    NewWindow,
+    Reload,
+    NotConfigured,
+    PersonalConfig,
+    Unavailable,
+}
+
+impl AppSupport {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Live => {
+                "Editor updates live. Leave unchanged is unavailable because Editor has no separate color settings."
+            }
+            Self::NewWindow => "Open a new Foot window to see the colors.",
+            Self::Reload => "Ghostty can reload its palette. Restart it if the reload fails.",
+            Self::NotConfigured => {
+                "Ghostty isn’t configured. Include the CrowbarOS palette in Ghostty to use these colors."
+            }
+            Self::PersonalConfig => {
+                "Personal configuration detected. CrowbarOS will keep this choice but leave the files untouched."
+            }
+            Self::Unavailable => "The app’s configuration is unavailable. Check its files and try again.",
+        }
+    }
+
+    pub fn inspect(store: &ThemeStore, saved: &SavedAppearance, app: Application) -> Self {
+        match app {
+            Application::Editor => AppSupport::Live,
+            Application::Foot => Terminal::foot(store).support(saved),
+            Application::Ghostty => Terminal::ghostty(store).support(saved),
+        }
+    }
 }
 
 /// Outcomes of the independent application writes under the appearance lock.
@@ -59,6 +101,15 @@ impl AppFiles {
 impl AppearanceLock {
     /// Project only the current committed choice. A retry never publishes a revision.
     pub fn project_app_files(&self) -> AppFiles {
+        self.project(None)
+    }
+
+    /// Limit an app-only save to the programs the person edited.
+    pub fn project_app_changes(&self) -> AppFiles {
+        self.project(self.current().changed_apps_only())
+    }
+
+    fn project(&self, apps: Option<&crate::applications::AppChoices>) -> AppFiles {
         let revision = self.current().revision();
         if !self.is_committed() {
             let status = if revision == 0 {
@@ -74,21 +125,44 @@ impl AppearanceLock {
                 gtk4: status,
             };
         }
-        let active = self.current().active(&self.store);
-        let css = render_gtk_css(&active);
-        AppFiles {
+        let saved = self.current();
+        let catalog = std::cell::LazyCell::new(|| self.store.list_themes());
+        let terminal = |app, target: Terminal<'_>| {
+            if apps.is_some_and(|edits| !edits.contains_key(&app)) {
+                return FileStatus::Unchanged;
+            }
+            let active = match saved.personalization().app(app) {
+                AppChoice::FollowDesktop => saved.active_without_path(),
+                AppChoice::LeaveUnchanged => return FileStatus::OptedOut,
+                _ => {
+                    let Some(active) = saved.app_theme(app, &catalog) else {
+                        return FileStatus::OptedOut;
+                    };
+                    active
+                }
+            };
+            target.project(saved, &active).unwrap_or(FileStatus::Failed)
+        };
+        let mut files = AppFiles {
             revision,
-            foot: foot(self.store.xdg_config_dir(), &active).unwrap_or(FileStatus::Failed),
-            ghostty: ghostty(&self.store, &active).unwrap_or(FileStatus::Failed),
-            gtk3: gtk(
+            foot: terminal(Application::Foot, Terminal::foot(&self.store)),
+            ghostty: terminal(Application::Ghostty, Terminal::ghostty(&self.store)),
+            gtk3: FileStatus::Unchanged,
+            gtk4: FileStatus::Unchanged,
+        };
+        if apps.is_none() {
+            let active = saved.active_without_path();
+            let css = render_gtk_css(&active);
+            files.gtk3 = gtk(
                 self.store.xdg_config_dir(),
                 "gtk-3.0",
                 &css,
                 Some(active.studio || active.appearance.is_dark()),
             )
-            .unwrap_or(FileStatus::Failed),
-            gtk4: gtk(self.store.xdg_config_dir(), "gtk-4.0", &css, None).unwrap_or(FileStatus::Failed),
+            .unwrap_or(FileStatus::Failed);
+            files.gtk4 = gtk(self.store.xdg_config_dir(), "gtk-4.0", &css, None).unwrap_or(FileStatus::Failed);
         }
+        files
     }
 }
 
@@ -164,45 +238,6 @@ fn combined(outcomes: &[FileStatus]) -> FileStatus {
     } else {
         FileStatus::Unchanged
     }
-}
-
-fn foot(xdg: &Path, active: &ActiveTheme) -> io::Result<FileStatus> {
-    let dir = xdg.join("foot");
-    let path = dir.join("theme.ini");
-    let colors = generated(&path, &render_foot_ini(active))?;
-    let inherited = if Path::new("/etc/xdg/foot/foot.ini").is_file() {
-        "include=/etc/xdg/foot/foot.ini\n"
-    } else {
-        ""
-    };
-    let include = format!("include={}", path.display());
-    let config = entry(&dir.join("foot.ini"), &format!("{inherited}{include}\n"), &include)?;
-    Ok(combined(&[colors, config]))
-}
-
-fn ghostty(store: &super::ThemeStore, active: &ActiveTheme) -> io::Result<FileStatus> {
-    let palette = store.config_dir().join("ghostty.conf");
-    let colors = generated(&palette, &render_ghostty(active))?;
-    let dir = store.xdg_config_dir().join("ghostty");
-    let mut status = FileStatus::NotConfigured;
-    for name in ["config", "config.ghostty"] {
-        match read(&dir.join(name)) {
-            Ok(None) => continue,
-            Ok(Some(bytes))
-                if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                    let Some((key, value)) = line.split_once('=') else {
-                        return false;
-                    };
-                    let path = value.trim().trim_matches('"');
-                    key.trim() == "config-file" && (path == "../crowbaros/ghostty.conf" || Path::new(path) == palette)
-                }) =>
-            {
-                return Ok(colors);
-            }
-            _ => status = FileStatus::Personal,
-        }
-    }
-    Ok(status)
 }
 
 fn gtk(xdg: &Path, version: &str, css: &str, dark: Option<bool>) -> io::Result<FileStatus> {

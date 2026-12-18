@@ -11,6 +11,7 @@ use super::{MAX_JSON_BYTES, ThemeStore};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
     accessibility::DisplayColors,
+    applications::{AppDesign, Application},
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     style::StyleField,
@@ -52,6 +53,8 @@ pub enum AppearanceField {
     HighContrast,
     #[serde(untagged)]
     Visual(StyleField),
+    #[serde(untagged)]
+    App(Application),
 }
 
 impl AppearanceField {
@@ -71,6 +74,7 @@ impl AppearanceField {
             Self::ReducedMotion => "reduced motion",
             Self::HighContrast => "high contrast",
             Self::Visual(field) => field.label(),
+            Self::App(app) => app.label(),
         }
     }
 }
@@ -301,6 +305,10 @@ impl SavedAppearance {
             cursor: self.cursor(),
             generation: self.generation,
         }
+    }
+
+    pub(crate) fn tone(&self) -> Appearance {
+        self.design.appearance
     }
 
     pub fn theme_id(&self) -> &str {
@@ -608,12 +616,13 @@ impl AppearanceLock {
     pub(super) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         let current = read_choice(&store.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
-        let next = SavedAppearance {
+        let mut next = SavedAppearance {
             reduced_motion: current.reduced_motion,
             high_contrast: current.high_contrast,
             generation: current.generation.saturating_add(1),
             ..SavedAppearance::default()
         };
+        next.personalization.keep_opt_outs(&current.personalization);
         let mut writer = Self {
             store: store.clone(),
             _lock: lock,
@@ -844,6 +853,27 @@ impl AppearanceLock {
         } else {
             Head::load
         };
+        if matches!(
+            source,
+            ChangeSource::Appearance | ChangeSource::Theme | ChangeSource::Wallpaper
+        ) {
+            let catalog = std::cell::LazyCell::new(|| self.store.list_themes());
+            for (app, choice) in next.personalization.app_edits_from(&self.current.personalization) {
+                if !matches!(
+                    choice,
+                    crate::applications::AppChoice::FollowDesktop | crate::applications::AppChoice::LeaveUnchanged
+                ) && next.app_design(&choice, None, &*catalog) == AppDesign::Unavailable
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "{} · {choice} is unavailable for this theme. Choose another appearance.",
+                            app.label()
+                        ),
+                    ));
+                }
+            }
+        }
         let previous = self.verify_choice(load)?;
         if source != ChangeSource::Reset {
             self.current.wallpaper_bytes(&self.store)?;

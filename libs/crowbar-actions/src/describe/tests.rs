@@ -421,6 +421,15 @@ fn recovery_is_a_personal_write_with_no_optional_choices() {
     assert_eq!((reset.thing.as_str(), reset.act.as_str()), ("appearance", "reset"));
 }
 
+fn output_field<'a>(schema: &'a Value, field: &str) -> &'a Value {
+    let property = &schema["properties"][field];
+    if let Some(reference) = property["$ref"].as_str() {
+        schema.pointer(reference.strip_prefix('#').unwrap()).unwrap()
+    } else {
+        property
+    }
+}
+
 #[test]
 fn action_discovery_explains_both_the_displayed_accent_and_its_saved_choice() {
     let set = descriptor_for(ActionId::AppearanceSet);
@@ -458,7 +467,7 @@ fn action_discovery_explains_both_the_displayed_accent_and_its_saved_choice() {
     for action in [ActionId::ThemeUndo, ActionId::AppearanceRestore] {
         let schema = descriptor_for(action).output_schema;
         assert_eq!(schema["properties"]["accent_changes"], *changes);
-        assert_eq!(schema["properties"]["accent_conflicts"]["items"], changes["items"]);
+        assert_eq!(output_field(&schema, "accent_conflicts")["items"], changes["items"]);
     }
     assert!(
         entry["fields"]["items"]["enum"]
@@ -553,7 +562,7 @@ fn typography_documents_each_control_and_the_history_of_both_roles() {
     for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
         let output = descriptor_for(action).output_schema;
         for property in ["font_changes", "font_conflicts"] {
-            assert_eq!(output["properties"][property]["items"], entry["font_changes"]["items"]);
+            assert_eq!(output_field(&output, property)["items"], entry["font_changes"]["items"]);
         }
     }
 }
@@ -598,7 +607,7 @@ fn icon_settings_and_history_describe_the_same_choices_as_the_actions() {
     for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
         let output = descriptor_for(action).output_schema;
         for field in ["icon_changes", "icon_conflicts"] {
-            assert_eq!(output["properties"][field], *changes);
+            assert_eq!(output_field(&output, field), changes);
         }
     }
 }
@@ -643,7 +652,7 @@ fn cursor_settings_and_history_describe_the_same_choices_as_the_actions() {
     for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
         let output = descriptor_for(action).output_schema;
         for field in ["cursor_changes", "cursor_conflicts"] {
-            assert_eq!(output["properties"][field], *changes);
+            assert_eq!(output_field(&output, field), changes);
         }
     }
 }

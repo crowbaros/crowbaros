@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod apps;
 mod cursor;
 mod fonts;
 mod scoped;
@@ -16,6 +17,7 @@ use super::{AppearanceField, AppearanceLock, SavedAppearance, invalid};
 use crate::typography::FontPair;
 use crate::{
     Theme,
+    applications::{AppChoice, AppChoices, Application},
     personalization::{Accent, Accents},
     style::{StyleEdits, StyleField, StyleSettings},
     validate_slug,
@@ -23,7 +25,10 @@ use crate::{
 pub use fonts::FontChange;
 pub(super) use fonts::FontChanges;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt, io,
+};
 
 const LIMIT: usize = 128;
 
@@ -62,6 +67,8 @@ fn valid(key: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Personalization {
+    #[serde(default, skip_serializing_if = "AppChoices::is_empty")]
+    pub(super) apps: AppChoices,
     #[serde(default, skip_serializing_if = "StyleSettings::is_default")]
     pub visuals: StyleSettings,
     #[serde(default, skip_serializing_if = "Scoped::is_empty")]
@@ -102,6 +109,7 @@ impl LockSource {
 pub struct PersonalizationDraft {
     reviewed: Personalization,
     retained: AccentChanges,
+    retained_apps: BTreeSet<Application>,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
     retained_cursors: CursorChanges,
@@ -116,6 +124,41 @@ pub struct PersonalizationDraft {
 }
 
 impl PersonalizationDraft {
+    pub fn apply_apps(&mut self, edits: &AppChoices) {
+        for (&app, choice) in edits {
+            self.values.set_app(app, choice.clone());
+            self.retained_apps.insert(app);
+        }
+    }
+
+    pub fn edited_apps(&self) -> impl Iterator<Item = Application> + '_ {
+        Application::ALL
+            .into_iter()
+            .filter(|&app| self.retained_apps.contains(&app) || self.reviewed.app(app) != self.values.app(app))
+    }
+
+    fn app_conflicts<'a>(
+        &'a self,
+        latest: &'a Personalization,
+        reset: bool,
+    ) -> impl Iterator<Item = AppearanceField> + 'a {
+        self.edited_apps()
+            .filter(move |&app| reset || self.reviewed.app(app) != latest.app(app))
+            .map(AppearanceField::App)
+    }
+
+    fn follow_apps(&mut self, latest: &Personalization) {
+        let edited: BTreeSet<_> = self.edited_apps().collect();
+        for app in Application::ALL {
+            if !edited.contains(&app) {
+                self.reviewed.set_app(app, latest.app(app).clone());
+                self.values.set_app(app, latest.app(app).clone());
+            } else if self.reviewed.app(app) != latest.app(app) {
+                self.retained_apps.insert(app);
+            }
+        }
+    }
+
     pub fn apply_style(&mut self, edits: StyleEdits) {
         edits.apply(&mut self.values.visuals);
         self.retained_style = edits.with_defaults(self.retained_style);
@@ -142,6 +185,7 @@ impl PersonalizationDraft {
     pub fn changed(&self) -> bool {
         self.reviewed != self.values
             || !self.retained.is_empty()
+            || !self.retained_apps.is_empty()
             || !self.retained_style.is_empty()
             || !self.retained_fonts.is_empty()
             || !self.retained_cursors.is_empty()
@@ -167,6 +211,7 @@ impl PersonalizationDraft {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
             cursors.retain_shared(&CursorChanges::between(&self.reviewed, latest.personalization()));
         }
+        fields.extend(self.app_conflicts(latest.personalization(), reset));
         fields.extend(fonts.fields());
         fields.extend(cursors.fields());
         fields.extend(self.overlapping_icons(latest.personalization(), reset).fields());
@@ -216,6 +261,16 @@ impl PersonalizationDraft {
                 )
             })
             .collect::<Vec<_>>();
+        for app in self.edited_apps() {
+            let saved = latest.personalization().app(app);
+            if self.reviewed.app(app) != saved {
+                labels.push(format!(
+                    "{} · Saved {saved} · Draft {}",
+                    app.label(),
+                    self.values.app(app)
+                ));
+            }
+        }
         labels.extend(self.font_conflicts(latest.personalization(), &selected));
         labels.extend(self.cursor_conflicts(latest.personalization(), &selected));
         labels.extend(self.icon_conflicts(latest.personalization(), &selected));
@@ -253,6 +308,7 @@ impl PersonalizationDraft {
     }
 
     pub fn follow(&mut self, latest: &Personalization) {
+        self.follow_apps(latest);
         self.follow_fonts(latest);
         self.follow_cursors(latest);
         self.follow_icons(latest);
@@ -270,10 +326,56 @@ impl PersonalizationDraft {
 }
 
 impl Personalization {
+    pub fn app(&self, app: Application) -> &AppChoice {
+        self.apps.get(&app).unwrap_or(&AppChoice::FollowDesktop)
+    }
+
+    pub fn set_app(&mut self, app: Application, choice: AppChoice) {
+        if choice == AppChoice::FollowDesktop {
+            self.apps.remove(&app);
+        } else {
+            self.apps.insert(app, choice);
+        }
+    }
+
+    pub(super) fn app_edits_from(&self, prior: &Self) -> AppChoices {
+        Application::ALL
+            .into_iter()
+            .filter(|&app| self.app(app) != prior.app(app))
+            .map(|app| (app, self.app(app).clone()))
+            .collect()
+    }
+
+    pub(super) fn validate_apps(apps: &AppChoices) -> io::Result<()> {
+        if apps.get(&Application::Editor) == Some(&AppChoice::LeaveUnchanged) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Editor has no separate configuration. Choose Follow desktop or a palette.",
+            ));
+        }
+        for choice in apps.values() {
+            if let AppChoice::Specific { id, .. } = choice
+                && crate::validate_slug(id).is_err()
+            {
+                return Err(invalid("Invalid app theme ID."));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep_opt_outs(&mut self, prior: &Self) {
+        for (&app, choice) in &prior.apps {
+            if *choice == AppChoice::LeaveUnchanged {
+                self.set_app(app, choice.clone());
+            }
+        }
+    }
+
     pub fn draft(&self) -> PersonalizationDraft {
         PersonalizationDraft {
             reviewed: self.clone(),
             retained: AccentChanges::default(),
+            retained_apps: Default::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
             retained_cursors: CursorChanges::default(),
@@ -289,7 +391,8 @@ impl Personalization {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.visuals.is_default()
+        self.apps.is_empty()
+            && self.visuals.is_default()
             && self.icons.is_empty()
             && self.fonts.is_empty()
             && self.cursors.is_empty()
@@ -314,6 +417,10 @@ impl Personalization {
         }
         if !self.cursors.valid() {
             return Err(invalid("Invalid saved cursor choices."));
+        }
+        Self::validate_apps(&self.apps)?;
+        if self.apps.values().any(|choice| *choice == AppChoice::FollowDesktop) {
+            return Err(invalid("Redundant app theme choice."));
         }
         self.icons.validate()?;
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
@@ -465,6 +572,9 @@ impl AppearanceLock {
             ));
         }
         let mut next = self.current.personalization.clone();
+        for app in draft.edited_apps() {
+            next.set_app(app, draft.values.app(app).clone());
+        }
         draft.font_edits().apply(&mut next);
         draft.cursor_edits().apply(&mut next);
         draft.icon_edits().apply(&mut next);

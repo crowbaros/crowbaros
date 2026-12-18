@@ -30,6 +30,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
              \x20                            [--accent <'#rrggbb'|inherit>] \\\n\
              \x20                            [--lock-accent <true|false>] \\\n\
+             \x20                            [--app <editor|foot|ghostty>=<choice>] \\\n\
              \x20                            [--font-pair <crowbar|modern|industrial|geometric|traditional>] \\\n\
              \x20                            [--interface-family <manrope|inter|ibm-plex-sans|space-grotesk|source-sans-3>] \\\n\
              \x20                            [--monospace-family <ibm-plex-mono|jetbrains-mono|space-mono|source-code-pro>] \\\n\

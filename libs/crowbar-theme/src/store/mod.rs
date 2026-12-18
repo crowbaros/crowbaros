@@ -11,7 +11,7 @@ mod watch;
 
 pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
-pub use applications::{AppFiles, FileStatus};
+pub use applications::{AppFiles, AppSupport, FileStatus};
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AccentChange, AppearanceField, AppearanceLock,
     ChangeSource, CursorChange, DesignKey, FontChange, HistoryEntry, HistoryMatches, HistoryPlan, HistoryValues,

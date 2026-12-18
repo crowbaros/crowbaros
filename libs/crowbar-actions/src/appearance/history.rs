@@ -344,7 +344,11 @@ fn apply(
     if result.fields.iter().any(|f| {
         matches!(
             f,
-            AppearanceField::Theme | AppearanceField::Studio | AppearanceField::Accent | AppearanceField::HighContrast
+            AppearanceField::App(_)
+                | AppearanceField::Theme
+                | AppearanceField::Studio
+                | AppearanceField::Accent
+                | AppearanceField::HighContrast
         )
     }) {
         let changed = before != lock.current().effective_colors();

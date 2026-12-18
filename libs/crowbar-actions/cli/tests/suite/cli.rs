@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Integration tests running the real `crowbar` command against isolated XDG folders.
 
+mod applications;
 mod artwork;
 mod git;
 mod history;
@@ -210,9 +211,16 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
     let out = home.run(&["appearance", "set", "--reduced-motion", "false", "--json"], None);
     assert!(out.status.success(), "{out:?}");
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let following = |support: &str| {
+        serde_json::json!({
+            "choice": "follow-desktop", "theme_id": "nord", "available": true,
+            "dark_available": true, "light_available": false, "support": support
+        })
+    };
     assert_eq!(
         answer,
         serde_json::json!({
+            "apps": {"editor": following("live"), "foot": following("new-window"), "ghostty": following("not-configured")},
             "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
             "accent": {"source": "author", "choice_source":"author", "value": "#c2dfe7", "choice":"#c2dfe7"},
             "theme_accent": null,

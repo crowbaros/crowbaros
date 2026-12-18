@@ -24,7 +24,11 @@ pub fn sync_apps(paths: &AppearancePaths) -> Result<AppReport, ActionError> {
 }
 
 pub(super) fn project(paths: &AppearancePaths, lock: AppearanceLock, retry: bool) -> AppReport {
-    let files = lock.project_app_files();
+    let files = if retry {
+        lock.project_app_files()
+    } else {
+        lock.project_app_changes()
+    };
     drop(lock);
     let ghostty = match files.ghostty {
         FileStatus::Written => ghostty::reload(paths),

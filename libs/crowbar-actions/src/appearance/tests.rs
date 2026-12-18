@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod applications;
+
 use super::*;
 use crate::dispatch::run_json;
 use crate::error::ErrorKind;
@@ -58,6 +60,29 @@ impl Motion for FakeMotion {
     }
 }
 
+fn default_apps(id: &str) -> std::collections::BTreeMap<crowbar_theme::applications::Application, AppAppearance> {
+    use crowbar_theme::{applications::Application, store::AppSupport};
+    [
+        (Application::Editor, AppSupport::Live),
+        (Application::Foot, AppSupport::NewWindow),
+        (Application::Ghostty, AppSupport::NotConfigured),
+    ]
+    .map(|(app, support)| {
+        (
+            app,
+            AppAppearance {
+                choice: Default::default(),
+                theme_id: Some(id.to_owned()),
+                available: true,
+                dark_available: true,
+                light_available: matches!(id, "nullkeel-dark" | "nullkeel-light"),
+                support,
+            },
+        )
+    })
+    .into()
+}
+
 #[test]
 fn every_reader_returns_unsaved_defaults_without_creating_files() {
     let fx = Fixture::new("defaults");
@@ -65,6 +90,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
     assert_eq!(
         got,
         Appearance {
+            apps: default_apps("nullkeel-dark"),
             revision: 0,
             visuals: Default::default(),
             typography: Default::default(),
@@ -120,6 +146,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
     assert_eq!(
         updated,
         Appearance {
+            apps: default_apps("nullkeel-light"),
             revision: 1,
             visuals: Default::default(),
             typography: Default::default(),
@@ -2411,6 +2438,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
             serde_json::to_value(get(&fx.paths).unwrap()).unwrap(),
             serde_json::json!({
                 "theme_id": case.expected.theme_id, "revision": 1,
+                "apps": default_apps(&case.expected.theme_id),
                 "personal_theme": case.expected.theme_id == "harbor",
                 "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
                 "theme_accent": null,
