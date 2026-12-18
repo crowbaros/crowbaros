@@ -667,8 +667,10 @@ impl Service {
             let parent = self.review_parent(&source.thread)?;
             self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
         };
-        let parent = (!source.independent).then_some(source.thread.as_str());
-        let directory = self.review_directory(parent, &session.cwd, result)?;
+        let owner = (!source.independent)
+            .then_some(source.thread.as_str())
+            .or_else(|| source.task.is_some().then_some(child));
+        let directory = self.review_directory(owner, &session.cwd, result)?;
         if session.cwd != default_cwd()
             && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
         {
