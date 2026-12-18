@@ -111,7 +111,8 @@ fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
         ("alias", false, false),
         ("alias-upper", false, false),
         ("wrong-origin", false, false),
-        ("missing-origin", true, false),
+        ("missing-origin", false, false),
+        ("null-origin", false, false),
         ("non-object-fork", false, false),
         ("overshoot", true, false),
         ("bad-fork-turn", true, false),
@@ -175,6 +176,19 @@ fn a_malformed_native_fork_never_gets_a_prompt_or_control_over_the_source() {
         }
     }
     assert!(!read_lines(&dir.0, "archived").contains(&format!("native-{source}")));
+    for marker in ["missing-origin", "null-origin"] {
+        std::fs::write(dir.0.join(marker), "").unwrap();
+        std::fs::write(dir.0.join("sibling-id"), format!("external-unrelated-{marker}")).unwrap();
+        let child = fork(&mut peer, &source, &format!("external-{marker}"));
+        let (_, n) = send(&mut peer, Some(&child), "never sent");
+        let events = turn_events(&mut peer, &child, n);
+        assert!(text_of(&events).is_empty(), "{marker} {events:?}");
+        assert_eq!(resume(&mut peer, &child)["turns"][1]["state"], "failed", "{marker}");
+        assert_eq!(read_lines(&dir.0, "archived"), expected_archived, "{marker}");
+        assert_eq!(read_lines(&dir.0, "archive-attempted"), expected_archived, "{marker}");
+        std::fs::remove_file(dir.0.join(marker)).unwrap();
+        std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+    }
     let (_, n) = send(&mut peer, Some(&source), "still here");
     assert_eq!(text_of(&turn_events(&mut peer, &source, n)), "answered");
 }
@@ -377,6 +391,184 @@ fn concurrent_fork_defers_archival_until_competing_fork_reply_resolves() {
                 "{case}"
             );
         }
+
+        let (_, next_b) = send(&mut peer_b, Some(&fork_b), "still alive");
+        assert_eq!(
+            text_of(&turn_events(&mut peer_b, &fork_b, next_b)),
+            "answered",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn concurrent_fork_defers_archival_until_competing_thread_start_reply_resolves() {
+    for (case, uppercase) in [("exact", false), ("upper", true)] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
+        let (lever, mut peer_a, source) = setup(&dir.0);
+        let mut peer_b = handshake(&lever.person);
+        peer_a
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        peer_b
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let hold_start = dir.0.join("hold-start");
+        std::fs::write(&hold_start, "").unwrap();
+        let (fresh_b, turn_b) = send(&mut peer_b, None, "fresh sibling");
+        crate::common::wait_until("fresh thread B held in thread/start", || {
+            dir.0.join(format!("start-held-{fresh_b}")).exists()
+        });
+
+        let sibling_sid = format!("native-{fresh_b}");
+        let returned_id = if uppercase {
+            sibling_sid.to_uppercase()
+        } else {
+            sibling_sid.clone()
+        };
+        std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        std::fs::write(dir.0.join("bad-fork-turn"), "").unwrap();
+
+        let fork_a = fork(&mut peer_a, &source, "fork-a");
+        let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+        crate::common::wait_until("fork A replied while B thread/start still unresolved", || {
+            dir.0.join(format!("fork-replied-{fork_a}")).exists()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
+
+        std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+        std::fs::remove_file(dir.0.join("bad-fork-turn")).unwrap();
+        std::fs::remove_file(&hold_start).unwrap();
+
+        let events_b = turn_events(&mut peer_b, &fresh_b, turn_b);
+        assert_eq!(text_of(&events_b), "answered", "{case} {events_b:?}");
+
+        let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+        assert!(text_of(&events_a).is_empty(), "{case} {events_a:?}");
+        assert_eq!(resume(&mut peer_a, &fork_a)["turns"][1]["state"], "failed", "{case}");
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
+
+        let (_, next_b) = send(&mut peer_b, Some(&fresh_b), "still alive");
+        assert_eq!(
+            text_of(&turn_events(&mut peer_b, &fresh_b, next_b)),
+            "answered",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn deferred_fork_discard_fails_promptly_without_exiting_and_archives_after_slow_peer_resolves() {
+    for (case, collide, uppercase) in [
+        ("independent-orphan", false, false),
+        ("collision-exact", true, false),
+        ("collision-upper", true, true),
+    ] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("record-fork-replies"), "").unwrap();
+        std::fs::write(dir.0.join("record-pids"), "").unwrap();
+        let (lever, mut peer_a, source) = setup(&dir.0);
+        let mut peer_b = handshake(&lever.person);
+        peer_a
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        peer_b
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+
+        let fork_a = fork(&mut peer_a, &source, "fork-a");
+        let fork_b = fork(&mut peer_b, &source, "fork-b");
+
+        let hold_b = dir.0.join(format!("hold-fork-{fork_b}"));
+        std::fs::write(&hold_b, "").unwrap();
+        let (_, turn_b) = send(&mut peer_b, Some(&fork_b), "slow sibling");
+        crate::common::wait_until("fork B saved and held before reply", || {
+            dir.0.join(format!("fork-held-{fork_b}")).exists() && dir.0.join(format!("native-{fork_b}.json")).exists()
+        });
+
+        let sibling_sid = format!("native-{fork_b}");
+        if collide {
+            let returned_id = if uppercase {
+                sibling_sid.to_uppercase()
+            } else {
+                sibling_sid.clone()
+            };
+            std::fs::write(dir.0.join("sibling-id"), &returned_id).unwrap();
+        }
+        std::fs::write(dir.0.join("bad-fork-turn"), "").unwrap();
+
+        let (_, turn_a) = send(&mut peer_a, Some(&fork_a), "never sent");
+        crate::common::wait_until("fork A replied while B still unresolved", || {
+            dir.0.join(format!("fork-replied-{fork_a}")).exists()
+        });
+
+        let events_a = turn_events(&mut peer_a, &fork_a, turn_a);
+        assert!(text_of(&events_a).is_empty(), "{case} {events_a:?}");
+        let last_a = events_a.last().unwrap();
+        assert_eq!(last_a["event"], "failed", "{case} {events_a:?}");
+        assert!(
+            last_a["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("independent fork"),
+            "{case} {last_a}"
+        );
+        let saved_a = resume(&mut peer_a, &fork_a);
+        assert_eq!(saved_a["turns"][1]["state"], "failed", "{case} {saved_a}");
+        assert!(
+            !json!(events_a).to_string().contains("did not finish archiving")
+                && !saved_a.to_string().contains("did not finish archiving"),
+            "{case} {events_a:?} {saved_a}"
+        );
+        assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
+        assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
+        let pids_before = read_lines(&dir.0, &format!("pids-{fork_a}"));
+        assert_eq!(pids_before.len(), 1, "{case} {pids_before:?}");
+
+        if collide {
+            std::fs::remove_file(dir.0.join("sibling-id")).unwrap();
+        }
+        std::fs::remove_file(dir.0.join("bad-fork-turn")).unwrap();
+        std::fs::remove_file(&hold_b).unwrap();
+
+        let events_b = turn_events(&mut peer_b, &fork_b, turn_b);
+        assert_eq!(text_of(&events_b), "answered", "{case} {events_b:?}");
+
+        if collide {
+            let (_, retry_a) = send(&mut peer_a, Some(&fork_a), "fallback");
+            assert_eq!(
+                text_of(&turn_events(&mut peer_a, &fork_a, retry_a)),
+                "answered",
+                "{case}"
+            );
+            assert!(read_lines(&dir.0, "archive-attempted").is_empty(), "{case}");
+            assert!(read_lines(&dir.0, "archived").is_empty(), "{case}");
+        } else {
+            crate::common::wait_until("deferred orphan archived after slow peer resolves", || {
+                read_lines(&dir.0, "archived") == vec![format!("native-{fork_a}")]
+            });
+            assert_eq!(
+                read_lines(&dir.0, "archive-attempted"),
+                vec![format!("native-{fork_a}")],
+                "{case}"
+            );
+            let (_, retry_a) = send(&mut peer_a, Some(&fork_a), "fallback");
+            assert_eq!(
+                text_of(&turn_events(&mut peer_a, &fork_a, retry_a)),
+                "answered",
+                "{case}"
+            );
+        }
+        assert_eq!(
+            read_lines(&dir.0, &format!("pids-{fork_a}")),
+            pids_before,
+            "{case} harness exited or restarted"
+        );
 
         let (_, next_b) = send(&mut peer_b, Some(&fork_b), "still alive");
         assert_eq!(

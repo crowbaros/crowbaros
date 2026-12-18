@@ -880,18 +880,22 @@ pub trait Harness {
         false
     }
 
+    /// Whether `a` and `b` name the same harness session ID.
     fn same_session_id(&self, a: &str, b: &str) -> bool {
         a == b
     }
 
-    fn has_unresolved_fork_reply(&self) -> bool {
+    /// Whether a session-creating open is in flight whose session ID is not yet known.
+    fn has_unresolved_session_open(&self) -> bool {
         false
     }
 
+    /// Unused forked session ID waiting for Lever's approval before archival, if any.
     fn pending_fork_discard(&self) -> Option<&str> {
         None
     }
 
+    /// Approves or refuses archival of a pending unused forked session.
     fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}
 
     fn prepare_prompt_access(&mut self, _check: PromptCheck) -> std::task::Poll<()> {

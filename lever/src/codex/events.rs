@@ -65,6 +65,10 @@ impl Codex {
     }
 
     fn reply(&mut self, id: u64, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
+        if matches!(task, Pending::BackgroundDiscard) {
+            self.protocol.background_archives.remove(&id);
+            return Ok(());
+        }
         if let Some(discard) = self.protocol.discarding_fork.as_ref() {
             match &discard.phase {
                 DiscardPhase::AwaitingForkReply { open_id } if *open_id == id => {
@@ -327,7 +331,8 @@ impl Codex {
             | Pending::Steer(..)
             | Pending::Interrupt
             | Pending::Unsubscribe
-            | Pending::DiscardFork => {}
+            | Pending::DiscardFork
+            | Pending::BackgroundDiscard => {}
         }
         Ok(())
     }
@@ -790,15 +795,15 @@ impl Protocol {
 }
 
 impl Codex {
-    pub(super) fn queue_fork_archive(&mut self, sid: &str, tracked: bool) -> Option<u64> {
+    pub(super) fn queue_fork_archive(&mut self, sid: &str, pending: Option<Pending>) -> u64 {
         let id = self.protocol.next();
-        if tracked {
-            self.protocol.pending.insert(id, Pending::DiscardFork);
+        if let Some(task) = pending {
+            self.protocol.pending.insert(id, task);
         }
         self.process
             .queue_line(&json!({"id":id,"method":"thread/archive","params":{"threadId":sid}}));
         self.protocol.fork_archive_unflushed = true;
-        tracked.then_some(id)
+        id
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value, pending: Pending) -> u64 {
@@ -1059,6 +1064,14 @@ impl Codex {
             return;
         };
         self.protocol.fork = None;
+        if end == DiscardEnd::TimedOut
+            && !discard.stop_for_access
+            && let DiscardPhase::AwaitingApproval { session_id } = discard.phase
+        {
+            self.protocol.deferred_archive = Some(session_id);
+            self.protocol.fail(&discard.message);
+            return;
+        }
         if !self.unsaved && !self.protocol.thread.is_empty() {
             let note = match end {
                 DiscardEnd::Done | DiscardEnd::Refused | DiscardEnd::NoCandidate => None,

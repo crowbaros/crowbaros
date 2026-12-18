@@ -113,9 +113,8 @@ pub(super) fn discard_id<'a>(fork: &NativeFork, result: &'a Value) -> Option<&'a
     if known.iter().any(|owned| same_thread_id(sid, owned)) {
         return None;
     }
-    match thread.get("forkedFromId") {
-        None | Some(Value::Null) => Some(sid),
-        Some(Value::String(origin)) if same_thread_id(origin, &fork.session) => Some(sid),
+    match thread.get("forkedFromId").and_then(Value::as_str) {
+        Some(origin) if same_thread_id(origin, &fork.session) => Some(sid),
         _ => None,
     }
 }

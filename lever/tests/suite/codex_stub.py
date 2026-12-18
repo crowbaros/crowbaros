@@ -12,6 +12,9 @@ if "--version" in sys.argv:
 assert sys.argv[-2:] == ["app-server", "--stdio"]
 home = Path(os.environ["CODEX_HOME"])
 owner = os.environ.get("CROWBAR_THREAD_ID")
+if owner and (home / "record-pids").exists():
+    with (home / f"pids-{owner}").open("a") as output:
+        print(os.getpid(), file=output)
 cli = (home / "session_index.jsonl").exists()
 sid = "native-cli" if cli else f"native-{owner}"
 if owner and (home / "reuse-session").exists():
@@ -365,6 +368,10 @@ for line in sys.stdin:
             (home / "opened").write_text(params["sandbox"])
             while (home / "hold-open").exists():
                 time.sleep(.01)
+            if method == "thread/start" and (home / "hold-start").exists():
+                (home / f"start-held-{owner}").touch()
+                while (home / "hold-start").exists():
+                    time.sleep(.01)
             if (home / "record-compaction").exists():
                 with (home / "compaction").open("a") as output:
                     print(json.dumps([method, params["config"].get("features.async_compaction")]), file=output)
@@ -404,6 +411,8 @@ for line in sys.stdin:
                 del result["thread"]["source"]
             if (home / "missing-origin").exists():
                 del result["thread"]["forkedFromId"]
+            if (home / "null-origin").exists():
+                result["thread"]["forkedFromId"] = None
             if (home / "wrong-origin").exists():
                 result["thread"]["forkedFromId"] = "other"
             if (home / "attached").exists():

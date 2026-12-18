@@ -123,6 +123,8 @@ struct Protocol {
     fork: Option<crate::harness::NativeFork>,
     fork_candidate: Option<String>,
     discarding_fork: Option<ForkDiscard>,
+    deferred_archive: Option<String>,
+    background_archives: HashMap<u64, String>,
     fork_archive_unflushed: bool,
     forked: bool,
     model: Option<String>,
@@ -252,6 +254,7 @@ enum Pending {
     Interrupt,
     Unsubscribe,
     DiscardFork,
+    BackgroundDiscard,
 }
 
 enum Work {
@@ -576,6 +579,8 @@ impl Harness for Codex {
             .chain(self.protocol.loading.as_deref())
             .chain(self.protocol.fork_candidate.as_deref())
             .chain(self.protocol.discarding_fork.as_ref().and_then(ForkDiscard::session_id))
+            .chain(self.protocol.deferred_archive.as_deref())
+            .chain(self.protocol.background_archives.values().map(String::as_str))
             .chain(self.protocol.children.keys().map(String::as_str))
             .map(str::to_string)
             .collect()
@@ -633,11 +638,11 @@ impl Harness for Codex {
     fn same_session_id(&self, a: &str, b: &str) -> bool {
         fork::same_thread_id(a, b)
     }
-    fn has_unresolved_fork_reply(&self) -> bool {
+    fn has_unresolved_session_open(&self) -> bool {
         matches!(
             self.protocol.discarding_fork.as_ref().map(|d| &d.phase),
             Some(DiscardPhase::AwaitingForkReply { .. })
-        ) || (self.protocol.fork.is_some()
+        ) || (self.protocol.loading.is_none()
             && self.protocol.fork_candidate.is_none()
             && self.protocol.pending.values().any(|task| matches!(task, Pending::Open)))
     }
@@ -647,7 +652,11 @@ impl Harness for Codex {
                 phase: DiscardPhase::AwaitingApproval { session_id },
                 ..
             }) => Some(session_id.as_str()),
-            _ => self.protocol.fork_candidate.as_deref(),
+            _ => self
+                .protocol
+                .fork_candidate
+                .as_deref()
+                .or(self.protocol.deferred_archive.as_deref()),
         }
     }
     fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
@@ -658,9 +667,8 @@ impl Harness for Codex {
             && expected == session_id
         {
             if allowed {
-                if let Some(request_id) = self.queue_fork_archive(session_id, true)
-                    && let Some(discard) = self.protocol.discarding_fork.as_mut()
-                {
+                let request_id = self.queue_fork_archive(session_id, Some(Pending::DiscardFork));
+                if let Some(discard) = self.protocol.discarding_fork.as_mut() {
                     discard.phase = DiscardPhase::Archiving {
                         session_id: session_id.to_string(),
                         request_id,
@@ -675,13 +683,24 @@ impl Harness for Codex {
         if self.protocol.fork_candidate.as_deref() == Some(session_id) {
             self.protocol.fork_candidate = None;
             if allowed {
-                self.queue_fork_archive(session_id, false);
+                let _ = self.queue_fork_archive(session_id, None);
+            }
+            return;
+        }
+        if self.protocol.deferred_archive.as_deref() == Some(session_id) {
+            self.protocol.deferred_archive = None;
+            if allowed {
+                let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
+                self.protocol
+                    .background_archives
+                    .insert(request_id, session_id.to_string());
             }
         }
     }
     fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
         let p = &mut self.protocol;
         p.fork_candidate = None;
+        p.deferred_archive = None;
         p.clear_discard();
         p.prune_session_pending();
         p.forked = false;
@@ -732,6 +751,10 @@ impl Harness for Codex {
             self.call("thread/unsubscribe", json!({"threadId":sid}), Pending::Unsubscribe);
         }
         self.protocol.fork_candidate = None;
+        self.protocol.deferred_archive = None;
+        for (id, _) in self.protocol.background_archives.drain() {
+            self.protocol.pending.remove(&id);
+        }
         self.protocol.clear_discard();
         self.protocol.prune_session_pending();
         self.protocol.forked = false;

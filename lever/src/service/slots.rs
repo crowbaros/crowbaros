@@ -707,11 +707,11 @@ impl Service {
             .map(|inst| inst.kind)
     }
 
-    fn has_competing_unresolved_fork_reply(&self, exclude: &HarnessKey) -> bool {
+    fn has_competing_unresolved_session_open(&self, exclude: &HarnessKey) -> bool {
         let kind = self.slot_kind(exclude);
         self.harnesses.slots.iter().any(|(key, slot)| {
             key != exclude
-                && slot.harness.has_unresolved_fork_reply()
+                && slot.harness.has_unresolved_session_open()
                 && (kind.is_none()
                     || self
                         .instance_config(&slot.instance_id)
@@ -727,7 +727,7 @@ impl Service {
     }
 
     pub(super) fn can_discard_fork(&self, key: &HarnessKey, session_id: &str) -> bool {
-        if self.has_competing_unresolved_fork_reply(key) {
+        if self.has_competing_unresolved_session_open(key) {
             return false;
         }
         let Some(harness) = self.harnesses.harness(key) else {
@@ -743,7 +743,7 @@ impl Service {
         if key.thread_id() != Some(thread_id) {
             return;
         }
-        if self.has_competing_unresolved_fork_reply(key) {
+        if self.has_competing_unresolved_session_open(key) {
             self.harnesses.defer_fork_discard(key, session_id);
             return;
         }
@@ -760,7 +760,7 @@ impl Service {
                 self.harnesses.clear_deferred_fork_discard(&key);
                 continue;
             }
-            if self.has_competing_unresolved_fork_reply(&key) {
+            if self.has_competing_unresolved_session_open(&key) {
                 continue;
             }
             self.harnesses.clear_deferred_fork_discard(&key);
@@ -1252,6 +1252,9 @@ impl Service {
             stopped_instance = Some(inst_id);
         }
         self.cleanup_slot_ephemeral(key, stopped_instance.as_deref());
+        if stopped_instance.is_some() {
+            self.recheck_deferred_fork_discards();
+        }
     }
 
     /// Stops every harness.
@@ -1410,6 +1413,9 @@ impl Service {
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
         }
+        if stopped_instance.is_some() {
+            self.recheck_deferred_fork_discards();
+        }
         stopped_instance
     }
 
@@ -1436,6 +1442,9 @@ impl Service {
         self.cgroups.kill_thread_group(thread_id, &keep);
         if stopped_instance.is_none() {
             self.mcp.remove_harness(&key);
+        }
+        if stopped_instance.is_some() {
+            self.recheck_deferred_fork_discards();
         }
         stopped_instance
     }
@@ -1475,6 +1484,9 @@ impl Service {
             stopped_instance = Some(inst_id);
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
+        }
+        if stopped_instance.is_some() {
+            self.recheck_deferred_fork_discards();
         }
         (stopped_instance, off_protocol)
     }

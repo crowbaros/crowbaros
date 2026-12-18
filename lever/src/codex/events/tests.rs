@@ -426,8 +426,8 @@ fn fork_discard_id_invariants_hold_across_identities_provenance_and_known_sessio
                 .chain(fresh_ids.iter().map(|&id| (id, CandidateKind::Fresh)))
                 .collect();
             let origins: [(Option<Value>, bool); 7] = [
-                (None, true),
-                (Some(Value::Null), true),
+                (None, false),
+                (Some(Value::Null), false),
                 (Some(json!(source)), true),
                 (Some(json!(source_aliases.last().copied().unwrap())), true),
                 (Some(json!("other")), false),
@@ -534,13 +534,18 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
 }
 
 #[test]
-fn has_unresolved_fork_reply_tracks_in_flight_native_forks() {
+fn has_unresolved_session_open_tracks_session_creating_opens() {
     let mut codex = test_codex("cat >/dev/null", None);
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(!codex.has_unresolved_session_open());
 
     let start_id = codex.call("thread/start", json!({}), Pending::Open);
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(codex.has_unresolved_session_open());
+
+    codex.protocol.loading = Some("resumed-1".into());
+    assert!(!codex.has_unresolved_session_open());
+    codex.protocol.loading = None;
     codex.protocol.pending.remove(&start_id);
+    assert!(!codex.has_unresolved_session_open());
 
     codex.protocol.fork = Some(crate::harness::NativeFork {
         session: "source-1".into(),
@@ -548,17 +553,17 @@ fn has_unresolved_fork_reply_tracks_in_flight_native_forks() {
         turns: Vec::new(),
         known_sessions: Some(vec!["source-1".into()]),
     });
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(!codex.has_unresolved_session_open());
 
     let open_id = codex.call("thread/fork", json!({}), Pending::Open);
-    assert!(codex.has_unresolved_fork_reply());
+    assert!(codex.has_unresolved_session_open());
 
     codex.protocol.fork_candidate = Some("fork-1".into());
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(!codex.has_unresolved_session_open());
 
     codex.protocol.fork_candidate = None;
     codex.protocol.pending.remove(&open_id);
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(!codex.has_unresolved_session_open());
 
     codex.protocol.discarding_fork = Some(ForkDiscard {
         phase: DiscardPhase::AwaitingForkReply { open_id: 99 },
@@ -566,7 +571,7 @@ fn has_unresolved_fork_reply_tracks_in_flight_native_forks() {
         stop_for_access: true,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
-    assert!(codex.has_unresolved_fork_reply());
+    assert!(codex.has_unresolved_session_open());
 
     codex.protocol.discarding_fork = Some(ForkDiscard {
         phase: DiscardPhase::AwaitingApproval {
@@ -576,7 +581,7 @@ fn has_unresolved_fork_reply_tracks_in_flight_native_forks() {
         stop_for_access: false,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
-    assert!(!codex.has_unresolved_fork_reply());
+    assert!(!codex.has_unresolved_session_open());
 
     finish_departing(Box::new(codex).stop());
 }
@@ -1115,4 +1120,108 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     ));
 
     finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_approved() {
+    let dir = TempDir::new("deferred");
+
+    let approved_out = dir.join("approved.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&approved_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-deferred".into(), "original fork failure".into(), false);
+    codex.protocol.events.clear();
+
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(codex.next_timeout().is_none());
+    assert!(!codex.protocol.discard_timed_out());
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+    ));
+    codex.protocol.events.clear();
+    assert!(!codex.has_pending_events());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-deferred"));
+    assert!(codex.own_session_ids().contains(&"fork-deferred".to_string()));
+
+    codex.resolve_fork_discard("fork-deferred", true);
+    assert!(codex.pending_fork_discard().is_none());
+    assert!(codex.own_session_ids().contains(&"fork-deferred".to_string()));
+    assert!(codex.protocol.fork_archive_unflushed);
+    let bg_id = *codex.protocol.background_archives.keys().next().unwrap();
+
+    codex.protocol.turn = Some(2);
+    codex.protocol.work = Some(Work::Send {
+        message: "next".into(),
+        input: json!([]),
+        require_review_access: false,
+    });
+    codex.receive(Frame {
+        id: Some(json!(bg_id)),
+        method: None,
+        params: Value::Null,
+        result: Value::Null,
+        error: Some(json!({"code": -32603, "message": "bg error"})),
+    });
+    assert!(codex.protocol.events.is_empty());
+    assert_eq!(codex.protocol.turn, Some(2));
+    assert!(codex.protocol.work.is_some());
+    assert!(!codex.own_session_ids().contains(&"fork-deferred".to_string()));
+
+    finish_departing(Box::new(codex).stop());
+    let lines: Vec<Value> = std::fs::read_to_string(&approved_out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["method"], "thread/archive");
+    assert_eq!(lines[0]["params"]["threadId"], "fork-deferred");
+
+    let refused_out = dir.join("refused.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&refused_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-refused".into(), "original fork failure".into(), false);
+    codex.protocol.events.clear();
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    codex.protocol.events.clear();
+    assert_eq!(codex.pending_fork_discard(), Some("fork-refused"));
+    codex.resolve_fork_discard("fork-refused", false);
+    assert!(codex.pending_fork_discard().is_none());
+    assert!(!codex.own_session_ids().contains(&"fork-refused".to_string()));
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&refused_out).unwrap().is_empty());
+
+    let access_out = dir.join("access.jsonl");
+    let mut codex = test_codex(r#"cat > "$1""#, Some(&access_out));
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-access".into(), "access violated".into(), true);
+    codex.protocol.events.clear();
+    codex.finish_fork_discard(DiscardEnd::TimedOut);
+    assert!(codex.pending_fork_discard().is_none());
+    assert!(!codex.own_session_ids().contains(&"fork-access".to_string()));
+    assert!(matches!(
+        codex.protocol.events.as_slice(),
+        [
+            Event::UnknownUpdate { plain_text, .. },
+            Event::AccessChanged { .. },
+            Event::SessionFailed { turn: 1, message, .. },
+            Event::Exited
+        ] if plain_text.contains("in time") && message == "access violated"
+    ));
+    finish_departing(Box::new(codex).stop());
+    assert!(std::fs::read_to_string(&access_out).unwrap().is_empty());
 }
