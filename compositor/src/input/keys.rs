@@ -50,8 +50,12 @@ impl State {
         if SUPER.contains(&key) {
             if pressed {
                 self.seat.super_pressed();
-            } else if self.seat.take_super_alone() && !self.locked() && !self.ask_takes_keyboard() {
-                self.control_event("launcher");
+            } else {
+                self.seat.reset_scale_scroll();
+                self.flush_pending_layout_persist();
+                if self.seat.take_super_alone() && !self.locked() && !self.ask_takes_keyboard() {
+                    self.control_event("launcher");
+                }
             }
         } else if pressed {
             self.seat.clear_super_alone();

@@ -159,6 +159,8 @@ pub enum TimerKey {
     /// A thread's queue of virtual keyboard and pointer events may run again
     /// (`virtual_input/queue.rs`).
     VirtualInput(u64),
+    /// Debounced display layout persistence after interactive scaling.
+    LayoutSave,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

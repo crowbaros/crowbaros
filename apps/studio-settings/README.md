@@ -556,17 +556,16 @@ cannot activate it.
 
 ## Displays
 
-**Scale** and **Resolution** show the settings for the selected display.
-Resolution includes the refresh rate. A row with a chevron offers other
-choices. In a small window, press **Home** with the lists closed to see
-the display, scale, resolution and refresh rate together.
+**Scale** (100%–300% in 5% steps) and **Resolution** show the live settings for
+the selected display. Resolution includes the refresh rate. A row with a chevron
+offers other choices. In a small window, press **Home** with the lists closed to
+see the display, scale, resolution and refresh rate together.
 
 With more than one display, click a screen on the map or open **Display**
 and choose a connector. The list pairs each connector with its screen
-number, even if the map is too small to show the number. It also marks
-screens with pending changes. **Position** places the selected screen
-to the left, right, above or below the named screen. If a screen
-disconnects, choosing the current position leaves the remaining
+number, even if the map is too small to show the number. **Position** places
+the selected screen to the left, right, above or below the named screen. If a
+screen disconnects, choosing the current position leaves the remaining
 screens in place.
 
 Tab to a row with a chevron and press Enter or Space. Up and Down move
@@ -574,20 +573,15 @@ the focus ring. Home and End move to the first and last choices. The
 check mark stays on the current choice. Click or press Enter or Space
 to choose, or press Escape to cancel.
 
-Changing a setting creates a draft. The summary shows the active values
-for the settings you changed. **Undo** and **Apply changes** take the
-place of **Refresh**. In a small window, **Not applied** means the draft
-is still pending. Choose **Apply** to apply the draft to all affected
-screens or **Undo** to discard it. F5 leaves the draft alone. If another
-display disconnects, check the remaining display’s details for any
-pending position before applying again.
+**Scale** and **Position** apply immediately in real time and persist right away
+with no Apply button. **Resolution** also applies immediately and shows an
+inline 15-second **Keep** / **Revert** countdown; if not confirmed (or if you
+press Escape, switch pages, or close Settings), the previous mode is restored
+automatically.
 
-If Settings cannot read the displays, editing or undoing a draft keeps
-the warning visible. **Unverified** marks values that Settings could
-not confirm, even if the display accepted a change. In a small window,
-**Error details** replaces the status and includes the result of the
-last display operation. Use **Refresh** after Undo to check the displays
-again.
+If Settings cannot read the displays back after an apply, the warning stays
+visible until you **Refresh**. In a small window, **Error details** replaces
+the status and includes the result of the last display operation.
 
 | Display summary | Browsing the scale list | Checking the draft |
 | --- | --- | --- |
@@ -852,8 +846,8 @@ you requested the restore. Older images that share a subvolume with
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
-| Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
-| Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
+| Ctrl+S | Save draft changes on Appearance |
+| Ctrl+Z | Undo draft changes on Appearance |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |

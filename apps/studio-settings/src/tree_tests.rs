@@ -84,10 +84,10 @@ pub(crate) mod tests {
     use crate::system_info::SystemSummary;
     use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 
-    struct FakeFulcrumControl;
-    impl FulcrumControl for FakeFulcrumControl {
-        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-            Ok(vec![
+    struct FakeFulcrumControl(Mutex<Vec<OutputInfo>>);
+    impl Default for FakeFulcrumControl {
+        fn default() -> Self {
+            Self(Mutex::new(vec![
                 OutputInfo {
                     name: "DP-1".into(),
                     identity: "Dell U2723QE".into(),
@@ -125,15 +125,48 @@ pub(crate) mod tests {
                         refresh: 60000,
                     }],
                 },
-            ])
+            ]))
+        }
+    }
+    impl FulcrumControl for FakeFulcrumControl {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Ok(self.0.lock().unwrap().clone())
         }
 
         fn apply_outputs(
             &self,
-            _live: &[OutputInfo],
-            _drafts: &[OutputDraft],
+            live: &[OutputInfo],
+            drafts: &[OutputDraft],
         ) -> Result<Vec<String>, crate::displays::PartialApply> {
-            Ok(Vec::new())
+            let mut outputs = self.0.lock().unwrap();
+            let mut applied = Vec::new();
+            for index in 0..outputs.len().min(drafts.len()).min(live.len()) {
+                let draft = &drafts[index];
+                if draft.matches_output(&live[index]) {
+                    continue;
+                }
+                let old_width =
+                    crate::displays::logical_size(outputs[index].width, outputs[index].height, outputs[index].scale).0;
+                let old_right = outputs[index].x + old_width;
+                applied.push(outputs[index].name.clone());
+                outputs[index].width = draft.width;
+                outputs[index].height = draft.height;
+                outputs[index].refresh = draft.refresh;
+                outputs[index].scale = draft.scale;
+                outputs[index].x = draft.x;
+                outputs[index].y = draft.y;
+                let new_width =
+                    crate::displays::logical_size(outputs[index].width, outputs[index].height, outputs[index].scale).0;
+                let shift = new_width - old_width;
+                if shift != 0 {
+                    for (other_idx, other) in outputs.iter_mut().enumerate() {
+                        if other_idx != index && other.x >= old_right {
+                            other.x += shift;
+                        }
+                    }
+                }
+            }
+            Ok(applied)
         }
     }
 
@@ -436,7 +469,7 @@ pub(crate) mod tests {
             spelling_available: || true,
             trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),
-            fulcrum: Arc::new(FakeFulcrumControl),
+            fulcrum: Arc::new(FakeFulcrumControl::default()),
             settings_bridge: Arc::new(FakeSettingsBridge {
                 cursor: AtomicBool::new(true),
                 ..Default::default()
@@ -2997,10 +3030,10 @@ pub(crate) mod tests {
         assert!(displays.find(Role::Button, "Scale: 100%").is_some());
         assert!(displays.find(Role::Button, "Resolution: 1920×1080 · 60 Hz").is_some());
         super::displays::change_scale(cx, "150%");
-        let displays_dirty = assert_window_tree(cx);
-        assert!(displays_dirty.find(Role::Button, "Scale: 150%").is_some());
-        assert!(!displays_dirty.find(Role::Button, "Apply changes").unwrap().disabled);
-        click_control(cx, Role::Button, "Undo");
+        let displays_after = assert_window_tree(cx);
+        assert!(displays_after.find(Role::Button, "Scale: 150%").is_some());
+        assert!(displays_after.find(Role::Button, "Apply changes").is_none());
+        assert!(displays_after.find(Role::Button, "Refresh").is_some());
 
         click_control(cx, Role::Tab, "Network");
         let network = assert_window_tree(cx);

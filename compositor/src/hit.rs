@@ -45,6 +45,25 @@ impl State {
         }
     }
 
+    /// Whether `(x, y)` lies over bare desktop space: no hit, or a
+    /// `BACKGROUND` / `BOTTOM` layer surface. Never true while locked or
+    /// over a window, frame, popup, `TOP` layer, or `OVERLAY` layer.
+    pub(crate) fn is_bare_desktop(&self, x: f64, y: f64) -> bool {
+        use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer;
+        if self.locked() {
+            return false;
+        }
+        match self.desktop_hit(x, y) {
+            None => true,
+            Some(Hit::Frame(..)) => false,
+            Some(Hit::Surface(surface, _)) => {
+                let root = self.root_of(surface);
+                self.layer_of(root)
+                    .is_some_and(|l| matches!(l.layer(), layer::BACKGROUND | layer::BOTTOM))
+            }
+        }
+    }
+
     fn desktop_hit(&self, x: f64, y: f64) -> Option<Hit> {
         use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer;
         let point = (x.floor() as i32, y.floor() as i32);

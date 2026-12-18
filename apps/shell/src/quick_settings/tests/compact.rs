@@ -293,7 +293,7 @@ fn a_muted_level_stays_legible_during_a_request_and_after_a_failure(cx: &mut Tes
     panel.update(&mut win, |panel, cx| {
         panel
             .model
-            .update(cx, |m, _| m.quick_requests.enqueue(DeviceRequest::Set(change)));
+            .update(cx, |m, _| m.quick_requests.enqueue(DeviceRequest::Set(change.clone())));
         cx.notify();
     });
     win.run_until_parked();

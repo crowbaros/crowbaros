@@ -430,9 +430,9 @@ impl State {
         };
         let number = output.number;
         if let Some(scale) = wanted.scale_120
-            && (!(120..=360).contains(&scale) || scale % 30 != 0)
+            && !crate::model::output::valid_scale_120(scale)
         {
-            return Err(format!("a scale is from 120 to 360 in steps of 30, not {scale}"));
+            return Err(format!("a scale is from 120 to 360 in steps of 6, not {scale}"));
         }
         if let Some((width, height, refresh)) = wanted.mode {
             let known = output
@@ -468,6 +468,7 @@ impl State {
             position: Some(output.position),
             scale_120: Some(output.scale_120),
         };
+        self.layout.clear_pending(number);
         self.layout.set(&identity, placement);
         Ok(())
     }

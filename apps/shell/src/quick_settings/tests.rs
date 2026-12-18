@@ -36,6 +36,7 @@ fn devices() -> QuickStatus {
             available: true,
             percent: 50,
         },
+        display_scale: Default::default(),
     }
 }
 
@@ -638,4 +639,160 @@ fn status_and_media_keys_use_the_same_non_color_cues() {
             assert_eq!(kind.icon(off), expected);
         }
     }
+}
+
+#[gpui::test]
+fn display_scale_row_steps_with_buttons_keyboard_wheel_and_clamps(cx: &mut TestAppContext) {
+    use crate::compositor::{Compositor, CompositorClient, test_support};
+    use crate::quick_status::{DisplayScaleQuickState, OutputScale};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    let configured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let configured_peer = configured.clone();
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        test_support::exchange_versions(&mut theirs);
+        while let Ok(frame) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test_support::read_frame(&mut theirs)))
+        {
+            let req: Value = serde_json::from_str(&frame).unwrap();
+            let reply = match req["op"].as_str().unwrap_or("") {
+                "outputs" => json!({
+                    "reply": "outputs",
+                    "outputs": [
+                        {"name":"DP-1","identity":"Mon 1","width":2560,"height":1440,"refresh":60000,"x":0,"y":0,"scale":120,"modes":[]},
+                        {"name":"HDMI-A-1","identity":"Mon 2","width":1920,"height":1080,"refresh":60000,"x":2560,"y":0,"scale":150,"modes":[]}
+                    ]
+                }),
+                "configure_output" => {
+                    configured_peer.lock().unwrap().push(req);
+                    json!({"reply":"ok"})
+                }
+                _ => json!({"reply":"ok"}),
+            };
+            let _ = std::io::Write::write_all(&mut theirs, &test_support::framed(&reply.to_string()));
+        }
+    });
+
+    let mut status = devices();
+    status.display_scale = DisplayScaleQuickState {
+        outputs: vec![
+            OutputScale {
+                name: "DP-1".into(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                scale_120: 120,
+            },
+            OutputScale {
+                name: "HDMI-A-1".into(),
+                x: 2560,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_120: 150,
+            },
+        ],
+    };
+
+    let (model, mut win) = open(status, cx);
+    let adapter = Arc::new(Compositor::new(ours, None).unwrap());
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(adapter);
+    });
+
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(report.find(Role::Button, "Decrease display scale").unwrap().disabled);
+    assert!(!report.find(Role::Button, "Increase display scale").unwrap().disabled);
+
+    let plus = center(&mut win, Role::Button, "Increase display scale");
+    win.simulate_click(plus, gpui::Modifiers::none());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(126)
+    );
+
+    let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+    win.update(|window, cx| {
+        let handle = panel.update(cx, |p, cx| p.controls.handle(super::Control::DisplayScaleUp, cx));
+        window.focus(&handle, cx);
+    });
+    win.simulate_keystrokes("right");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(132)
+    );
+    win.simulate_keystrokes("left");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(126)
+    );
+    win.simulate_keystrokes("end");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(360)
+    );
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Button, "Increase display scale")
+            .unwrap()
+            .disabled
+    );
+    focused(&mut win, Role::Button, "Decrease display scale");
+
+    let row_pos = center(&mut win, Role::Button, "Decrease display scale");
+    win.simulate_event(gpui::ScrollEvent {
+        position: row_pos,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(354)
+    );
+
+    panel.update(&mut win, |p, cx| {
+        p.target_output = Some("HDMI-A-1".into());
+        cx.notify();
+    });
+    win.run_until_parked();
+    let plus = center(&mut win, Role::Button, "Increase display scale");
+    win.simulate_click(plus, gpui::Modifiers::none());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("HDMI-A-1")),
+        Some(156)
+    );
+
+    win.simulate_resize(size(px(280.), px(210.)));
+    win.run_until_parked();
+    let _ = crowbar_ui::assert_window_tree(&mut win);
+
+    let sent = configured.lock().unwrap().clone();
+    assert!(
+        sent.iter().any(|r| r["name"] == "DP-1" && r["scale"] == 126),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter().any(|r| r["name"] == "DP-1" && r["scale"] == 360),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter().any(|r| r["name"] == "DP-1" && r["scale"] == 354),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter().any(|r| r["name"] == "HDMI-A-1" && r["scale"] == 156),
+        "{sent:?}"
+    );
+
+    model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+    let _ = peer.join();
 }

@@ -94,6 +94,13 @@ pub(crate) struct QuoteGesture {
     pub(crate) too_large: bool,
 }
 
+/// A display scale change reported by Fulcrum (e.g. from `Super` + scroll).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DisplayScale {
+    pub(crate) output: String,
+    pub(crate) scale_120: u32,
+}
+
 /// A hardware volume, mute, or brightness key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaKey {
@@ -222,6 +229,7 @@ enum WireEvent {
     Outputs {
         outputs: Vec<String>,
     },
+    DisplayScale(DisplayScale),
     #[serde(other)]
     Unknown,
 }
@@ -257,6 +265,7 @@ impl WireEvent {
             Self::Asks { threads } => Some(Event::AsksWaiting(threads)),
             Self::ShareTake(take) => Some(Event::ShareTake(take)),
             Self::Outputs { outputs } => Some(Event::Displays(outputs)),
+            Self::DisplayScale(scale) => Some(Event::DisplayScale(scale)),
             Self::Unknown => None,
         }
     }
@@ -560,6 +569,7 @@ pub(crate) enum Event {
     Lock(bool),
     Snapshot(Snapshot),
     Displays(Vec<String>),
+    DisplayScale(DisplayScale),
     SharesChanged(SharesSnapshot),
     AsksWaiting(Vec<String>),
     RootState(RootState),

@@ -306,6 +306,7 @@ impl Settings {
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
         } else {
+            self.pages.displays.revert_pending_mode_sync();
             cx.quit();
         }
     }
@@ -319,6 +320,7 @@ impl Settings {
             cx.notify();
             false
         } else {
+            self.pages.displays.revert_pending_mode_sync();
             true
         }
     }

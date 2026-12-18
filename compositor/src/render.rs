@@ -62,6 +62,10 @@ impl Renderer {
                 .surface(*surface)
                 .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(..))))
         });
+        self.cursors.retain(|(_, scale_120), _| {
+            *scale_120 == crate::model::output::SCALE_ONE
+                || state.outputs().iter().any(|output| output.scale_120 == *scale_120)
+        });
         for element in &scene.elements {
             let Element::Cursor { shape, scale_120, .. } = element else {
                 continue;
@@ -703,5 +707,24 @@ mod tests {
         assert_eq!(again.pixel(100, 50), Some(marker));
         renderer.draw_to_image(&state, &state.scene(third).unwrap()).unwrap();
         assert!(renderer.frames.is_empty());
+    }
+
+    #[test]
+    fn cursor_textures_are_pruned_to_active_output_scales() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        state.set_cursor_style(crate::xcursor::CursorStyle::default());
+        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        state.pointer_moved(100., 100.);
+        for scale in [120, 126, 132, 138, 186] {
+            state.set_output_scale(output, scale).unwrap();
+            let scene = state.scene_with_cursor(output).unwrap();
+            renderer.draw_to_image(&state, &scene).unwrap();
+        }
+        assert!(renderer.cursors.keys().all(|(_, s)| *s == 120 || *s == 186));
+        assert!(renderer.cursors.keys().any(|(_, s)| *s == 186));
     }
 }

@@ -1103,6 +1103,7 @@ mod tests {
                         available: true,
                         percent: 50,
                     },
+                    display_scale: Default::default(),
                 },
             ),
             (
@@ -1132,6 +1133,7 @@ mod tests {
                         available: true,
                         percent: 50,
                     },
+                    display_scale: Default::default(),
                 },
             ),
             (
@@ -1169,6 +1171,7 @@ mod tests {
                         available: true,
                         percent: 5,
                     },
+                    display_scale: Default::default(),
                 },
             ),
             (
@@ -1191,6 +1194,7 @@ mod tests {
                         available: true,
                         percent: 80,
                     },
+                    display_scale: Default::default(),
                 },
             ),
             (

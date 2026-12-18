@@ -59,6 +59,8 @@ pub(crate) struct Seat {
     withheld_buttons: Vec<u32>,
     /// Super is held, and nothing else was pressed since it went down.
     super_alone: bool,
+    /// Accumulated vertical scroll delta for bare-desktop `Super` + scroll on one output.
+    scale_scroll: Option<(u64, f64)>,
     /// The image a client set, if it has the pointer and set one.
     cursor: Option<Cursor>,
     bar_click: Option<(SurfaceId, u32, (f64, f64))>,
@@ -85,6 +87,7 @@ impl Seat {
             withheld: Vec::new(),
             withheld_buttons: Vec::new(),
             super_alone: false,
+            scale_scroll: None,
             cursor: None,
             bar_click: None,
             buttons: Vec::new(),
@@ -283,6 +286,22 @@ impl Seat {
 
     pub(crate) fn clear_super_alone(&mut self) {
         self.super_alone = false;
+    }
+
+    pub(crate) fn accumulate_scale_scroll(&mut self, output: u64, delta: f64, threshold: f64) -> i32 {
+        let mut acc = match self.scale_scroll {
+            Some((current, acc)) if current == output => acc,
+            _ => 0.0,
+        };
+        acc += delta;
+        let steps = (acc / threshold).trunc() as i32;
+        acc -= f64::from(steps) * threshold;
+        self.scale_scroll = Some((output, acc));
+        steps
+    }
+
+    pub(crate) fn reset_scale_scroll(&mut self) {
+        self.scale_scroll = None;
     }
 
     pub(crate) fn withhold_key(&mut self, key: u32) -> bool {

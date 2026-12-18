@@ -16,7 +16,7 @@ pub struct Output {
     pub refresh: i32,
     /// Its top-left corner on the desktop.
     pub position: (i32, i32),
-    /// Its scale in 120ths: from 120 to 360, in steps of 30.
+    /// Its scale in 120ths: from 120 to 360, in steps of 6.
     pub scale_120: u32,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,
@@ -37,6 +37,15 @@ pub struct Output {
 
 /// The scale every output starts at, in 120ths.
 pub(crate) const SCALE_ONE: u32 = 120;
+/// The largest scale an output may take, in 120ths (300%).
+pub(crate) const SCALE_MAX: u32 = 3 * SCALE_ONE;
+/// One 5% display scale step, in 120ths.
+pub(crate) const SCALE_STEP: u32 = 6;
+
+/// Whether `scale_120` is a valid output scale (100% through 300% in 5% steps).
+pub(crate) fn valid_scale_120(scale_120: u32) -> bool {
+    (SCALE_ONE..=SCALE_MAX).contains(&scale_120) && scale_120.is_multiple_of(SCALE_STEP)
+}
 
 impl Output {
     /// Its size on the desktop: its pixels over its scale.

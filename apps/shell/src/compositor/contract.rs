@@ -280,6 +280,13 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
                 }
         }
         ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],
+        ("display_scale", Event::DisplayScale(scale)) => {
+            *scale
+                == DisplayScale {
+                    output: DISPLAY.into(),
+                    scale_120: 126,
+                }
+        }
         ("shares_changed", Event::SharesChanged(shares)) => {
             *shares
                 == SharesSnapshot {
@@ -344,6 +351,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "stop_agent",
         "put_agent_away",
         "outputs",
+        "display_scale",
         "shares_changed",
         "share_take",
         "asks",
