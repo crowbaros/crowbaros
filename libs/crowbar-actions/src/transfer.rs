@@ -99,7 +99,10 @@ fn bounded<T: Serialize>(
     Ok(view)
 }
 
-fn status_view(status: TransferStatus) -> Result<TransferView<TransferStatus>, ActionError> {
+fn status_view(mut status: TransferStatus) -> Result<TransferView<TransferStatus>, ActionError> {
+    for offer in &mut status.pending {
+        offer.text = None;
+    }
     bounded(status, |value, excess| {
         trim_details(&mut value.recent, excess)?;
         trim_details(&mut value.pending, excess)?;

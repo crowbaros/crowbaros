@@ -96,6 +96,9 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
         pending: vec![TransferRecord {
             id: "review".into(),
             sender: "Phone".into(),
+            text: Some("Private preview".into()),
+            total_bytes: 15,
+            verified: true,
             ..TransferRecord::default()
         }],
         recent: vec![TransferRecord {
@@ -117,6 +120,10 @@ fn status_and_devices_use_the_service_for_json_and_readable_output() {
     assert_eq!(value["config"], json!(config()));
     assert_eq!(value["active"][0]["received"], 3);
     assert_eq!(value["pending"][0]["id"], "review");
+    assert_eq!(value["pending"][0]["total_bytes"], 15);
+    assert_eq!(value["pending"][0]["verified"], true);
+    assert!(value["pending"][0]["text"].is_null());
+    assert!(!value.to_string().contains("Private preview"));
     assert_eq!(value["recent"][0]["text"], "hello");
     assert_eq!(value["truncated"], false);
     let out = exchange(&home, &["transfer", "status"], None, Request::Status, Some(reply));
@@ -384,7 +391,8 @@ fn large_replies_fit_lever_and_mark_omissions_without_losing_active_or_pending_i
     let value = json_output(&out);
     assert_eq!(value["truncated"], true);
     assert_eq!(value["pending"][0]["id"], "review");
-    assert_eq!(value["pending"][0]["text"], "\0".repeat(MAX_TEXT));
+    assert!(value["pending"][0]["text"].is_null());
+    assert_eq!(value["recent"][0]["text"], "\0".repeat(MAX_TEXT));
     assert_eq!(value["active"][0]["id"], "job");
     let name = "🦀".repeat(128);
     let devices = (0..MAX_ITEMS)
