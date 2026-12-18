@@ -499,6 +499,55 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert!(receipt["child"].as_str().is_some(), "{receipt}");
     assert_eq!(task_count(&db), 1);
 
+    let same_key_retry = svc.handle_request(5, false, true, &exact_call, &mut log);
+    let same_key_reply = same_key_retry
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 5));
+    assert_eq!(same_key_reply["ok"], true, "{same_key_reply}");
+    let retry_receipt: Value = serde_json::from_str(same_key_reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(retry_receipt, receipt);
+    assert_eq!(task_count(&db), 1);
+
+    let second_call = delegate_call(
+        &auth,
+        "exact-2",
+        json!([{"instance":"review-codex","model":"gpt-5.4","effort":"high","brief":"Second review pass."}]),
+    );
+    let widen_second = svc.handle_request(6, false, true, &second_call, &mut log);
+    assert!(
+        widen_second.reply.is_none(),
+        "a second delegate call with a new key on the same turn must ask first"
+    );
+    let widen_req = widen_second
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .expect("confirmation request expected for second assignment on the same turn");
+    assert_eq!(widen_req.message["title"], "Replace requested reviewer");
+    assert!(
+        widen_req.message["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("additional assignment")),
+        "{}",
+        widen_req.message
+    );
+    let widen_req_id = widen_req.message["request"].as_str().unwrap().to_owned();
+    assert_eq!(
+        svc.handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"answer","thread":thread,"request":widen_req_id,"answer":"no"}),
+            &mut log,
+        )
+        .reply
+        .unwrap()["reply"],
+        "ok"
+    );
+    let refused_second = project_reply(&mut svc, &mut log, 6);
+    assert_eq!(refused_second["ok"], false, "{refused_second}");
+    assert_eq!(task_count(&db), 1);
+
     let after = svc
         .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
         .reply
@@ -625,6 +674,48 @@ fn composer_reviewer_enforces_delegation_setting_access_limit_folder_limit_and_c
     assert_eq!(refused_access["code"], "refused", "{refused_access}");
     assert_eq!(turn_count(&db, &narrow_thread), 1);
 
+    let turns_before_downgrade = turn_count(&db, &thread);
+    let refused_downgrade = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "mode": "ask-first",
+                "text": "Downgrade mode while naming reviewer",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(refused_downgrade["code"], "refused", "{refused_downgrade}");
+    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+
+    let refused_thread_caller = svc
+        .handle_thread_request(
+            9,
+            false,
+            &thread,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "text": "Non-person reviewer attempt",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(refused_thread_caller["code"], "unauthorized", "{refused_thread_caller}");
+    assert_eq!(
+        refused_thread_caller["message"],
+        "Only the person can name a reviewer target on a message."
+    );
+    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+
     let restrict = json!([{"folder": cwd, "allowed": []}]);
     let set_limit = svc
         .handle_request(
@@ -732,6 +823,48 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
         "ok"
     );
 
+    let cwd = dir.0.to_str().unwrap().to_owned();
+    let draft_key = "0123456789abcdef0123456789abcdef";
+    let draft_send = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "draft_key": draft_key,
+                "cwd": cwd,
+                "mode": "full-access",
+                "text": "First message with draft key",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(draft_send["reply"], "sent", "{draft_send}");
+    let draft_thread = draft_send["thread"].as_str().unwrap().to_owned();
+    let dup_draft = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op": "send",
+                "draft_key": draft_key,
+                "cwd": cwd,
+                "mode": "full-access",
+                "text": "First message with draft key",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(dup_draft["code"], "refused", "{dup_draft}");
+    drive_init_and_session(&mut svc, &handle, &mut log, &draft_thread, "draft-1", "full-access");
+    finish_turn(&mut svc, &handle, &mut log, &draft_thread, 1);
+
     handle.take_calls();
     let send = svc
         .handle_request(
@@ -763,6 +896,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
     assert_eq!(first_reply["ok"], true, "{first_reply}");
     let first_receipt: Value = serde_json::from_str(first_reply["text"].as_str().unwrap()).unwrap();
+    let child_thread = first_receipt["child"].as_str().unwrap().to_owned();
 
     let retry_reply = svc
         .handle_request(3, false, true, &call, &mut log)
@@ -771,6 +905,27 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
     assert_eq!(retry_reply["ok"], true, "{retry_reply}");
     let retry_receipt: Value = serde_json::from_str(retry_reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(first_receipt, retry_receipt);
+
+    drive_init_and_session(&mut svc, &handle, &mut log, &child_thread, "child-1", "read-only+never");
+    finish_turn(&mut svc, &handle, &mut log, &child_thread, 1);
+
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for task-result delivery"
+        );
+        let effects = svc.on_wake(&mut log);
+        if effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == thread && b.message["event"] == "message" && b.message["origin"] == "task-result")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     let stop = svc
         .handle_request(1, true, false, &json!({"op":"stop","thread":thread}), &mut log)
@@ -798,6 +953,7 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    let _ = restarted.on_wake(&mut log);
 
     let resumed = restarted
         .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
@@ -831,6 +987,162 @@ fn composer_reviewer_persists_across_retry_stop_and_lever_restart_with_one_deliv
             |row| row.get(0),
         )
         .unwrap();
-    assert!(deliveries <= 1, "at most one delivery across retry, stop, and restart");
+    assert_eq!(deliveries, 1, "exactly one delivery across retry, stop, and restart");
     restarted.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn queued_reviewer_drains_with_project_delegation_rules_and_drops_when_disallowed() {
+    let dir = TempDir::new();
+    let other_dir = TempDir::new();
+    let cwd = dir.0.to_str().unwrap().to_owned();
+    let other_cwd = other_dir.0.to_str().unwrap().to_owned();
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+
+    let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
+    let set_rule = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"set-project-delegation","expected":[],"projects":unrelated_rule}),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    assert_eq!(set_rule["reply"], "ok", "{set_rule}");
+
+    handle.take_calls();
+    let busy_turn = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Hold thread busy"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(busy_turn["reply"], "sent", "{busy_turn}");
+    assert_eq!(busy_turn["turn"], 2);
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2);
+
+    let wait_peer = |svc: &mut Service, log: &mut Log, peer_id: u64| -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = svc.on_wake(log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
+                return reply.message;
+            }
+            assert!(std::time::Instant::now() < deadline, "missing reply for peer {peer_id}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "text": "Queued review after busy turn",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    handle.take_calls();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut context = None;
+    while context.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "queued reviewer message was not drained into turn 3"
+        );
+        let _ = svc.on_wake(&mut log);
+        context = handle.calls().into_iter().find_map(|c| match c {
+            RecordedCall::SendPrompt {
+                thread_id,
+                turn,
+                context,
+                ..
+            } if thread_id == thread && turn == 3 => context,
+            _ => None,
+        });
+        if context.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let ctx = context.unwrap();
+    assert!(ctx.contains("<reviewer-target>"), "{ctx}");
+    assert!(ctx.contains("review-codex"), "{ctx}");
+
+    let resumed = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    let turn3 = resumed["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["turn"] == 3)
+        .expect("turn 3 persisted");
+    assert_eq!(turn3["reviewer"]["instance"], "review-codex");
+
+    let queued_blocked = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "text": "Queued review that becomes disallowed",
+                "reviewer": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+    assert_eq!(queued_blocked["reply"], "queued", "{queued_blocked}");
+
+    let block_cwd = json!([{"folder": cwd, "allowed": []}]);
+    let set_block = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"set-project-delegation","expected":unrelated_rule,"projects":block_cwd}),
+            &mut log,
+        )
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    assert_eq!(set_block["reply"], "ok", "{set_block}");
+
+    finish_turn(&mut svc, &handle, &mut log, &thread, 3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "disallowed queued reviewer was not dropped"
+        );
+        let effects = svc.on_wake(&mut log);
+        if effects
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == thread && b.message["event"] == "queued" && b.message["state"] == "dropped")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(turn_count(&db, &thread), 3);
+    svc.shutdown(&mut log).unwrap();
 }

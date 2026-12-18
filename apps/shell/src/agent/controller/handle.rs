@@ -1541,6 +1541,7 @@ impl AgentController {
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);
         self.composer.attached_documents.remove(thread);
+        self.composer.reviewers.remove(thread);
         if self.composer.sticky_quote_target.as_deref() == Some(thread) {
             self.composer.sticky_quote_target = None;
         }

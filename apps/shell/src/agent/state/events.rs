@@ -1229,11 +1229,10 @@ impl AgentState {
                     }
                 }
             }
-            AgentEvent::ReviewTargets { thread, targets } => {
-                if thread != self.thread {
+            AgentEvent::ReviewTargets { key, targets } => {
+                if key != self.review_targets_key() {
                     return false;
                 }
-                let key = self.review_targets_key();
                 self.instances.set_review_targets(key, targets)
             }
             AgentEvent::ModelSet {

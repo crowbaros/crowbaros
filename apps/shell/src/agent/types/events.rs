@@ -61,6 +61,14 @@ pub(crate) struct CatalogScope {
     pub(crate) hidden_project_model: Option<(String, String)>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReviewTargetsKey {
+    pub(crate) thread: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) parent_instance: Option<String>,
+    pub(crate) parent_mode: Option<String>,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,7 +334,7 @@ pub(crate) enum AgentEvent {
         known: bool,
     },
     ReviewTargets {
-        thread: Option<String>,
+        key: ReviewTargetsKey,
         targets: Vec<LeverReviewTarget>,
     },
     ModelSet {
@@ -538,10 +546,7 @@ pub(crate) enum AgentCommand {
         instance: Option<String>,
     },
     FetchReviewTargets {
-        thread: Option<String>,
-        cwd: Option<String>,
-        parent_instance: Option<String>,
-        parent_mode: Option<String>,
+        key: ReviewTargetsKey,
     },
     Stop {
         thread: String,

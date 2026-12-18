@@ -1004,6 +1004,9 @@ impl Service {
         thread: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<(String, bool), RequestOutcome> {
+        if self.delegation_settings().is_none() {
+            return Err(refused(ReviewStatus::SettingsError.label()));
+        }
         let (query_cwd, has_copy) = match thread {
             Some(tid) => {
                 let parent = self.review_parent(tid)?;
@@ -1019,13 +1022,12 @@ impl Service {
             }
             None => (cwd.map_or_else(default_cwd, str::to_owned), false),
         };
-        let needs_check = self.delegation_settings().is_some()
-            && (has_copy
-                || !self.project_delegation().is_empty()
-                || !self
-                    .recorded()
-                    .reserved_project_folders()
-                    .is_ok_and(|roots| roots.is_empty()));
+        let needs_check = has_copy
+            || !self.project_delegation().is_empty()
+            || !self
+                .recorded()
+                .reserved_project_folders()
+                .is_ok_and(|roots| roots.is_empty());
         Ok((query_cwd, needs_check))
     }
 
@@ -1037,9 +1039,11 @@ impl Service {
                     return Err(refused("The parent is being deleted or stopped."));
                 }
                 self.review_capacity(tid)?.require(1)?;
-                let parent_inst = self
-                    .resolve_session_instance(&parent)
+                let parent_inst = check
+                    .parent_instance
+                    .map(str::to_owned)
                     .or_else(|| self.resolve_thread_instance(&parent))
+                    .or_else(|| self.resolve_session_instance(&parent))
                     .and_then(|id| self.instance_config(&id));
                 if !parent_inst
                     .is_some_and(|inst| inst.enabled && factory::describe(inst.kind).identifies_review_caller)
@@ -1162,10 +1166,30 @@ impl Service {
         parent_mode: Option<&str>,
     ) -> Result<(bool, String), RequestOutcome> {
         if let (Some(tid), Some(parent)) = (thread, parent) {
-            let compatible = self
-                .review_access_fits(tid, parent)
-                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
-            return Ok((compatible, parent.mode.clone()));
+            if parent_instance.is_none() && parent_mode.is_none() {
+                let compatible = self
+                    .review_access_fits(tid, parent)
+                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
+                return Ok((compatible, parent.mode.clone()));
+            }
+            let inst_id = parent_instance
+                .map(str::to_owned)
+                .or_else(|| self.resolve_thread_instance(parent))
+                .or_else(|| self.resolve_session_instance(parent));
+            let mode = parent_mode.unwrap_or(&parent.mode);
+            let archived = self.recorded().archived(tid).map_err(storage)?;
+            let source_ok = self.recorded().source_access(tid, &parent.cwd).map_err(storage)?;
+            let same_session = self.resolve_session_instance(parent).as_deref() == inst_id.as_deref();
+            let inst = inst_id.as_deref().and_then(|id| self.instance_config(id));
+            let compatible = !parent.has_pending_move()
+                && !self.session_change_pending(tid)
+                && !archived
+                && inst.is_some_and(|i| {
+                    i.enabled
+                        && access_covers_review(i.kind, mode)
+                        && (!i.kind.configured_access() || parent_mode.is_some() || (same_session && source_ok))
+                });
+            return Ok((compatible, mode.to_owned()));
         }
         let inst_id = parent_instance
             .map(str::to_owned)

@@ -248,10 +248,19 @@ impl Service {
                         .assignments
                         .first()
                         .is_some_and(|a| requested.matches_assignment(&a.instance, &a.model, &a.effort));
-                if !exact_match {
+                let already_assigned = self
+                    .recorded()
+                    .turn_has_other_review(thread, request.turn, &request.key)
+                    .unwrap_or(true)
+                    || self.has_pending_review_assign(thread, request.turn, &request.key);
+                if !exact_match || already_assigned {
                     let proposed = if request.assignments.len() == 1 {
                         let a = &request.assignments[0];
-                        format!("{} · {} · {}", a.instance, a.model, a.effort)
+                        if already_assigned {
+                            format!("additional assignment: {} · {} · {}", a.instance, a.model, a.effort)
+                        } else {
+                            format!("{} · {} · {}", a.instance, a.model, a.effort)
+                        }
                     } else {
                         format!(
                             "{} assignments ({})",

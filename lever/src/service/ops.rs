@@ -55,9 +55,15 @@ enum StartFolder {
     Changed,
 }
 
-enum Drain<'a> {
+pub(super) enum Drain<'a> {
     Automatic(&'a CheckedStarts),
     Person(Option<&'a [Folder]>),
+    Reviewer {
+        queued_id: &'a str,
+        person_retry: bool,
+        folders: &'a ReviewFolders,
+        result: &'a ProjectResult,
+    },
 }
 
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
@@ -623,6 +629,58 @@ impl Service {
         }
     }
 
+    fn checked_automatic_folder(
+        &self,
+        thread: &str,
+        instance: &str,
+        cwd: &str,
+        expected: Option<QueuedFolder>,
+        destination: Option<&Result<Vec<Folder>, ProjectError>>,
+        copy: Option<&CheckedCopy>,
+    ) -> StartFolder {
+        let folders = match destination {
+            Some(Ok(folders)) => folders,
+            None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
+            Some(Err(_)) => return StartFolder::Changed,
+        };
+        match self.recorded().check_catalog_folder(thread, folders) {
+            Ok(true) => {}
+            Ok(false) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        match self.recorded().copy_for_thread(thread) {
+            Ok(current) if current.as_ref() == copy => {}
+            Ok(_) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        match self
+            .recorded()
+            .checked_copy_folder_matches(cwd, folders, copy.is_some())
+        {
+            Ok(true) => {}
+            Ok(false) => return StartFolder::Changed,
+            Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+            Err(_) => return StartFolder::Changed,
+        }
+        let folder = FolderFingerprint::checked(folders);
+        let expected = match expected {
+            Some(QueuedFolder::Checked(saved)) => Some(saved),
+            Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
+                Ok(true) => return StartFolder::Ready(Some(folder)),
+                Ok(false) => return StartFolder::Changed,
+                Err(_) => return StartFolder::Retry,
+            },
+            None => None,
+        };
+        if self.automatic_folder_matches(thread, instance, cwd, folder, expected) {
+            StartFolder::Ready(Some(folder))
+        } else {
+            StartFolder::Changed
+        }
+    }
+
     fn automatic_folder(&mut self, thread: &str, queued: Option<&str>, checked: &CheckedStarts) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
@@ -647,47 +705,14 @@ impl Service {
             queued: queued.map(str::to_owned),
         };
         if let Some(checked) = checked.iter().find(|item| item.start == start) {
-            let folders = match &checked.destination {
-                Some(Ok(folders)) => folders,
-                None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
-                Some(Err(_)) => return StartFolder::Changed,
-            };
-            match self.recorded().check_catalog_folder(thread, folders) {
-                Ok(true) => {}
-                Ok(false) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            match self.recorded().copy_for_thread(thread) {
-                Ok(current) if current == checked.copy => {}
-                Ok(_) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            match self
-                .recorded()
-                .checked_copy_folder_matches(&start.cwd, folders, checked.copy.is_some())
-            {
-                Ok(true) => {}
-                Ok(false) => return StartFolder::Changed,
-                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
-                Err(_) => return StartFolder::Changed,
-            }
-            let folder = FolderFingerprint::checked(folders);
-            let expected = match expected {
-                Some(QueuedFolder::Checked(saved)) => Some(saved),
-                Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
-                    Ok(true) => return StartFolder::Ready(Some(folder)),
-                    Ok(false) => return StartFolder::Changed,
-                    Err(_) => return StartFolder::Retry,
-                },
-                None => None,
-            };
-            return if self.automatic_folder_matches(thread, &start.instance, &start.cwd, folder, expected) {
-                StartFolder::Ready(Some(folder))
-            } else {
-                StartFolder::Changed
-            };
+            return self.checked_automatic_folder(
+                thread,
+                &start.instance,
+                &start.cwd,
+                expected,
+                checked.destination.as_ref(),
+                checked.copy.as_ref(),
+            );
         }
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             return StartFolder::Retry;
@@ -734,7 +759,13 @@ impl Service {
         }
     }
 
-    fn drain_queue(&mut self, thread_id: &str, drain: Drain<'_>, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+    pub(super) fn drain_queue(
+        &mut self,
+        thread_id: &str,
+        drain: Drain<'_>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
             return;
@@ -766,7 +797,7 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        let person_retry = matches!(drain, Drain::Person(_));
+        let person_retry = matches!(drain, Drain::Person(_) | Drain::Reviewer { person_retry: true, .. });
         if !person_retry || !queued.from_person {
             match self.queue_needs_person(thread_id) {
                 Ok(false) => {}
@@ -804,31 +835,194 @@ impl Service {
                 return;
             }
         }
-        let folder = match (&permission, drain) {
-            (Some(delivery), _) => delivery
-                .permit
-                .verified
-                .as_ref()
-                .map(|scope| FolderFingerprint::checked(&scope.destination)),
-            (None, Drain::Person(folders)) => {
-                if !self.retry_in_folder(&queued.id, folders) {
-                    self.turns.drain_done(thread_id);
+        let (folder, resolved_reviewer) = if let Some(reviewer) = &queued.reviewer {
+            let exact = crowbar_protocol::lever::SendReviewer::Exact {
+                instance: reviewer.instance.clone(),
+                model: reviewer.model.clone(),
+                effort: reviewer.effort.clone(),
+            };
+            let (folder, check_cwd, folders, result) = match drain {
+                Drain::Reviewer {
+                    queued_id,
+                    folders,
+                    result,
+                    ..
+                } if queued_id == queued.id => {
+                    if self.delegation_settings().is_some() && !self.review_settings_current(folders.revision) {
+                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        return;
+                    }
+                    let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
+                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        return;
+                    };
+                    let folder = if person_retry {
+                        if matches!(result.destination, Some(Err(ProjectError::Storage(_)))) {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            return;
+                        }
+                        let checked_folders = result
+                            .destination
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .map(Vec::as_slice);
+                        if !self.retry_in_folder(&queued.id, checked_folders) {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        }
+                        checked_folders.map(FolderFingerprint::checked)
+                    } else {
+                        let Ok(expected) = self.recorded().queued_folder(&queued.id) else {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            return;
+                        };
+                        if expected.is_none() && meta.cwd == default_cwd() {
+                            None
+                        } else if result.destination.is_some() {
+                            let Some(instance) = self.resolve_thread_instance(&meta) else {
+                                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                return;
+                            };
+                            match self.checked_automatic_folder(
+                                thread_id,
+                                &instance,
+                                &meta.cwd,
+                                expected,
+                                result.destination.as_ref(),
+                                result.checked_copy.as_ref(),
+                            ) {
+                                StartFolder::Ready(folder) => folder,
+                                StartFolder::Retry => {
+                                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                    return;
+                                }
+                                StartFolder::Changed | StartFolder::Checking => {
+                                    self.turns.drain_done(thread_id);
+                                    return;
+                                }
+                            }
+                        } else if matches!(expected, Some(QueuedFolder::Checked(_))) {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        } else {
+                            None
+                        }
+                    };
+                    (folder, meta.cwd, Some(folders), Some(result))
+                }
+                _ => {
+                    if self.checking_automatic_start(thread_id) {
+                        return;
+                    }
+                    let (query_cwd, needs_check) = match self.check_send_reviewer_preflight(Some(thread_id), None) {
+                        Ok(checked) => checked,
+                        Err(outcome) => {
+                            if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code)
+                                == Some(&ErrorCode::StorageError)
+                            {
+                                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                                return;
+                            }
+                            let reason = outcome
+                                .reply
+                                .as_ref()
+                                .and_then(ReplyFrame::refusal_message)
+                                .unwrap_or("The requested reviewer is no longer available.")
+                                .to_owned();
+                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                            let note = format!("Queued message dropped: {reason}");
+                            broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
+                            return;
+                        }
+                    };
+                    let needs_checked_folder = match self.recorded().queued_folder(&queued.id) {
+                        Ok(Some(QueuedFolder::Checked(_))) => true,
+                        Ok(_) => false,
+                        Err(_) => {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            return;
+                        }
+                    };
+                    if needs_check || needs_checked_folder {
+                        let outcome = self.start_project_check(
+                            None,
+                            ProjectCheck::DrainReviewer {
+                                thread: thread_id.to_owned(),
+                                queued_id: queued.id.clone(),
+                                person_retry,
+                                folders: self.review_folders(query_cwd),
+                            },
+                        );
+                        if outcome.reply.is_some() {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        }
+                        return;
+                    }
+                    if person_retry && !self.retry_in_folder(&queued.id, None) {
+                        self.turns.drain_done(thread_id);
+                        return;
+                    }
+                    (None, query_cwd, None, None)
+                }
+            };
+            match self.resolve_send_reviewer(&ReviewerCheck {
+                thread: Some(thread_id),
+                cwd: &check_cwd,
+                parent_instance: None,
+                parent_mode: None,
+                reviewer: &exact,
+                folders,
+                result,
+            }) {
+                Ok(resolved) => (folder, Some(resolved)),
+                Err(outcome) => {
+                    if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) {
+                        self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                        return;
+                    }
+                    let reason = outcome
+                        .reply
+                        .as_ref()
+                        .and_then(ReplyFrame::refusal_message)
+                        .unwrap_or("The requested reviewer is no longer available.")
+                        .to_owned();
+                    self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                    let note = format!("Queued message dropped: {reason}");
+                    broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                     return;
                 }
-                folders.map(FolderFingerprint::checked)
             }
-            (None, Drain::Automatic(checked)) => match self.automatic_folder(thread_id, Some(&queued.id), checked) {
-                StartFolder::Ready(folder) => folder,
-                StartFolder::Checking => return,
-                StartFolder::Retry => {
-                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
-                    return;
+        } else {
+            let folder = match (&permission, drain) {
+                (Some(delivery), _) => delivery
+                    .permit
+                    .verified
+                    .as_ref()
+                    .map(|scope| FolderFingerprint::checked(&scope.destination)),
+                (None, Drain::Person(folders)) => {
+                    if !self.retry_in_folder(&queued.id, folders) {
+                        self.turns.drain_done(thread_id);
+                        return;
+                    }
+                    folders.map(FolderFingerprint::checked)
                 }
-                StartFolder::Changed => {
-                    self.turns.drain_done(thread_id);
-                    return;
+                (None, Drain::Automatic(checked)) => {
+                    match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+                        StartFolder::Ready(folder) => folder,
+                        StartFolder::Checking => return,
+                        StartFolder::Retry => {
+                            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                            return;
+                        }
+                        StartFolder::Changed => {
+                            self.turns.drain_done(thread_id);
+                            return;
+                        }
+                    }
                 }
-            },
+                (None, Drain::Reviewer { .. }) => return,
+            };
+            (folder, None)
         };
         let origin = match &permission {
             Some(delivery) => SendOrigin::Action {
@@ -865,43 +1059,7 @@ impl Service {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
-                if let Some(reviewer) = &queued.reviewer {
-                    let meta_cwd = self
-                        .recorded()
-                        .meta(thread_id)
-                        .ok()
-                        .flatten()
-                        .map(|m| m.cwd)
-                        .unwrap_or_default();
-                    let exact = crowbar_protocol::lever::SendReviewer::Exact {
-                        instance: reviewer.instance.clone(),
-                        model: reviewer.model.clone(),
-                        effort: reviewer.effort.clone(),
-                    };
-                    match self.resolve_send_reviewer(&ReviewerCheck {
-                        thread: Some(thread_id),
-                        cwd: &meta_cwd,
-                        parent_instance: None,
-                        parent_mode: None,
-                        reviewer: &exact,
-                        folders: None,
-                        result: None,
-                    }) {
-                        Ok(resolved) => request.resolved_reviewer = Some(resolved),
-                        Err(outcome) => {
-                            let reason = outcome
-                                .reply
-                                .as_ref()
-                                .and_then(ReplyFrame::refusal_message)
-                                .unwrap_or("The requested reviewer is no longer available.")
-                                .to_owned();
-                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
-                            let note = format!("Queued message dropped: {reason}");
-                            broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
-                            return;
-                        }
-                    }
-                }
+                request.resolved_reviewer = resolved_reviewer;
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -1671,12 +1829,17 @@ impl Service {
                     }
                     let effective_cwd = cwd.clone().unwrap_or_else(default_cwd);
                     let default_inst = self.default_instance_id();
-                    let parent_instance = instance.as_deref().or(project_start.instance.as_deref());
-                    let parent_mode = mode.as_deref().or_else(|| {
-                        parent_instance
-                            .or(default_inst.as_deref())
-                            .and_then(|id| project_start.mode_for(id, default_inst.as_deref()))
-                    });
+                    let (parent_instance, parent_mode) = if thread.is_some() {
+                        (instance.as_deref(), mode.as_deref())
+                    } else {
+                        let parent_instance = instance.as_deref().or(project_start.instance.as_deref());
+                        let parent_mode = mode.as_deref().or_else(|| {
+                            parent_instance
+                                .or(default_inst.as_deref())
+                                .and_then(|id| project_start.mode_for(id, default_inst.as_deref()))
+                        });
+                        (parent_instance, parent_mode)
+                    };
                     match self.resolve_send_reviewer(&ReviewerCheck {
                         thread: thread.as_deref(),
                         cwd: &effective_cwd,

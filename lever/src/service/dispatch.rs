@@ -286,6 +286,12 @@ impl Service {
                 "Only the person can choose project preferences.",
             );
         }
+        if from_thread && matches!(request, ClientRequest::Send { reviewer: Some(_), .. }) {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can name a reviewer target on a message.",
+            );
+        }
         if from_thread
             && matches!(
                 request,
@@ -295,7 +301,6 @@ impl Service {
                         ..
                     }
                     | ClientRequest::Send { project: Some(_), .. }
-                    | ClientRequest::Send { reviewer: Some(_), .. }
                     | ClientRequest::MakeProject { .. }
                     | ClientRequest::OpenProject { .. }
                     | ClientRequest::AddProjectFolder { .. }

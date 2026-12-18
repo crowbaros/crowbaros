@@ -284,11 +284,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
         WireReply::ProjectCopy { copy } => Some(AgentEvent::ProjectCopy(copy)),
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
-        WireReply::ReviewTargets { thread, targets, .. } => Some(AgentEvent::ReviewTargets {
-            thread: (!thread.is_empty()).then_some(thread),
-            targets,
-        }),
-        WireReply::TitleModel { .. }
+        WireReply::ReviewTargets { .. }
+        | WireReply::TitleModel { .. }
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }

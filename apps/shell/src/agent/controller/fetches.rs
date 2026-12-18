@@ -321,13 +321,7 @@ impl CatalogFetches {
                     let key = state.review_targets_key();
                     if state.connected() && self.asked_review_targets.as_ref() != Some(&key) {
                         self.asked_review_targets = Some(key.clone());
-                        let threadless = key.thread.is_none();
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets {
-                            thread: key.thread,
-                            cwd: threadless.then_some(key.cwd).flatten(),
-                            parent_instance: threadless.then_some(key.parent_instance).flatten(),
-                            parent_mode: threadless.then_some(key.parent_mode).flatten(),
-                        }));
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key }));
                     }
                 }
                 _ => {}

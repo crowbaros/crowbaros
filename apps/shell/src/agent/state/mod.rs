@@ -104,13 +104,7 @@ fn serialize_efforts<S: serde::Serializer>(
     map.end()
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReviewTargetsKey {
-    pub(crate) thread: Option<String>,
-    pub(crate) cwd: Option<String>,
-    pub(crate) parent_instance: Option<String>,
-    pub(crate) parent_mode: Option<String>,
-}
+pub(crate) use super::types::ReviewTargetsKey;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ReviewTargetsCache {

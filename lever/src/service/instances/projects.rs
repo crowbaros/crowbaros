@@ -214,6 +214,12 @@ pub(in super::super) enum ProjectCheck {
         request: Box<ClientRequest>,
         folders: ReviewFolders,
     },
+    DrainReviewer {
+        thread: String,
+        queued_id: String,
+        person_retry: bool,
+        folders: ReviewFolders,
+    },
     Automatic {
         start: AutomaticStart,
         reserved: Vec<Folder>,
@@ -324,6 +330,7 @@ impl ProjectCheck {
                 ClientRequest::Send { thread, .. } => thread.as_deref(),
                 _ => None,
             },
+            Self::DrainReviewer { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
             Self::Capture { thread, .. } => thread.as_deref(),
             Self::Review { thread, .. } => thread.as_deref(),
@@ -354,7 +361,8 @@ impl ProjectCheck {
             | Self::Assign { folders, .. }
             | Self::Prompt { folders, .. }
             | Self::Steer { folders, .. }
-            | Self::SendReviewer { folders, .. } => (
+            | Self::SendReviewer { folders, .. }
+            | Self::DrainReviewer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -683,9 +691,21 @@ impl Service {
     }
 
     pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
-        self.instances.projects.iter().any(
-            |job| matches!(&job.request, Some((_, ProjectCheck::Automatic { start, .. })) if start.thread == thread),
-        )
+        self.instances.projects.iter().any(|job| match &job.request {
+            Some((_, ProjectCheck::Automatic { start, .. })) => start.thread == thread,
+            Some((_, ProjectCheck::DrainReviewer { thread: target, .. })) => target == thread,
+            _ => false,
+        })
+    }
+
+    pub(in super::super) fn has_pending_review_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
+        self.instances.projects.iter().any(|job| {
+            matches!(
+                &job.request,
+                Some((_, ProjectCheck::Assign { request, .. }))
+                    if request.thread == thread && request.turn == turn && request.key != key
+            )
+        })
     }
 
     pub(in super::super) fn session_matches_folders(&self, thread: &str, folders: &[Folder]) -> bool {
@@ -804,6 +824,13 @@ impl Service {
                 continue;
             }
             if turn.is_none()
+                && let Some((_, ProjectCheck::DrainReviewer { thread: target, .. })) = &pending.request
+                && thread.is_none_or(|id| target == id)
+            {
+                pending.request = None;
+                continue;
+            }
+            if turn.is_none()
                 && let Some((Some(peer), ProjectCheck::Destination { request, .. })) = &pending.request
                 && let Some(target) = request.send_thread()
                 && thread.is_none_or(|id| target.as_deref() == Some(id))
@@ -902,7 +929,10 @@ impl Service {
                 "Project folders are being checked. Try again shortly.",
             );
         }
-        let automatic = matches!(check, ProjectCheck::Automatic { .. });
+        let automatic = matches!(
+            check,
+            ProjectCheck::Automatic { .. } | ProjectCheck::DrainReviewer { .. }
+        );
         let failed = || {
             error_outcome(
                 if automatic {
@@ -924,6 +954,20 @@ impl Service {
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::DrainReviewer {
+                queued_id,
+                folders: ReviewFolders { cwd, .. },
+                ..
+            } => {
+                let checked = matches!(
+                    self.recorded().queued_folder(queued_id),
+                    Ok(Some(crate::store::QueuedFolder::Checked(_)))
+                );
+                match self.recorded().reserved_project_folders() {
+                    Ok(roots) => (!roots.is_empty() || checked).then(|| (cwd.clone(), roots)),
+                    Err(_) => return failed(),
+                }
+            }
             ProjectCheck::Review { cwd, .. }
             | ProjectCheck::SendReviewer {
                 folders: ReviewFolders { cwd, .. },
