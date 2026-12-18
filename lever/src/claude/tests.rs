@@ -117,12 +117,33 @@ fn ignores_non_agent_task_events() {
         "agent workflows must still become subagents: {events:?}"
     );
 
+    for (task_type, task_id) in [
+        ("remote_agent", "remote-task"),
+        ("in_process_teammate", "teammate-task"),
+    ] {
+        events.clear();
+        harness.handle_message(
+            json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_type": task_type,
+                "task_id": task_id,
+                "description": "Review the changes"
+            }),
+            &mut events,
+        );
+        assert!(
+            events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == task_id)),
+            "{task_type} tasks must still become subagents: {events:?}"
+        );
+    }
+
     events.clear();
     harness.handle_message(
         json!({
             "type": "system",
             "subtype": "task_started",
-            "task_type": "mcp_task",
+            "task_type": "monitor_mcp",
             "task_id": "mcp-task",
             "description": "Run an MCP task"
         }),

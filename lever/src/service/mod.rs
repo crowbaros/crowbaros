@@ -352,6 +352,78 @@ mod tests {
         }));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn probe_ready_orders_deferred_broadcasts_before_saved_query_events() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-probe-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let now = wire::unix_now();
+        let service_store = Store::open(&db_path, now).unwrap();
+        let mut service = Service::new(
+            service_store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',?1,?1)",
+            [now],
+        )
+        .unwrap();
+        drop(db);
+        service.defer_broadcast(wire::Broadcast {
+            thread_id: "thread".into(),
+            message: crowbar_protocol::lever::Event::Activity {
+                working: Vec::new(),
+                waiting: Vec::new(),
+            }
+            .into(),
+        });
+        service.wait_for_saved_catalog(
+            SendClient {
+                peer_id: 1,
+                caller: SendCaller::Person,
+                from_surface: false,
+            },
+            crowbar_protocol::lever::ClientRequest::SetEffort {
+                thread: "thread".into(),
+                effort: None,
+            },
+        );
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let effects = service.probe_ready(&mut log);
+        let activity = effects
+            .broadcasts
+            .iter()
+            .position(|broadcast| {
+                matches!(
+                    broadcast.message,
+                    crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::Activity { .. })
+                )
+            })
+            .unwrap();
+        let thread_updated = effects
+            .broadcasts
+            .iter()
+            .position(|broadcast| {
+                matches!(
+                    broadcast.message,
+                    crate::channel::EventFrame::Event(crowbar_protocol::lever::Event::ThreadUpdated { .. })
+                )
+            })
+            .unwrap();
+        assert!(activity < thread_updated);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};

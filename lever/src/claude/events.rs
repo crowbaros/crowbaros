@@ -1012,11 +1012,12 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
-                if value
-                    .get("task_type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|task_type| matches!(task_type, "local_bash" | "mcp_task" | "monitor_mcp"))
-                {
+                if value.get("task_type").and_then(Value::as_str).is_some_and(|task_type| {
+                    !matches!(
+                        task_type,
+                        "local_agent" | "local_workflow" | "remote_agent" | "in_process_teammate" | "teammate"
+                    )
+                }) {
                     return;
                 }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
