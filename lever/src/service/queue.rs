@@ -495,32 +495,42 @@ impl Service {
         effects.broadcasts
     }
 
+    fn discard_delivery(&mut self, id: &str) {
+        if let Some(mut delivery) = self.turns.take_delivery(id) {
+            delivery.check.cancel(self);
+        }
+    }
+
     fn check_steer_fallback(&mut self, mut pending: PendingSteer, log: &mut Log) -> Effects {
         let id = &pending.queued.id;
         if !pending.stopped
             && pending.peer_id.is_some()
             && let Some(mut delivery) = self.turns.take_delivery(id)
-            && let Ok(Some(meta)) = self.recorded().meta(&pending.thread_id)
-            && meta.latest_turn == Some(pending.turn)
-            && delivery.permit.accepts_queue(self, &meta, &pending.queued)
         {
-            match delivery.check.poll(self, &mut delivery.permit) {
-                std::task::Poll::Pending => {
-                    self.turns.keep_delivery(id.clone(), delivery);
-                    pending.checking_queue = true;
-                    self.turns.push_pending_steer(pending);
-                    return Effects::default();
-                }
-                std::task::Poll::Ready(Ok(())) => {
-                    if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
-                        pending.stopped = true;
+            if let Ok(Some(meta)) = self.recorded().meta(&pending.thread_id)
+                && meta.latest_turn == Some(pending.turn)
+                && delivery.permit.accepts_queue(self, &meta, &pending.queued)
+            {
+                match delivery.check.poll(self, &mut delivery.permit) {
+                    std::task::Poll::Pending => {
+                        self.turns.keep_delivery(id.clone(), delivery);
+                        pending.checking_queue = true;
+                        self.turns.push_pending_steer(pending);
+                        return Effects::default();
+                    }
+                    std::task::Poll::Ready(Ok(())) => {
+                        if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
+                            pending.stopped = true;
+                            return self.finish_untaken(pending, false, log);
+                        }
+                        delivery.check = Default::default();
+                        self.turns.keep_delivery(id.clone(), delivery);
                         return self.finish_untaken(pending, false, log);
                     }
-                    delivery.check = Default::default();
-                    self.turns.keep_delivery(id.clone(), delivery);
-                    return self.finish_untaken(pending, false, log);
+                    std::task::Poll::Ready(Err(_)) => {}
                 }
-                std::task::Poll::Ready(Err(_)) => {}
+            } else {
+                delivery.check.cancel(self);
             }
         }
         pending.stopped = true;
@@ -566,10 +576,10 @@ impl Service {
             .filter(|delivery| delivery.permit.can_report(self))
             .map(|delivery| delivery.permit.link.clone());
         if to != QueuedState::Queued {
-            self.turns.take_delivery(&queued.id);
+            self.discard_delivery(&queued.id);
         }
         if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
-            self.turns.take_delivery(&queued.id);
+            self.discard_delivery(&queued.id);
             store_failed(log, &err);
             return Effects {
                 broadcasts: Vec::new(),
@@ -765,7 +775,7 @@ impl Service {
             .queued_dropped(thread_id, None)?
             .into_iter()
             .map(|(turn, q)| {
-                self.turns.take_delivery(&q.id);
+                self.discard_delivery(&q.id);
                 if self
                     .turns
                     .shares_mut()
@@ -807,7 +817,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         }
-        self.turns.take_delivery(id);
+        self.discard_delivery(id);
         if (!queued.images.is_empty() || !queued.documents.is_empty())
             && let Some(dir) = self.recorded().attachments_dir(thread_id)
         {
@@ -859,7 +869,10 @@ impl Service {
             }
             return self.finish_untaken(pending, false, log);
         }
-        let delivery = self.turns.take_delivery(&pending.queued.id);
+        let mut delivery = self.turns.take_delivery(&pending.queued.id);
+        if let Some(delivery) = delivery.as_mut() {
+            delivery.check.cancel(self);
+        }
         let thread_id = pending.thread_id;
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())

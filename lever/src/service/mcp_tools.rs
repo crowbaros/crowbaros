@@ -80,32 +80,41 @@ impl McpTools {
         }
     }
 
-    pub(super) fn disconnect(&mut self, peer: u64) {
+    pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
         self.waiting_lists.remove(&peer);
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
         self.project_actions.remove(&peer);
         self.project_runs.remove(&peer);
-        if self.actions.remove(&peer).is_some_and(|action| action.confirming())
-            || self.confirmations.remove(&peer).is_some()
-        {
+        let mut removed = self.actions.remove(&peer);
+        let allowances = removed.as_mut().and_then(actions::Action::take_allowances);
+        if removed.is_some_and(|action| action.confirming()) || self.confirmations.remove(&peer).is_some() {
             self.disconnected.push(peer);
         }
+        allowances
     }
 
     pub(super) fn take_disconnected(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.disconnected)
     }
 
-    pub(super) fn decline(&mut self, peer_id: u64) -> Option<super::wire::PeerReply> {
-        if self.confirmations.remove(&peer_id).is_none() {
-            self.actions.remove(&peer_id)?;
-        }
-        Some(super::wire::PeerReply {
-            peer_id,
-            subscribe: None,
-            message: mcp_result(false, "The action was stopped.".into(), None),
-        })
+    pub(super) fn decline(
+        &mut self,
+        peer_id: u64,
+    ) -> Option<(super::wire::PeerReply, Option<crate::wayland::AllowanceCheck>)> {
+        let allowances = if self.confirmations.remove(&peer_id).is_none() {
+            self.actions.remove(&peer_id)?.take_allowances()
+        } else {
+            None
+        };
+        Some((
+            super::wire::PeerReply {
+                peer_id,
+                subscribe: None,
+                message: mcp_result(false, "The action was stopped.".into(), None),
+            },
+            allowances,
+        ))
     }
 
     /// Registers a per-harness MCP auth token for `key` and returns the

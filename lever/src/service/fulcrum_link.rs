@@ -90,6 +90,12 @@ impl FulcrumLink {
             .map_or(Poll::Ready(false), |mgr| mgr.poll_allowances(check))
     }
 
+    pub(super) fn cancel_allowances(&mut self, check: crate::wayland::AllowanceCheck) {
+        if let Some(mgr) = self.manager.as_mut() {
+            mgr.cancel_allowances(check);
+        }
+    }
+
     pub(super) fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
         self.manager.as_mut().and_then(|mgr| mgr.fetch_snapshot(timeout))
     }

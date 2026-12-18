@@ -587,6 +587,14 @@ impl FulcrumWaylandManager {
         )
     }
 
+    pub(crate) fn cancel_allowances(&mut self, check: AllowanceCheck) {
+        if self.reconnect_generation == check.generation
+            && let Some(conn) = self.conn.as_mut()
+        {
+            conn.checks.remove(&check.serial);
+        }
+    }
+
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
         let deadline = Instant::now() + Duration::from_millis(50);
         let _ = conn

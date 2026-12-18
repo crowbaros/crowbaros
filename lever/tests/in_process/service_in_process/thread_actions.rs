@@ -29,6 +29,37 @@ impl Pair {
     }
 
     fn in_project(mode: &str, other: bool, before_registration: Option<&str>) -> Self {
+        Self::build(mode, before_registration, |store, harness, fulcrum, dir, log| {
+            let mut service = Service::new(
+                store,
+                Some(HarnessConfig {
+                    kind: HarnessKind::OpenCode,
+                    ..fake_config()
+                }),
+                Box::new(harness.factory()),
+                None,
+                Some(fulcrum.sock.clone()),
+                dir.0.join("tool.sock"),
+                DEFAULT_IDLE_TIMEOUT,
+                DEFAULT_STOP_TIMEOUT,
+                DEFAULT_WAKE_QUIET,
+                DEFAULT_DISCOVERY_DEBOUNCE,
+            );
+            if other {
+                let add = json!({"op":"add-instance","instance":{"id":"other","name":"Other","kind":"acp","program":"example"}});
+                let added = service.handle_request(10, true, false, &add, log).reply.unwrap();
+                assert_eq!(added["reply"], "instance", "{added}");
+                catalog::settle_instances(&mut service, log);
+            }
+            service
+        })
+    }
+
+    fn build(
+        mode: &str,
+        before_registration: Option<&str>,
+        make_service: impl FnOnce(Store, &FakeHarnessHandle, &FakeShareFulcrum, &TempDir, &mut Log) -> Service,
+    ) -> Self {
         let dir = TempDir::new();
         let fulcrum = FakeShareFulcrum::start(&dir.0);
         let state = dir.0.join("state");
@@ -38,28 +69,7 @@ impl Pair {
         let db = rusqlite::Connection::open(&path).unwrap();
         let mut log = Log::open(dir.0.join("lever.log")).unwrap();
         let harness = FakeHarnessHandle::new(full_capabilities());
-        let mut service = Service::new(
-            store,
-            Some(HarnessConfig {
-                kind: HarnessKind::OpenCode,
-                ..fake_config()
-            }),
-            Box::new(harness.factory()),
-            None,
-            Some(fulcrum.sock.clone()),
-            dir.0.join("tool.sock"),
-            DEFAULT_IDLE_TIMEOUT,
-            DEFAULT_STOP_TIMEOUT,
-            DEFAULT_WAKE_QUIET,
-            DEFAULT_DISCOVERY_DEBOUNCE,
-        );
-        if other {
-            let add =
-                json!({"op":"add-instance","instance":{"id":"other","name":"Other","kind":"acp","program":"example"}});
-            let added = service.handle_request(10, true, false, &add, &mut log).reply.unwrap();
-            assert_eq!(added["reply"], "instance", "{added}");
-            catalog::settle_instances(&mut service, &mut log);
-        }
+        let mut service = make_service(store, &harness, &fulcrum, &dir, &mut log);
         let project = dir.0.join("Book");
         let start = |service: &mut Service, log: &mut Log, session: &str| {
             let (text, mode) = if session == "main" {
@@ -2007,4 +2017,1746 @@ fn a_restart_cannot_pick_a_model_that_appeared_after_the_request() {
         assert_eq!(pair.next()["ok"], false);
         pair.assert_no_delivery();
     }
+}
+
+struct ProbeGate {
+    state: std::sync::Arc<(
+        std::sync::Mutex<(bool, crowbar_protocol::lever::InstanceState)>,
+        std::sync::Condvar,
+    )>,
+}
+
+struct GatedProber {
+    state: std::sync::Arc<(
+        std::sync::Mutex<(bool, crowbar_protocol::lever::InstanceState)>,
+        std::sync::Condvar,
+    )>,
+}
+
+impl ProbeGate {
+    fn new(final_state: crowbar_protocol::lever::InstanceState) -> (Self, GatedProber) {
+        let state = std::sync::Arc::new((std::sync::Mutex::new((false, final_state)), std::sync::Condvar::new()));
+        (
+            Self {
+                state: std::sync::Arc::clone(&state),
+            },
+            GatedProber { state },
+        )
+    }
+
+    fn hold(&self, next_state: crowbar_protocol::lever::InstanceState) {
+        let (lock, _) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.0 = false;
+        guard.1 = next_state;
+    }
+
+    fn release(&self) {
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.0 = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for ProbeGate {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl crowbar_lever::probe::InstanceProber for GatedProber {
+    fn quick_probe(
+        &self,
+        instance: &crowbar_protocol::lever::HarnessInstanceConfig,
+    ) -> crowbar_lever::probe::ProbeResult {
+        use crowbar_protocol::lever::InstanceState;
+        let state = if !instance.enabled {
+            InstanceState::Off
+        } else {
+            InstanceState::NotSignedIn
+        };
+        crowbar_lever::probe::ProbeResult {
+            installed: true,
+            state,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+
+    fn probe(&self, instance: &crowbar_protocol::lever::HarnessInstanceConfig) -> crowbar_lever::probe::ProbeResult {
+        use crowbar_protocol::lever::InstanceState;
+        let (lock, cv) = &*self.state;
+        let guard = cv.wait_while(lock.lock().unwrap(), |s| !s.0).unwrap();
+        let final_state = guard.1;
+        drop(guard);
+        let state = if !instance.enabled {
+            InstanceState::Off
+        } else {
+            match instance.id.as_str() {
+                "locked" => InstanceState::Locked,
+                "missing" => InstanceState::NotInstalled,
+                "unsupported" => InstanceState::UnsupportedVersion,
+                _ => final_state,
+            }
+        };
+        crowbar_lever::probe::ProbeResult {
+            installed: state != InstanceState::NotInstalled,
+            state,
+            version: (state != InstanceState::NotInstalled).then(|| "2.4.1".into()),
+            signed_in_as: (state == InstanceState::SignedIn).then(|| "person@example.org".into()),
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: state == InstanceState::Locked,
+            keyring_probed: true,
+        }
+    }
+}
+
+impl Pair {
+    fn during_startup_check(
+        mode: &str,
+        final_state: crowbar_protocol::lever::InstanceState,
+        extra_instances: Vec<Value>,
+    ) -> (Self, ProbeGate) {
+        let (gate, prober) = ProbeGate::new(final_state);
+        let pair = Self::build(mode, None, move |store, harness, fulcrum, dir, _log| {
+            let mut instances: Vec<crowbar_protocol::lever::HarnessInstanceConfig> = vec![
+                serde_json::from_value(json!({
+                    "id": "fake",
+                    "kind": "opencode",
+                    "name": "Fake",
+                    "program": "fake-harness",
+                }))
+                .unwrap(),
+            ];
+            for extra in extra_instances {
+                instances.push(serde_json::from_value(extra).unwrap());
+            }
+            let settings =
+                crowbar_lever::settings::SettingsManager::in_memory(crowbar_lever::settings::LeverSettings {
+                    instances,
+                    ..Default::default()
+                });
+            Service::with_settings(
+                store,
+                settings,
+                Box::new(harness.factory()),
+                Box::new(prober),
+                crowbar_lever::keyring::MemoryKeyring::unlocked(),
+                Some(fulcrum.sock.clone()),
+                dir.0.join("tool.sock"),
+                DEFAULT_IDLE_TIMEOUT,
+                DEFAULT_STOP_TIMEOUT,
+                DEFAULT_WAKE_QUIET,
+                DEFAULT_DISCOVERY_DEBOUNCE,
+            )
+        });
+        (pair, gate)
+    }
+
+    fn during_startup_check_with_secret(
+        mode: &str,
+        final_state: crowbar_protocol::lever::InstanceState,
+        secret_name: &str,
+        secret_value: &str,
+    ) -> (Self, ProbeGate) {
+        let (gate, prober) = ProbeGate::new(final_state);
+        let secret_name = secret_name.to_owned();
+        let secret_value = secret_value.to_owned();
+        let pair = Self::build(mode, None, move |store, harness, fulcrum, dir, log| {
+            let instances: Vec<crowbar_protocol::lever::HarnessInstanceConfig> = vec![
+                serde_json::from_value(json!({
+                    "id": "fake",
+                    "kind": "opencode",
+                    "name": "Fake",
+                    "program": "fake-harness",
+                }))
+                .unwrap(),
+            ];
+            let settings =
+                crowbar_lever::settings::SettingsManager::in_memory(crowbar_lever::settings::LeverSettings {
+                    instances,
+                    ..Default::default()
+                });
+            let mut service = Service::with_settings(
+                store,
+                settings,
+                Box::new(harness.factory()),
+                Box::new(prober),
+                crowbar_lever::keyring::MemoryKeyring::unlocked(),
+                Some(fulcrum.sock.clone()),
+                dir.0.join("tool.sock"),
+                DEFAULT_IDLE_TIMEOUT,
+                DEFAULT_STOP_TIMEOUT,
+                DEFAULT_WAKE_QUIET,
+                DEFAULT_DISCOVERY_DEBOUNCE,
+            );
+            let set = json!({
+                "op": "set-instance-secret",
+                "instance": "fake",
+                "name": secret_name,
+                "value": secret_value,
+            });
+            let saved = service.handle_request(11, true, false, &set, log).reply.unwrap();
+            assert_eq!(saved["reply"], "instance", "{saved}");
+            service
+        });
+        (pair, gate)
+    }
+
+    fn wait_until_checking_instances(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let effects = self.service.on_wake(&mut self.log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == TOOL) {
+                panic!("expected action to wait for startup check, got {}", reply.message);
+            }
+            if self.service.thread_action_waiting_for_instances_for_test(TOOL) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "action did not settle into waiting");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn wait_for_request_card(&mut self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = self.service.on_wake(&mut self.log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == TOOL) {
+                panic!("expected a Request, got {}", reply.message);
+            }
+            if let Some(card) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
+                return card.message;
+            }
+            assert!(Instant::now() < deadline, "missing Request");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn start_gated_probe(&mut self, gate: &ProbeGate, next_state: crowbar_protocol::lever::InstanceState) {
+        gate.hold(next_state);
+        assert!(
+            self.service
+                .handle_request(19, true, false, &json!({"op":"check-instances"}), &mut self.log)
+                .reply
+                .is_none()
+        );
+    }
+
+    fn set_default_model(&mut self, model: &str) {
+        self.selected(HarnessEvent::CatalogUpdated {
+            thread_id: self.caller.clone(),
+            catalog: Some(one_model_catalog(model)),
+            current_model: None,
+            current_mode: None,
+            effort_changed: false,
+        });
+    }
+
+    fn finish_and_settle(&mut self) {
+        let idle_fds = self.service.wait_poll_fds().len();
+        self.finish();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.service.wait_poll_fds().len() > idle_fds {
+            self.service.on_wake(&mut self.log);
+            assert!(Instant::now() < deadline, "turn change snapshot did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+#[test]
+fn startup_check_holds_send_thread_until_probe_finishes_then_succeeds() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    let immediate = pair.begin(&pair.send("queue"));
+    assert!(immediate.is_none(), "expected pending send_thread, got {immediate:?}");
+    pair.wait_until_checking_instances();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let queued = result(&pair.next());
+    assert_eq!(queued["delivered"], "queued");
+    assert_eq!(queued["thread_id"], pair.target);
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    pair.finish_and_settle();
+    let immediate = pair.begin(&pair.send("auto"));
+    assert!(immediate.is_none(), "expected pending send_thread, got {immediate:?}");
+    pair.wait_until_checking_instances();
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let started = result(&pair.next());
+    assert_eq!(started["delivered"], "started");
+    assert_eq!(started["thread_id"], pair.target);
+    assert_eq!(started["turn"], 2);
+}
+
+#[test]
+fn startup_check_refuses_send_thread_with_sign_in_reason_when_not_signed_in() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    let immediate = pair.begin(&pair.send("queue"));
+    assert!(immediate.is_none(), "expected pending send_thread, got {immediate:?}");
+    pair.wait_until_checking_instances();
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(text.contains("not signed in"), "{text}");
+    assert!(text.contains("try again"), "{text}");
+    assert!(!text.contains("Choose another independent thread"), "{text}");
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let after = pair.response(&pair.send("queue"));
+    assert_eq!(after, refused);
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let stopped = result(&pair.response(&pair.stop()));
+    assert_eq!(stopped["stopped"], true);
+}
+
+#[test]
+fn non_ready_instances_report_specific_refusals_after_folder_check() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![
+        json!({"id":"off","kind":"acp","name":"Off","program":"fake-harness","enabled":false}),
+        json!({"id":"locked","kind":"opencode","name":"Locked","program":"fake-harness","enabled":true}),
+        json!({"id":"missing","kind":"opencode","name":"Missing","program":"fake-harness","enabled":true}),
+        json!({"id":"unsupported","kind":"opencode","name":"Old","program":"fake-harness","enabled":true}),
+    ];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    pair.finish();
+
+    for (instance, expected) in [
+        ("off", "switched off"),
+        ("locked", "locked"),
+        ("missing", "not installed"),
+        ("unsupported", "unsupported version"),
+    ] {
+        let mut call = pair.send("auto");
+        call["arguments"]["instance"] = json!(instance);
+        let refused = pair.response(&call);
+        assert_eq!(refused["ok"], false, "{instance}: {refused}");
+        let text = refused["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{instance}: {text}");
+        assert!(
+            !text.contains("Choose another independent thread"),
+            "{instance}: {text}"
+        );
+    }
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn startup_check_and_not_signed_in_stay_hidden_from_unauthorized_targets() {
+    use crowbar_protocol::lever::InstanceState;
+    for settle in [false, true] {
+        let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+        if settle {
+            gate.release();
+            catalog::settle_instances(&mut pair.service, &mut pair.log);
+        }
+        let mut guess = pair.send("queue");
+        guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+        let opaque = pair.response(&guess);
+        assert_eq!(opaque["ok"], false);
+        assert!(
+            opaque["text"]
+                .as_str()
+                .unwrap()
+                .contains("Choose another independent thread")
+        );
+
+        pair.db
+            .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&pair.target])
+            .unwrap();
+        assert_eq!(pair.response(&pair.send("queue")), opaque);
+        pair.db
+            .execute(
+                "UPDATE threads SET project_id=(SELECT id FROM projects WHERE name='Book') WHERE id=?1",
+                [&pair.target],
+            )
+            .unwrap();
+
+        pair.db
+            .execute(
+                "INSERT INTO thread_sides(child,parent,parent_turn,independent,instance,model,effort,cwd,folder_id,access)
+                 VALUES (?1,?2,1,0,'fake','example','high',?3,'folder','read-only')",
+                (&pair.target, &pair.caller, pair.project.to_str().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(pair.response(&pair.send("queue")), opaque);
+        pair.db.execute("DELETE FROM thread_sides", []).unwrap();
+
+        std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();
+        std::fs::create_dir(&pair.project).unwrap();
+        assert_eq!(pair.response(&pair.send("queue")), opaque);
+        assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+        pair.assert_no_delivery();
+    }
+}
+
+#[test]
+fn startup_check_wait_stops_on_stop_all_caller_end_or_replaced_folder() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    let stop_all = pair
+        .service
+        .handle_request(3, true, false, &json!({"op":"stop-all"}), &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(stop_all["reply"], "ok");
+    let replies = pair.service.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, TOOL);
+    assert_eq!(replies[0].message["ok"], false);
+    pair.harness.take_calls();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    let mut guess = pair.send("queue");
+    guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+    let opaque = pair.response(&guess);
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert_eq!(pair.next(), opaque);
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn overlapping_probe_during_allowance_check_waits_without_spinning_and_rechecks_allowances() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance check did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    pair.wait_until_checking_instances();
+
+    assert!(pair.service.poll_timeout_ms() > 0);
+    for _ in 0..5 {
+        assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+        assert!(pair.service.poll_timeout_ms() > 0);
+    }
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.target.clone());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("Fulcrum"));
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 2);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn startup_check_timeout_reports_checking_only_while_authority_holds() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    let timed_out = pair.next();
+    assert_eq!(timed_out["ok"], false, "{timed_out}");
+    assert_eq!(
+        timed_out["text"],
+        "Lever is still checking harness sign-in. Try again shortly."
+    );
+    pair.assert_no_delivery();
+
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1);
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!refused["text"].as_str().unwrap().contains("checking harness sign-in"));
+    assert!(refused["text"].as_str().unwrap().contains("permissions changed"));
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn ask_first_refreshes_model_on_initial_startup_wait_but_not_after_approval_or_restart() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("ask-first", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("restart")).is_none());
+    pair.wait_until_checking_instances();
+    pair.set_default_model("alpha");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let card = pair.wait_for_request_card();
+    assert!(card["detail"].as_str().unwrap().contains("Model  alpha"), "{card}");
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.set_default_model("beta");
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    pair.wait_until_checking_instances();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("permissions changed"));
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    pair.set_default_model("alpha");
+    assert!(pair.begin(&pair.send("restart")).is_none());
+    pair.wait_for(|c| matches!(c, RecordedCall::CancelSession { .. }));
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.set_default_model("beta");
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: pair.target.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    let _ = pair.harness.take_calls();
+    pair.wait_until_checking_instances();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("permissions changed"));
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn probe_finishing_before_first_folder_check_still_refreshes_default_model() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("ask-first", InstanceState::SignedIn, Vec::new());
+    pair.finish_and_settle();
+
+    assert!(pair.begin(&pair.send("auto")).is_none());
+    pair.set_default_model("alpha");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let card = pair.wait_for_request_card();
+    assert!(card["detail"].as_str().unwrap().contains("Model  alpha"), "{card}");
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    pair.wait_for(|c| matches!(c, RecordedCall::SetSessionModel { model, turn: Some(2), .. } if model == "alpha"));
+    pair.selected(HarnessEvent::ModelSet {
+        thread_id: pair.target.clone(),
+        turn: Some(2),
+        model: "alpha".into(),
+        catalog: None,
+    });
+    let started = result(&pair.next());
+    assert_eq!(started["delivered"], "started");
+    assert_eq!(started["turn"], 2);
+}
+
+#[test]
+fn stop_thread_during_startup_check_succeeds_without_waiting() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    let stopped = result(&pair.response(&pair.stop()));
+    assert_eq!(stopped["stopped"], true);
+}
+
+#[test]
+fn explicit_switch_during_startup_check_and_catalog_folder_replacement() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = || {
+        vec![json!({
+            "id": "other",
+            "kind": "acp",
+            "name": "Other",
+            "program": "fake-harness",
+            "enabled": true,
+        })]
+    };
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra());
+    pair.finish_and_settle();
+    let call = pair.call(json!({"thread_id":pair.target,"message":"Continue here.","instance":"other","model":"beta"}));
+    assert!(pair.begin(&call).is_none());
+    pair.wait_until_checking_instances();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.harness.push_event(HarnessEvent::Initialized);
+    pair.service.on_harness_readable(&mut pair.log);
+    let expected = pair.project.to_string_lossy().into_owned();
+    pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { cwd, .. } if cwd == &expected));
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    assert!(pair.service.thread_action_waiting_for_instances_for_test(TOOL));
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.catalog("beta", &["ask-first"]);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    let target = pair.target.clone();
+    pair.wait_for(
+        |c| matches!(c, RecordedCall::EnsureSession { thread_id, turn: 2, existing_session_id: None, .. } if thread_id == &target),
+    );
+    pair.harness.set_session_mode("moved", "ask-first");
+    pair.selected(HarnessEvent::SessionReady {
+        thread_id: target,
+        session_id: "moved".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("beta".into()),
+    });
+    assert_eq!(result(&pair.next())["turn"], 2);
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    pair.finish_and_settle();
+    let mut guess = pair.send("auto");
+    guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+    let opaque = pair.response(&guess);
+    let call = pair.call(json!({"thread_id":pair.target,"message":"Continue here.","instance":"other","model":"beta"}));
+    pair.start_probe(&call);
+
+    pair.start_gated_probe(&gate, InstanceState::NotSignedIn);
+    assert!(pair.service.thread_action_waiting_for_instances_for_test(TOOL));
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert_eq!(pair.next(), opaque);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn queued_drain_and_steer_fallback_wait_during_instance_check_then_deliver() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let queued = result(&pair.response(&pair.send("queue")));
+    assert_eq!(queued["delivered"], "queued");
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.finish_and_settle();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        pair.service.on_wake(&mut pair.log);
+        if pair.service.poll_timeout_ms() != 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "queued drain kept spinning during probe");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let target = pair.target.clone();
+    pair.wait_for(|c| matches!(c, RecordedCall::SendPrompt { thread_id, turn: 2, .. } if thread_id == &target));
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 3);
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert!(pair.begin(&pair.send("auto")).is_none());
+    let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
+        unreachable!()
+    };
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.harness.push_event(HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("busy".into()),
+    });
+    assert!(pair.service.on_harness_readable(&mut pair.log).replies.is_empty());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(effects.replies.is_empty(), "unexpected early reply");
+        if pair.service.poll_timeout_ms() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "steer fallback kept spinning during probe");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let fallback = result(&pair.next());
+    assert_eq!(fallback["delivered"], "queued");
+}
+
+#[test]
+fn startup_check_wait_cleans_up_on_peer_disconnect_and_settings_reload() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    pair.service.on_peer_gone(TOOL);
+    assert!(!pair.service.thread_action_waiting_for_instances_for_test(TOOL));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    let add = json!({"op":"add-instance","instance":{"id":"extra","name":"Extra","kind":"acp","program":"example"}});
+    let added = pair
+        .service
+        .handle_request(17, true, false, &add, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(added["reply"], "instance", "{added}");
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("permissions changed"));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn completed_overlapping_probe_invalidates_held_allowance_answer() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().held_allowances.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance answer was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    pair.fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .root_grants
+        .insert(pair.target.clone());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("Fulcrum"));
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 2);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn startup_check_timeout_returns_opaque_refusal_when_folder_replaced_during_wait() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    let mut guess = pair.send("queue");
+    guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
+    let opaque = pair.response(&guess);
+
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+
+    let refused = pair.next();
+    assert_eq!(refused, opaque);
+    assert!(!refused["text"].as_str().unwrap().contains("checking harness sign-in"));
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn startup_check_readiness_refusal_returns_stale_when_target_changes_during_wait() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({
+        "id": "other",
+        "kind": "acp",
+        "name": "Other",
+        "program": "fake-harness",
+        "enabled": true,
+    })];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, extra);
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+
+    pair.finish_and_settle();
+    let switch = json!({
+        "op": "send",
+        "thread": pair.target,
+        "text": "Switch harness",
+        "instance": "other",
+        "mode": "ask-first",
+    });
+    let sent = pair
+        .service
+        .handle_request(2, true, false, &switch, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &pair.target,
+        "moved",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &pair.target, 2);
+    pair.harness.take_calls();
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(text.contains("permissions changed"), "{text}");
+    assert!(!text.contains("not signed in"), "{text}");
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    assert!(!pair.harness.take_calls().into_iter().any(|c| matches!(
+        c,
+        RecordedCall::Steer { .. } | RecordedCall::SendPrompt { .. } | RecordedCall::CancelSession { .. }
+    )));
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn readiness_change_during_allowance_check_refuses_send_thread() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) =
+        Pair::during_startup_check_with_secret("full-access", InstanceState::SignedIn, "API_KEY", "v1");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().held_allowances.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance answer was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    gate.hold(InstanceState::Locked);
+    let _ = pair.service.on_keyring_changed(&mut pair.log);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(text.contains("locked"), "{text}");
+    assert!(!text.contains("Fulcrum"), "{text}");
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) =
+        Pair::during_startup_check_with_secret("full-access", InstanceState::SignedIn, "API_KEY", "v1");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().held_allowances.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance answer was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let rotate = json!({
+        "op": "set-instance-secret",
+        "instance": "fake",
+        "name": "API_KEY",
+        "value": "v2",
+    });
+    let rotated = pair
+        .service
+        .handle_request(12, true, false, &rotate, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(rotated["reply"], "instance", "{rotated}");
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(
+        text.contains("Fulcrum") || text.contains("permissions changed") || text.contains("not signed in"),
+        "unexpected refusal text: {text}"
+    );
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn free_models_stale_instance_refuses_send_thread_with_changing_settings() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({
+        "id": "other",
+        "kind": "opencode",
+        "name": "Other",
+        "program": "fake-harness",
+        "enabled": true,
+    })];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    pair.finish_and_settle();
+
+    let send = json!({
+        "op": "send",
+        "text": "Active on other",
+        "cwd": pair.project,
+        "mode": "ask-first",
+        "instance": "other",
+    });
+    let reply = pair
+        .service
+        .handle_request(2, true, false, &send, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let other_thread = reply["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &other_thread,
+        "other-session",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &other_thread, 1);
+    pair.harness.take_calls();
+
+    let toggle = json!({
+        "op": "set-free-models",
+        "instance": "other",
+        "enabled": true,
+    });
+    let toggled = pair
+        .service
+        .handle_request(12, true, false, &toggle, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(toggled["reply"], "free-models", "{toggled}");
+
+    let mut call = pair.send("auto");
+    call["arguments"]["instance"] = json!("other");
+    let refused = pair.response(&call);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["text"], "The harness settings are changing. Try again shortly.");
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    assert!(!pair.harness.take_calls().into_iter().any(|c| matches!(
+        c,
+        RecordedCall::Steer { .. } | RecordedCall::SendPrompt { .. } | RecordedCall::CancelSession { .. }
+    )));
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn more_than_eight_queued_deliveries_resuming_after_probe_all_deliver() {
+    use crowbar_protocol::lever::InstanceState;
+    use std::collections::HashSet;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let mut targets = vec![pair.target.clone()];
+    for i in 2..=10 {
+        let send = json!({
+            "op": "send",
+            "text": format!("Chapter {i}"),
+            "cwd": pair.project,
+            "mode": "ask-first",
+            "instance": "fake",
+        });
+        let reply = pair
+            .service
+            .handle_request(2, true, false, &send, &mut pair.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let tid = reply["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(
+            &mut pair.service,
+            &pair.harness,
+            &mut pair.log,
+            &tid,
+            &format!("chapter-{i}"),
+            "ask-first",
+        );
+        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &tid, 1);
+        targets.push(tid);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pair
+        .db
+        .query_row(
+            "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        < (targets.len() + 1) as i64
+    {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "targets did not match project");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pair.harness.take_calls();
+
+    for target in &targets {
+        let mut call = pair.send("queue");
+        call["arguments"]["thread_id"] = json!(target);
+        let queued = result(&pair.response(&call));
+        assert_eq!(queued["delivered"], "queued", "{queued}");
+    }
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    let idle_fds = pair.service.wait_poll_fds().len();
+    for target in &targets {
+        finish_turn(&mut pair.service, &pair.harness, &mut pair.log, target, 1);
+    }
+    pair.harness.take_calls();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        pair.service.on_wake(&mut pair.log);
+        if pair.service.wait_poll_fds().len() <= idle_fds && pair.service.poll_timeout_ms() != 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "queued drains did not settle while waiting on probe"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let mut delivered = HashSet::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while delivered.len() < targets.len() {
+        pair.service.on_wake(&mut pair.log);
+        for call in pair.harness.take_calls() {
+            if let RecordedCall::SendPrompt { thread_id, turn: 2, .. } = call {
+                delivered.insert(thread_id);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "delivered {}/{} queued prompts",
+            delivered.len(),
+            targets.len()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let expected: HashSet<_> = targets.into_iter().collect();
+    assert_eq!(delivered, expected);
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn stop_thread_with_held_allowance_and_overlapping_probe_checks_allowances_once() {
+    use crowbar_protocol::lever::InstanceState;
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    assert!(pair.begin(&pair.stop()).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().held_allowances.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance answer was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    pair.start_gated_probe(&gate, InstanceState::SignedIn);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let stopped = result(&pair.next());
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+}
+
+#[test]
+fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
+    use crowbar_protocol::lever::InstanceState;
+    use std::collections::HashSet;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let mut targets = vec![pair.target.clone()];
+    for i in 2..=22 {
+        let send = json!({
+            "op": "send",
+            "text": format!("Target {i}"),
+            "cwd": pair.project,
+            "mode": "ask-first",
+            "instance": "fake",
+        });
+        let reply = pair
+            .service
+            .handle_request(2, true, false, &send, &mut pair.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let tid = reply["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(
+            &mut pair.service,
+            &pair.harness,
+            &mut pair.log,
+            &tid,
+            &format!("target-{i}"),
+            "ask-first",
+        );
+        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &tid, 1);
+        targets.push(tid);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pair
+        .db
+        .query_row(
+            "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        < (targets.len() + 1) as i64
+    {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "targets did not match project");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pair.harness.take_calls();
+
+    for target in &targets {
+        let mut call = pair.send("queue");
+        call["arguments"]["thread_id"] = json!(target);
+        let queued = result(&pair.response(&call));
+        assert_eq!(queued["delivered"], "queued", "{queued}");
+    }
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    for target in &targets {
+        pair.harness.push_events([
+            HarnessEvent::TextChunk {
+                thread_id: target.clone(),
+                text: "ok-1".into(),
+            },
+            HarnessEvent::PromptFinished {
+                thread_id: target.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Done,
+            },
+        ]);
+    }
+    pair.service.on_harness_readable(&mut pair.log);
+    pair.harness.take_calls();
+
+    let wait_for_held = |pair: &mut Pair, expected_held: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pair.fulcrum.state.lock().unwrap().held_allowances.len() < expected_held {
+            pair.service.on_wake(&mut pair.log);
+            if Instant::now() >= deadline {
+                let (held, checks) = {
+                    let g = pair.fulcrum.state.lock().unwrap();
+                    (g.held_allowances.len(), g.allowance_checks.len())
+                };
+                let dropped: i64 = pair
+                    .db
+                    .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r.get(0))
+                    .unwrap();
+                let queued: i64 = pair
+                    .db
+                    .query_row("SELECT count(*) FROM queued WHERE state='queued'", [], |r| r.get(0))
+                    .unwrap();
+                panic!(
+                    "only {held}/{expected_held} allowance checks held (total checks={checks}, dropped={dropped}, queued={queued})"
+                );
+            }
+            std::thread::yield_now();
+        }
+    };
+
+    wait_for_held(&mut pair, targets.len());
+    for round in 2..=4 {
+        pair.start_gated_probe(&gate, InstanceState::SignedIn);
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        wait_for_held(&mut pair, targets.len() * round);
+    }
+    assert!(
+        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 88,
+        "expected >64 allowance checks issued across overlapping probes"
+    );
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+
+    let mut delivered = HashSet::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while delivered.len() < targets.len() {
+        pair.service.on_wake(&mut pair.log);
+        for call in pair.harness.take_calls() {
+            if let RecordedCall::SendPrompt { thread_id, turn: 2, .. } = call {
+                delivered.insert(thread_id);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "delivered {}/{} queued prompts",
+            delivered.len(),
+            targets.len()
+        );
+        std::thread::yield_now();
+    }
+    let expected: HashSet<_> = targets.into_iter().collect();
+    assert_eq!(delivered, expected);
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued WHERE state='dropped'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four() {
+    use crowbar_protocol::lever::InstanceState;
+    use std::collections::HashMap;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let mut targets = vec![pair.target.clone()];
+    for i in 2..=16 {
+        let send = json!({
+            "op": "send",
+            "text": format!("Action target {i}"),
+            "cwd": pair.project,
+            "mode": "ask-first",
+            "instance": "fake",
+        });
+        let reply = pair
+            .service
+            .handle_request(2, true, false, &send, &mut pair.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let tid = reply["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(
+            &mut pair.service,
+            &pair.harness,
+            &mut pair.log,
+            &tid,
+            &format!("action-target-{i}"),
+            "ask-first",
+        );
+        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &tid, 1);
+        targets.push(tid);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pair
+        .db
+        .query_row(
+            "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        < (targets.len() + 1) as i64
+    {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "action targets did not match project");
+        std::thread::yield_now();
+    }
+    pair.harness.take_calls();
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    let peers: Vec<u64> = (100..116).collect();
+    for (idx, (&peer, target)) in peers.iter().zip(&targets).enumerate() {
+        let mut call = pair.send("queue");
+        call["arguments"]["thread_id"] = json!(target);
+        call["arguments"]["message"] = json!(format!("Batch message {idx}"));
+        let outcome = pair
+            .service
+            .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+        assert!(
+            outcome.reply.is_none(),
+            "unexpected immediate reply: {:?}",
+            outcome.reply
+        );
+    }
+
+    let wait_for_held = |pair: &mut Pair, expected_held: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pair.fulcrum.state.lock().unwrap().held_allowances.len() < expected_held {
+            let effects = pair.service.on_wake(&mut pair.log);
+            assert!(
+                effects.replies.is_empty(),
+                "unexpected premature action reply: {:?}",
+                effects.replies.iter().map(|r| &r.message).collect::<Vec<_>>()
+            );
+            if Instant::now() >= deadline {
+                let (held, checks) = {
+                    let g = pair.fulcrum.state.lock().unwrap();
+                    (g.held_allowances.len(), g.allowance_checks.len())
+                };
+                panic!("only {held}/{expected_held} action allowance checks held (total checks={checks})");
+            }
+            std::thread::yield_now();
+        }
+    };
+
+    wait_for_held(&mut pair, peers.len());
+    for round in 2..=5 {
+        pair.start_gated_probe(&gate, InstanceState::SignedIn);
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        wait_for_held(&mut pair, peers.len() * round);
+    }
+    assert!(
+        pair.fulcrum.state.lock().unwrap().held_allowances.len() >= 80,
+        "expected >64 action allowance checks issued across overlapping probes"
+    );
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let mut replies = HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while replies.len() < peers.len() {
+        for reply in pair.service.on_wake(&mut pair.log).replies {
+            if peers.contains(&reply.peer_id) {
+                replies.insert(reply.peer_id, reply.message);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "received {}/{} action replies",
+            replies.len(),
+            peers.len()
+        );
+        std::thread::yield_now();
+    }
+    for peer in peers {
+        let reply = &replies[&peer];
+        assert_eq!(reply["ok"], true, "peer {peer}: {reply}");
+        assert_eq!(result(reply)["delivered"], "queued", "peer {peer}: {reply}");
+    }
+}
+
+#[test]
+fn expiring_check_reports_settled_probe_state_instead_of_still_checking() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(text.contains("not signed in"), "{text}");
+    assert!(!text.contains("still checking"), "{text}");
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
+
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "Lever did not finish checking harness sign-in in time. Try again."
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn readiness_drop_without_probe_gen_change_during_allowance_check_refuses_send_thread() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check(
+        "full-access",
+        InstanceState::NotSignedIn,
+        vec![json!({
+            "id": "other",
+            "kind": "opencode",
+            "name": "Other",
+            "program": "fake-harness",
+            "enabled": true,
+            "models": {
+                "added": [{"id": "custom", "name": "Custom"}]
+            }
+        })],
+    );
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let send = json!({
+        "op": "send",
+        "text": "Active on other",
+        "cwd": pair.project,
+        "mode": "ask-first",
+        "instance": "other",
+    });
+    let reply = pair
+        .service
+        .handle_request(2, true, false, &send, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let other_thread = reply["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &other_thread,
+        "other-session",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &other_thread, 1);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pair
+        .db
+        .query_row(
+            "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        < 3
+    {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "other thread did not match project");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pair.harness.take_calls();
+
+    let probe_models = |pair: &mut Pair, catalog: ModelCatalog| {
+        let req = json!({"op": "models", "instance": "other", "refresh": true});
+        let _ = pair.service.handle_request(14, true, false, &req, &mut pair.log);
+        let calls = pair.harness.take_calls();
+        if calls.iter().any(|c| matches!(c, RecordedCall::Spawn { .. })) {
+            pair.harness.push_event(HarnessEvent::Initialized);
+            pair.service.on_harness_readable(&mut pair.log);
+        }
+        let cwd = if let Some(RecordedCall::ProbeModels { cwd, .. }) = calls
+            .into_iter()
+            .find(|c| matches!(c, RecordedCall::ProbeModels { .. }))
+        {
+            cwd
+        } else {
+            let RecordedCall::ProbeModels { cwd, .. } =
+                pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }))
+            else {
+                unreachable!()
+            };
+            cwd
+        };
+        pair.harness.push_event(HarnessEvent::ModelsProbed {
+            cwd,
+            result: Ok(catalog),
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+    };
+
+    probe_models(&mut pair, one_model_catalog("alpha"));
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = true;
+    let mut call = pair.send("queue");
+    call["arguments"]["thread_id"] = json!(other_thread);
+    assert!(pair.begin(&call).is_none());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pair.fulcrum.state.lock().unwrap().held_allowances.is_empty() {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "allowance answer was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+
+    probe_models(
+        &mut pair,
+        ModelCatalog {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            modes: Vec::new(),
+            efforts: Default::default(),
+        },
+    );
+
+    pair.fulcrum.state.lock().unwrap().hold_allowances = false;
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "This harness is not signed in. Sign in through Lever Settings and try again."
+    );
+    assert_eq!(pair.fulcrum.state.lock().unwrap().allowance_checks.len(), 1);
+    assert_eq!(
+        pair.db
+            .query_row("SELECT count(*) FROM queued", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn sixteen_concurrent_expiring_actions_retry_busy_verification_and_report_checking_instances() {
+    use crowbar_protocol::lever::InstanceState;
+    use std::collections::HashMap;
+
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, Vec::new());
+    let peers: Vec<u64> = (100..116).collect();
+    for (idx, &peer) in peers.iter().enumerate() {
+        let mut call = pair.send("queue");
+        call["arguments"]["message"] = json!(format!("Expiring batch {idx}"));
+        let outcome = pair
+            .service
+            .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+        assert!(
+            outcome.reply.is_none(),
+            "unexpected immediate reply: {:?}",
+            outcome.reply
+        );
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !peers
+        .iter()
+        .all(|&peer| pair.service.thread_action_waiting_for_instances_for_test(peer))
+    {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(
+            effects.replies.is_empty(),
+            "unexpected early reply: {:?}",
+            effects.replies.iter().map(|r| &r.message).collect::<Vec<_>>()
+        );
+        assert!(Instant::now() < deadline, "not all 16 actions entered startup wait");
+        std::thread::yield_now();
+    }
+
+    for &peer in &peers {
+        assert!(pair.service.expire_thread_action_for_test(peer));
+    }
+
+    let mut replies = HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while replies.len() < peers.len() {
+        for reply in pair.service.on_wake(&mut pair.log).replies {
+            if peers.contains(&reply.peer_id) {
+                replies.insert(reply.peer_id, reply.message);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "received {}/{} expiring replies",
+            replies.len(),
+            peers.len()
+        );
+        std::thread::yield_now();
+    }
+
+    for &peer in &peers {
+        let reply = &replies[&peer];
+        assert_eq!(reply["ok"], false, "peer {peer}: {reply}");
+        assert_eq!(
+            reply["text"], "Lever is still checking harness sign-in. Try again shortly.",
+            "peer {peer}: {reply}"
+        );
+    }
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn probe_completing_before_timeout_processing_reports_settled_readiness_and_preserves_opacity() {
+    use crowbar_protocol::lever::InstanceState;
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "This harness is not signed in. Sign in through Lever Settings and try again."
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
+
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, Vec::new());
+    assert!(pair.begin(&pair.send("queue")).is_none());
+    pair.wait_until_checking_instances();
+
+    let moved = pair._dir.0.join("project-replaced");
+    std::fs::rename(&pair.project, &moved).unwrap();
+    std::fs::create_dir(&pair.project).unwrap();
+    assert!(pair.service.expire_thread_action_for_test(TOOL));
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let refused = pair.next();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["text"],
+        "Choose another independent thread in this project. Check the project and folder in the drawer."
+    );
+    assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
+    pair.assert_no_delivery();
 }

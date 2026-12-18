@@ -8,7 +8,7 @@ mod projects;
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
     LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
-    ReviewFolders, ScopeCheck, VerifiedScope,
+    ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
 
 use super::Service;
@@ -220,6 +220,10 @@ impl InstanceCoordinator {
         self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight) && self.completed_gen < self.requested_gen
     }
 
+    pub(super) fn probe_generation(&self) -> (u64, u64) {
+        (self.completed_gen, self.requested_gen)
+    }
+
     /// Whether an instance's keyring was locked when Lever last looked.
     pub(super) fn keyring_was_locked(&self, instance_id: &str) -> bool {
         self.probed.get(instance_id).is_some_and(|p| p.keyring_locked)
@@ -305,6 +309,10 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 impl Service {
     pub(super) fn take_renamed_instances(&mut self) -> HashSet<String> {
         std::mem::take(&mut self.instances.changed_names)
+    }
+
+    pub(super) fn instance_probe_generation(&self) -> (u64, u64) {
+        self.instances.probe_generation()
     }
 
     /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.

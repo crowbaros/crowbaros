@@ -253,6 +253,7 @@ impl Service {
                 return outcome;
             }
         };
+        self.flush_retired_allowances();
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
         let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was deleted.");

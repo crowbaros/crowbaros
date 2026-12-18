@@ -292,6 +292,7 @@ pub(super) struct PendingDelete {
 #[derive(Default)]
 pub(super) struct TurnTracker {
     queued_deliveries: HashMap<String, Box<ThreadDelivery>>,
+    retired_allowances: Vec<crate::wayland::AllowanceCheck>,
     working_turns: HashMap<String, WorkingTurn>,
     changes: changes::History,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
@@ -571,12 +572,20 @@ impl TurnTracker {
         self.pending_act_output.retain(|(tid, _), _| tid != thread_id);
         self.last_task_activity.remove(thread_id);
         self.child_thought_bytes.remove(thread_id);
-        self.working_turns.remove(thread_id)
+        let mut active = self.working_turns.remove(thread_id);
+        if let Some(delivery) = active.as_mut().and_then(|turn| turn.delivery.as_mut()) {
+            self.retire_delivery(delivery);
+        }
+        active
     }
 
     /// Tracks the turn a thread begins.
     pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
-        self.working_turns.insert(thread_id, turn)
+        let mut replaced = self.working_turns.insert(thread_id, turn);
+        if let Some(delivery) = replaced.as_mut().and_then(|turn| turn.delivery.as_mut()) {
+            self.retire_delivery(delivery);
+        }
+        replaced
     }
 
     /// Every thread that works on a turn, with the turn.
@@ -767,8 +776,20 @@ impl TurnTracker {
         self.pending_session_resets.remove(thread_id)
     }
 
+    pub(super) fn take_retired_allowances(&mut self) -> Vec<crate::wayland::AllowanceCheck> {
+        std::mem::take(&mut self.retired_allowances)
+    }
+
+    fn retire_delivery(&mut self, delivery: &mut ThreadDelivery) {
+        if let Some(check) = delivery.check.take_allowances() {
+            self.retired_allowances.push(check);
+        }
+    }
+
     pub(super) fn keep_delivery(&mut self, id: String, delivery: Box<ThreadDelivery>) {
-        self.queued_deliveries.insert(id, delivery);
+        if let Some(mut replaced) = self.queued_deliveries.insert(id, delivery) {
+            self.retire_delivery(&mut replaced);
+        }
     }
 
     pub(super) fn checking_delivery(&self, thread: &str) -> Option<&ThreadDelivery> {
@@ -780,20 +801,29 @@ impl TurnTracker {
 
     pub(super) fn release_caller_queue(&mut self, owner: &str, turn: u64) -> HashMap<String, HashSet<String>> {
         let mut released = HashMap::<String, HashSet<String>>::new();
-        for (id, delivery) in self.queued_deliveries.extract_if(|_, delivery| {
+        for (id, mut delivery) in self.queued_deliveries.extract_if(|_, delivery| {
             let permit = &delivery.permit;
             permit.owner == owner
                 && permit.caller.turn == turn
                 && matches!(permit.caller.proof, super::decode::MainProof::Queued(_))
         }) {
+            if let Some(check) = delivery.check.take_allowances() {
+                self.retired_allowances.push(check);
+            }
             released.entry(delivery.permit.target).or_default().insert(id);
         }
         released
     }
 
     pub(super) fn forget_deliveries(&mut self, thread: &str) {
-        self.queued_deliveries
-            .retain(|_, delivery| delivery.permit.target != thread);
+        for (_, mut delivery) in self
+            .queued_deliveries
+            .extract_if(|_, delivery| delivery.permit.target == thread)
+        {
+            if let Some(check) = delivery.check.take_allowances() {
+                self.retired_allowances.push(check);
+            }
+        }
     }
 
     pub(super) fn delivery_count(&self) -> usize {
@@ -2231,14 +2261,19 @@ impl Service {
 
     pub(super) fn take_prompt_delivery(&mut self, thread: &str, turn: u64) -> Option<Box<ThreadDelivery>> {
         let active = self.turns.working_turn_mut(thread)?;
-        let delivery = active.delivery.take()?;
-        (active.turn == turn
+        let mut delivery = active.delivery.take()?;
+        if active.turn == turn
             && !active.unsaved
             && active.stop_asked.is_none()
             && delivery
                 .peer
-                .is_none_or(|peer| self.mcp.awaiting_prompt(peer, thread, turn)))
-        .then_some(delivery)
+                .is_none_or(|peer| self.mcp.awaiting_prompt(peer, thread, turn))
+        {
+            Some(delivery)
+        } else {
+            delivery.check.cancel(self);
+            None
+        }
     }
 
     pub(super) fn next_authorized_prompt(&self) -> Option<Duration> {
@@ -2517,6 +2552,7 @@ impl Service {
         self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        self.flush_retired_allowances();
         broadcasts
     }
 
@@ -2730,7 +2766,10 @@ impl Service {
                         }
                     }
                     RequestTarget::Bridge(peer) => {
-                        if let Some(reply) = self.mcp.decline(peer) {
+                        if let Some((reply, allowances)) = self.mcp.decline(peer) {
+                            if let Some(check) = allowances {
+                                self.cancel_thread_allowances(check);
+                            }
                             self.reply_later(reply);
                         }
                     }

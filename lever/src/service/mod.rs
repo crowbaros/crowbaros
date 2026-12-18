@@ -1118,7 +1118,14 @@ impl Service {
         self.turns.shares().alias(target)
     }
 
+    fn flush_retired_allowances(&mut self) {
+        for check in self.turns.take_retired_allowances() {
+            self.fulcrum.cancel_allowances(check);
+        }
+    }
+
     fn check_thread_allowances(&mut self, caller: &str, target: &str) -> Option<crate::wayland::AllowanceCheck> {
+        self.flush_retired_allowances();
         self.fulcrum
             .check_allowances(caller, target, self.pending_share_alias(target))
     }
@@ -1130,6 +1137,10 @@ impl Service {
     fn poll_thread_allowances(&mut self, check: &crate::wayland::AllowanceCheck) -> std::task::Poll<bool> {
         self.drain_fulcrum_events();
         self.fulcrum.poll_allowances(check)
+    }
+
+    fn cancel_thread_allowances(&mut self, check: crate::wayland::AllowanceCheck) {
+        self.fulcrum.cancel_allowances(check);
     }
 
     /// Takes what Fulcrum sent on Lever's own connection, and notes whether
@@ -1506,7 +1517,9 @@ impl Service {
 
     /// Forgets what the service kept to answer a peer that is gone.
     fn forget_peer(&mut self, peer_id: u64) {
-        self.mcp.disconnect(peer_id);
+        if let Some(check) = self.mcp.disconnect(peer_id) {
+            self.cancel_thread_allowances(check);
+        }
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);
