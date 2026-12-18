@@ -57,7 +57,7 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
-    fn update_edited_tones(&mut self) {
+    pub(super) fn update_edited_tones(&mut self) {
         let Some(mut draft) = self.selection.personalization.take() else {
             return;
         };

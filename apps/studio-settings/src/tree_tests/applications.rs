@@ -209,3 +209,53 @@ fn an_edited_tone_matches_save_after_returning_to_the_saved_desktop(cx: &mut Tes
         Some("nullkeel-light")
     );
 }
+
+#[gpui::test]
+fn edited_tones_follow_external_desktop_changes_before_save(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    for (initial, next, tone, expected) in [
+        (Theme::Light, Theme::Dark, "Always light", Theme::Light),
+        (Theme::Dark, Theme::Light, "Always dark", Theme::Dark),
+        (Theme::Light, Theme::WarmPaper, "Always dark", Theme::Dark),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&root);
+        let select = |theme| {
+            appearance::set(
+                &paths,
+                &AppearanceSetArgs {
+                    theme: Some(theme),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        select(initial);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+        resize(cx, 1280., 940.);
+        keypress(cx, "ctrl-shift-a");
+        choose(cx, "Editor", tone);
+        let saved = select(next);
+        super::tests::notify(cx, &view, &paths);
+        let tree = assert_window_tree(cx);
+        let label = tree
+            .controls
+            .iter()
+            .find(|item| item.role == Role::Status && item.name.contains("Editor updates live."))
+            .unwrap();
+        assert!(
+            label.name.contains(&format!("Palette · {}.", expected.builtin().name)),
+            "{}",
+            label.name
+        );
+        assert_eq!(appearance::get(&paths).unwrap(), saved);
+        keypress(cx, "ctrl-s");
+        let applied = appearance::get(&paths).unwrap();
+        assert_eq!(applied.theme, next);
+        assert_eq!(applied.revision, saved.revision + 1);
+        assert_eq!(
+            applied.apps[&Application::Editor].theme_id.as_deref(),
+            Some(expected.theme_id())
+        );
+    }
+}

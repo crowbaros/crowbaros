@@ -857,12 +857,19 @@ impl AppearanceState {
         }
         self.load_error = false;
         if keep_draft {
+            let switched = !self.targets_theme()
+                && self
+                    .latest_revision()
+                    .is_some_and(|prior| !prior.choice().same_design(latest.choice()));
             let resolved = self.selection.personalization.take_if(|draft| {
                 draft.follow(latest.choice().personalization());
                 !draft.changed()
             });
             self.external = Some(latest);
-            if resolved.is_some() && !self.busy {
+            if switched {
+                self.update_edited_tones();
+            }
+            if (resolved.is_some() || switched && !self.has_unsaved_edits()) && !self.busy {
                 self.mark_changed();
             }
         } else {
