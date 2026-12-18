@@ -14,6 +14,7 @@ assets, and pinned dependencies carry forward to Void.
 | [viewer/](viewer/README.md) | Image and PDF viewer with zoom, image rotation, page navigation, and text search |
 | [software/](software/README.md) | Browse Void repositories and review, install, update, or remove packages |
 | [theme-studio/](theme-studio/README.md) | Image-derived palettes, installed themes, and multi-background bundles |
+| [transfer/](transfer/README.md) | Send files, folders and text to nearby LocalSend devices, review incoming transfers and manage trusted devices |
 | [studio-settings/](studio-settings/README.md) | Appearance preview, Save/Undo, and restored preferences on CrowbarOS's desktop |
 | [lever-settings/](lever-settings/README.md) | Harness instances, new-thread defaults, and Agent's surface drawer settings over Lever's person socket |
 

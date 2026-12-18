@@ -911,7 +911,7 @@ today from the deliveries that establish these guarantees.
   launcher. A thread's own starts stay on its Wayland socket and in its
   control group. Neither opening a folder nor arranging its windows
   authorizes reading the person's window contents.
-- **The shell owns a quote's destination.** Files, Editor and Viewer
+- **The shell owns a quote's destination.** Files, Editor, Transfer and Viewer
   provide selected paths or text over the quote intake socket. The shell
   shows the source and a separate choice of project, draft or thread.
   It checks that choice against the current list before staging. Only
@@ -1551,6 +1551,10 @@ record.
 - **The shell cannot reach the person's files.** It runs as an account of its own.
   The shell asks the launcher service to act on the person's settings, save
   screenshots, read the wallpaper and clone repositories.
+  For the Transfer switch in Quick Settings it asks for availability and
+  discoverability. The launcher changes discoverability as the person.
+  Only the [Transfer app](../apps/transfer/README.md) shows incoming offers
+  and lets the person accept, decline or trust a device.
 - **The helpers are one binary.** The root helper shares the snapshot and
   password code with `crowbar-snapshots` and the unlock helper in one
   process image, with no second program, lockfile, or CI job. The cost: the

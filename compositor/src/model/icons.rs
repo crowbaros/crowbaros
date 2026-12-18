@@ -19,6 +19,7 @@ impl Symbol {
             "com.crowbaros.Calc" => include_bytes!("../../assets/icons/calculator.alpha"),
             "com.crowbaros.Software" => include_bytes!("../../assets/icons/package.alpha"),
             "com.crowbaros.ThemeStudio" => include_bytes!("../../assets/icons/palette.alpha"),
+            "com.crowbaros.Transfer" => include_bytes!("../../assets/icons/transfer.alpha"),
             "com.crowbaros.Viewer" | "mpv" => include_bytes!("../../assets/icons/image.alpha"),
             "com.crowbaros.Agent" => return Self::Agent,
             "foot" | "footclient" | "foot-server" => include_bytes!("../../assets/icons/terminal.alpha"),

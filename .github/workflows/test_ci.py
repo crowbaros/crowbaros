@@ -255,6 +255,7 @@ class Changes(unittest.TestCase):
             ('apps/files/src/main.rs', 'crowbaros-files'),
             ('apps/viewer/src/main.rs', 'crowbaros-viewer'),
             ('apps/theme-studio/src/main.rs', 'crowbaros-theme-studio'),
+            ('apps/transfer/src/main.rs', 'crowbaros-transfer'),
             ('apps/lever-settings/src/main.rs', 'crowbaros-lever-settings'),
         ):
             with self.subTest(path=path):

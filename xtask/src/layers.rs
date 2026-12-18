@@ -97,6 +97,7 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         | "crowbaros-software"
         | "crowbaros-studio-settings"
         | "crowbaros-theme-studio"
+        | "crowbaros-transfer"
         | "crowbaros-viewer" => Some(Layer::App),
         "crowbar-cli" => Some(Layer::Command),
         "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal"
@@ -848,6 +849,7 @@ mod tests {
             "crowbaros-shell",
             "crowbaros-studio-settings",
             "crowbaros-theme-studio",
+            "crowbaros-transfer",
             "crowbaros-viewer",
         ] {
             assert_eq!(classify_crate(app), Some(Layer::App), "{app}");

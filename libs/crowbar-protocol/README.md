@@ -54,8 +54,13 @@ links none of what is here (`xtask` checks it,
   `TrialPalette`, `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
-  `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
+  `BrightnessReply`, `WifiReply`, `BluetoothReply` and `TransferStatus`. Each `Request` names
   the type of its reply.
+
+  On the shell's socket, `transfer_status` and `set_transfer_discoverable`
+  return [`Reply<TransferStatus>`](../../base/launcher/README.md#transfer-in-quick-settings).
+  Its two flags, `available` and `discoverable`, keep device identities and
+  transfer contents private to the person's account.
 
   Only the shell's socket accepts [`clone_repository`](../../base/launcher/README.md#cloning-a-repository).
   Its `GitCloneArgs` carry the reviewed remote and destination in one

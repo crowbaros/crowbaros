@@ -20,6 +20,16 @@ an app is `crowbar_person::app_environment`
 ([`../person/`](../person/README.md)), which the unlock helper gives the
 keyring's daemon too.
 
+## Transfer in Quick Settings
+
+The shell asks the launcher for `transfer_status` and sends
+`set_transfer_discoverable` with a boolean `discoverable` to change it.
+The launcher reaches the [Transfer service](../README.md#nearby-transfers)
+as the person. It serializes these writes and returns only whether the
+service is available and the device is discoverable. If the service is
+unavailable, the shell hides the toggle. The [Transfer app](../../apps/transfer/README.md)
+handles incoming requests, trusted devices and received items.
+
 ## The launcher service's `launch` request and person socket
 
 Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
