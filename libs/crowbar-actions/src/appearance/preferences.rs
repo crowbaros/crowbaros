@@ -291,7 +291,7 @@ fn commit_preferences(
         if selected && let Some(super::PhotoEdit::Pin(image)) = photo {
             lock.commit_builtin_pinned(
                 &draft,
-                changes.wallpaper.map(|choice| choice.background_filename()),
+                changes.wallpaper.map(super::Wallpaper::background_filename),
                 &image.0,
             )
         } else if selected {
