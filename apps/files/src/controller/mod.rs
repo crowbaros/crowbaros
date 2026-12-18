@@ -890,6 +890,30 @@ impl FilesController {
         crowbar_ui::quote::paths("com.crowbaros.Files", entries.iter().map(|entry| entry.path.as_path()))
     }
 
+    pub(crate) fn transfer_paths(&self, picker: bool) -> Result<Vec<PathBuf>, String> {
+        if picker || self.pane().location.is_trash() || self.pane().loading {
+            return Err("Send to device is unavailable here.".into());
+        }
+        let paths = self
+            .pane()
+            .selected_entries()
+            .into_iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return Err("Select a file or folder to send.".into());
+        }
+        Ok(paths)
+    }
+
+    pub(crate) fn start_transfer(&self, picker: bool) -> Option<LaunchJob> {
+        let paths = self.transfer_paths(picker).ok()?;
+        Some(LaunchJob {
+            launcher: Arc::clone(&self.launcher),
+            kind: LaunchKind::SendToDevice(paths),
+        })
+    }
+
     pub(crate) fn open_terminal_here(&mut self) -> LaunchJob {
         let dir = self
             .pane()

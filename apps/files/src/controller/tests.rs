@@ -7,6 +7,7 @@ enum LaunchCall {
     File(PathBuf),
     Terminal(PathBuf),
     Theme(String, Vec<String>),
+    Transfer(String, Vec<String>),
 }
 
 struct MockLauncher {
@@ -40,6 +41,17 @@ impl ExternalLauncher for MockLauncher {
             .lock()
             .unwrap()
             .push(LaunchCall::Theme(args.id.clone(), args.files.clone()));
+        match &self.fail_with {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn open_transfer(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(LaunchCall::Transfer(args.id.clone(), args.files.clone()));
         match &self.fail_with {
             Some(e) => Err(e.clone()),
             None => Ok(()),
@@ -121,6 +133,47 @@ fn external_launcher_seam_opens_files_and_terminals_without_spawning_processes()
     let job = ctrl_err.open_terminal_here();
     ctrl_err.apply_launch_result(job.run());
     assert_eq!(ctrl_err.error.as_deref(), Some("xdg-open missing"));
+}
+
+#[test]
+fn transfer_paths_capture_all_selected_entries_and_reject_trash_or_picker() {
+    let dir = temp_dir();
+    let one = dir.path().join("one.txt");
+    let two = dir.path().join("two");
+    fs::write(&one, "one").unwrap();
+    fs::create_dir(&two).unwrap();
+    let launcher = MockLauncher::ok();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_path_buf(),
+        SavedState::default(),
+        dir.path().to_path_buf(),
+        launcher.clone(),
+    );
+    ctrl.apply_initial_open(init.run());
+    let one_idx = ctrl.pane().entries.iter().position(|entry| entry.path == one).unwrap();
+    let two_idx = ctrl.pane().entries.iter().position(|entry| entry.path == two).unwrap();
+    ctrl.pane_mut().select(one_idx, false, false);
+    ctrl.pane_mut().select(two_idx, true, false);
+    let mut selected = ctrl.transfer_paths(false).unwrap();
+    selected.sort();
+    assert_eq!(selected, vec![one.clone(), two.clone()]);
+    let calls = Arc::clone(&launcher);
+    let job = LaunchJob {
+        launcher,
+        kind: LaunchKind::SendToDevice(vec![one.clone(), two.clone()]),
+    };
+    assert_eq!(job.run().status.as_deref(), Some("Opened Transfer"));
+    assert_eq!(
+        calls.calls(),
+        vec![LaunchCall::Transfer(
+            "com.crowbaros.Transfer.desktop".into(),
+            vec![one.to_string_lossy().into_owned(), two.to_string_lossy().into_owned()],
+        )]
+    );
+
+    ctrl.pane_mut().location = Location::Trash;
+    assert!(ctrl.transfer_paths(false).is_err());
+    assert!(ctrl.transfer_paths(true).is_err());
 }
 
 #[test]

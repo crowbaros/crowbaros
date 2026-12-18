@@ -12,6 +12,7 @@ pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_file(&self, path: &Path) -> Result<(), String>;
     fn open_terminal(&self, dir: &Path) -> Result<(), String>;
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
+    fn open_transfer(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -34,6 +35,12 @@ impl ExternalLauncher for SystemLauncher {
             .map_err(|e| format!("Could not open file with xdg-open: {e}"))?;
         reap(child);
         Ok(())
+    }
+
+    fn open_transfer(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
+        crowbar_actions::apps::start(args)
+            .map(|_| ())
+            .map_err(|error| error.message)
     }
 
     fn open_terminal(&self, dir: &Path) -> Result<(), String> {

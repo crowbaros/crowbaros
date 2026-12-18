@@ -397,6 +397,7 @@ impl ThemePicture {
 
 pub(super) enum LaunchKind {
     CreateTheme(ThemePicture),
+    SendToDevice(Vec<PathBuf>),
     OpenFile(PathBuf),
     OpenTerminal(PathBuf),
 }
@@ -419,6 +420,26 @@ impl LaunchJob {
                 .open_file(&path)
                 .map(|()| format!("Opened {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"))),
             LaunchKind::OpenTerminal(dir) => self.launcher.open_terminal(&dir).map(|()| "Opened terminal".into()),
+            LaunchKind::SendToDevice(paths) => {
+                let files = paths
+                    .iter()
+                    .map(|path| {
+                        path.to_str()
+                            .ok_or_else(|| "Choose files with displayable paths.".to_owned())
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string());
+                files
+                    .and_then(|files| {
+                        self.launcher.open_transfer(&crowbar_actions::apps::AppsStartArgs {
+                            id: "com.crowbaros.Transfer.desktop".into(),
+                            files: files.into_iter().map(str::to_owned).collect(),
+                            link: None,
+                            start_for: None,
+                        })
+                    })
+                    .map(|()| "Opened Transfer".into())
+            }
             LaunchKind::CreateTheme(picture) => picture
                 .launch_args()
                 .and_then(|args| self.launcher.open_theme_studio(&args))
