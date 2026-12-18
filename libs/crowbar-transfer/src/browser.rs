@@ -169,10 +169,9 @@ impl Session {
     }
 
     fn files(&self) -> Vec<StagedFileInfo> {
-        self.live()
-            .as_ref()
-            .map(|live| live.staged.iter().map(|item| item.info.clone()).collect())
-            .unwrap_or_default()
+        self.live().as_ref().map_or_else(Vec::new, |live| {
+            live.staged.iter().map(|item| item.info.clone()).collect()
+        })
     }
 
     fn file(&self, id: &str) -> Option<Arc<StagedFile>> {
