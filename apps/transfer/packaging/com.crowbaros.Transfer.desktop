@@ -2,9 +2,9 @@
 Type=Application
 Name=Transfer
 Comment=Send and receive files, folders, and text with nearby devices
-Exec=crowbaros-transfer %F
+Exec=crowbaros-transfer -- %F
 Icon=com.crowbaros.Transfer
 Terminal=false
-Categories=Network;Utility;FileTransfer;
-Keywords=Transfer;LocalSend;Nearby;Device;Share;
+Categories=Network;FileTransfer;
+Keywords=LocalSend;Nearby;Device;Share;
 StartupWMClass=com.crowbaros.Transfer

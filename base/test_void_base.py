@@ -887,7 +887,7 @@ class Desktop(BuildFixture):
         self.assertIn('crowbaros-transfer', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-transfer'], 'apps/transfer')
         entry = 'apps/transfer/packaging/com.crowbaros.Transfer.desktop'
-        self.assertIn('Exec=crowbaros-transfer %F', (rootfs.ROOT / entry).read_text().splitlines())
+        self.assertIn('Exec=crowbaros-transfer -- %F', (rootfs.ROOT / entry).read_text().splitlines())
         self.assertIn(entry, (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_viewer_is_built_with_pdf_tools_and_installed_mime_handlers(self):
