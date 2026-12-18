@@ -45,9 +45,8 @@ impl Service {
         desktop: SyncSender<desktop::Notice>,
         timeout: Duration,
     ) -> io::Result<Self> {
-        let mut config = store.load().map_err(io::Error::other)?;
+        let config = store.load().map_err(io::Error::other)?;
         let enabled = config.discoverable;
-        config.discoverable = false;
         let identity = Identity::load_or_generate(state_dir).map_err(io::Error::other)?;
         let shared = Arc::new(Shared {
             identity,
@@ -55,39 +54,53 @@ impl Service {
             timeout,
             state: Mutex::new(State::new(config, desktop)),
         });
-        let service = Self {
+        let network = if enabled {
+            match Network::prepare(address, &shared).and_then(Network::activate) {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    eprintln!("Could not start LocalSend listeners: {error}");
+                    shared.lock().config.discoverable = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(Self {
             shared,
             address,
-            network: Mutex::default(),
-        };
-        if enabled && let Err(error) = service.configure(|config| config.discoverable = true) {
-            eprintln!("Could not start LocalSend listeners: {error}");
-        }
-        Ok(service)
+            network: Mutex::new(network),
+        })
     }
 
-    fn configure(&self, change: impl FnOnce(&mut TransferConfig)) -> io::Result<Reply> {
+    fn configure(&self, discoverable: Option<bool>, change: impl FnOnce(&mut TransferConfig)) -> io::Result<Reply> {
         let mut network = self
             .network
             .lock()
             .map_err(|_| io::Error::other("Listener unavailable"))?;
         let mut state = self.shared.lock();
-        let mut config = state.config.clone();
-        change(&mut config);
-        config.validate().map_err(io::Error::other)?;
-        if config.download_dir != state.config.download_dir {
-            crowbar_fs::refuse_symlink_ancestors(Path::new(&config.download_dir))?;
-        }
-        let prepared = if config.discoverable && network.is_none() {
-            Some(Network::prepare(self.address, &self.shared)?)
-        } else {
-            None
-        };
-        self.shared.store.save(&config).map_err(io::Error::other)?;
+        let mut prepared = None;
+        let mut config = self
+            .shared
+            .store
+            .update(|config| {
+                change(config);
+                if config.download_dir != state.config.download_dir {
+                    crowbar_fs::refuse_symlink_ancestors(Path::new(&config.download_dir))?;
+                }
+                if let Some(enabled) = discoverable {
+                    config.discoverable = enabled;
+                    if enabled && network.is_none() {
+                        prepared = Some(Network::prepare(self.address, &self.shared)?);
+                    }
+                }
+                Ok(())
+            })
+            .map_err(io::Error::other)?;
         if let Some(listener) = prepared {
-            listener.activate()?;
-            *network = Some(listener);
+            *network = Some(listener.activate()?);
         }
+        config.discoverable = discoverable.unwrap_or(network.is_some());
         state.configure(config.clone());
         drop(state);
         if !config.discoverable {
@@ -114,10 +127,7 @@ impl Service {
                 download_dir,
                 trust_peer,
                 revoke_peer,
-            } => self.configure(|config| {
-                if let Some(enabled) = discoverable {
-                    config.discoverable = enabled;
-                }
+            } => self.configure(discoverable, |config| {
                 if let Some(alias) = alias {
                     config.alias = alias;
                 }
@@ -217,7 +227,14 @@ impl Service {
         stream.set_write_timeout(timeout)?;
         let request = read_request(&mut BufReader::new(&stream));
         if matches!(request, Ok(Request::Events)) {
-            let events = self.shared.lock().subscribe(&stream);
+            let Some(events) = self.shared.lock().subscribe(&stream) else {
+                return write_reply(
+                    &mut stream,
+                    &Reply::Error {
+                        message: "Too many transfer event subscribers.".into(),
+                    },
+                );
+            };
             let result = publish(&mut stream, events);
             self.shared.lock().unsubscribe(&stream);
             return result;

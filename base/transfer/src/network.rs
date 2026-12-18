@@ -49,8 +49,9 @@ impl Network {
         })
     }
 
-    pub(super) fn activate(&self) -> io::Result<()> {
-        (&self.wake).write_all(&[1])
+    pub(super) fn activate(mut self) -> io::Result<Self> {
+        self.wake.write_all(&[1])?;
+        Ok(self)
     }
 }
 

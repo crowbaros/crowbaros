@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 const MAX_INCOMING: usize = 16;
 const MAX_OUTGOING: usize = 2;
+const MAX_SUBSCRIBERS: usize = 24;
 const MAX_PENDING: usize = 8;
 const MAX_FROM_ONE_ADDRESS: usize = 2;
 const MAX_RECENT: usize = 64;
@@ -90,7 +91,8 @@ impl Shared {
     }
 }
 
-pub(super) fn pin(config: &mut TransferConfig, peer: TrustedPeer) {
+pub(super) fn pin(config: &mut TransferConfig, mut peer: TrustedPeer) {
+    peer.fingerprint.make_ascii_uppercase();
     config
         .trusted_peers
         .retain(|known| !known.fingerprint.eq_ignore_ascii_case(&peer.fingerprint));
@@ -143,10 +145,13 @@ impl State {
         }
     }
 
-    pub(super) fn subscribe(&mut self, stream: &UnixStream) -> mpsc::Receiver<Arc<Event>> {
+    pub(super) fn subscribe(&mut self, stream: &UnixStream) -> Option<mpsc::Receiver<Arc<Event>>> {
+        if self.listeners.len() >= MAX_SUBSCRIBERS {
+            return None;
+        }
         let (sender, receiver) = mpsc::sync_channel(32);
         self.listeners.insert(stream.as_raw_fd(), sender);
-        receiver
+        Some(receiver)
     }
 
     pub(super) fn unsubscribe(&mut self, stream: &UnixStream) {
@@ -570,8 +575,8 @@ mod tests {
     fn subscriptions_end_independently_even_during_a_quiet_period() {
         let mut state = State::new(TransferConfig::default(), mpsc::sync_channel(1).0);
         let (one, two) = UnixStream::pair().unwrap();
-        let first = state.subscribe(&one);
-        let second = state.subscribe(&two);
+        let first = state.subscribe(&one).unwrap();
+        let second = state.subscribe(&two).unwrap();
         state.unsubscribe(&one);
         drop(one);
         assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected)));

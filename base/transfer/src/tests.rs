@@ -140,6 +140,53 @@ fn a_symlinked_download_folder_is_refused_before_it_is_saved() {
 }
 
 #[test]
+fn an_occupied_port_at_startup_preserves_the_saved_choice_across_unrelated_edits() {
+    let block = TcpListener::bind(local()).unwrap();
+    let address = block.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        Service::new(
+            config(dir.path()),
+            &dir.path().join("identity"),
+            address,
+            sync_channel(16).0,
+            WAIT,
+        )
+        .unwrap()
+    };
+    let store = config(dir.path());
+    let mut saved = TransferConfig::with_defaults("Desk", "/downloads");
+    saved.discoverable = true;
+    store.save(&saved).unwrap();
+    let service = start();
+    assert!(!service.shared.lock().config.discoverable);
+    let changed = service
+        .handle(Request::Set {
+            discoverable: None,
+            alias: Some("Studio".into()),
+            download_dir: None,
+            trust_peer: None,
+            revoke_peer: None,
+        })
+        .unwrap();
+    assert!(matches!(changed, Reply::Config { config } if !config.discoverable));
+    saved.alias = "Studio".into();
+    assert_eq!(store.load().unwrap(), saved);
+    drop(service);
+    drop(block);
+    let settings = dir.path().join("config/settings.json");
+    let original = fs::File::open(&settings).unwrap();
+    let service = start();
+    assert!(service.shared.lock().config.discoverable);
+    assert_eq!(
+        original.metadata().unwrap().ino(),
+        fs::metadata(&settings).unwrap().ino()
+    );
+    service.handle(toggle(false)).unwrap();
+    assert!(!store.load().unwrap().discoverable);
+}
+
+#[test]
 fn off_binds_nothing_and_toggle_releases_both_protocols_even_during_a_handshake() {
     let block = UdpSocket::bind(local()).unwrap();
     let address = block.local_addr().unwrap();
@@ -261,8 +308,7 @@ fn unverified_claim_never_auto_accepts_or_creates_a_persistent_pin() {
     let fingerprint = "a".repeat(64);
     fixture
         .service
-        .configure(|config| {
-            config.discoverable = true;
+        .configure(Some(true), |config| {
             pin(
                 config,
                 TrustedPeer {
@@ -272,6 +318,10 @@ fn unverified_claim_never_auto_accepts_or_creates_a_persistent_pin() {
             );
         })
         .unwrap();
+    assert_eq!(
+        config(fixture.dir.path()).load().unwrap().trusted_peers[0].fingerprint,
+        fingerprint.to_ascii_uppercase()
+    );
     let transfer = TransferRecord {
         id: "incoming".into(),
         sender: "Phone".into(),
@@ -401,6 +451,15 @@ fn live_discovery_ambiguous_names_and_cancel_use_the_same_local_service_as_the_c
 fn event(reader: &mut BufReader<UnixStream>) -> Event {
     let frame = crowbar_ipc::line::read_buffered_bounded_bytes(reader, MAX_FRAME, false).unwrap();
     serde_json::from_slice(&frame).unwrap()
+}
+
+#[test]
+fn subscriptions_leave_room_for_status_and_reconfiguration() {
+    let fixture = Fixture::new(local(), WAIT);
+    let _streams = (0..24).map(|_| fixture.events()).collect::<Vec<_>>();
+    assert!(matches!(fixture.call(Request::Events), Reply::Error { .. }));
+    assert!(matches!(fixture.call(toggle(true)), Reply::Config { .. }));
+    assert!(fixture.status().config.discoverable);
 }
 
 #[test]
