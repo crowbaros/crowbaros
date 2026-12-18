@@ -51,6 +51,22 @@ fn published_multicast_shape_round_trips_on_loopback_and_expires_from_the_latest
 }
 
 #[test]
+fn unverified_announcements_cannot_redirect_a_live_device_or_prolong_its_address() {
+    let mut discovery = Discovery::new();
+    let first = "192.0.2.1:53317".parse().unwrap();
+    let second = "192.0.2.2:53317".parse().unwrap();
+    let mut info = Announcement::local("Desk", &"a".repeat(64), PORT);
+    let peer = discovery.announce(first, info.clone(), 1).unwrap();
+    assert!(discovery.announce(second, info.clone(), 2).is_err());
+    info.port += 1;
+    assert!(discovery.announce(first, info.clone(), 3).is_err());
+    assert_eq!(discovery.peers(4), [peer]);
+    assert!(discovery.announce(second, info.clone(), 1 + PEER_TTL.as_secs()).is_ok());
+    let moved = discovery.record(first, info, 2 + PEER_TTL.as_secs(), true).unwrap();
+    assert_eq!(moved.address, first.ip().to_string());
+}
+
+#[test]
 fn malformed_oversized_or_unencrypted_devices_never_enter_the_cache() {
     let mut nearby = Discovery::new();
     let source = "192.0.2.4:53317".parse().unwrap();

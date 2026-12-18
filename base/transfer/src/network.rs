@@ -71,7 +71,7 @@ struct Link {
 }
 
 impl Link {
-    fn remember(&self, source: SocketAddr, info: Announcement) -> Option<Peer> {
+    fn remember(&self, source: SocketAddr, info: Announcement, verified: bool) -> Option<Peer> {
         if self.shared.identity.fingerprint.eq_ignore_ascii_case(&info.fingerprint) {
             return None;
         }
@@ -79,7 +79,7 @@ impl Link {
         if self.stop.is_cancelled() {
             return None;
         }
-        state.discover(source, info)
+        state.discover(source, info, verified)
     }
 }
 
@@ -92,8 +92,8 @@ impl Inbox for Link {
         )
     }
 
-    fn register(&self, source: SocketAddr, peer: Announcement) {
-        self.remember(source, peer);
+    fn register(&self, source: SocketAddr, peer: Announcement, verified: bool) {
+        self.remember(source, peer, verified);
     }
 
     fn approve(&self, offer: &TransferRecord, cancel: &Cancellation, connection: &TcpStream) -> Option<PathBuf> {
@@ -185,7 +185,7 @@ fn receive_announcement(udp: &DiscoveryListener, link: &Arc<Link>, registrations
         return;
     };
     let respond = info.announce;
-    let Some(peer) = link.remember(source, info) else {
+    let Some(peer) = link.remember(source, info, false) else {
         return;
     };
     if respond {
@@ -196,7 +196,7 @@ fn receive_announcement(udp: &DiscoveryListener, link: &Arc<Link>, registrations
                 return;
             }
             match register(&link.shared.identity, &peer, &link.local()) {
-                Ok(remote) => link.register(source, remote),
+                Ok(remote) => link.register(source, remote, true),
                 Err(_) => {
                     let _ = fallback.try_send(());
                 }

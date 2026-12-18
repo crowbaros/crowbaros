@@ -20,7 +20,7 @@ const SESSION_IDLE: Duration = Duration::from_secs(120);
 
 pub trait Inbox {
     fn local(&self) -> Announcement;
-    fn register(&self, source: SocketAddr, peer: Announcement);
+    fn register(&self, source: SocketAddr, peer: Announcement, verified: bool);
     fn approve(&self, offer: &TransferRecord, cancel: &Cancellation, connection: &TcpStream) -> Option<PathBuf>;
     fn report(&self, event: Event);
 }
@@ -28,6 +28,7 @@ pub trait Inbox {
 pub struct Receiver {
     tls: Arc<ServerConfig>,
     sessions: Mutex<HashMap<String, Session>>,
+    waiting: Arc<()>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -47,7 +48,7 @@ struct Session {
     last_activity: Instant,
 }
 
-type Connection = StreamOwned<ServerConnection, TcpStream>;
+type Connection = StreamOwned<ServerConnection, http::Incoming>;
 type Answer = Result<Option<Vec<u8>>, u16>;
 
 fn json(value: &impl serde::Serialize) -> Answer {
@@ -59,15 +60,15 @@ impl Receiver {
         Ok(Self {
             tls: Arc::new(identity.server_config().map_err(invalid)?),
             sessions: Mutex::default(),
+            waiting: Arc::new(()),
         })
     }
 
     pub fn serve(&self, socket: TcpStream, inbox: &impl Inbox) -> io::Result<()> {
         let address = socket.peer_addr()?;
-        socket.set_read_timeout(Some(IO_TIMEOUT))?;
         socket.set_write_timeout(Some(IO_TIMEOUT))?;
         let connection = ServerConnection::new(Arc::clone(&self.tls)).map_err(invalid)?;
-        let mut stream = BufReader::new(Connection::new(connection, socket));
+        let mut stream = BufReader::new(Connection::new(connection, http::Incoming::new(socket)));
         let answer = match http::request(&mut stream) {
             Ok(request) => {
                 let certificate = stream
@@ -118,17 +119,18 @@ impl Receiver {
                 peer.validate().map_err(|_| 400u16)?;
                 if sender
                     .fingerprint
-                    .is_some_and(|pin| !peer.fingerprint.eq_ignore_ascii_case(&pin))
+                    .as_ref()
+                    .is_some_and(|pin| !peer.fingerprint.eq_ignore_ascii_case(pin))
                 {
                     return Err(403);
                 }
-                inbox.register(address, peer);
+                inbox.register(address, peer, sender.fingerprint.is_some());
                 json(&inbox.local())
             }
             ("POST", PREPARE) => {
                 let data = request.body.collect(stream).map_err(|_| 400u16)?;
                 let offer = serde_json::from_slice(&data).map_err(|_| 400u16)?;
-                self.prepare(inbox, sender, offer, &stream.get_ref().sock)
+                self.prepare(inbox, sender, offer, &stream.get_ref().sock.socket)
             }
             ("POST", UPLOAD) => self.upload(inbox, sender, query, request.body, stream),
             ("POST", CANCEL) => self.cancel(inbox, sender, &parameter(query, "sessionId")?),
@@ -181,6 +183,14 @@ impl Receiver {
             accepted.files.insert(key.clone(), token.clone());
             remaining.insert(key, (token, file));
         }
+        self.expire(inbox);
+        let reservation = {
+            let sessions = self.sessions.lock().map_err(|_| 500u16)?;
+            if sessions.len() + Arc::strong_count(&self.waiting) > MAX_SESSIONS {
+                return Err(429);
+            }
+            Arc::clone(&self.waiting)
+        };
         let Some(destination) = inbox.approve(&record, &cancel, socket) else {
             return Err(403);
         };
@@ -206,14 +216,7 @@ impl Receiver {
         }
         record.paths.clear();
         let mut sessions = self.sessions.lock().map_err(|_| 500u16)?;
-        if sessions.len() >= MAX_SESSIONS {
-            drop(sessions);
-            inbox.report(Event::TransferFailed {
-                id,
-                message: "Too many transfers in progress".into(),
-            });
-            return Err(429);
-        }
+        drop(reservation);
         sessions.insert(
             id,
             Session {
@@ -256,7 +259,8 @@ impl Receiver {
             session.last_activity = Instant::now();
             (file, session.destination.clone(), session.cancel.clone())
         };
-        let _connection = cancel.watch(&stream.get_ref().sock).map_err(|_| 403u16)?;
+        let _connection = cancel.watch(&stream.get_ref().sock.socket).map_err(|_| 403u16)?;
+        stream.get_mut().sock.begin_upload().map_err(|_| 500u16)?;
         let input = body.reader(stream).map_err(|_| 400u16)?;
         let reader = ProgressReader {
             input,

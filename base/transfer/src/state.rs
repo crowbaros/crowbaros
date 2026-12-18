@@ -214,11 +214,11 @@ impl State {
         devices
     }
 
-    pub(super) fn discover(&mut self, address: SocketAddr, announcement: Announcement) -> Option<Peer> {
+    pub(super) fn discover(&mut self, address: SocketAddr, announcement: Announcement, verified: bool) -> Option<Peer> {
         if !self.config.discoverable {
             return None;
         }
-        let mut peer = self.peers.announce(address, announcement, now_seconds()).ok()?;
+        let mut peer = self.peers.record(address, announcement, now_seconds(), verified).ok()?;
         peer.trusted = self.config.trusts(&peer.fingerprint);
         self.broadcast(Event::Discovered { peer: peer.clone() });
         Some(peer)
@@ -455,7 +455,11 @@ mod tests {
         let mut state = State::new(config, mpsc::sync_channel(1).0);
         let source = SocketAddr::from(([192, 0, 2, 1], 53317));
         let target = state
-            .discover(source, Announcement::local("Phone", &"b".repeat(64), source.port()))
+            .discover(
+                source,
+                Announcement::local("Phone", &"b".repeat(64), source.port()),
+                false,
+            )
             .unwrap();
         let admit = |state: &mut State, index: usize, source: IpAddr| {
             let record = TransferRecord {
@@ -494,7 +498,11 @@ mod tests {
         let mut state = State::new(config, mpsc::sync_channel(1).0);
         let source = SocketAddr::from(([192, 0, 2, 1], 53317));
         let peer = state
-            .discover(source, Announcement::local("Phone", &"b".repeat(64), source.port()))
+            .discover(
+                source,
+                Announcement::local("Phone", &"b".repeat(64), source.port()),
+                false,
+            )
             .unwrap();
         for index in 0..=MAX_RECENT {
             state
@@ -521,7 +529,7 @@ mod tests {
         let source = SocketAddr::from(([127, 0, 0, 1], 53317));
         let alternate = "b".repeat(64);
         state
-            .discover(source, Announcement::local(alias, &alternate, source.port()))
+            .discover(source, Announcement::local(alias, &alternate, source.port()), false)
             .unwrap();
         assert_eq!(state.select(alias).unwrap().fingerprint, alternate.to_uppercase());
         let saved = TrustedPeer {
@@ -533,7 +541,11 @@ mod tests {
         assert!(state.select(alias).is_err());
         assert_eq!(state.select(&alternate).unwrap().alias, alias);
         state
-            .discover(source, Announcement::local(alias, &saved.fingerprint, source.port()))
+            .discover(
+                source,
+                Announcement::local(alias, &saved.fingerprint, source.port()),
+                false,
+            )
             .unwrap();
         assert!(state.select(alias).is_err());
         assert!(state.select(&saved.fingerprint).unwrap().trusted);
@@ -547,10 +559,10 @@ mod tests {
         let selector = "a".repeat(64);
         let source = SocketAddr::from(([127, 0, 0, 1], 53317));
         let alias = Announcement::local(&selector, &"b".repeat(64), source.port());
-        state.discover(source, alias).unwrap();
+        state.discover(source, alias, false).unwrap();
         assert!(state.select(&selector).is_err());
         let peer = Announcement::local("Phone", &selector, source.port());
-        state.discover(source, peer).unwrap();
+        state.discover(source, peer, false).unwrap();
         assert_eq!(state.select(&selector).unwrap().alias, "Phone");
     }
 

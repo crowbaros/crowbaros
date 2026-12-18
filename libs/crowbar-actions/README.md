@@ -389,6 +389,8 @@ item has a `path`, a text item has `text`, and a URL item has `url`. Text and
 HTTP(S) URLs are limited to 32 KiB each. LocalSend represents folders
 through relative paths on files. It omits empty directories. Paths must be
 UTF-8, and a batch can contain up to 256 files after expanding folders.
+The service reopens each selected file for upload and checks that its
+identity, length and change time still match the offer.
 For example, to send a link with JSON input, run
 
 ```sh

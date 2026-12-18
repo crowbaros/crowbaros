@@ -120,6 +120,28 @@ fn simultaneous_collisions_keep_every_body_without_overwriting() {
 }
 
 #[test]
+fn suffixes_fit_every_extension_length_utf8_width_and_decimal_width() {
+    for symbol in ["a", "ø", "雪", "🌒"] {
+        for extension_len in 0..=254 {
+            let mut name = symbol.repeat((255 - extension_len) / symbol.len());
+            name.push_str(&"x".repeat(255 - extension_len - name.len()));
+            if extension_len != 0 {
+                name.push('.');
+                name.push_str(&"e".repeat(extension_len - 1));
+            }
+            assert_eq!(name.len(), 255);
+            for digits in 1..=10 {
+                let index = 10_u32.saturating_pow(digits).saturating_sub(1);
+                let candidate = collision_name(&name, index).unwrap();
+                assert!(candidate.len() <= 255);
+                assert!(candidate.contains(&format!(" ({index})")));
+                assert!(sanitize_relative_path(Path::new(&candidate)).is_ok());
+            }
+        }
+    }
+}
+
+#[test]
 fn collision_suffixes_fit_a_full_length_utf8_name_even_with_a_long_extension() {
     let dir = tempfile::tempdir().unwrap();
     let writer = SafeWriter::new(dir.path()).unwrap();

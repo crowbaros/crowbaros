@@ -1,9 +1,54 @@
 // SPDX-License-Identifier: MIT
 
-use super::{MAX_METADATA, invalid};
+use super::{IO_TIMEOUT, MAX_METADATA, invalid};
 use std::io::{self, BufRead, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 const MAX_HEADER: usize = 16 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) struct Incoming {
+    pub socket: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl Incoming {
+    pub(super) fn new(socket: TcpStream) -> Self {
+        Self {
+            socket,
+            deadline: Some(Instant::now() + REQUEST_TIMEOUT),
+        }
+    }
+
+    pub(super) fn begin_upload(&mut self) -> io::Result<()> {
+        self.deadline = None;
+        self.socket.set_read_timeout(Some(IO_TIMEOUT))
+    }
+}
+
+impl Read for Incoming {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.socket.set_read_timeout(Some(remaining))?;
+        }
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for Incoming {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.socket.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
 
 pub(super) struct Request {
     pub method: String,
@@ -204,6 +249,45 @@ pub(super) fn reply(output: &mut impl Write, status: u16, body: &[u8]) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_handshake_and_request_share_a_deadline_but_an_approved_upload_can_keep_streaming() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut incoming = Incoming::new(listener.accept().unwrap().0);
+        let initial = incoming.deadline;
+        client.write_all(b"ab").unwrap();
+        let mut byte = [0];
+        incoming.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"a");
+        assert_eq!(incoming.deadline, initial);
+        incoming.deadline = Some(Instant::now());
+        assert_eq!(
+            incoming.read_exact(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        incoming.begin_upload().unwrap();
+        incoming.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"b");
+    }
+
+    #[test]
+    fn all_two_chunk_boundaries_and_reader_sizes_preserve_binary_data() {
+        let bytes: Vec<_> = (0_u8..=255).collect();
+        for split in 1..bytes.len() {
+            let mut encoded = Vec::new();
+            for slice in [&bytes[..split], &bytes[split..]] {
+                write!(encoded, "{:X}\r\n", slice.len()).unwrap();
+                encoded.extend_from_slice(slice);
+                encoded.extend_from_slice(b"\r\n");
+            }
+            encoded.extend_from_slice(b"0\r\n\r\n");
+            for size in [1, 2, 7, 31, 256, 1024] {
+                let mut stream = io::BufReader::with_capacity(size, encoded.as_slice());
+                assert_eq!(Body::Chunked.collect(&mut stream).unwrap(), bytes);
+            }
+        }
+    }
 
     #[test]
     fn header_and_metadata_limits_cover_partial_and_chunked_bodies() {

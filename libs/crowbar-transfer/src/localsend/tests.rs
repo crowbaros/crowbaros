@@ -26,7 +26,7 @@ impl Inbox for MemoryInbox {
         self.local.clone()
     }
 
-    fn register(&self, _: SocketAddr, peer: Announcement) {
+    fn register(&self, _: SocketAddr, peer: Announcement, _: bool) {
         self.registered.lock().unwrap().push(peer);
     }
 
@@ -158,6 +158,30 @@ impl Loopback {
             &serde_json::to_vec(&offer).unwrap(),
         )
     }
+}
+
+#[test]
+fn a_full_receiver_refuses_before_prompting_for_another_file() {
+    let pair = Loopback::new();
+    let mut sessions = Vec::new();
+    for _ in 0..16 {
+        let (status, approval) = pair.prepare(pair.offer("report"));
+        assert_eq!(status, 200);
+        sessions.push(approval["sessionId"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(pair.prepare(pair.offer("extra")).0, 429);
+    let reviews = pair
+        .inbox
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, Event::TransferPending { .. }))
+        .count();
+    assert_eq!(reviews, 16);
+    let cancel = format!("{CANCEL}?sessionId={}", sessions[0]);
+    assert_eq!(pair.request("POST", &cancel, &[]).0, 200);
+    assert_eq!(pair.prepare(pair.offer("extra")).0, 200);
 }
 
 #[test]
@@ -330,6 +354,36 @@ impl rustls::client::ResolvesClientCert for Anonymous {
     fn has_certs(&self) -> bool {
         false
     }
+}
+
+#[test]
+fn a_changed_file_cannot_be_sent_after_its_selection() {
+    let pair = Loopback::new();
+    let path = pair.dir.path().join("draft.txt");
+    let replacement = pair.dir.path().join("other.txt");
+    fs::write(&path, b"old").unwrap();
+    fs::write(&replacement, b"new").unwrap();
+    let item = TransferItem::File {
+        path: path.display().to_string(),
+    };
+    let outcome = send(
+        &pair.source,
+        pair.local(),
+        &pair.peer(),
+        &[item],
+        &Cancellation::default(),
+        |sent, _| {
+            if sent == 0 {
+                fs::rename(&replacement, &path).unwrap();
+            }
+        },
+    );
+    assert!(outcome.unwrap_err().to_string().contains("changed"));
+    assert!(!pair.inbox.destination.join("draft.txt").exists());
+    assert!(matches!(
+        pair.inbox.events.lock().unwrap().last(),
+        Some(Event::TransferCancelled { .. })
+    ));
 }
 
 #[test]

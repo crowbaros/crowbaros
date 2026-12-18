@@ -132,6 +132,16 @@ impl Discovery {
         announcement: Announcement,
         now: u64,
     ) -> Result<Peer, DiscoveryError> {
+        self.record(source, announcement, now, false)
+    }
+
+    pub fn record(
+        &mut self,
+        source: SocketAddr,
+        announcement: Announcement,
+        now: u64,
+        verified: bool,
+    ) -> Result<Peer, DiscoveryError> {
         announcement.validate()?;
         if !unicast(source.ip()) {
             return Err(DiscoveryError::Invalid);
@@ -147,6 +157,13 @@ impl Discovery {
             expires_at: now.saturating_add(PEER_TTL.as_secs()),
             trusted: false,
         };
+        if !verified
+            && let Some(known) = self.peers.get(&peer.fingerprint)
+            && known.expires_at > now
+            && (known.address != peer.address || known.port != peer.port)
+        {
+            return Err(DiscoveryError::Invalid);
+        }
         if self.peers.len() >= MAX_PEERS {
             self.expire(now);
             if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer.fingerprint) {

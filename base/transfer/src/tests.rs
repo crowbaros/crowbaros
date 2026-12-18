@@ -312,7 +312,7 @@ fn status_keeps_the_senders_outcome_after_a_real_decline_or_acceptance() {
         .service
         .shared
         .lock()
-        .discover(address, Announcement::local("Peer", pin, address.port()))
+        .discover(address, Announcement::local("Peer", pin, address.port()), false)
         .unwrap();
     let mut events = BufReader::new(sender.events());
     for accept in [false, true] {

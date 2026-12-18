@@ -170,12 +170,6 @@ impl<'a> Staged<'a> {
     }
 
     fn publish(mut self, name: &str) -> Result<String, WriterError> {
-        let original = Path::new(name);
-        let stem = original
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or(WriterError::InvalidPath)?;
-        let extension = &name[stem.len()..];
         let mut candidate = name.to_owned();
         for index in 2..=u32::MAX {
             match renameat_with(
@@ -196,21 +190,30 @@ impl<'a> Staged<'a> {
                     {
                         return Err(WriterError::InvalidPath);
                     }
-                    let suffix = format!(" ({index})");
-                    let (base, tail) = if suffix.len() + extension.len() >= 255 {
-                        (name, "")
-                    } else {
-                        (stem, extension)
-                    };
-                    let limit = 255 - suffix.len() - tail.len();
-                    let end = base.floor_char_boundary(limit.min(base.len()));
-                    candidate = format!("{}{suffix}{tail}", &base[..end]);
+                    candidate = collision_name(name, index)?;
                 }
                 Err(error) => return Err(io::Error::from(error).into()),
             }
         }
         Err(WriterError::Io(io::ErrorKind::AlreadyExists.into()))
     }
+}
+
+fn collision_name(name: &str, index: u32) -> Result<String, WriterError> {
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or(WriterError::InvalidPath)?;
+    let extension = &name[stem.len()..];
+    let suffix = format!(" ({index})");
+    let (base, tail) = if suffix.len() + extension.len() >= 255 {
+        (name, "")
+    } else {
+        (stem, extension)
+    };
+    let limit = 255 - suffix.len() - tail.len();
+    let end = base.floor_char_boundary(limit);
+    Ok(format!("{}{suffix}{tail}", &base[..end]))
 }
 
 impl Drop for Staged<'_> {

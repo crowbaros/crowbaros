@@ -11,18 +11,59 @@ use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat2};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(PartialEq, Eq)]
+struct FileVersion {
+    device: u64,
+    inode: u64,
+    length: u64,
+    change_time: (i64, i64),
+}
+
+impl From<&Metadata> for FileVersion {
+    fn from(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            length: metadata.len(),
+            change_time: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+enum Source {
+    File { path: PathBuf, version: FileVersion },
+    Message(Vec<u8>),
+}
+
+impl Source {
+    fn open(self) -> io::Result<Box<dyn Read>> {
+        match self {
+            Self::Message(bytes) => Ok(Box::new(Cursor::new(bytes))),
+            Self::File { path, version } => {
+                let file = open_source(CWD, &path)?;
+                let metadata = file.metadata()?;
+                if !metadata.is_file() || FileVersion::from(&metadata) != version {
+                    return Err(invalid("The selected file changed before sending"));
+                }
+                Ok(Box::new(file))
+            }
+        }
+    }
+}
+
 struct Batch {
     offer: Offer,
-    sources: BTreeMap<String, Box<dyn Read>>,
+    sources: BTreeMap<String, Source>,
 }
 
 impl Batch {
@@ -45,7 +86,7 @@ impl Batch {
                     if source.metadata()?.is_dir() != matches!(item, TransferItem::Folder { .. }) {
                         return Err(invalid("File or folder changed before sending"));
                     }
-                    batch.visit(source, Path::new(name), cancel, 0)?;
+                    batch.visit(source, path, Path::new(name), cancel, 0)?;
                 }
                 TransferItem::Text { text } | TransferItem::Url { url: text } => {
                     if text.is_empty() || text.len() > MAX_TEXT {
@@ -56,7 +97,7 @@ impl Batch {
                         text.len() as u64,
                         "text/plain",
                         (items.len() == 1).then(|| text.clone()),
-                        Box::new(Cursor::new(text.as_bytes().to_vec())),
+                        Source::Message(text.as_bytes().to_vec()),
                     )?;
                 }
             }
@@ -67,7 +108,7 @@ impl Batch {
         Ok(batch)
     }
 
-    fn visit(&mut self, file: File, name: &Path, cancel: &Cancellation, depth: usize) -> io::Result<()> {
+    fn visit(&mut self, file: File, path: &Path, name: &Path, cancel: &Cancellation, depth: usize) -> io::Result<()> {
         cancel.check()?;
         if depth >= 128 {
             return Err(invalid("Folder nesting exceeds 128 levels"));
@@ -80,7 +121,10 @@ impl Batch {
                 meta.len(),
                 "application/octet-stream",
                 None,
-                Box::new(file),
+                Source::File {
+                    path: path.to_owned(),
+                    version: FileVersion::from(&meta),
+                },
             );
         }
         if !meta.is_dir() {
@@ -92,6 +136,7 @@ impl Batch {
             if child != "." && child != ".." {
                 self.visit(
                     open_source(&file, Path::new(child))?,
+                    &path.join(child),
                     &name.join(child),
                     cancel,
                     depth + 1,
@@ -107,7 +152,7 @@ impl Batch {
         size: u64,
         mime: &str,
         preview: Option<String>,
-        source: Box<dyn Read>,
+        source: Source,
     ) -> io::Result<()> {
         if self.sources.len() == MAX_ITEMS {
             return Err(invalid(format!("A transfer can contain at most {MAX_ITEMS} files")));
@@ -271,7 +316,7 @@ pub fn send(
     for (id, token) in accepted.files {
         let source = batch
             .sources
-            .get_mut(&id)
+            .remove(&id)
             .ok_or_else(|| invalid("Missing source file"))?;
         let size = batch.offer.files[&id].size;
         let path = format!(
@@ -280,9 +325,11 @@ pub fn send(
             encoded(&id),
             encoded(&token)
         );
-        let result = client.post(&path, source, size, cancel, |n| {
-            sent += n;
-            progress(sent, selected);
+        let result = source.open().and_then(|mut reader| {
+            client.post(&path, reader.as_mut(), size, cancel, |n| {
+                sent += n;
+                progress(sent, selected);
+            })
         });
         match result {
             Ok((200..=299, _)) => {}
