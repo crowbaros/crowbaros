@@ -120,9 +120,9 @@ Chrome keeps its crash reports under its configuration folder,
 Each case before the theme extension cases ended by signaling the browser, and
 each wrote a report there. Those 19 reports, found by their creation times
 and by the throwaway profile each names, were deleted. The folder's 8 older
-reports were left as
-they were. The theme extension cases set `CHROME_CONFIG_HOME` to a folder
-under `/tmp`, and wrote no report into the person's home.
+reports were left as they were. The theme extension cases set
+`CHROME_CONFIG_HOME` to a folder under `/tmp`, and wrote no report into the
+person's home.
 
 ## Not run
 
