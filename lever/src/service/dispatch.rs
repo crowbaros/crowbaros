@@ -410,7 +410,13 @@ impl Service {
             ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
-            ClientRequest::CancelProjectCopy(request) => self.cancel_project_copy(&request),
+            ClientRequest::CancelProjectCopy(request) => {
+                let (outcome, cancelled) = self.cancel_project_copy(&request);
+                if let Some(cancelled) = cancelled {
+                    self.cancel_opening_copy_launches(&request.project, &cancelled);
+                }
+                outcome
+            }
             ClientRequest::OpenProject {
                 path,
                 create,

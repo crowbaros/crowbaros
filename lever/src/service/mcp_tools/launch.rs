@@ -3,8 +3,11 @@ mod setup;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
-use super::super::instances::{LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders};
+use super::super::instances::{
+    CancelledCopy, LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders,
+};
 use super::super::turns::RequestTarget;
+use super::super::wire::error_reply;
 use super::caller::{STALE, Source};
 use super::{
     Confirmation, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
@@ -90,8 +93,10 @@ impl PendingLaunch {
                 self.workspace = Workspace::Create(request);
                 Ok(true)
             }
-            LaunchCopyJoin::WaitForCancel => {
+            LaunchCopyJoin::WaitForCancel(mut request) => {
+                request.key = format!("launch-{}", crate::sys::random_hex(12));
                 self.stage = Stage::WaitingCopy;
+                self.workspace = Workspace::Create(request);
                 Ok(true)
             }
         }
@@ -313,14 +318,49 @@ impl Service {
     }
 
     pub(in super::super) fn retry_launch_after_copy(&mut self, peer: u64) -> RequestOutcome {
-        let Some(launch) = self.mcp.launches.remove(&peer) else {
+        let Some(mut launch) = self.mcp.launches.remove(&peer) else {
             return RequestOutcome::default();
         };
         let bridge = launch.source.is_some();
-        if !matches!(launch.stage, Stage::WaitingCopy) {
-            return respond(refused(CHANGED), bridge);
+        let outcome = match (&launch.stage, launch.approval(self)) {
+            (Stage::WaitingCopy, Ok(_)) => {
+                launch.stage = Stage::Opening;
+                launch.selection = None;
+                self.check_launch(peer, launch)
+            }
+            (Stage::WaitingCopy, Err(err)) => err,
+            _ => refused(CHANGED),
+        };
+        respond(outcome, bridge)
+    }
+
+    pub(in super::super) fn cancel_opening_copy_launches(&mut self, project: &str, cancelled: &CancelledCopy) {
+        let Some(request) = &cancelled.request else {
+            return;
+        };
+        let matching: Vec<u64> = self
+            .mcp
+            .launches
+            .extract_if(|_, launch| {
+                matches!(launch.stage, Stage::Opening)
+                    && launch.source.is_none()
+                    && launch.args == *request
+                    && launch.destination.project_id() == Some(project)
+                    && cancelled.folder.as_deref() == Some(launch.destination.cwd.as_str())
+            })
+            .map(|(peer_id, _)| peer_id)
+            .collect();
+        for peer_id in matching {
+            self.forget_project_check(peer_id);
+            self.reply_later(PeerReply {
+                peer_id,
+                message: error_reply(
+                    crate::project::ProjectError::Cancelled.code(),
+                    crate::project::ProjectError::Cancelled.message(),
+                ),
+                subscribe: None,
+            });
         }
-        self.handle_launch(peer, launch.args, launch.source)
     }
 
     pub(in super::super) fn checked_launch(

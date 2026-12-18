@@ -3802,11 +3802,17 @@ permission to list, read or wait for the other thread.
 A conflicting key, changed destination or unavailable thread cannot
 start another copy of the work. To start different work use a fresh key.
 
-Matching retries share one preparation. The person can
+Matching retries share one preparation, including while Lever is
+recording and publishing a copy after its creator disconnected. A
+matching retry that arrives while a previous preparation is being
+cancelled waits for cleanup to finish, rechecks the destination and
+prepares again; `working` is still returned once that job's time limit
+has passed. The person can
 [cancel preparation](#create-project-copy-project-copies-cancel-project-copy)
-until Lever records the copy. Stop all also stops pending launches.
-Stopping the caller leaves a thread that already started running
-independently.
+until Lever records the copy, which also cancels matching retries
+already submitted or waiting on that preparation. Stop all also stops
+pending launches. Stopping the caller leaves a thread that already
+started running independently.
 
 When a launch has a `request_id`, Lever reserves the recorded copy for
 that caller. The reservation survives a restart, a failed catalog check

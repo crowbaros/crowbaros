@@ -3,7 +3,7 @@ mod copies;
 
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 pub(super) use copies::PendingCopy;
-pub(in crate::service) use copies::{CopyCompletion, LaunchCopyJoin};
+pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
 use super::super::decode::{MainCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
@@ -757,6 +757,12 @@ impl Service {
             }
         }
         self.reply_later_all(replies);
+    }
+
+    pub(in crate::service) fn forget_project_check(&mut self, peer: u64) {
+        for job in &mut self.instances.projects {
+            job.forget(peer);
+        }
     }
 
     pub(in super::super) fn start_project_check(

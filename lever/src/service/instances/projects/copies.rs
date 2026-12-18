@@ -28,7 +28,12 @@ pub(in crate::service) enum CopyCompletion {
 pub(in crate::service) enum LaunchCopyJoin {
     None,
     Shared(Box<CreateProjectCopy>),
-    WaitForCancel,
+    WaitForCancel(Box<CreateProjectCopy>),
+}
+
+pub(in crate::service) struct CancelledCopy {
+    pub(in crate::service) request: Option<LaunchThread>,
+    pub(in crate::service) folder: Option<String>,
 }
 
 pub(in crate::service::instances) struct PendingCopy {
@@ -129,7 +134,7 @@ impl Service {
             }
             if job.cancel.load(Ordering::Relaxed) {
                 job.waiters.push(peer);
-                return Ok(LaunchCopyJoin::WaitForCancel);
+                return Ok(LaunchCopyJoin::WaitForCancel(Box::new(job.request.clone())));
             }
             job.peers.push(peer);
             return Ok(LaunchCopyJoin::Shared(Box::new(job.request.clone())));
@@ -137,8 +142,8 @@ impl Service {
         Ok(LaunchCopyJoin::None)
     }
 
-    pub(in crate::service) fn cancel_copy(&mut self, project: &str, key: &str) -> bool {
-        self.instances.copies.iter_mut().any(|job| {
+    pub(in crate::service) fn cancel_copy(&mut self, project: &str, key: &str) -> Option<CancelledCopy> {
+        for job in &mut self.instances.copies {
             let matches = job.request.project == project
                 && (job.request.key == key
                     || job.launch.as_ref().is_some_and(|launch| {
@@ -146,11 +151,27 @@ impl Service {
                     }));
             if matches && job.cancel() {
                 job.peers.append(&mut job.waiters);
-                true
-            } else {
-                false
+                return Some(CancelledCopy {
+                    request: job
+                        .launch
+                        .as_ref()
+                        .filter(|launch| launch.caller.is_none())
+                        .map(|launch| launch.request.clone()),
+                    folder: job.request.folder.clone(),
+                });
             }
-        })
+        }
+        None
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn expire_pending_copies_for_test(&mut self) {
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        for job in &mut self.instances.copies {
+            job.deadline = past;
+        }
     }
 
     pub(in crate::service) fn cancel_launch_copy(&mut self, peer: u64) {

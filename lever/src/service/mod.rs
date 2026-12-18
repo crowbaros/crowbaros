@@ -563,6 +563,142 @@ mod tests {
         assert!(activity < thread_updated);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn explicit_cancel_covers_in_flight_launch_folder_checks_without_cancelling_mismatched_requests() {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-lever-cancel-opening-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("text"), "original").unwrap();
+        let db_path = dir.join("lever.sqlite");
+        let store = Store::open(&db_path, wire::unix_now()).unwrap();
+        let mut service = Service::new(
+            store,
+            Some(crate::harness::HarnessConfig {
+                id: "fake".into(),
+                name: "Fake".into(),
+                program: "fake-harness".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                watch_paths: Vec::new(),
+                kind: crowbar_protocol::lever::HarnessKind::Acp,
+            }),
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let pid = std::process::id();
+        let person = crate::channel::PeerProcess {
+            pid,
+            start_time: crate::sys::start_time(pid),
+        };
+        let open = serde_json::json!({"op":"open-project","path":root});
+        assert!(
+            service
+                .handle_request_from(1, true, false, Some(person), &open, &mut log)
+                .reply
+                .is_none()
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let project = loop {
+            let effects = service.on_wake(&mut log);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
+                assert_eq!(reply.message["reply"], "project-saved", "{}", reply.message);
+                break reply.message["project"].as_str().unwrap().to_owned();
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let args = crowbar_protocol::lever::LaunchThread {
+            project: Some(project.clone()),
+            cwd: None,
+            create_folder: false,
+            plain_talk: false,
+            workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Copy(Box::default())),
+            title: None,
+            message: None,
+            instance: None,
+            model: None,
+            effort: None,
+            mode: None,
+            request_id: Some("race-cancel".into()),
+        };
+        let mut mismatched = args.clone();
+        mismatched.title = Some("Different".into());
+
+        assert!(service.handle_launch(1, args.clone(), None).reply.is_none());
+        assert!(service.handle_launch(2, args.clone(), None).reply.is_none());
+        assert!(service.handle_launch(5, mismatched, None).reply.is_none());
+
+        let mut checks = std::collections::HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while checks.len() < 3 {
+            for (peer, check, result) in service.checked_projects() {
+                if let (Some(peer), instances::ProjectCheck::Launch { folders, .. }) = (peer, check) {
+                    checks.insert(peer, (folders, result));
+                }
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let (f1, r1) = checks.remove(&1).unwrap();
+        assert!(service.checked_launch(1, &f1, &r1, &mut log).reply.is_none());
+
+        let cancel = serde_json::json!({"op":"cancel-project-copy","project":project,"key":"race-cancel"});
+        let cancelled = service
+            .handle_request_from(3, true, false, Some(person), &cancel, &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(cancelled["reply"], "ok", "{cancelled}");
+
+        let (f2, r2) = checks.remove(&2).unwrap();
+        assert!(service.checked_launch(2, &f2, &r2, &mut log).reply.is_none());
+
+        let (f5, r5) = checks.remove(&5).unwrap();
+        let mismatch_reply = service.checked_launch(5, &f5, &r5, &mut log).reply.unwrap();
+        assert_eq!(
+            serde_json::to_value(&mismatch_reply).unwrap()["code"],
+            "invalid-request"
+        );
+
+        let mut replies = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while replies.len() < 2 {
+            replies.extend(service.on_wake(&mut log).replies);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replies.len(), 2);
+        assert_eq!(
+            replies.iter().find(|r| r.peer_id == 1).unwrap().message["code"],
+            "cancelled"
+        );
+        assert_eq!(
+            replies.iter().find(|r| r.peer_id == 2).unwrap().message["code"],
+            "cancelled"
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let counts: (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};

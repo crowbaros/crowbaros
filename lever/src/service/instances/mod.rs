@@ -6,7 +6,7 @@ mod ops;
 mod projects;
 
 pub(super) use projects::{
-    ActionFolders, AutomaticStart, CheckedActions, CopyCompletion, DirectoryRequest, LaunchCallerFolder,
+    ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CopyCompletion, DirectoryRequest, LaunchCallerFolder,
     LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope, ReviewFolders, ScopeCheck,
     VerifiedScope,
 };
