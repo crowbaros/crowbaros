@@ -348,3 +348,183 @@ fn a_retry_during_preparation_never_switches_to_a_new_root_default() {
     assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0);
     assert_eq!(handle.spawns(), 0);
 }
+
+fn drive_launch_replies(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    expected: usize,
+) -> Vec<(u64, Value)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut replies = Vec::new();
+    let mut initialized = false;
+    while replies.len() < expected {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} launch replies, got {replies:?}"
+        );
+        if !initialized && handle.spawns() > 0 {
+            handle.push_event(HarnessEvent::Initialized);
+            for reply in svc.on_harness_readable(log).replies {
+                replies.push((reply.peer_id, reply.message));
+            }
+            initialized = true;
+        }
+        for call in handle.take_calls() {
+            if let RecordedCall::ProbeModels { cwd } = call {
+                let mut catalog = one_model_catalog("fake-model");
+                catalog.modes = vec!["ask-first".into()];
+                handle.push_event(HarnessEvent::ModelsProbed {
+                    cwd,
+                    result: Ok(catalog),
+                });
+                for reply in svc.on_harness_readable(log).replies {
+                    replies.push((reply.peer_id, reply.message));
+                }
+            }
+        }
+        for reply in svc.on_wake(log).replies {
+            replies.push((reply.peer_id, reply.message));
+        }
+        if replies.len() < expected {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    replies
+}
+
+#[test]
+fn retries_wait_for_a_disconnected_copy_to_cancel_or_publish_and_launch_once() {
+    for saved_before_disconnect in [false, true] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let start =
+            json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"concurrent"});
+        prepare_launch(&mut svc, &mut log, &start);
+        let copies = state.0.join("copies");
+        let staging = fs::read_dir(&copies).unwrap().next().unwrap().unwrap().file_name();
+        let first_id = staging
+            .to_str()
+            .unwrap()
+            .strip_prefix(".preparing-")
+            .unwrap()
+            .to_owned();
+        if saved_before_disconnect {
+            assert!(svc.on_wake(&mut log).replies.is_empty());
+        }
+        svc.on_peer_gone(1);
+        for peer in [2, 3] {
+            let immediate = request(&mut svc, &mut log, peer, &start);
+            assert!(
+                immediate.is_none(),
+                "saved={saved_before_disconnect} peer={peer}: {immediate:?}"
+            );
+        }
+        let replies = drive_launch_replies(&mut svc, &handle, &mut log, 2);
+        let second = &replies.iter().find(|(p, _)| *p == 2).unwrap().1;
+        let third = &replies.iter().find(|(p, _)| *p == 3).unwrap().1;
+        assert_eq!(second["reply"], "thread-launched", "{second}");
+        assert_eq!(third["reply"], "thread-launched", "{third}");
+        assert_eq!(second["thread_id"], third["thread_id"]);
+        assert_eq!(second["copy_id"], third["copy_id"]);
+        if saved_before_disconnect {
+            assert_eq!(second["copy_id"], first_id);
+        } else {
+            assert_ne!(second["copy_id"], first_id);
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let counts: (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1));
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn retry_after_explicit_cancel_waits_and_launches_while_cancel_stop_and_disconnect_end_a_waiter() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+    let project = open(&mut svc, &mut log, &root);
+    fs::write(root.0.join("text"), "original").unwrap();
+    let start =
+        json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"retry-after-cancel"});
+    prepare_launch(&mut svc, &mut log, &start);
+    let cancel = json!({"op":"cancel-project-copy","project":project,"key":"retry-after-cancel"});
+    assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
+    assert!(request(&mut svc, &mut log, 2, &start).is_none());
+    let replies = drive_launch_replies(&mut svc, &handle, &mut log, 2);
+    assert_eq!(replies.iter().find(|(p, _)| *p == 1).unwrap().1["code"], "cancelled");
+    assert_eq!(
+        replies.iter().find(|(p, _)| *p == 2).unwrap().1["reply"],
+        "thread-launched"
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let counts: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM project_copies), (SELECT count(*) FROM threads)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (1, 1));
+
+    for action in ["cancel", "stop", "disconnect"] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&state, full_capabilities(), None);
+        let idle = svc.wait_poll_fds().len();
+        let project = open(&mut svc, &mut log, &root);
+        fs::write(root.0.join("text"), "original").unwrap();
+        let start = json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"request_id":"work"});
+        prepare_launch(&mut svc, &mut log, &start);
+        svc.on_peer_gone(1);
+        assert!(request(&mut svc, &mut log, 2, &start).is_none());
+        match action {
+            "cancel" => {
+                let cancel = json!({"op":"cancel-project-copy","project":project,"key":"work"});
+                assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
+            }
+            "stop" => {
+                let stopped = request(&mut svc, &mut log, 3, &json!({"op":"stop-all"})).unwrap();
+                assert_eq!(stopped["stopped"], json!([]));
+            }
+            _ => svc.on_peer_gone(2),
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut replies = Vec::new();
+        while svc.wait_poll_fds().len() > idle {
+            replies.extend(svc.on_wake(&mut log).replies);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replies.len(), usize::from(action != "disconnect"), "{action}");
+        for reply in replies {
+            assert_eq!(reply.peer_id, 2);
+            assert_eq!(
+                reply.message["code"],
+                if action == "cancel" { "cancelled" } else { "refused" }
+            );
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let counts: (i64, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM project_copies),
+                 (SELECT count(*) FROM launch_requests), (SELECT count(*) FROM threads)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 0), "{action}");
+        assert_eq!(handle.spawns(), 0, "{action}");
+        assert_eq!(fs::read_dir(state.0.join("copies")).unwrap().count(), 0, "{action}");
+    }
+}

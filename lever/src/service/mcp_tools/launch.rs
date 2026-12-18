@@ -3,7 +3,7 @@ mod setup;
 mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
-use super::super::instances::{LaunchCallerFolder, ProjectCheck, ProjectResult, ReviewFolders};
+use super::super::instances::{LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders};
 use super::super::turns::RequestTarget;
 use super::caller::{STALE, Source};
 use super::{
@@ -56,6 +56,7 @@ enum Stage {
     Opening,
     PrepareApproved,
     Copying,
+    WaitingCopy,
     Selecting(Instant),
     Ready,
     Approved,
@@ -76,19 +77,24 @@ pub(super) struct PendingLaunch {
 impl PendingLaunch {
     fn join_copy(&mut self, service: &mut Service, peer: u64) -> Result<bool, RequestOutcome> {
         let caller = self.source.as_ref().map(|s| s.thread.as_str());
-        let Some(request) = service.join_launch_copy(
+        match service.join_launch_copy(
             peer,
             caller,
             &self.args,
             self.destination.project_id(),
             &self.destination.cwd,
-        )?
-        else {
-            return Ok(false);
-        };
-        self.stage = Stage::Copying;
-        self.workspace = Workspace::Create(request);
-        Ok(true)
+        )? {
+            LaunchCopyJoin::None => Ok(false),
+            LaunchCopyJoin::Shared(request) => {
+                self.stage = Stage::Copying;
+                self.workspace = Workspace::Create(request);
+                Ok(true)
+            }
+            LaunchCopyJoin::WaitForCancel => {
+                self.stage = Stage::WaitingCopy;
+                Ok(true)
+            }
+        }
     }
 
     fn approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
@@ -304,6 +310,17 @@ impl Service {
             Err(error) => request::project_error(error),
         };
         respond(outcome, bridge)
+    }
+
+    pub(in super::super) fn retry_launch_after_copy(&mut self, peer: u64) -> RequestOutcome {
+        let Some(launch) = self.mcp.launches.remove(&peer) else {
+            return RequestOutcome::default();
+        };
+        let bridge = launch.source.is_some();
+        if !matches!(launch.stage, Stage::WaitingCopy) {
+            return respond(refused(CHANGED), bridge);
+        }
+        self.handle_launch(peer, launch.args, launch.source)
     }
 
     pub(in super::super) fn checked_launch(

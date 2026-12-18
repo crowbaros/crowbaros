@@ -2,8 +2,8 @@ mod actions;
 mod copies;
 
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
-pub(in crate::service) use copies::CopyCompletion;
 pub(super) use copies::PendingCopy;
+pub(in crate::service) use copies::{CopyCompletion, LaunchCopyJoin};
 
 use super::super::decode::{MainCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};

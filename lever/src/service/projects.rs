@@ -97,7 +97,7 @@ impl Service {
         }
     }
 
-    pub(super) fn cancel_project_copy(&self, request: &CancelProjectCopy) -> RequestOutcome {
+    pub(super) fn cancel_project_copy(&mut self, request: &CancelProjectCopy) -> RequestOutcome {
         if !copies::valid_id(&request.project) || !copies::valid_id(&request.key) {
             return error_outcome(ErrorCode::InvalidRequest, "Check the project ID and copy request key.");
         }

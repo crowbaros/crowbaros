@@ -168,6 +168,10 @@ impl Service {
                     let outcome = self.launch_copy_ready(peer, result);
                     effects.push_outcome(Some(peer), outcome);
                 }
+                CopyCompletion::RetryLaunch(peer) => {
+                    let outcome = self.retry_launch_after_copy(peer);
+                    effects.push_outcome(Some(peer), outcome);
+                }
             }
         }
         effects.broadcasts.extend(self.advance_changes(log));
