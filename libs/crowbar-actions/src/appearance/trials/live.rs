@@ -41,6 +41,17 @@ enum PictureSource {
     Study(Recipe),
 }
 
+impl PictureSource {
+    fn satisfies(&self, request: &Self) -> bool {
+        match (self, request) {
+            (Self::Catalog(theme, name, _), Self::Catalog(next, background, None)) => {
+                theme == next && name == background
+            }
+            _ => self == request,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Palette {
     Settings(Box<EditPreview<ActiveTheme>>),
@@ -151,7 +162,7 @@ impl LiveEdit {
             PictureSource::Keep | PictureSource::Builtin => None,
             PictureSource::Personal(photo) => Some(photo.0),
             _ => {
-                if cache.as_ref().is_none_or(|cached| !cached.matches(&picture)) {
+                if cache.as_ref().is_none_or(|cached| !cached.source.satisfies(&picture)) {
                     *cache = Some(Cached::load(paths, picture, cancelled)?);
                 }
                 cache.as_ref().map(|cached| cached.pixels.clone())
@@ -177,15 +188,6 @@ struct Cached {
 }
 
 impl Cached {
-    fn matches(&self, picture: &PictureSource) -> bool {
-        match (&self.source, picture) {
-            (PictureSource::Catalog(theme, name, _), PictureSource::Catalog(next, background, None)) => {
-                theme == next && name == background
-            }
-            _ => &self.source == picture,
-        }
-    }
-
     fn load(
         paths: &AppearancePaths,
         mut source: PictureSource,
@@ -256,6 +258,13 @@ struct State {
 }
 
 impl State {
+    fn confirms_picture(&self, previous: &LiveEdit, next: &LiveEdit) -> bool {
+        !self.running
+            && previous.palette == next.palette
+            && next.picture.satisfies(&previous.picture)
+            && (self.shown.is_none() || self.cache.as_ref().is_some_and(|cache| cache.source == next.picture))
+    }
+
     fn replace(&mut self, edit: Option<LiveEdit>) {
         self.generation = self.generation.wrapping_add(1);
         if let Some(socket) = self.sending.take() {
@@ -303,8 +312,10 @@ impl Worker {
             state.shown = result
                 .ok()
                 .and_then(|trial| trial.watch_end(move || Self::ended(weak, generation)).ok());
+            state.running = false;
             drop(state);
             (self.changed)();
+            return;
         }
     }
 
@@ -366,8 +377,16 @@ impl LivePreview {
         if self.requested == next {
             return;
         }
-        self.requested.clone_from(&next);
         let mut state = self.worker.lock();
+        let confirmed = self
+            .requested
+            .as_ref()
+            .zip(next.as_ref())
+            .is_some_and(|(previous, next)| state.confirms_picture(previous, next));
+        self.requested.clone_from(&next);
+        if confirmed {
+            return;
+        }
         state.replace(next);
         if state.pending.is_some() && !state.running {
             let paths = paths.clone();
@@ -397,6 +416,51 @@ impl Drop for LivePreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbnail_confirmation_cannot_extend_or_restart_a_desktop_preview() {
+        use crate::appearance::{preview_background, preview_fixture, tests::ONE_BLUE_PIXEL_PNG};
+        use std::{os::unix::net::UnixListener, sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let paths =
+            AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system")).with_launcher_socket(path);
+        let store = paths.theme_store();
+        let picture = dir.path().join("sky.png");
+        std::fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+        let active = ActiveTheme::fallback();
+        store
+            .save_custom_theme("Sky", active.colors.clone(), active.appearance, &[picture])
+            .unwrap();
+        let theme = store.get_theme("sky").unwrap();
+        let digest = preview_background(&paths, &theme, "sky.png").unwrap().digest;
+        for (ended, review) in [(false, digest), (true, digest), (false, [0; 32])] {
+            let (tx, rx) = mpsc::channel();
+            let mut preview = LivePreview::new(move || {
+                let _ = tx.send(());
+            });
+            let edit = LiveEdit::settings(0, active.clone(), active.clone(), false);
+            let next = preview_fixture::receive(&listener);
+            preview.update(&paths, Some(edit.clone().catalog(&theme, "sky.png", None)));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let shown = next.join().unwrap();
+            let generation = preview.worker.lock().generation;
+            if ended {
+                drop(shown);
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            preview.update(&paths, Some(edit.catalog(&theme, "sky.png", Some(review))));
+            if review == digest {
+                assert_eq!(preview.worker.lock().generation, generation);
+                assert_eq!(preview.showing(), !ended);
+            } else {
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!preview.showing());
+            }
+        }
+    }
 
     #[test]
     fn a_superseded_study_stops_before_filling_the_wallpaper_cache() {
