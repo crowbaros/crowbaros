@@ -1109,6 +1109,18 @@ impl TurnTracker {
                 .any(|s| s.thread_id != thread_id && s.harness_session_id == child_sid && match_thread(&s.thread_id))
     }
 
+    pub(super) fn has_in_flight_delete_for(&self, key: &HarnessKey) -> bool {
+        self.pending_deletes
+            .iter()
+            .any(|p| p.harness_key == *key && p.in_flight.is_some())
+    }
+
+    pub(super) fn has_undispatched_delete_for(&self, key: &HarnessKey) -> bool {
+        self.pending_deletes
+            .iter()
+            .any(|p| p.harness_key == *key && p.in_flight.is_none())
+    }
+
     pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
         let has_delete = self.pending_deletes.iter().any(|p| p.harness_key == *key);
         match key {
@@ -1910,12 +1922,28 @@ impl Service {
     }
 
     pub(super) fn can_recover_background_archive_hold(&self, tid: &str) -> bool {
-        self.turns
+        let key = HarnessKey::Thread(tid.to_string());
+        let turn_allows_recovery = self
+            .turns
             .working_turn(tid)
-            .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit))
-            && !self.turns.has_working_subagent(tid)
+            .is_none_or(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+        let has_held_turn = self
+            .turns
+            .working_turn(tid)
+            .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+        let has_held_history = self.discovery.has_undispatched_history_load(tid);
+        let has_held_delete = self.turns.has_undispatched_delete_for(&key);
+        let no_active_work = !self.turns.has_working_subagent(tid)
             && !self.turns.has_waiting_request(tid)
+            && !self.turns.shares().waiting_shares().any(|w| w.thread_id == tid)
             && !self.turns.has_pending_steer(tid)
+            && !self.terminal_reads.has_work_for_thread(tid)
+            && !self.captures.has_work_for_thread(tid)
+            && !self.waits.has_work_for_thread(tid)
+            && !self.pending_actions.has_work_for_thread(tid)
+            && !self.discovery.has_dispatched_history_load(tid)
+            && !self.turns.has_in_flight_delete_for(&key);
+        turn_allows_recovery && no_active_work && (has_held_turn || has_held_history || has_held_delete)
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -2002,7 +2030,7 @@ impl Service {
                 return Vec::new();
             }
             let thread_key = HarnessKey::Thread(thread_id.to_string());
-            self.resolve_pending_fork_discard(&thread_key);
+            self.park_and_clear_pending_fork_discards(&thread_key);
             let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
@@ -2822,7 +2850,7 @@ impl Service {
     }
 
     fn detach_session_for_move(&mut self, thread_id: &str, retired_turn: Option<u64>) {
-        self.resolve_pending_fork_discard(&HarnessKey::Thread(thread_id.to_string()));
+        self.park_and_clear_pending_fork_discards(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }

@@ -200,6 +200,14 @@ impl DiscoveryCoordinator {
         self.loading_history.contains_key(thread_id)
     }
 
+    pub(super) fn has_dispatched_history_load(&self, thread_id: &str) -> bool {
+        self.dispatched_history.contains(thread_id)
+    }
+
+    pub(super) fn has_undispatched_history_load(&self, thread_id: &str) -> bool {
+        self.loading_history.contains_key(thread_id) && !self.dispatched_history.contains(thread_id)
+    }
+
     pub(super) fn mark_pending_sends_stopped(&mut self, thread_id: &str) {
         for pending in &mut self.pending_sends {
             if pending.thread_id == thread_id {

@@ -1072,6 +1072,11 @@ impl Codex {
             return;
         };
         self.protocol.fork = None;
+        if end == DiscardEnd::Exited
+            && let Some(session_id) = discard.session_id()
+        {
+            self.protocol.push_abandoned_fork_archive(session_id.to_string());
+        }
         if end == DiscardEnd::TimedOut {
             match discard.phase {
                 DiscardPhase::AwaitingApproval { session_id } => {

@@ -900,6 +900,19 @@ pub trait Harness {
         None
     }
 
+    /// All unarchived forked session IDs held by this harness that may still need deferred archival.
+    fn pending_fork_discards(&self) -> Vec<String> {
+        self.pending_fork_discard().into_iter().map(str::to_string).collect()
+    }
+
+    /// Unarchived forked session IDs that a graceful [`Self::stop`] will not deliver.
+    fn pending_fork_discards_on_stop(&self) -> Vec<String> {
+        self.pending_fork_discards()
+    }
+
+    /// Clears deferred or abandoned fork discard candidates after Lever parks them for another slot.
+    fn clear_deferred_fork_discards(&mut self) {}
+
     /// Approves or refuses archival of a pending unused forked session.
     fn resolve_fork_discard(&mut self, _session_id: &str, _allowed: bool) {}
 

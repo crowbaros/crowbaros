@@ -39,7 +39,11 @@ impl Service {
         {
             let folder = self.take_starting_session_folder(tid);
             let (stopped_instance, _) = self.reap_exited_slot(key, log);
-            let replies = self.forget_gone_slot(key, stopped_instance.as_deref(), "The harness exited unexpectedly.");
+            let replies = self.forget_gone_slot_for_background_archive_recovery(
+                key,
+                stopped_instance.as_deref(),
+                "The harness exited unexpectedly.",
+            );
             if let Some(folder) = folder {
                 self.note_starting_session_folder(tid, Some(folder));
             }

@@ -318,6 +318,7 @@ for line in sys.stdin:
         result = {"goal": {"objective": "unexpected"} if (home / "has-goal").exists() else None}
         if (home / "archive-close-stdin").exists():
             sys.stdin.close()
+            os.close(0)
             send(id=i, result=result)
             while (home / "archive-close-stdin").exists():
                 time.sleep(.01)

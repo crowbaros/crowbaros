@@ -1630,6 +1630,70 @@ fn background_archive_deadline_expires_and_exits_stalled_harness() {
     assert!(matches!(events.as_slice(), [Event::Exited]));
     assert!(!codex.has_background_archive());
     assert!(!codex.protocol.pending.contains_key(&bg_id));
+    assert_eq!(codex.pending_fork_discards(), vec!["orphan-stalled".to_string()]);
+    assert!(codex.own_session_ids().contains(&"orphan-stalled".to_string()));
 
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn exited_fork_discard_preserves_unarchived_session_id_for_deferred_archival() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-awaiting-exit".into(), "original error".into(), false);
+    codex.protocol.events.clear();
+    codex.finish_fork_discard(DiscardEnd::Exited);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert_eq!(codex.pending_fork_discards(), vec!["fork-awaiting-exit".to_string()]);
+    assert!(codex.own_session_ids().contains(&"fork-awaiting-exit".to_string()));
+    Box::new(codex).kill_tree(&[]);
+
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-archiving-exit".into(), "original error".into(), false);
+    codex.resolve_fork_discard("fork-archiving-exit", true);
+    codex.protocol.events.clear();
+    codex.finish_fork_discard(DiscardEnd::Exited);
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert_eq!(codex.pending_fork_discards(), vec!["fork-archiving-exit".to_string()]);
+    assert!(codex.own_session_ids().contains(&"fork-archiving-exit".to_string()));
+    codex.clear_deferred_fork_discards();
+    assert!(codex.pending_fork_discards().is_empty());
+    assert!(!codex.own_session_ids().contains(&"fork-archiving-exit".to_string()));
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn resolve_fork_discard_refuses_background_archive_while_busy() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.deferred_archive = Some("fork-deferred-busy".into());
+    codex.protocol.turn = Some(1);
+    codex.resolve_fork_discard("fork-deferred-busy", true);
+    assert!(!codex.has_background_archive());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-deferred-busy"));
+
+    codex.protocol.turn = None;
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.resolve_fork_discard("fork-deferred-busy", true);
+    assert!(!codex.has_background_archive());
+    assert_eq!(codex.pending_fork_discard(), Some("fork-deferred-busy"));
+
+    codex.protocol.work = None;
+    codex.resolve_fork_discard("fork-deferred-busy", true);
+    assert!(codex.has_background_archive());
+    assert!(codex.pending_fork_discard().is_none());
+    assert_eq!(codex.pending_fork_discards(), vec!["fork-deferred-busy".to_string()]);
     Box::new(codex).kill_tree(&[]);
 }

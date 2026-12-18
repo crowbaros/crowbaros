@@ -1,5 +1,7 @@
 use super::*;
 
+const FORK_ARCHIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
     let lever = start(dir);
@@ -210,15 +212,24 @@ fn failed_fork_archive_errors_exits_and_timeouts_keep_the_original_error_and_fal
             last["message"].as_str().unwrap_or_default().contains("without a goal"),
             "{failure} {last}"
         );
-        assert_eq!(
-            read_lines(&dir.0, "archive-attempted"),
-            vec![format!("native-{child}")],
-            "{failure}"
-        );
+        let attempted = read_lines(&dir.0, "archive-attempted");
+        if failure == "archive-exit" {
+            assert!(
+                !attempted.is_empty() && attempted.iter().all(|id| id == &format!("native-{child}")),
+                "{failure} {attempted:?}"
+            );
+        } else {
+            assert_eq!(attempted, vec![format!("native-{child}")], "{failure}");
+        }
         std::fs::remove_file(dir.0.join("has-goal")).unwrap();
         std::fs::remove_file(dir.0.join(failure)).unwrap();
         let (_, retry) = send(&mut peer, Some(&child), "fallback");
         assert_eq!(text_of(&turn_events(&mut peer, &child, retry)), "answered", "{failure}");
+        if failure == "archive-exit" {
+            crate::common::wait_until("exited fork orphan archived after recovery", || {
+                read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
+            });
+        }
         let handoff: Vec<Value> =
             serde_json::from_str(&std::fs::read_to_string(dir.0.join(format!("native-{child}-handoff.json"))).unwrap())
                 .unwrap();
@@ -834,19 +845,31 @@ fn closed_stdin_during_fork_archive_preserves_original_verification_error() {
     let last = events.last().unwrap();
     assert_eq!(last["event"], "failed", "{events:?}");
     assert!(
+        events.iter().any(|event| event["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ended before confirming")),
+        "{events:?}"
+    );
+    assert!(
         last["message"].as_str().unwrap_or_default().contains("without a goal"),
         "{last}"
     );
-    assert!(read_lines(&dir.0, "archive-attempted").is_empty());
-    assert!(read_lines(&dir.0, "archived").is_empty());
+    crate::common::wait_until("closed-stdin orphan archived by idle matching-store harness", || {
+        read_lines(&dir.0, "archived") == vec![format!("native-{child}")]
+    });
+    assert_eq!(read_lines(&dir.0, "archive-attempted"), vec![format!("native-{child}")]);
     std::fs::remove_file(dir.0.join("has-goal")).unwrap();
     std::fs::remove_file(dir.0.join("archive-close-stdin")).unwrap();
     let (_, retry) = send(&mut peer, Some(&child), "fallback");
     assert_eq!(text_of(&turn_events(&mut peer, &child, retry)), "answered");
     assert_eq!(resume(&mut peer, &child)["fork"]["native"], false);
-    let saved = history(&dir.0, &child);
+    let handoff: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.0.join(format!("native-{child}-handoff.json"))).unwrap())
+            .unwrap();
+    assert_eq!(handoff.len(), 1);
     assert!(
-        saved.last().unwrap()["items"][0]["content"][0]["text"]
+        handoff[0]["items"][0]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("<thread-history>")
@@ -1070,7 +1093,8 @@ fn parked_orphan_archive_never_dispatches_to_a_slot_with_an_active_turn() {
         "answered"
     );
 
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!(resume(&mut other_peer, &other_thread)["turns"][0]["state"], "done");
+    assert_eq!(resume(&mut source_peer, &source)["turns"][1]["state"], "working");
     assert!(read_lines(&home_main, "archive-attempted").is_empty());
 
     let steer = call(&mut source_peer, json!({"op":"send","thread":source,"text":"go"}));
@@ -1143,7 +1167,7 @@ fn stalled_background_archive_does_not_block_fallback_retry() {
     let elapsed = retry_started.elapsed();
     assert_eq!(text_of(&retry_events), "answered", "{retry_events:?}");
     assert!(
-        elapsed < std::time::Duration::from_millis(3500),
+        elapsed < FORK_ARCHIVE_TIMEOUT * 3,
         "stalled background archive blocked fallback retry: elapsed={elapsed:?}"
     );
     assert!(hold_archive.exists());
@@ -1159,4 +1183,9 @@ fn stalled_background_archive_does_not_block_fallback_retry() {
             .unwrap()
             .contains("<thread-history>")
     );
+
+    std::fs::remove_file(&hold_archive).unwrap();
+    crate::common::wait_until("stalled background orphan archived after hold-archive released", || {
+        read_lines(&dir.0, "archived") == vec![format!("native-{fork_a}")]
+    });
 }

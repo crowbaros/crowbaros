@@ -126,6 +126,7 @@ struct Protocol {
     discarding_fork: Option<ForkDiscard>,
     deferred_archive: Option<String>,
     background_archives: HashMap<u64, BackgroundArchive>,
+    abandoned_fork_archives: Vec<String>,
     fork_archive_unflushed: bool,
     non_archive_unflushed: bool,
     exited: bool,
@@ -363,6 +364,16 @@ impl Protocol {
         );
     }
 
+    fn push_abandoned_fork_archive(&mut self, session_id: String) {
+        if !self
+            .abandoned_fork_archives
+            .iter()
+            .any(|existing| fork::same_thread_id(existing, &session_id))
+        {
+            self.abandoned_fork_archives.push(session_id);
+        }
+    }
+
     fn prune_open_pending(&mut self) {
         self.pending.retain(|_, task| {
             !matches!(
@@ -551,8 +562,12 @@ impl Harness for Codex {
             self.finish_fork_discard(DiscardEnd::TimedOut);
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
-            for id in self.protocol.background_archives.drain().map(|(id, _)| id) {
+            self.finish_fork_discard(DiscardEnd::Exited);
+            let mut drained: Vec<(u64, BackgroundArchive)> = self.protocol.background_archives.drain().collect();
+            drained.sort_by_key(|(id, _)| *id);
+            for (id, archive) in drained {
                 self.protocol.pending.remove(&id);
+                self.protocol.push_abandoned_fork_archive(archive.session_id);
             }
             self.push_exited();
         }
@@ -632,6 +647,7 @@ impl Harness for Codex {
                     .values()
                     .map(|archive| archive.session_id.as_str()),
             )
+            .chain(self.protocol.abandoned_fork_archives.iter().map(String::as_str))
             .chain(self.protocol.children.keys().map(String::as_str))
             .map(str::to_string)
             .collect()
@@ -713,6 +729,80 @@ impl Harness for Codex {
                 .or(self.protocol.deferred_archive.as_deref()),
         }
     }
+    fn pending_fork_discards(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut push = |sid: &str| {
+            if !ids.iter().any(|existing: &String| fork::same_thread_id(existing, sid)) {
+                ids.push(sid.to_string());
+            }
+        };
+        if let Some(sid) = self.protocol.fork_candidate.as_deref() {
+            push(sid);
+        }
+        if let Some(sid) = self.protocol.discarding_fork.as_ref().and_then(ForkDiscard::session_id) {
+            push(sid);
+        }
+        if let Some(sid) = self.protocol.deferred_archive.as_deref() {
+            push(sid);
+        }
+        let mut background: Vec<(u64, &str)> = self
+            .protocol
+            .background_archives
+            .iter()
+            .map(|(id, archive)| (*id, archive.session_id.as_str()))
+            .collect();
+        background.sort_by_key(|(id, _)| *id);
+        for (_, sid) in background {
+            push(sid);
+        }
+        for sid in &self.protocol.abandoned_fork_archives {
+            push(sid);
+        }
+        ids
+    }
+    fn pending_fork_discards_on_stop(&self) -> Vec<String> {
+        let stop_skips_flush = self.protocol.fork_archive_unflushed && self.protocol.non_archive_unflushed;
+        let mut ids = Vec::new();
+        let mut push = |sid: &str| {
+            if !ids.iter().any(|existing: &String| fork::same_thread_id(existing, sid)) {
+                ids.push(sid.to_string());
+            }
+        };
+        if let Some(sid) = self.protocol.fork_candidate.as_deref() {
+            push(sid);
+        }
+        if let Some(discard) = self.protocol.discarding_fork.as_ref() {
+            match &discard.phase {
+                DiscardPhase::AwaitingApproval { session_id } => push(session_id),
+                DiscardPhase::Archiving { session_id, .. } if stop_skips_flush => push(session_id),
+                DiscardPhase::AwaitingForkReply { .. } | DiscardPhase::Archiving { .. } => {}
+            }
+        }
+        if let Some(sid) = self.protocol.deferred_archive.as_deref() {
+            push(sid);
+        }
+        if stop_skips_flush {
+            let mut background: Vec<(u64, &str)> = self
+                .protocol
+                .background_archives
+                .iter()
+                .map(|(id, archive)| (*id, archive.session_id.as_str()))
+                .collect();
+            background.sort_by_key(|(id, _)| *id);
+            for (_, sid) in background {
+                push(sid);
+            }
+        }
+        for sid in &self.protocol.abandoned_fork_archives {
+            push(sid);
+        }
+        ids
+    }
+    fn clear_deferred_fork_discards(&mut self) {
+        self.protocol.fork_candidate = None;
+        self.protocol.deferred_archive = None;
+        self.protocol.abandoned_fork_archives.clear();
+    }
     fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
         if let Some(ForkDiscard {
             phase: DiscardPhase::AwaitingApproval { session_id: expected },
@@ -732,14 +822,15 @@ impl Harness for Codex {
                 if discard.stop_for_access {
                     self.protocol.deferred_archive = Some(session_id.to_string());
                     self.stop_for_access(&discard.message);
-                } else if self.protocol.exited {
-                    self.protocol.deferred_archive = Some(session_id.to_string());
-                    self.protocol.fail(&discard.message);
                 } else {
-                    let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
-                    self.protocol
-                        .insert_background_archive(request_id, session_id.to_string());
                     self.protocol.fail(&discard.message);
+                    if self.can_start_background_archive() {
+                        let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
+                        self.protocol
+                            .insert_background_archive(request_id, session_id.to_string());
+                    } else {
+                        self.protocol.deferred_archive = Some(session_id.to_string());
+                    }
                 }
                 return;
             }
@@ -762,7 +853,7 @@ impl Harness for Codex {
         if self.protocol.deferred_archive.as_deref() == Some(session_id) {
             if !allowed {
                 self.protocol.deferred_archive = None;
-            } else if !self.protocol.exited {
+            } else if self.can_start_background_archive() {
                 self.protocol.deferred_archive = None;
                 let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
                 self.protocol
@@ -771,21 +862,7 @@ impl Harness for Codex {
         }
     }
     fn archive_orphan_session(&mut self, session_id: &str) -> bool {
-        if !self.protocol.initialized
-            || self.protocol.exited
-            || self.process.stdin_fd().is_none()
-            || self.process.wants_write()
-            || self.protocol.non_archive_unflushed
-            || self.protocol.work.is_some()
-            || self.protocol.turn.is_some()
-            || self.protocol.turn_id.is_some()
-            || self.protocol.stopping
-            || !self.protocol.child_turns.is_empty()
-            || !self.protocol.requests.is_empty()
-            || !self.protocol.background_archives.is_empty()
-            || self.protocol.discarding_fork.is_some()
-            || matches!(self.protocol.events.last(), Some(Event::Exited))
-        {
+        if !self.can_start_background_archive() {
             return false;
         }
         let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
@@ -807,6 +884,7 @@ impl Harness for Codex {
         let p = &mut self.protocol;
         p.fork_candidate = None;
         p.deferred_archive = None;
+        p.abandoned_fork_archives.clear();
         p.clear_discard();
         p.prune_session_pending();
         p.forked = false;
@@ -858,6 +936,7 @@ impl Harness for Codex {
         }
         self.protocol.fork_candidate = None;
         self.protocol.deferred_archive = None;
+        self.protocol.abandoned_fork_archives.clear();
         for (id, _) in self.protocol.background_archives.drain() {
             self.protocol.pending.remove(&id);
         }
@@ -1085,6 +1164,23 @@ fn queue_non_archive(process: &mut HarnessProcess, protocol: &mut Protocol, valu
 }
 
 impl Codex {
+    fn can_start_background_archive(&self) -> bool {
+        self.protocol.initialized
+            && !self.protocol.exited
+            && self.process.stdin_fd().is_some()
+            && !self.process.wants_write()
+            && !self.protocol.non_archive_unflushed
+            && self.protocol.work.is_none()
+            && self.protocol.turn.is_none()
+            && self.protocol.turn_id.is_none()
+            && !self.protocol.stopping
+            && self.protocol.child_turns.is_empty()
+            && self.protocol.requests.is_empty()
+            && self.protocol.background_archives.is_empty()
+            && self.protocol.discarding_fork.is_none()
+            && !matches!(self.protocol.events.last(), Some(Event::Exited))
+    }
+
     pub(super) fn respond(
         &mut self,
         handle: u64,

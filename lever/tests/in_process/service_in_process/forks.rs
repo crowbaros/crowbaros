@@ -517,10 +517,10 @@ fn failed_ownership_lookup_skips_native_fork_and_falls_back_to_handoff() {
         session_id: "fresh-orphan-after-error".into(),
     });
     svc.on_harness_readable(&mut log);
-    assert!(handle.calls().contains(&RecordedCall::ResolveForkDiscard {
-        session_id: "fresh-orphan-after-error".into(),
-        allowed: false,
-    }));
+    assert!(!handle.calls().iter().any(|call| matches!(
+        call,
+        RecordedCall::ResolveForkDiscard { session_id, .. } if session_id == "fresh-orphan-after-error"
+    )));
 
     let sent = call(
         &mut svc,

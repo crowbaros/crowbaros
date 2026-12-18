@@ -976,6 +976,10 @@ impl<'a> Recorded<'a> {
         self.store.all_known_harness_sessions().ok()
     }
 
+    pub(super) fn has_undispatched_delete_for(&self, key: &HarnessKey) -> bool {
+        self.turns.has_undispatched_delete_for(key)
+    }
+
     pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {
         self.store.turn_references(thread).ok()
     }

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 /// catalog (`models`, `efforts`, `commands`) and idle-thread `delete` calls.
 const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_ORPHAN_ARCHIVES: usize = 64;
+const MAX_ORPHAN_ARCHIVE_ATTEMPTS: u8 = 4;
 
 struct PendingOrphanArchive {
     instance_id: String,
@@ -26,7 +27,7 @@ struct PendingOrphanArchive {
     session_id: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForkDiscardCheck {
     Allowed,
     Deferred,
@@ -130,6 +131,7 @@ pub(super) struct HarnessSlots {
     held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
     pending_orphan_archives: Vec<PendingOrphanArchive>,
+    orphan_archive_attempts: Vec<(String, String, String, u8)>,
 }
 
 impl HarnessSlots {
@@ -424,20 +426,50 @@ impl HarnessSlots {
     }
 
     pub(super) fn take_released(&mut self, ready: impl Fn(&str) -> bool) -> Vec<(String, Held)> {
-        let (released, still): (BTreeMap<_, _>, _) =
-            std::mem::take(&mut self.held)
-                .into_iter()
-                .partition(|(tid, held)| match held {
-                    Held::BackgroundArchive { .. } => {
-                        !self.departing(tid)
-                            && !self
-                                .harness(&HarnessKey::Thread(tid.clone()))
-                                .is_some_and(Harness::has_background_archive)
+        let mut released = Vec::new();
+        let mut still = BTreeMap::new();
+        for (tid, held) in std::mem::take(&mut self.held) {
+            let key = HarnessKey::Thread(tid.clone());
+            let has_bg = self.harness(&key).is_some_and(Harness::has_background_archive);
+            let is_departing = self.departing(&tid);
+            match held {
+                Held::BackgroundArchive { .. } => {
+                    if !is_departing && !has_bg {
+                        released.push((tid, held));
+                    } else {
+                        still.insert(tid, held);
                     }
-                    Held::Start { .. } | Held::Session => !self.departing(tid) && ready(tid),
-                });
+                }
+                Held::Session => {
+                    if !is_departing && !has_bg && ready(&tid) {
+                        released.push((tid, held));
+                    } else if !is_departing && has_bg {
+                        if let Some(instance_id) = self.instance_of(&key) {
+                            still.insert(
+                                tid,
+                                Held::BackgroundArchive {
+                                    instance_id: instance_id.to_string(),
+                                    config: None,
+                                },
+                            );
+                        } else {
+                            still.insert(tid, held);
+                        }
+                    } else {
+                        still.insert(tid, held);
+                    }
+                }
+                Held::Start { .. } => {
+                    if !is_departing && ready(&tid) {
+                        released.push((tid, held));
+                    } else {
+                        still.insert(tid, held);
+                    }
+                }
+            }
+        }
         self.held = still;
-        released.into_iter().collect()
+        released
     }
 
     /// Waits for the stopped harness of every slot to end, each on its own
@@ -784,7 +816,7 @@ impl Service {
             return ForkDiscardCheck::Refused;
         };
         let Some(db_known) = db_known else {
-            return ForkDiscardCheck::Refused;
+            return ForkDiscardCheck::Deferred;
         };
         let collides = db_known
             .iter()
@@ -832,6 +864,19 @@ impl Service {
         };
         let instance_id = slot.instance_id.clone();
         let kind = self.slot_kind(key);
+        let exhausted = self
+            .harnesses
+            .orphan_archive_attempts
+            .iter()
+            .any(|(inst, store, sid, attempts)| {
+                inst == &instance_id
+                    && store == &store_identity
+                    && slot.harness.same_session_id(sid, session_id)
+                    && *attempts >= MAX_ORPHAN_ARCHIVE_ATTEMPTS
+            });
+        if exhausted {
+            return;
+        }
         let duplicate = self.harnesses.pending_orphan_archives.iter().any(|entry| {
             entry.instance_id == instance_id
                 && entry.store_identity == store_identity
@@ -851,9 +896,41 @@ impl Service {
         });
     }
 
+    fn note_orphan_archive_attempt(
+        &mut self,
+        target_key: &HarnessKey,
+        instance_id: &str,
+        store_identity: &str,
+        session_id: &str,
+    ) {
+        let existing = self.harnesses.harness(target_key).and_then(|harness| {
+            self.harnesses
+                .orphan_archive_attempts
+                .iter()
+                .position(|(inst, store, sid, _)| {
+                    inst == instance_id && store == store_identity && harness.same_session_id(sid, session_id)
+                })
+        });
+        if let Some(index) = existing {
+            self.harnesses.orphan_archive_attempts[index].3 =
+                self.harnesses.orphan_archive_attempts[index].3.saturating_add(1);
+        } else {
+            if self.harnesses.orphan_archive_attempts.len() >= MAX_PENDING_ORPHAN_ARCHIVES {
+                self.harnesses.orphan_archive_attempts.remove(0);
+            }
+            self.harnesses.orphan_archive_attempts.push((
+                instance_id.to_string(),
+                store_identity.to_string(),
+                session_id.to_string(),
+                1,
+            ));
+        }
+    }
+
     fn has_live_slot_for_store(&self, instance_id: &str, store_identity: &str) -> bool {
-        self.harnesses.slots.values().any(|slot| {
-            slot.instance_id == instance_id
+        self.harnesses.slots.iter().any(|(key, slot)| {
+            matches!(key, HarnessKey::Thread(_))
+                && slot.instance_id == instance_id
                 && slot.kill_wanted.is_none()
                 && slot.harness.store_identity() == Some(store_identity)
                 && !slot
@@ -865,7 +942,8 @@ impl Service {
 
     fn orphan_archive_targets(&self, instance_id: &str, store_identity: &str) -> Vec<HarnessKey> {
         let eligible = |key: &HarnessKey, slot: &ManagedHarness| {
-            slot.instance_id == instance_id
+            matches!(key, HarnessKey::Thread(_))
+                && slot.instance_id == instance_id
                 && slot.kill_wanted.is_none()
                 && slot.harness.is_initialized()
                 && slot.harness.store_identity() == Some(store_identity)
@@ -936,12 +1014,19 @@ impl Service {
                     if colliding {
                         continue;
                     }
-                    let archived = targets.iter().any(|target_key| {
+                    let dispatched_to = targets.iter().find(|target_key| {
                         self.harnesses
                             .harness_mut(target_key)
                             .is_some_and(|harness| harness.archive_orphan_session(&entry.session_id))
                     });
-                    if archived {
+                    if let Some(target_key) = dispatched_to {
+                        self.clear_idle_since(target_key);
+                        self.note_orphan_archive_attempt(
+                            target_key,
+                            &entry.instance_id,
+                            &entry.store_identity,
+                            &entry.session_id,
+                        );
                         known.push(entry.session_id);
                     } else {
                         remaining.push(entry);
@@ -1010,35 +1095,62 @@ impl Service {
                 self.harnesses.clear_deferred_fork_discard(&key);
                 continue;
             }
-            let allowed = matches!(
-                self.check_fork_discard_with_db(&key, &session_id, db_known.as_deref()),
-                ForkDiscardCheck::Allowed
-            );
-            self.harnesses.clear_deferred_fork_discard(&key);
-            if let Some(harness) = self.harnesses.harness_mut(&key) {
-                harness.resolve_fork_discard(&session_id, allowed);
+            match self.check_fork_discard_with_db(&key, &session_id, db_known.as_deref()) {
+                ForkDiscardCheck::Deferred => {}
+                ForkDiscardCheck::Allowed => {
+                    self.harnesses.clear_deferred_fork_discard(&key);
+                    let still_pending = if let Some(harness) = self.harnesses.harness_mut(&key) {
+                        harness.resolve_fork_discard(&session_id, true);
+                        harness.pending_fork_discard() == Some(session_id.as_str())
+                    } else {
+                        false
+                    };
+                    if still_pending {
+                        self.park_orphan_archive(&key, &session_id);
+                        if let Some(harness) = self.harnesses.harness_mut(&key) {
+                            harness.resolve_fork_discard(&session_id, false);
+                        }
+                    }
+                }
+                ForkDiscardCheck::Refused => {
+                    self.harnesses.clear_deferred_fork_discard(&key);
+                    if let Some(harness) = self.harnesses.harness_mut(&key) {
+                        harness.resolve_fork_discard(&session_id, false);
+                    }
+                }
             }
         }
     }
 
-    pub(super) fn resolve_pending_fork_discard(&mut self, key: &HarnessKey) {
+    fn resolve_pending_fork_discard_for_stop(&mut self, key: &HarnessKey) -> Option<String> {
         let deferred = self.harnesses.take_deferred_fork_discard(key);
         let pending = self
             .harnesses
             .harness(key)
             .and_then(Harness::pending_fork_discard)
             .map(str::to_string);
-        let Some(session_id) = pending.as_deref().or(deferred.as_deref()).map(str::to_string) else {
-            return;
-        };
+        let session_id = pending.as_deref().or(deferred.as_deref())?.to_string();
         match self.check_fork_discard_for_slot(key, &session_id) {
             ForkDiscardCheck::Allowed => {
                 if pending.is_some() {
-                    if let Some(harness) = self.harnesses.harness_mut(key) {
+                    let consumed = if let Some(harness) = self.harnesses.harness_mut(key) {
                         harness.resolve_fork_discard(&session_id, true);
+                        harness.pending_fork_discard() != Some(session_id.as_str())
+                    } else {
+                        false
+                    };
+                    if consumed {
+                        Some(session_id)
+                    } else {
+                        self.park_orphan_archive(key, &session_id);
+                        if let Some(harness) = self.harnesses.harness_mut(key) {
+                            harness.resolve_fork_discard(&session_id, false);
+                        }
+                        None
                     }
                 } else {
                     self.park_orphan_archive(key, &session_id);
+                    None
                 }
             }
             ForkDiscardCheck::Deferred => {
@@ -1048,6 +1160,7 @@ impl Service {
                 {
                     harness.resolve_fork_discard(&session_id, false);
                 }
+                None
             }
             ForkDiscardCheck::Refused => {
                 if pending.is_some()
@@ -1055,25 +1168,71 @@ impl Service {
                 {
                     harness.resolve_fork_discard(&session_id, false);
                 }
+                None
             }
         }
     }
 
+    pub(super) fn park_and_clear_pending_fork_discards(&mut self, key: &HarnessKey) {
+        self.park_pending_fork_discard(key);
+        if let Some(harness) = self.harnesses.harness_mut(key) {
+            harness.clear_deferred_fork_discards();
+        }
+    }
+
     pub(super) fn park_pending_fork_discard(&mut self, key: &HarnessKey) {
-        let deferred = self.harnesses.take_deferred_fork_discard(key);
-        let pending = self
+        let candidates = self
             .harnesses
             .harness(key)
-            .and_then(Harness::pending_fork_discard)
-            .map(str::to_string);
-        let Some(session_id) = pending.as_deref().or(deferred.as_deref()).map(str::to_string) else {
+            .map(Harness::pending_fork_discards)
+            .unwrap_or_default();
+        self.park_fork_discard_candidates(key, candidates, None);
+    }
+
+    fn park_pending_fork_discard_on_stop(&mut self, key: &HarnessKey, exclude: Option<&str>) {
+        let candidates = self
+            .harnesses
+            .harness(key)
+            .map(Harness::pending_fork_discards_on_stop)
+            .unwrap_or_default();
+        self.park_fork_discard_candidates(key, candidates, exclude);
+    }
+
+    fn park_fork_discard_candidates(&mut self, key: &HarnessKey, mut candidates: Vec<String>, exclude: Option<&str>) {
+        let deferred = self.harnesses.take_deferred_fork_discard(key);
+        if let Some(sid) = deferred
+            && let Some(harness) = self.harnesses.harness(key)
+            && !candidates
+                .iter()
+                .any(|existing| harness.same_session_id(existing, &sid))
+        {
+            candidates.push(sid);
+        }
+        if let Some(skip) = exclude
+            && let Some(harness) = self.harnesses.harness(key)
+        {
+            candidates.retain(|sid| !harness.same_session_id(sid, skip));
+        }
+        if candidates.is_empty() || !self.harnesses.holds(key) {
             return;
-        };
-        if matches!(
-            self.check_fork_discard_for_slot(key, &session_id),
-            ForkDiscardCheck::Allowed | ForkDiscardCheck::Deferred
-        ) {
-            self.park_orphan_archive(key, &session_id);
+        }
+        if self.has_competing_unresolved_session_open(key) {
+            for session_id in candidates {
+                self.park_orphan_archive(key, &session_id);
+            }
+            return;
+        }
+        let db_known = self
+            .recorded()
+            .all_known_sessions()
+            .map(|set| set.into_iter().collect::<Vec<_>>());
+        for session_id in candidates {
+            if matches!(
+                self.check_fork_discard_with_db(key, &session_id, db_known.as_deref()),
+                ForkDiscardCheck::Allowed | ForkDiscardCheck::Deferred
+            ) {
+                self.park_orphan_archive(key, &session_id);
+            }
         }
     }
 
@@ -1263,7 +1422,7 @@ impl Service {
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
-        if self.slot_has_active_work(key) {
+        if self.slot_has_active_work(key) || slot.harness.has_background_archive() {
             return None;
         }
         Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
@@ -1308,13 +1467,23 @@ impl Service {
                         .harness(&key)
                         .is_some_and(Harness::has_background_archive)
                 {
-                    self.harnesses.held.insert(
-                        tid.to_string(),
-                        Held::BackgroundArchive {
-                            instance_id: instance_id.to_string(),
-                            config: pre_resolved,
-                        },
-                    );
+                    match self.harnesses.held.entry(tid.to_string()) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(Held::BackgroundArchive {
+                                instance_id: instance_id.to_string(),
+                                config: pre_resolved,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry)
+                            if matches!(entry.get(), Held::Session) =>
+                        {
+                            entry.insert(Held::BackgroundArchive {
+                                instance_id: instance_id.to_string(),
+                                config: pre_resolved,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(_) => {}
+                    }
                 }
                 return Ok(());
             }
@@ -1539,7 +1708,8 @@ impl Service {
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
         self.forget_hold(key);
-        self.resolve_pending_fork_discard(key);
+        let queued = self.resolve_pending_fork_discard_for_stop(key);
+        self.park_pending_fork_discard_on_stop(key, queued.as_deref());
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {
@@ -1555,7 +1725,7 @@ impl Service {
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
             stopped_instance = Some(inst_id);
         }
-        self.cleanup_slot_ephemeral(key, stopped_instance.as_deref());
+        self.cleanup_slot_ephemeral(key, stopped_instance.as_deref(), false);
         if stopped_instance.is_some() {
             self.recheck_deferred_fork_discards();
         }
@@ -1816,7 +1986,7 @@ impl Service {
         (stopped_instance, off_protocol)
     }
 
-    fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>) {
+    fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>, preserve_history: bool) {
         self.mcp.remove_harness(key);
         self.discovery.lose_live_list_for(key);
         match key {
@@ -1824,7 +1994,9 @@ impl Service {
                 self.record().harness_stopped(tid);
                 self.catalog.forget_session_folder(tid);
                 self.drop_thread_capture_sessions(tid);
-                self.discovery.clear_history_load_for(tid);
+                if !preserve_history {
+                    self.discovery.clear_history_load_for(tid);
+                }
             }
             HarnessKey::Probe(inst_id) => {
                 self.catalog.probe_harness_gone(inst_id);
@@ -1849,9 +2021,34 @@ impl Service {
         instance_id: Option<&str>,
         why: &str,
     ) -> Vec<PeerReply> {
-        self.cleanup_slot_ephemeral(key, instance_id);
+        self.cleanup_slot_ephemeral(key, instance_id, false);
         let replies = self.fail_pending_peer_requests_for(key, why);
         if let Some(tid) = key.thread_id() {
+            self.catalog.mode_settled(tid);
+        }
+        replies
+    }
+
+    pub(super) fn forget_gone_slot_for_background_archive_recovery(
+        &mut self,
+        key: &HarnessKey,
+        instance_id: Option<&str>,
+        why: &str,
+    ) -> Vec<PeerReply> {
+        let preserve_history = key
+            .thread_id()
+            .is_some_and(|tid| self.discovery.has_undispatched_history_load(tid));
+        let preserve_deletes = self.recorded().has_undispatched_delete_for(key);
+        self.cleanup_slot_ephemeral(key, instance_id, preserve_history);
+        let mut replies = Vec::new();
+        if !preserve_deletes {
+            self.record().deletes_failed(key, why, &mut replies);
+        }
+        if let Some(tid) = key.thread_id() {
+            self.catalog.fail_pending_for_thread(tid, why, &mut replies);
+            if !preserve_history {
+                self.discovery.fail_pending_for_thread(tid, why, &mut replies);
+            }
             self.catalog.mode_settled(tid);
         }
         replies
@@ -1894,14 +2091,21 @@ mod tests {
         background_archive: bool,
         accept_archive: bool,
         pending_discard: Option<String>,
+        abandoned_discards: Vec<String>,
         archived: Arc<Mutex<Vec<String>>>,
         resolved_discards: Arc<Mutex<Vec<(String, bool)>>>,
+        history_loads: Arc<Mutex<Vec<(String, String)>>>,
+        deletes: Arc<Mutex<Vec<(String, String)>>>,
+        ensure_sessions: Arc<Mutex<Vec<String>>>,
     }
 
     impl StubHarness {
         fn new(store: Option<&str>) -> (Self, Arc<Mutex<Vec<String>>>) {
             let archived = Arc::new(Mutex::new(Vec::new()));
             let resolved_discards = Arc::new(Mutex::new(Vec::new()));
+            let history_loads = Arc::new(Mutex::new(Vec::new()));
+            let deletes = Arc::new(Mutex::new(Vec::new()));
+            let ensure_sessions = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
                     store: store.map(str::to_string),
@@ -1912,11 +2116,37 @@ mod tests {
                     background_archive: false,
                     accept_archive: true,
                     pending_discard: None,
+                    abandoned_discards: Vec::new(),
                     archived: Arc::clone(&archived),
                     resolved_discards,
+                    history_loads,
+                    deletes,
+                    ensure_sessions,
                 },
                 archived,
             )
+        }
+    }
+
+    struct StubFactory {
+        store: Arc<Mutex<Option<String>>>,
+        history_loads: Arc<Mutex<Vec<(String, String)>>>,
+        deletes: Arc<Mutex<Vec<(String, String)>>>,
+        spawns: Arc<Mutex<usize>>,
+    }
+
+    impl crate::harness::HarnessFactory for StubFactory {
+        fn spawn(
+            &mut self,
+            _config: &HarnessConfig,
+            _options: HarnessLaunchOptions,
+        ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+            *self.spawns.lock().unwrap() += 1;
+            let store = self.store.lock().unwrap().clone();
+            let (mut stub, _) = StubHarness::new(store.as_deref());
+            stub.history_loads = Arc::clone(&self.history_loads);
+            stub.deletes = Arc::clone(&self.deletes);
+            Ok(Box::new(stub))
         }
     }
 
@@ -1965,7 +2195,11 @@ mod tests {
             false
         }
         fn own_session_ids(&self) -> Vec<String> {
-            self.pending_discard.iter().cloned().collect()
+            self.pending_discard
+                .iter()
+                .chain(self.abandoned_discards.iter())
+                .cloned()
+                .collect()
         }
         fn launcher_of(&self, _: &str) -> Option<&str> {
             None
@@ -1994,6 +2228,17 @@ mod tests {
         fn pending_fork_discard(&self) -> Option<&str> {
             self.pending_discard.as_deref()
         }
+        fn pending_fork_discards(&self) -> Vec<String> {
+            self.pending_discard
+                .iter()
+                .chain(self.abandoned_discards.iter())
+                .cloned()
+                .collect()
+        }
+        fn clear_deferred_fork_discards(&mut self) {
+            self.pending_discard = None;
+            self.abandoned_discards.clear();
+        }
         fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {
             if self.pending_discard.as_deref() == Some(session_id) {
                 self.pending_discard = None;
@@ -2008,17 +2253,25 @@ mod tests {
                 return false;
             }
             self.archived.lock().unwrap().push(session_id.to_string());
+            self.background_archive = true;
             true
         }
         fn has_background_archive(&self) -> bool {
             self.background_archive
         }
-        fn ensure_session(&mut self, _: &str, _: u64, _: &str, _: Option<&str>, _: &[McpServerSpec]) {}
-        fn load_session_history(&mut self, _: &str, _: &str, _: &str, _: &[McpServerSpec]) -> bool {
-            false
+        fn ensure_session(&mut self, tid: &str, _: u64, _: &str, _: Option<&str>, _: &[McpServerSpec]) {
+            self.ensure_sessions.lock().unwrap().push(tid.to_string());
         }
-        fn delete_session(&mut self, _: &str, _: &str) -> bool {
-            false
+        fn load_session_history(&mut self, tid: &str, sid: &str, _: &str, _: &[McpServerSpec]) -> bool {
+            self.history_loads
+                .lock()
+                .unwrap()
+                .push((tid.to_string(), sid.to_string()));
+            true
+        }
+        fn delete_session(&mut self, tid: &str, sid: &str) -> bool {
+            self.deletes.lock().unwrap().push((tid.to_string(), sid.to_string()));
+            true
         }
         fn detach_session(&mut self, _: &str, _: Option<u64>) {}
         fn forget_session(&mut self, _: &str) {}
@@ -2343,6 +2596,416 @@ mod tests {
             service.orphan_archive_targets("inst-1", "store:a"),
             vec![key_active, key_idle]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct StubServiceHarness {
+        service: Service,
+        dir: std::path::PathBuf,
+        store_identity: String,
+        history_loads: Arc<Mutex<Vec<(String, String)>>>,
+        deletes: Arc<Mutex<Vec<(String, String)>>>,
+        spawns: Arc<Mutex<usize>>,
+    }
+
+    fn test_service_with_stub_factory(label: &str) -> StubServiceHarness {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-slots-{label}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+        let history_loads = Arc::new(Mutex::new(Vec::new()));
+        let deletes = Arc::new(Mutex::new(Vec::new()));
+        let spawns = Arc::new(Mutex::new(0));
+        let cfg = HarnessConfig {
+            id: "inst-1".into(),
+            name: "Stub".into(),
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            env: vec![(
+                crowbar_protocol::lever::CODEX_HOME_ENV.into(),
+                dir.display().to_string(),
+            )],
+            watch_paths: Vec::new(),
+            kind: crowbar_protocol::lever::HarnessKind::Codex,
+        };
+        let factory_store = Arc::new(Mutex::new(None));
+        let service = Service::new(
+            store,
+            Some(cfg),
+            Box::new(StubFactory {
+                store: Arc::clone(&factory_store),
+                history_loads: Arc::clone(&history_loads),
+                deletes: Arc::clone(&deletes),
+                spawns: Arc::clone(&spawns),
+            }),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let store_identity = service.continuation_key_for_instance("inst-1").unwrap();
+        *factory_store.lock().unwrap() = Some(store_identity.clone());
+        StubServiceHarness {
+            service,
+            dir,
+            store_identity,
+            history_loads,
+            deletes,
+            spawns,
+        }
+    }
+
+    #[test]
+    fn orphan_archive_targets_excludes_probe_slots_and_refreshes_idle_timer() {
+        let (mut service, dir) = test_service("orphan-probe-exclude");
+
+        let (orig, _) = StubHarness::new(Some("store:a"));
+        let key_orig = HarnessKey::Thread("t-orig".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_orig.clone(), managed("inst-1", orig, false, false));
+        service.park_orphan_archive(&key_orig, "orphan-probe-test");
+        service.harnesses.slots.remove(&key_orig);
+
+        let (probe, archived_probe) = StubHarness::new(Some("store:a"));
+        let key_probe = HarnessKey::Probe("inst-1".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_probe.clone(), managed("inst-1", probe, false, false));
+
+        assert!(service.orphan_archive_targets("inst-1", "store:a").is_empty());
+
+        let (idle_thread, archived_thread) = StubHarness::new(Some("store:a"));
+        let key_thread = HarnessKey::Thread("t-idle".into());
+        let mut slot_thread = managed("inst-1", idle_thread, false, false);
+        slot_thread.idle_since = Instant::now().checked_sub(Duration::from_secs(5));
+        service.harnesses.slots.insert(key_thread.clone(), slot_thread);
+        assert_eq!(service.slot_idle_remaining(&key_thread), Some(Duration::ZERO));
+
+        assert_eq!(
+            service.orphan_archive_targets("inst-1", "store:a"),
+            vec![key_thread.clone()]
+        );
+
+        service.drain_pending_orphan_archives_with(|_| Some(Vec::new()));
+        assert!(archived_probe.lock().unwrap().is_empty());
+        assert!(!service.harnesses.harness(&key_probe).unwrap().has_background_archive());
+        assert_eq!(*archived_thread.lock().unwrap(), vec!["orphan-probe-test"]);
+        assert!(service.harnesses.slots.get(&key_thread).unwrap().idle_since.is_none());
+        assert!(service.slot_idle_remaining(&key_thread).is_none());
+
+        service.refresh_idle_timers();
+        assert!(service.slot_idle_remaining(&key_thread).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stalled_background_archive_exit_recovers_held_history_load() {
+        let StubServiceHarness {
+            mut service,
+            dir,
+            store_identity,
+            history_loads,
+            spawns,
+            ..
+        } = test_service_with_stub_factory("recover-history");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+
+        service
+            .store
+            .create_discovered_thread(
+                "t-hist",
+                "History",
+                "/tmp",
+                Some("inst-1"),
+                None,
+                "sess-hist",
+                "ask-first",
+                1,
+                1,
+            )
+            .unwrap();
+
+        let (mut stalled, _) = StubHarness::new(Some(&store_identity));
+        stalled.background_archive = true;
+        stalled.abandoned_discards.push("orphan-hist".into());
+        let key = HarnessKey::Thread("t-hist".into());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst-1", stalled, false, false));
+
+        service.discovery.hold_resume(42, "t-hist");
+        service
+            .ensure_history_load_on("t-hist", "sess-hist", "/tmp", "inst-1", None, &mut log)
+            .unwrap();
+        assert!(matches!(
+            service.harnesses.held.get("t-hist"),
+            Some(Held::BackgroundArchive { instance_id, .. }) if instance_id == "inst-1"
+        ));
+        assert!(service.can_recover_background_archive_hold("t-hist"));
+        assert!(history_loads.lock().unwrap().is_empty());
+
+        let exit_effects = service.on_harness_exited_for(&key, &mut log);
+        assert!(exit_effects.replies.is_empty());
+        assert!(service.discovery.is_loading_history("t-hist"));
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+        assert_eq!(service.harnesses.pending_orphan_archives[0].session_id, "orphan-hist");
+        assert!(matches!(
+            service.harnesses.held.get("t-hist"),
+            Some(Held::Start { instance_id, .. }) if instance_id == "inst-1"
+        ));
+
+        let released_effects = service.release_held(&mut log);
+        assert!(released_effects.replies.is_empty());
+        assert_eq!(*spawns.lock().unwrap(), 1);
+        assert_eq!(
+            *history_loads.lock().unwrap(),
+            vec![("t-hist".to_string(), "sess-hist".to_string())]
+        );
+        assert!(!service.can_recover_background_archive_hold("t-hist"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stalled_background_archive_exit_recovers_held_thread_delete() {
+        let StubServiceHarness {
+            mut service,
+            dir,
+            store_identity,
+            deletes,
+            spawns,
+            ..
+        } = test_service_with_stub_factory("recover-delete");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+
+        service
+            .store
+            .create_discovered_thread(
+                "t-del",
+                "Delete",
+                "/tmp",
+                Some("inst-1"),
+                None,
+                "sess-del",
+                "ask-first",
+                1,
+                1,
+            )
+            .unwrap();
+
+        let (mut stalled, _) = StubHarness::new(Some(&store_identity));
+        stalled.background_archive = true;
+        stalled.abandoned_discards.push("orphan-del".into());
+        let key = HarnessKey::Thread("t-del".into());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst-1", stalled, false, false));
+
+        service.ensure_harness(key.clone(), "inst-1", &mut log).unwrap();
+        let mut remaining = std::collections::VecDeque::new();
+        remaining.push_back(super::super::turns::DeleteTarget {
+            instance_id: "inst-1".into(),
+            session_id: "sess-del".into(),
+            continuation_key: None,
+            retired: false,
+        });
+        service.turns.push_pending_delete(super::super::turns::PendingDelete {
+            peer_id: 99,
+            thread: "t-del".into(),
+            harness_key: key.clone(),
+            remaining,
+            in_flight: None,
+            warning: None,
+        });
+
+        assert!(service.can_recover_background_archive_hold("t-del"));
+        assert!(deletes.lock().unwrap().is_empty());
+
+        let exit_effects = service.on_harness_exited_for(&key, &mut log);
+        assert!(exit_effects.replies.is_empty());
+        assert!(service.turns.pending_delete_position("t-del").is_some());
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+        assert_eq!(service.harnesses.pending_orphan_archives[0].session_id, "orphan-del");
+        assert!(matches!(
+            service.harnesses.held.get("t-del"),
+            Some(Held::Start { instance_id, .. }) if instance_id == "inst-1"
+        ));
+
+        let released_effects = service.release_held(&mut log);
+        assert!(released_effects.replies.is_empty());
+        assert_eq!(*spawns.lock().unwrap(), 1);
+        assert_eq!(
+            *deletes.lock().unwrap(),
+            vec![("t-del".to_string(), "sess-del".to_string())]
+        );
+        assert!(!service.can_recover_background_archive_hold("t-del"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn held_session_waits_for_background_archive_and_recovers_on_stall() {
+        let (mut service, dir) = test_service("held-session-bg");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+
+        let (mut harness, _) = StubHarness::new(Some("store:a"));
+        harness.background_archive = true;
+        let key = HarnessKey::Thread("t-sess".into());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst-1", harness, false, false));
+        service.harnesses.held.insert("t-sess".into(), Held::Session);
+
+        assert!(service.harnesses.take_released(|_| true).is_empty());
+        assert!(matches!(
+            service.harnesses.held.get("t-sess"),
+            Some(Held::BackgroundArchive { instance_id, .. }) if instance_id == "inst-1"
+        ));
+
+        service
+            .store
+            .create_discovered_thread(
+                "t-sess",
+                "Session",
+                "/tmp",
+                Some("inst-1"),
+                None,
+                "sess-1",
+                "ask-first",
+                1,
+                1,
+            )
+            .unwrap();
+        let meta = service.store.thread_meta("t-sess").unwrap().unwrap();
+        service.turns.begin_working_turn(
+            "t-sess".into(),
+            super::super::turns::WorkingTurn::harness(1, meta, super::super::turns::TurnDispatch::WaitingForInit),
+        );
+
+        let effects = service.on_harness_exited_for(&key, &mut log);
+        assert!(effects.broadcasts.is_empty());
+        assert!(effects.replies.is_empty());
+        assert!(matches!(
+            service.harnesses.held.get("t-sess"),
+            Some(Held::Start { instance_id, .. }) if instance_id == "inst-1"
+        ));
+
+        let (mut harness_2, _) = StubHarness::new(Some("store:a"));
+        harness_2.background_archive = false;
+        service
+            .harnesses
+            .slots
+            .insert(key, managed("inst-1", harness_2, false, false));
+        service.harnesses.held.insert("t-sess".into(), Held::Session);
+        let released = service.harnesses.take_released(|_| true);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].0, "t-sess");
+        assert!(matches!(released[0].1, Held::Session));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dispatch_turn_parks_deferred_fork_discard_instead_of_attaching_background_archive() {
+        let (mut service, dir) = test_service("dispatch-parks-deferred");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+
+        service
+            .store
+            .create_discovered_thread("t-open", "Open", "/tmp", Some("inst-1"), None, "", "ask-first", 1, 1)
+            .unwrap();
+        let meta = service.store.thread_meta("t-open").unwrap().unwrap();
+        service.turns.begin_working_turn(
+            "t-open".into(),
+            super::super::turns::WorkingTurn::harness(1, meta, super::super::turns::TurnDispatch::WaitingForInit),
+        );
+
+        let (mut opening_harness, _) = StubHarness::new(Some("store:a"));
+        opening_harness.pending_discard = Some("orphan-before-open".into());
+        let resolved_opening = Arc::clone(&opening_harness.resolved_discards);
+        let ensure_sessions = Arc::clone(&opening_harness.ensure_sessions);
+        let key_open = HarnessKey::Thread("t-open".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_open.clone(), managed("inst-1", opening_harness, false, false));
+
+        let (idle_harness, archived_idle) = StubHarness::new(Some("store:a"));
+        let key_idle = HarnessKey::Thread("t-idle".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_idle, managed("inst-1", idle_harness, false, false));
+
+        let broadcasts = service.dispatch_turn("t-open", &mut log);
+        assert!(broadcasts.is_empty());
+        assert_eq!(*ensure_sessions.lock().unwrap(), vec!["t-open".to_string()]);
+        assert!(resolved_opening.lock().unwrap().is_empty());
+        assert!(!service.harnesses.harness(&key_open).unwrap().has_background_archive());
+        assert!(
+            service
+                .harnesses
+                .harness(&key_open)
+                .unwrap()
+                .pending_fork_discard()
+                .is_none()
+        );
+        assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
+        assert_eq!(
+            service.harnesses.pending_orphan_archives[0].session_id,
+            "orphan-before-open"
+        );
+
+        service.drain_pending_orphan_archives_with(|_| Some(Vec::new()));
+        assert!(service.harnesses.pending_orphan_archives.is_empty());
+        assert_eq!(*archived_idle.lock().unwrap(), vec!["orphan-before-open"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transient_db_error_defers_fork_discard_without_dropping_or_archiving() {
+        let (mut service, dir) = test_service("transient-db-defer");
+
+        let (mut slot_a, _) = StubHarness::new(Some("store:a"));
+        slot_a.pending_discard = Some("orphan-db".into());
+        let resolved_a = Arc::clone(&slot_a.resolved_discards);
+        let key_a = HarnessKey::Thread("t-a".into());
+        service
+            .harnesses
+            .slots
+            .insert(key_a.clone(), managed("inst-1", slot_a, false, false));
+        service.harnesses.defer_fork_discard(&key_a, "orphan-db");
+
+        assert_eq!(
+            service.check_fork_discard_with_db(&key_a, "orphan-db", None),
+            ForkDiscardCheck::Deferred
+        );
+
+        service.recheck_deferred_fork_discards_with(|_| None);
+        assert!(resolved_a.lock().unwrap().is_empty());
+        assert_eq!(
+            service.harnesses.deferred_fork_discards(),
+            vec![(key_a.clone(), "orphan-db".to_string())]
+        );
+
+        service.recheck_deferred_fork_discards_with(|_| Some(Vec::new()));
+        assert_eq!(*resolved_a.lock().unwrap(), vec![("orphan-db".into(), true)]);
+        assert!(service.harnesses.deferred_fork_discards().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

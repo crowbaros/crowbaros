@@ -879,7 +879,7 @@ impl Service {
                 }
             }
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
-            self.resolve_pending_fork_discard(&HarnessKey::Thread(thread_id.to_string()));
+            self.park_and_clear_pending_fork_discards(&HarnessKey::Thread(thread_id.to_string()));
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.ensure_session(thread_id, turn, &cwd, None, &mcp_servers);
             }
