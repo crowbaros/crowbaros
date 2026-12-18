@@ -664,6 +664,15 @@ impl Service {
                 Err(ProjectError::Storage(_)) => return StartFolder::Retry,
                 Err(_) => return StartFolder::Changed,
             }
+            match self
+                .recorded()
+                .checked_copy_folder_matches(&start.cwd, folders, checked.copy.is_some())
+            {
+                Ok(true) => {}
+                Ok(false) => return StartFolder::Changed,
+                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+                Err(_) => return StartFolder::Changed,
+            }
             let folder = FolderFingerprint::checked(folders);
             let expected = match expected {
                 Some(QueuedFolder::Checked(saved)) => Some(saved),
@@ -1347,12 +1356,28 @@ impl Service {
             .meta(thread)
             .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
             .ok_or_else(|| error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}.")))?;
+        let copy_matches = match self.recorded().copy_for_thread(thread) {
+            Ok(copy) => copy.as_ref() == checked_copy,
+            Err(error @ ProjectError::Storage(_)) => {
+                return Err(error_outcome(error.code(), error.message()));
+            }
+            Err(_) => false,
+        };
+        let copy_folder_ok =
+            match self
+                .recorded()
+                .checked_copy_folder_matches(&meta.cwd, folders, checked_copy.is_some())
+            {
+                Ok(matches) => matches,
+                Err(error @ ProjectError::Storage(_)) => {
+                    return Err(error_outcome(error.code(), error.message()));
+                }
+                Err(_) => false,
+            };
         if meta.cwd != cwd
             || !self.recorded().catalog_folder_matches(thread, folders)
-            || !self
-                .recorded()
-                .copy_for_thread(thread)
-                .is_ok_and(|copy| copy.as_ref() == checked_copy)
+            || !copy_matches
+            || !copy_folder_ok
         {
             return Err(error_outcome(
                 ErrorCode::ProjectError,

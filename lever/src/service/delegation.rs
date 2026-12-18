@@ -2,10 +2,10 @@ use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
 use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
-use super::wire::{RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
+use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
-use crate::project::FolderFingerprint;
+use crate::project::{FolderFingerprint, ProjectError};
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
@@ -470,28 +470,40 @@ impl Service {
         result: &'a ProjectResult,
     ) -> Result<CatalogDirectory<'a>, RequestOutcome> {
         let copy_matches = match thread {
-            Some(id) => self
-                .recorded()
-                .copy_for_thread(id)
-                .is_ok_and(|copy| copy.as_ref() == result.checked_copy.as_ref()),
+            Some(id) => match self.recorded().copy_for_thread(id) {
+                Ok(copy) => copy.as_ref() == result.checked_copy.as_ref(),
+                Err(error @ ProjectError::Storage(_)) => {
+                    return Err(error_outcome(error.code(), error.message()));
+                }
+                Err(_) => false,
+            },
             None => result.checked_copy.is_none(),
+        };
+        let copy_folder_ok = match &result.destination {
+            Some(Ok(folders)) => {
+                match self
+                    .recorded()
+                    .checked_copy_folder_matches(cwd, folders, result.checked_copy.is_some())
+                {
+                    Ok(matches) => matches,
+                    Err(error @ ProjectError::Storage(_)) => {
+                        return Err(error_outcome(error.code(), error.message()));
+                    }
+                    Err(_) => false,
+                }
+            }
+            _ => true,
         };
         let folders = match &result.destination {
             Some(Ok(folders))
                 if copy_matches
+                    && copy_folder_ok
                     && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
-                    && self.recorded().copies_directory().is_ok_and(|copies| {
-                        !folders
-                            .iter()
-                            .any(|folder| std::path::Path::new(&folder.path).parent() == Some(copies.as_path()))
-                            || folders
-                                .first()
-                                .is_some_and(|checked| std::path::Path::new(&checked.path) == std::path::Path::new(cwd))
-                    })
                     && result.folder().is_none_or(|folder| {
-                        folders
-                            .first()
-                            .is_none_or(|checked| checked.path == folder.cwd && checked.identity == folder.identity)
+                        folders.first().is_none_or(|checked| {
+                            std::path::Path::new(&checked.path) == std::path::Path::new(&folder.cwd)
+                                && checked.identity == folder.identity
+                        })
                     }) =>
             {
                 Some(folders.as_slice())
@@ -684,12 +696,6 @@ impl Service {
             let parent = self.review_parent(&source.thread)?;
             self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
         };
-        if !record
-            .copy_for_thread(child)
-            .is_ok_and(|copy| copy.as_ref() == result.checked_copy.as_ref())
-        {
-            return Err(refused(ReviewStatus::ProjectUnavailable.label()));
-        }
         let owner = if !source.independent {
             Some(source.thread.as_str())
         } else if source.task.is_some() && record.in_managed_copy(child, &session.cwd).map_err(storage)? {
@@ -928,27 +934,30 @@ impl Service {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let rules = self.project_delegation();
-        if self.delegation_settings().is_none()
-            || (rules.is_empty()
-                && self
-                    .recorded()
-                    .reserved_project_folders()
-                    .is_ok_and(|roots| roots.is_empty()))
-        {
+        if self.delegation_settings().is_none() {
             return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]), None);
         }
         if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
             return outcome;
         }
-        match self.recorded().copy_for_thread(&thread) {
-            Ok(_) => {}
-            Err(error @ crate::project::ProjectError::Storage(_)) => {
+        let copy = match self.recorded().copy_for_thread(&thread) {
+            Ok(copy) => copy,
+            Err(error @ ProjectError::Storage(_)) => {
                 return error_outcome(error.code(), error.message());
             }
             Err(_) => {
                 return self.review_targets(&thread, instance.as_deref(), parent, None, None);
             }
+        };
+        let rules = self.project_delegation();
+        if copy.is_none()
+            && rules.is_empty()
+            && self
+                .recorded()
+                .reserved_project_folders()
+                .is_ok_and(|roots| roots.is_empty())
+        {
+            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]), None);
         }
         self.check_project_folders(
             peer,
@@ -985,7 +994,15 @@ impl Service {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let directory = self.review_directory(Some(thread), cwd, result).ok();
+        let directory = match self.review_directory(Some(thread), cwd, result) {
+            Ok(directory) => Some(directory),
+            Err(outcome)
+                if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) =>
+            {
+                return outcome;
+            }
+            Err(_) => None,
+        };
         let limits = result
             .matches()
             .filter(|_| directory.is_some())

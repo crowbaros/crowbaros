@@ -1,7 +1,7 @@
 use super::*;
 use crowbar_lever::probe::{InstanceProber, ProbeResult};
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
-use crowbar_protocol::lever::{DirectoryIdentity, HarnessInstanceConfig, InstanceState};
+use crowbar_protocol::lever::{DirectoryIdentity, HarnessInstanceConfig, InstanceState, QueuedState};
 use std::path::Path;
 
 fn review_catalog() -> ModelCatalog {
@@ -540,13 +540,19 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
         &json!({"op":"send","thread":env.parent,"text":"Queued before recovery race"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
+    let queued_id = queued["queued"].as_str().unwrap().to_owned();
     let store = Store::open(&env.db_path, unix_now()).unwrap();
     store
         .finish_turn(&env.parent, turn2_num, &TurnState::Done, None, unix_now())
         .unwrap();
     drop(store);
     let CopyReviewEnv {
-        state, root, project, ..
+        state,
+        root,
+        project,
+        db_path,
+        parent,
+        ..
     } = env;
     let (mut svc, handle, mut log) = restart_service(&state);
     let idle = svc.wait_poll_fds().len();
@@ -561,6 +567,15 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
     finish_checks(&mut svc, &mut log, idle);
     assert_eq!(handle.spawns(), 0);
     assert_eq!(svc.poll_timeout_ms(), -1);
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let remaining = store.queued_of(&parent, true).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, turn2_num);
+    assert_eq!(remaining[0].1.id, queued_id);
+    assert_eq!(remaining[0].1.state, QueuedState::Queued);
+    let latest = store.latest_turn(&parent).unwrap().unwrap();
+    assert_eq!(latest.0, turn2_num);
+    assert_eq!(latest.1, TurnState::Done);
 }
 
 #[test]
@@ -651,6 +666,7 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
         &json!({"op":"send","thread":child,"text":"Queued while copy deleted"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
+    let queued_id = queued["queued"].as_str().unwrap().to_owned();
     let store = Store::open(&env.db_path, unix_now()).unwrap();
     store
         .finish_turn(&child, 2, &TurnState::Done, None, unix_now())
@@ -678,6 +694,15 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
     finish_checks(&mut svc, &mut log, idle);
     assert_eq!(handle.spawns(), 0);
     assert_eq!(svc.poll_timeout_ms(), -1);
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let remaining = store.queued_of(&child, true).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, 2);
+    assert_eq!(remaining[0].1.id, queued_id);
+    assert_eq!(remaining[0].1.state, QueuedState::Queued);
+    let latest = store.latest_turn(&child).unwrap().unwrap();
+    assert_eq!(latest.0, 2);
+    assert_eq!(latest.1, TurnState::Done);
 }
 
 #[test]
@@ -782,4 +807,403 @@ fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
             .iter()
             .any(|call| matches!(call, RecordedCall::Steer { thread_id, text, .. } if thread_id == &child && text == "Steer after reservation cleared"))
     );
+}
+
+#[test]
+fn launch_prompt_revalidates_copy_across_recover_project_folder_race() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let moved = TempDir::new();
+    let config = HarnessConfig {
+        kind: HarnessKind::Codex,
+        ..fake_config()
+    };
+    let (mut svc, handle, mut log, db_path) = build_with_config(&state, full_capabilities(), None, config);
+    let project = open(&mut svc, &mut log, &root).as_str().unwrap().to_owned();
+    let created = reply_for(
+        &mut svc,
+        &mut log,
+        1,
+        &json!({"op":"create-project-copy","project":project,"key":"launch-race"}),
+    );
+    assert_eq!(created["reply"], "project-copy", "{created}");
+    let copy_id = created["copy"]["id"].as_str().unwrap().to_owned();
+    let copy_path = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+    read_copy_catalog(&mut svc, &handle, &mut log, &copy_path);
+    let launched = reply_for(
+        &mut svc,
+        &mut log,
+        1,
+        &json!({
+            "op": "launch-thread",
+            "project": project,
+            "instance": "fake",
+            "workspace": {"type": "existing_copy", "id": copy_id},
+            "message": "Launch prompt race",
+            "mode": "read-only+never",
+            "model": "org/neon-8",
+            "effort": "high",
+            "request_id": "launch-race"
+        }),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let thread = launched["thread_id"].as_str().unwrap().to_owned();
+    drive_harness_start(&mut svc, &mut log, &thread);
+    handle.set_session_mode("launch-sess", "read-only+never");
+    handle.set_session_model("launch-sess", "org/neon-8");
+    handle.set_session_effort(
+        "launch-sess",
+        EffortSelector {
+            current: "high".into(),
+            options: effort_options("high"),
+        },
+    );
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "launch-sess".into(),
+        afresh: false,
+        catalog: Some(review_catalog()),
+        current_model: Some("org/neon-8".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    wait_for_workers(&svc, idle, 1);
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE project_folders SET path=?1,identity=?2 WHERE project=?3",
+                rusqlite::params![moved.0.to_str().unwrap(), dir_identity(&moved.0).0, project],
+            )
+            .unwrap(),
+            1
+        );
+    }
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &thread))
+    );
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let latest = store.latest_turn(&thread).unwrap().unwrap();
+    assert_eq!(latest.0, 1);
+    assert_eq!(latest.1, TurnState::Failed);
+}
+
+#[test]
+fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recover_race() {
+    let window_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let moved = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&state.0);
+    fulcrum.set_window_capture(
+        "0x1",
+        json!({
+            "reply": "capture",
+            "kind": "window",
+            "id": "0x1",
+            "app_id": "com.crowbaros.Editor",
+            "title": "notes.md",
+            "width": 1280,
+            "height": 800,
+            "scale": 120,
+            "mime": "image/png",
+            "bytes": 68,
+            "data_base64": window_b64
+        }),
+    );
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let config = HarnessConfig {
+        kind: HarnessKind::Codex,
+        ..fake_config()
+    };
+    let db_path = state.0.join("lever.db");
+    let log_path = state.0.join("lever.log");
+    let tool_sock = state.0.join("tool.sock");
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let mut log = Log::open(log_path).unwrap();
+    let handle = FakeHarnessHandle::new(caps);
+    let mut svc = Service::new(
+        store,
+        Some(config),
+        Box::new(handle.factory()),
+        None,
+        Some(fulcrum.sock.clone()),
+        tool_sock,
+        DEFAULT_IDLE_TIMEOUT,
+        DEFAULT_STOP_TIMEOUT,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    let runtime_dir = state.0.join("runtime");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    svc.set_capture_runtime_dir_for_test(runtime_dir);
+
+    let project = open(&mut svc, &mut log, &root).as_str().unwrap().to_owned();
+    let created = reply_for(
+        &mut svc,
+        &mut log,
+        1,
+        &json!({"op":"create-project-copy","project":project,"key":"capture-copy"}),
+    );
+    assert_eq!(created["reply"], "project-copy", "{created}");
+    let copy_id = created["copy"]["id"].as_str().unwrap().to_owned();
+    let copy_path = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+    read_copy_catalog(&mut svc, &handle, &mut log, &copy_path);
+    let launched = reply_for(
+        &mut svc,
+        &mut log,
+        1,
+        &json!({
+            "op": "launch-thread",
+            "project": project,
+            "instance": "fake",
+            "workspace": {"type": "existing_copy", "id": copy_id},
+            "message": "Work in copy",
+            "mode": "read-only+never",
+            "model": "org/neon-8",
+            "effort": "high",
+            "request_id": "capture-parent"
+        }),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let parent = launched["thread_id"].as_str().unwrap().to_owned();
+    drive_harness_start(&mut svc, &mut log, &parent);
+    handle.set_session_mode("parent-sess", "read-only+never");
+    handle.set_session_model("parent-sess", "org/neon-8");
+    handle.set_session_effort(
+        "parent-sess",
+        EffortSelector {
+            current: "high".into(),
+            options: effort_options("high"),
+        },
+    );
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: parent.clone(),
+        session_id: "parent-sess".into(),
+        afresh: false,
+        catalog: Some(review_catalog()),
+        current_model: Some("org/neon-8".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let idle = svc.wait_poll_fds().len();
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::AccessChanged {
+        thread_id: parent.clone(),
+        session_id: Some("parent-sess".into()),
+        mode: "read-only+never".into(),
+        configured: "read-only".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &parent, 1);
+    svc.on_wake(&mut log);
+    handle.take_calls();
+
+    fulcrum.grant_visual(&parent, "window", "0x1", "allowance");
+    let share_send = json!({
+        "op": "send",
+        "thread": parent,
+        "text": "Inspect the shared window",
+        "shares": [{ "kind": "window", "scope": "allowance", "target": "0x1" }]
+    });
+
+    let idle = svc.wait_poll_fds().len();
+    let immediate = svc
+        .handle_request_from(11, false, false, Some(person()), &share_send, &mut log)
+        .reply;
+    assert!(immediate.is_none(), "{immediate:?}");
+    wait_for_workers(&svc, idle, 1);
+    assert!(svc.on_wake(&mut log).replies.is_empty());
+    assert!(capture_ready(&svc, 5000));
+    let capture_effects = svc.on_capture_ready(&mut log);
+    assert!(capture_effects.replies.is_empty());
+    wait_for_workers(&svc, idle, 1);
+    let replies = svc.on_wake(&mut log).replies;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 11);
+    assert_eq!(replies[0].message["reply"], "sent", "{}", replies[0].message);
+    assert_eq!(replies[0].message["turn"], 2);
+    svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::AccessChanged {
+        thread_id: parent.clone(),
+        session_id: Some("parent-sess".into()),
+        mode: "read-only+never".into(),
+        configured: "read-only".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(handle.take_calls().iter().any(|call| {
+        matches!(call, RecordedCall::SendPrompt { thread_id, turn: 2, images, .. } if thread_id == &parent && images.len() == 1)
+    }));
+    finish_turn(&mut svc, &handle, &mut log, &parent, 2);
+    svc.on_wake(&mut log);
+
+    let idle = svc.wait_poll_fds().len();
+    let immediate = svc
+        .handle_request_from(12, false, false, Some(person()), &share_send, &mut log)
+        .reply;
+    assert!(immediate.is_none(), "{immediate:?}");
+    wait_for_workers(&svc, idle, 1);
+    assert!(svc.on_wake(&mut log).replies.is_empty());
+    assert!(capture_ready(&svc, 5000));
+    assert!(request(&mut svc, &mut log, 10, &recover_req(&project, &root.0, &moved.0)).is_none());
+    let capture_effects = svc.on_capture_ready(&mut log);
+    assert!(capture_effects.replies.is_empty());
+    wait_for_workers(&svc, idle, 2);
+    let replies = svc.on_wake(&mut log).replies;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 10).unwrap().message["reply"],
+        "project-saved"
+    );
+    assert_eq!(
+        replies.iter().find(|r| r.peer_id == 12).unwrap().message["code"],
+        "project-error"
+    );
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 3, .. } if thread_id == &parent))
+    );
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    let latest = store.latest_turn(&parent).unwrap().unwrap();
+    assert_eq!(latest.0, 2);
+    assert_eq!(latest.1, TurnState::Done);
+}
+
+#[test]
+fn symlink_alias_and_sibling_traversal_refuse_automatic_delivery_in_copy() {
+    for is_symlink in [true, false] {
+        let state = TempDir::new();
+        let root = TempDir::new();
+        let config = HarnessConfig {
+            kind: HarnessKind::Codex,
+            ..fake_config()
+        };
+        let (mut svc, handle, mut log, db_path) = build_with_config(&state, full_capabilities(), None, config);
+        let project = open(&mut svc, &mut log, &root).as_str().unwrap().to_owned();
+        let created = reply_for(
+            &mut svc,
+            &mut log,
+            1,
+            &json!({"op":"create-project-copy","project":project,"key":"auto-alias"}),
+        );
+        assert_eq!(created["reply"], "project-copy", "{created}");
+        let copy_id = created["copy"]["id"].as_str().unwrap().to_owned();
+        let copy_path = PathBuf::from(created["copy"]["working"]["path"].as_str().unwrap());
+        let direct_path = if is_symlink {
+            let alias = state.0.join("Alias");
+            std::os::unix::fs::symlink(&copy_path, &alias).unwrap();
+            alias
+        } else {
+            let sibling_parent = state.0.join("other");
+            fs::create_dir_all(&sibling_parent).unwrap();
+            sibling_parent.join("..").join("copies").join(&copy_id)
+        };
+        read_copy_catalog(&mut svc, &handle, &mut log, &direct_path);
+        let sent = reply_for(
+            &mut svc,
+            &mut log,
+            1,
+            &json!({"op":"send","cwd":direct_path,"mode":"read-only+never","model":"org/neon-8","effort":"high","text":"Direct start"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        drive_harness_start(&mut svc, &mut log, &thread);
+        handle.set_session_mode("direct-sess", "read-only+never");
+        handle.set_session_model("direct-sess", "org/neon-8");
+        handle.set_session_effort(
+            "direct-sess",
+            EffortSelector {
+                current: "high".into(),
+                options: effort_options("high"),
+            },
+        );
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "direct-sess".into(),
+            afresh: false,
+            catalog: Some(review_catalog()),
+            current_model: Some("org/neon-8".into()),
+        });
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::AccessChanged {
+            thread_id: thread.clone(),
+            session_id: Some("direct-sess".into()),
+            mode: "read-only+never".into(),
+            configured: "read-only".into(),
+        });
+        svc.on_harness_readable(&mut log);
+        finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+        svc.on_wake(&mut log);
+
+        let refused_send = reply_for(
+            &mut svc,
+            &mut log,
+            1,
+            &json!({"op":"send","thread":thread,"text":"Blocked followup"}),
+        );
+        assert_eq!(refused_send["code"], "project-error", "{refused_send}");
+
+        {
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            db.execute(
+                "INSERT INTO queued(id,thread_id,turn_number,text,from_surface,from_person,had_shares,state,created_at)
+                 VALUES ('q-alias',?1,1,'Queued alias send',1,1,0,'queued',?2)",
+                rusqlite::params![thread, unix_now()],
+            )
+            .unwrap();
+        }
+        drop(svc);
+        let (mut svc, handle, mut log) = restart_service(&state);
+        let idle = svc.wait_poll_fds().len();
+        svc.on_wake(&mut log);
+        assert_eq!(svc.wait_poll_fds().len(), idle + 1);
+        wait_for_workers(&svc, idle, 1);
+        svc.on_wake(&mut log);
+        finish_checks(&mut svc, &mut log, idle);
+        assert_eq!(handle.spawns(), 0);
+        assert_eq!(svc.poll_timeout_ms(), -1);
+        let store = Store::open(&db_path, unix_now()).unwrap();
+        let remaining = store.queued_of(&thread, true).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].1.id, "q-alias");
+        assert_eq!(remaining[0].1.state, QueuedState::Queued);
+        let latest = store.latest_turn(&thread).unwrap().unwrap();
+        assert_eq!(latest.0, 1);
+        assert_eq!(latest.1, TurnState::Done);
+    }
+}
+
+#[test]
+fn review_targets_checks_copy_when_no_project_folders_remain() {
+    let mut env = CopyReviewEnv::new();
+    {
+        let db = rusqlite::Connection::open(&env.db_path).unwrap();
+        db.execute("DELETE FROM project_folders", []).unwrap();
+    }
+    let reply = reply_for(
+        &mut env.svc,
+        &mut env.log,
+        1,
+        &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+    );
+    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    assert_eq!(reply["targets"][0]["status"], "project-unavailable", "{reply}");
 }

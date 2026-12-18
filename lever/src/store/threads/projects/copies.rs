@@ -13,6 +13,10 @@ fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
 }
 
+fn copy_mismatch() -> ProjectError {
+    invalid("The thread no longer matches its copy. Check its location.")
+}
+
 fn read_copy(details: &str) -> Result<ProjectCopy, ProjectError> {
     serde_json::from_str(details).map_err(|_| ProjectError::Storage("Could not read the saved copy.".into()))
 }
@@ -367,18 +371,16 @@ impl Store {
             return Ok(None);
         };
         let std::path::Component::Normal(name) = first else {
-            return Err(invalid("The thread no longer matches its copy. Check its location."));
+            return Err(copy_mismatch());
         };
         let mut exact_root = true;
         for part in parts {
             if !matches!(part, std::path::Component::Normal(_)) {
-                return Err(invalid("The thread no longer matches its copy. Check its location."));
+                return Err(copy_mismatch());
             }
             exact_root = false;
         }
-        let id = name
-            .to_str()
-            .ok_or_else(|| invalid("The thread no longer matches its copy. Check its location."))?;
+        let id = name.to_str().ok_or_else(copy_mismatch)?;
         Ok(Some((id.to_owned(), exact_root)))
     }
 
@@ -387,7 +389,7 @@ impl Store {
             .conn
             .query_row("SELECT project FROM project_copies WHERE id=?1", [id], |row| row.get(0))
             .optional()?
-            .ok_or_else(|| invalid("The thread no longer matches its copy. Check its location."))?;
+            .ok_or_else(copy_mismatch)?;
         self.managed_copy(&project, id)
     }
 
@@ -424,7 +426,7 @@ impl Store {
             self.copy_by_id(&id)?
         };
         let Some(folder_id) = folder_id else {
-            return Err(invalid("The thread no longer matches its copy. Check its location."));
+            return Err(copy_mismatch());
         };
         let matches_copy = if exact_root {
             copy.id == id && Path::new(&copy.working.path) == Path::new(&cwd) && folder_id == copy.working.identity
@@ -432,7 +434,7 @@ impl Store {
             copy.id == id && Path::new(&cwd).starts_with(&copy.working.path)
         };
         if !matches_copy {
-            return Err(invalid("The thread no longer matches its copy. Check its location."));
+            return Err(copy_mismatch());
         }
         Ok(Some(ReviewCopy {
             parent,
@@ -466,7 +468,7 @@ impl Store {
             Path::new(&cwd).starts_with(&copy.working.path)
         };
         if !matches_copy {
-            return Err(invalid("The thread no longer matches its copy. Check its location."));
+            return Err(copy_mismatch());
         }
         Ok(Some((copy, exact_root)))
     }
@@ -524,6 +526,25 @@ impl Store {
         Ok(None)
     }
 
+    pub(crate) fn copy_folder_path_matches(
+        &self,
+        cwd: &str,
+        folders: &[Folder],
+        checked_copy: bool,
+    ) -> Result<bool, ProjectError> {
+        let copies = self.copies_directory()?;
+        let in_copies = folders
+            .iter()
+            .any(|folder| Path::new(&folder.path).parent() == Some(copies.as_path()));
+        if !in_copies {
+            return Ok(true);
+        }
+        Ok(checked_copy
+            && folders
+                .first()
+                .is_some_and(|checked| Path::new(&checked.path) == Path::new(cwd)))
+    }
+
     pub(crate) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         if let Some(copy) = self.thread_copy(thread)? {
             return Ok(Some((copy, true)));
@@ -557,7 +578,7 @@ impl Store {
         };
         let copy = self.managed_copy(&project, &id)?;
         if copy.working.path != cwd || copy.working.identity != identity {
-            return Err(invalid("The thread no longer matches its copy. Check its location."));
+            return Err(copy_mismatch());
         }
         Ok(Some(copy))
     }

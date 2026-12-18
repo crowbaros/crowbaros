@@ -671,6 +671,20 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         call(&mut peer, review_req(&aliased, 1, "alias-rev", "desk", "Check"))["code"],
         "refused"
     );
+    git(&copy_root, &["switch", "-c", "other"]);
+    let aliased_branch_send = call(
+        &mut peer,
+        json!({"op":"send","thread":aliased,"text":"Aliased wrong branch"}),
+    );
+    assert_eq!(aliased_branch_send["code"], "project-error", "{aliased_branch_send}");
+    assert_eq!(turn_count(&mut peer, &aliased), 1);
+    git(&copy_root, &["switch", "edition"]);
+    let aliased_send = call(
+        &mut peer,
+        json!({"op":"send","thread":aliased,"text":"Aliased followup"}),
+    );
+    assert_eq!(aliased_send["code"], "project-error", "{aliased_send}");
+    assert_eq!(turn_count(&mut peer, &aliased), 1);
 }
 
 #[test]
@@ -717,23 +731,49 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     assert_eq!(turn_done(&mut peer, &direct, 2)["state"], "done");
     assert_eq!(target_status(&mut peer, &direct, "fixture"), "available");
     assert_eq!(target_status(&mut peer, &direct, "desk"), "project-restricted");
-    assert_eq!(
-        call(&mut peer, review_req(&direct, 2, "slash-desk", "desk", "Check"))["code"],
-        "refused"
+    let refused_desk = call(&mut peer, review_req(&direct, 2, "slash-desk", "desk", "Check"));
+    assert_eq!(refused_desk["code"], "refused", "{refused_desk}");
+    assert!(
+        refused_desk["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("this project does not allow delegation to this harness"),
+        "{refused_desk}"
     );
+
+    let accepted = call(&mut peer, review_req(&direct, 2, "slash-fix", "fixture", "wait"));
+    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    let child = accepted["child"].as_str().unwrap().to_owned();
+    wait_until("the trailing slash child turn to be steerable", || {
+        resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
+    });
+    let steered = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Steer trailing slash"}),
+    );
+    assert_eq!(steered["reply"], "steered", "{steered}");
+    assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
+    wait_parent_turns(&mut peer, &direct, 3);
+    let child_followup = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Trailing slash child followup"}),
+    );
+    assert_eq!(child_followup["reply"], "sent", "{child_followup}");
+    assert_eq!(child_followup["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &child, 2)["state"], "done");
 
     git(&copy_root, &["switch", "-c", "other"]);
     assert_eq!(target_status(&mut peer, &direct, "fixture"), "project-unavailable");
     assert_eq!(target_status(&mut peer, &direct, "desk"), "project-unavailable");
     let blocked = call(&mut peer, json!({"op":"send","thread":direct,"text":"Wrong branch"}));
     assert_eq!(blocked["code"], "project-error", "{blocked}");
-    assert_eq!(turn_count(&mut peer, &direct), 2);
+    assert_eq!(turn_count(&mut peer, &direct), 3);
     git(&copy_root, &["switch", "edition"]);
 
     let resumed = call(&mut peer, json!({"op":"send","thread":direct,"text":"Back on edition"}));
     assert_eq!(resumed["reply"], "sent", "{resumed}");
-    assert_eq!(resumed["turn"], 3);
-    assert_eq!(turn_done(&mut peer, &direct, 3)["state"], "done");
+    assert_eq!(resumed["turn"], 4);
+    assert_eq!(turn_done(&mut peer, &direct, 4)["state"], "done");
 
     let traversal = copy_root
         .parent()
@@ -767,6 +807,37 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     assert_eq!(blocked_send["reply"], "error", "{blocked_send}");
     assert_eq!(blocked_send["code"], "invalid-request", "{blocked_send}");
     assert_eq!(turn_count(&mut peer, &traversed), 1);
+
+    let sibling_parent = copy_root.parent().unwrap().parent().unwrap().join("other");
+    fs::create_dir_all(&sibling_parent).unwrap();
+    let sibling = sibling_parent
+        .join("..")
+        .join("copies")
+        .join(copy_root.file_name().unwrap());
+    let sibling_thread = send_in_mode(&mut peer, &sibling, "unrestricted", "Sibling traversal direct copy");
+    assert_eq!(
+        target_status(&mut peer, &sibling_thread, "fixture"),
+        "project-unavailable"
+    );
+    assert_eq!(target_status(&mut peer, &sibling_thread, "desk"), "project-unavailable");
+    assert_eq!(
+        call(&mut peer, review_req(&sibling_thread, 1, "sib-fix", "fixture", "Check"))["code"],
+        "refused"
+    );
+    git(&copy_root, &["switch", "-c", "other-sibling"]);
+    let sibling_branch_send = call(
+        &mut peer,
+        json!({"op":"send","thread":sibling_thread,"text":"Sibling wrong branch"}),
+    );
+    assert_eq!(sibling_branch_send["code"], "project-error", "{sibling_branch_send}");
+    assert_eq!(turn_count(&mut peer, &sibling_thread), 1);
+    git(&copy_root, &["switch", "edition"]);
+    let sibling_send = call(
+        &mut peer,
+        json!({"op":"send","thread":sibling_thread,"text":"Sibling followup"}),
+    );
+    assert_eq!(sibling_send["code"], "project-error", "{sibling_send}");
+    assert_eq!(turn_count(&mut peer, &sibling_thread), 1);
 }
 
 #[test]

@@ -146,6 +146,15 @@ impl<'a> Recorded<'a> {
         self.store.copy_for_thread(thread)
     }
 
+    pub(super) fn checked_copy_folder_matches(
+        &self,
+        cwd: &str,
+        folders: &[Folder],
+        checked_copy: bool,
+    ) -> Result<bool, ProjectError> {
+        self.store.copy_folder_path_matches(cwd, folders, checked_copy)
+    }
+
     pub(super) fn child_thread(&self, thread: &str) -> Result<bool, ProjectError> {
         self.store.child_thread(thread)
     }
