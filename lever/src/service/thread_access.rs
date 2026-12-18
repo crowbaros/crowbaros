@@ -34,6 +34,13 @@ pub(super) fn checking_instances() -> RequestOutcome {
     )
 }
 
+pub(super) fn checking_instances_timed_out() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Working,
+        "Lever did not finish checking harness sign-in in time. Try again.",
+    )
+}
+
 pub(super) enum InstanceReadiness {
     Ready,
     Checking,
@@ -308,6 +315,16 @@ impl PermissionCheck {
         std::mem::take(&mut self.waited_for_instances)
     }
 
+    pub(super) fn take_allowances(&mut self) -> Option<AllowanceCheck> {
+        self.allowances.take()
+    }
+
+    pub(super) fn cancel(&mut self, service: &mut Service) {
+        if let Some(check) = self.allowances.take() {
+            service.cancel_thread_allowances(check);
+        }
+    }
+
     fn probe_changed(&self, service: &Service) -> bool {
         self.probe_gen
             .is_some_and(|recorded| recorded != service.instance_probe_generation())
@@ -333,12 +350,12 @@ impl PermissionCheck {
         }
     }
 
-    fn check_readiness(&mut self, service: &Service, permit: &ThreadPermit) -> Poll<Result<(), RequestOutcome>> {
+    fn check_readiness(&mut self, service: &mut Service, permit: &ThreadPermit) -> Poll<Result<(), RequestOutcome>> {
         match permit.instance_readiness(service) {
             InstanceReadiness::Ready => Poll::Ready(Ok(())),
             InstanceReadiness::Checking => {
+                self.cancel(service);
                 self.folders = None;
-                self.allowances = None;
                 self.probe_gen = None;
                 self.retry_at = None;
                 self.retry_deadline = None;
@@ -355,12 +372,20 @@ impl PermissionCheck {
         service: &mut Service,
         permit: &mut ThreadPermit,
     ) -> Poll<Result<(), PermissionError>> {
+        let outcome = self.poll_inner(service, permit);
+        if matches!(outcome, Poll::Ready(Err(_))) {
+            self.cancel(service);
+        }
+        outcome
+    }
+
+    fn poll_inner(&mut self, service: &mut Service, permit: &mut ThreadPermit) -> Poll<Result<(), PermissionError>> {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
         }
         if self.probe_changed(service) {
+            self.cancel(service);
             self.folders = None;
-            self.allowances = None;
             self.probe_gen = None;
             self.retry_at = None;
             self.retry_deadline = None;
@@ -409,11 +434,6 @@ impl PermissionCheck {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
         }
-        match self.check_readiness(service, permit) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
-        }
         let denied = || {
             PermissionError::Other(error_outcome(
                 ErrorCode::Refused,
@@ -421,6 +441,11 @@ impl PermissionCheck {
             ))
         };
         let Some(check) = &self.allowances else {
+            match self.check_readiness(service, permit) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
+            }
             self.allowances = Some(
                 service
                     .check_thread_allowances(&permit.owner, &permit.target)
@@ -429,6 +454,7 @@ impl PermissionCheck {
             return Poll::Pending;
         };
         let allowed = std::task::ready!(service.poll_thread_allowances(check));
+        self.allowances = None;
         if !allowed {
             return Poll::Ready(Err(denied()));
         }

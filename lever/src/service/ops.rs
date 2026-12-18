@@ -783,17 +783,20 @@ impl Service {
         }
         let mut permission = None;
         if queued.requires_caller {
-            if let Some(mut delivery) = self.turns.take_delivery(&queued.id)
-                && let Ok(Some(meta)) = self.recorded().meta(thread_id)
-                && delivery.permit.accepts_queue(self, &meta, &queued)
-            {
-                match delivery.check.poll(self, &mut delivery.permit) {
-                    std::task::Poll::Pending => {
-                        self.turns.keep_delivery(queued.id.clone(), delivery);
-                        return;
+            if let Some(mut delivery) = self.turns.take_delivery(&queued.id) {
+                if let Ok(Some(meta)) = self.recorded().meta(thread_id)
+                    && delivery.permit.accepts_queue(self, &meta, &queued)
+                {
+                    match delivery.check.poll(self, &mut delivery.permit) {
+                        std::task::Poll::Pending => {
+                            self.turns.keep_delivery(queued.id.clone(), delivery);
+                            return;
+                        }
+                        std::task::Poll::Ready(Ok(())) => permission = Some(delivery),
+                        std::task::Poll::Ready(Err(_)) => {}
                     }
-                    std::task::Poll::Ready(Ok(())) => permission = Some(delivery),
-                    std::task::Poll::Ready(Err(_)) => {}
+                } else {
+                    delivery.check.cancel(self);
                 }
             }
             if permission.is_none() {
@@ -3169,24 +3172,29 @@ impl Service {
             .collect();
         let mut events = Vec::new();
         for (thread, turn, session, tasks) in ready {
-            if let Some(mut delivery) = self.take_prompt_delivery(&thread, turn)
-                && let Ok(Some(meta)) = self.recorded().meta(&thread)
-                && meta.working_turn == Some(turn)
-                && meta.harness_session_id.as_ref() == Some(&session)
-                && delivery.permit.accepts_target(self, &meta)
-            {
-                match delivery.check.poll(self, &mut delivery.permit) {
-                    std::task::Poll::Pending => {
-                        if let Some(active) = self.turns.working_turn_mut(&thread) {
-                            active.delivery = Some(delivery);
+            if let Some(mut delivery) = self.take_prompt_delivery(&thread, turn) {
+                if let Ok(Some(meta)) = self.recorded().meta(&thread)
+                    && meta.working_turn == Some(turn)
+                    && meta.harness_session_id.as_ref() == Some(&session)
+                    && delivery.permit.accepts_target(self, &meta)
+                {
+                    match delivery.check.poll(self, &mut delivery.permit) {
+                        std::task::Poll::Pending => {
+                            if let Some(active) = self.turns.working_turn_mut(&thread) {
+                                active.delivery = Some(delivery);
+                            } else {
+                                delivery.check.cancel(self);
+                            }
+                            continue;
                         }
-                        continue;
+                        std::task::Poll::Ready(Ok(())) => {
+                            events.extend(self.dispatch_checked_prompt(&thread, session, tasks, log));
+                            continue;
+                        }
+                        std::task::Poll::Ready(Err(_)) => {}
                     }
-                    std::task::Poll::Ready(Ok(())) => {
-                        events.extend(self.dispatch_checked_prompt(&thread, session, tasks, log));
-                        continue;
-                    }
-                    std::task::Poll::Ready(Err(_)) => {}
+                } else {
+                    delivery.check.cancel(self);
                 }
             }
             events.extend(self.fail_turn(

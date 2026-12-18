@@ -2,8 +2,8 @@ use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
 use super::super::thread_access::{
-    InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances, live_mode, stale,
-    unavailable, within,
+    InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
+    checking_instances_timed_out, live_mode, stale, unavailable, within,
 };
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
@@ -133,6 +133,19 @@ pub(super) struct Action {
 impl Action {
     pub(super) fn confirming(&self) -> bool {
         matches!(self.stage, Stage::Confirming)
+    }
+
+    pub(super) fn take_allowances(&mut self) -> Option<crate::wayland::AllowanceCheck> {
+        match &mut self.stage {
+            Stage::Checking(check) => check.take_allowances(),
+            _ => None,
+        }
+    }
+
+    fn cancel_check(&mut self, service: &mut Service) {
+        if let Stage::Checking(check) = &mut self.stage {
+            check.cancel(service);
+        }
     }
 
     fn new(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Self, RequestOutcome> {
@@ -434,7 +447,11 @@ impl Action {
             if !self.permit.base_current(service) || Target::read(service, thread).as_ref() != Some(&self.target) {
                 return Poll::Ready(Err(stale()));
             }
-            return Poll::Ready(Err(checking_instances()));
+            return Poll::Ready(Err(match self.permit.instance_readiness(service) {
+                InstanceReadiness::Checking => checking_instances(),
+                InstanceReadiness::Unavailable(err) => err,
+                InstanceReadiness::Ready => checking_instances_timed_out(),
+            }));
         }
         if Instant::now() >= self.deadline {
             if self.waiting_for_instances(service)
@@ -730,7 +747,8 @@ impl Service {
 
     pub(in super::super) fn cancel_thread_actions(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (peer_id, action) in std::mem::take(&mut self.mcp.actions) {
+        for (peer_id, mut action) in std::mem::take(&mut self.mcp.actions) {
+            action.cancel_check(self);
             if action.confirming() {
                 broadcasts
                     .extend(self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer_id), log));
@@ -777,8 +795,12 @@ impl Service {
                     self.mcp.actions.insert(peer, action);
                     continue;
                 }
-                Poll::Ready(Ok(reply)) => reply,
+                Poll::Ready(Ok(reply)) => {
+                    action.cancel_check(self);
+                    reply
+                }
                 Poll::Ready(Err(err)) => {
+                    action.cancel_check(self);
                     if action.confirming() {
                         effects.broadcasts.extend(
                             self.withdraw_requests(|waiting| waiting.target == RequestTarget::Bridge(peer), log),
