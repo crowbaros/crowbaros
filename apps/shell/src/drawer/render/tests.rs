@@ -5349,6 +5349,10 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
     use gpui::{px, size};
     use serde_json::json;
 
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -5367,7 +5371,21 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                         "subagent": "sub-wait",
                         "title": "Very long subagent title that must shrink gracefully on narrow viewports",
                         "state": "working",
-                        "started": 100
+                        "started": now.saturating_sub(45)
+                    }],
+                    "tasks": [{
+                        "id": "task-narrow",
+                        "group": "g-narrow",
+                        "turn": 1,
+                        "position": 0,
+                        "state": "done",
+                        "purpose": "Very long delegated review title that must also stay inside narrow bounds",
+                        "instance": "work",
+                        "model": "example",
+                        "started": now.saturating_sub(120),
+                        "ended": now.saturating_sub(30),
+                        "excerpt": "Checking narrow bounds",
+                        "child": {"thread": "child", "turn": 1}
                     }],
                     "requests": [{
                         "request": "req-sub",
@@ -5390,17 +5408,66 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
-            let (_, bounds, _) = frame
-                .controls
-                .iter()
-                .find(|(id, _, _)| id == "subagent:sub-wait")
-                .expect("subagent row present");
-            assert!(
-                bounds.right() <= px(width),
-                "subagent row right ({:?}) clipped past {width}px",
-                bounds.right()
-            );
+            for control in ["subagent:sub-wait", "task:task-narrow"] {
+                let (_, bounds, _) = frame
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == control)
+                    .unwrap_or_else(|| panic!("{control} row present"));
+                assert!(
+                    bounds.right() <= px(width),
+                    "{control} right ({:?}) clipped past {width}px",
+                    bounds.right()
+                );
+            }
         });
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let mut saw_waiting_badges = 0usize;
+        let mut saw_timers = 0usize;
+        for (_, node) in &tree.nodes {
+            let Some(rect) = node.bounds() else {
+                continue;
+            };
+            let logical_right = rect.x1 / scale;
+            if node
+                .label()
+                .is_some_and(|l| l.contains("Very long subagent title") || l.contains("Very long delegated review"))
+            {
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "a11y row bounds ({rect:?}, scale={scale}) clipped past {width}px"
+                );
+            }
+            if node.role() == gpui::Role::Label && node.label() == Some("Waiting for you") {
+                saw_waiting_badges += 1;
+                assert!(
+                    rect.width() > 0.0,
+                    "waiting badge must have non-zero width at {width}px"
+                );
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "waiting badge ({rect:?}, scale={scale}) clipped past {width}px"
+                );
+            }
+            if node.role() == gpui::Role::Label
+                && node.label().is_some_and(|l| {
+                    l == "Working" || l.ends_with('s') || l.ends_with('m') || l.starts_with("Finished ")
+                })
+            {
+                saw_timers += 1;
+                assert!(rect.width() > 0.0, "timer label must have non-zero width at {width}px");
+                assert!(
+                    logical_right <= f64::from(width) + 1.0,
+                    "timer label {:?} ({rect:?}, scale={scale}) clipped past {width}px",
+                    node.label()
+                );
+            }
+        }
+        assert!(
+            saw_waiting_badges >= 1 && saw_timers >= 2,
+            "expected waiting badge and both agent row timers at {width}px (badges={saw_waiting_badges}, timers={saw_timers})"
+        );
     }
 
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -5491,7 +5558,23 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
         "Enter on focused work burst row should expand it"
     );
 
-    click_drawer_control(&view, win, "act:a-big");
+    let mut reached_act = false;
+    for _ in 0..8 {
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Command · cargo test"))
+        {
+            reached_act = true;
+            break;
+        }
+    }
+    assert!(reached_act, "Tab navigation should reach the individual act row");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
     assert!(
         view.read_with(win, |v, _| v
             .frame
@@ -5499,7 +5582,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
             .controls
             .iter()
             .any(|(id, _, _)| id == "read-act:1:a-big")),
-        "expected Read more control on truncated act detail"
+        "Enter on focused act row should open detail and show Read more control"
     );
 
     let effects = model.update(win, |m, _| {
@@ -5520,6 +5603,204 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
             offset: 14,
         }) if thread == "parent" && act == "a-big"
     )));
+}
+
+#[gpui::test]
+fn narrow_subagent_pane_blocks_shortcuts_for_hidden_requests_and_completes_own_question(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Hidden shortcut guard",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit",
+                    "state": "working",
+                    "answer": "Running helpers.",
+                    "subagents": [
+                        {"subagent": "sub-a", "title": "Agent A", "state": "working", "started": 100},
+                        {"subagent": "sub-b", "title": "Agent B", "state": "working", "started": 100}
+                    ],
+                    "requests": [{
+                        "request": "req-b",
+                        "subagent": "sub-b",
+                        "kind": "permission",
+                        "title": "Run tool in B",
+                        "state": "waiting",
+                        "answers": [{"answer": "once", "name": "Allow once"}]
+                    }],
+                    "share_requests": [{
+                        "request": "sh-1",
+                        "kind": "clipboard",
+                        "state": "waiting"
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 400., false, cx));
+    win.simulate_resize(size(px(400.), px(800.)));
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "subagent:sub-a");
+    win.simulate_keystrokes("1");
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert!(
+        model.read_with(win, |m, _| {
+            let turn = &m.agent.state().turns()[0];
+            turn.requests[0].sending.is_none() && turn.share_requests[0].sending.is_none()
+        }),
+        "digits and Alt+digits must not answer hidden sibling or Share requests in narrow subagent pane"
+    );
+
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Narrow question",
+                "working": true,
+                "turns": [{
+                    "turn": 1,
+                    "message": "Audit",
+                    "state": "working",
+                    "answer": "Checking.",
+                    "subagents": [
+                        {"subagent": "sub-q", "title": "Question agent", "state": "working", "started": 100}
+                    ],
+                    "requests": [{
+                        "request": "req-q",
+                        "subagent": "sub-q",
+                        "kind": "question",
+                        "title": "Pick checks",
+                        "state": "waiting",
+                        "answers": [{"answer": "reply", "name": "Answer"}],
+                        "questions": [{
+                            "id": "q1",
+                            "header": "Checks",
+                            "prompt": "Which checks should run?",
+                            "multi_select": true,
+                            "options": [
+                                {"id": "o1", "label": "Unit"},
+                                {"id": "o2", "label": "Lint"}
+                            ]
+                        }]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "subagent:sub-q");
+    assert!(
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            frame.subagent_area.is_some() && frame.controls.iter().any(|(id, _, _)| id == "submit-answer")
+        }),
+        "narrow subagent pane must render composer/submit controls for its own structured question"
+    );
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "submit-answer");
+    assert!(
+        model.read_with(win, |m, _| m.agent.pending_question().is_some_and(|pq| pq.sending)),
+        "multi-select question should be submittable directly from the narrow subagent pane"
+    );
+}
+
+#[gpui::test]
+fn historical_native_subagent_keeps_pre_move_harness_mark(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "parent",
+                "title": "Moved thread",
+                "instance": "codex",
+                "harness_name": "Codex",
+                "moves": [{
+                    "turn": 2,
+                    "from_instance": "claude",
+                    "from_harness_name": "Claude Code",
+                    "from_kind": "claude-code",
+                    "to_instance": "codex",
+                    "to_harness_name": "Codex",
+                    "to_kind": "codex",
+                    "failed": false
+                }],
+                "turns": [
+                    {
+                        "turn": 1,
+                        "message": "First turn on Claude",
+                        "answer": "Done on Claude.",
+                        "state": "done",
+                        "subagents": [{
+                            "subagent": "sub-old",
+                            "title": "Earlier Claude helper",
+                            "state": "done",
+                            "started": 100,
+                            "ended": 120
+                        }]
+                    },
+                    {
+                        "turn": 2,
+                        "message": "Second turn on Codex",
+                        "answer": "Done on Codex.",
+                        "state": "done",
+                        "subagents": [{
+                            "subagent": "sub-new",
+                            "title": "Later Codex helper",
+                            "state": "done",
+                            "started": 200,
+                            "ended": 220
+                        }]
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 560., false, cx));
+    win.simulate_resize(size(px(560.), px(900.)));
+    win.run_until_parked();
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("Earlier Claude helper") && l.contains("Claude Code")),
+        "pre-move subagent must preserve historical harness mark: {labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("Later Codex helper") && l.contains("Codex")),
+        "post-move subagent must show destination harness mark: {labels:?}"
+    );
+    let _ = view;
 }
 
 mod projects;

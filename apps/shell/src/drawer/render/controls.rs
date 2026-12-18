@@ -135,7 +135,18 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::WorkBurst(key) => key.clone(),
         ThreadAction::Thought(id) => format!("thought:{id}"),
         ThreadAction::ReadThought { turn, thought, .. } => format!("read-thought:{turn}:{thought}"),
-        ThreadAction::ReadAct { turn, act, .. } => format!("read-act:{turn}:{act}"),
+        ThreadAction::ReadAct {
+            turn,
+            act,
+            subagent: Some(sub),
+            ..
+        } => format!("read-act:{turn}:{sub}:{act}"),
+        ThreadAction::ReadAct {
+            turn,
+            act,
+            subagent: None,
+            ..
+        } => format!("read-act:{turn}:{act}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
@@ -588,6 +599,8 @@ impl AgentSurface {
             stretch,
         } = spec;
         let control = control_id(&action);
+        let key_action = action.clone();
+        let aria = label.clone();
         let text = if stretch {
             div().flex_1().min_w_0().text_ellipsis().child(label)
         } else {
@@ -595,12 +608,21 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(control.clone()))
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_expanded(open)
             .relative()
+            .tab_index(0)
             .when(!stretch, gpui::Styled::flex_none)
             .flex()
             .items_center()
             .gap(px(4.))
+            .px(px(4.))
             .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
             .text_size(px(style::SMALL))
             .text_color(rgb(color))
             .cursor_pointer()
@@ -608,9 +630,14 @@ impl AgentSurface {
             .child(disclosure_icon(open, color))
             .child(text)
             .child(self.thread_control(control))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
                 w.focus(&this.input.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(key_action.clone(), w, cx);
             }))
     }
 }

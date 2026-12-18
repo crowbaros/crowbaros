@@ -107,8 +107,8 @@ impl AgentSurface {
                         {
                             Some(("Waiting for you", p.warning()))
                         }
-                        agent::TurnState::Working => Some(("Working…", p.focus)),
-                        agent::TurnState::Failed(_) => Some(("Failed", p.danger())),
+                        agent::TurnState::Working if !turn.is_background_compaction() => Some(("Working…", p.focus)),
+                        agent::TurnState::Failed(_) if !turn.is_background_compaction() => Some(("Failed", p.danger())),
                         agent::TurnState::Stopped if !turn.is_background_compaction() => Some(("Stopped", p.muted)),
                         agent::TurnState::Interrupted if !turn.is_background_compaction() => {
                             Some(("Interrupted", p.danger()))

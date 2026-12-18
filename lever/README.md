@@ -1899,10 +1899,13 @@ has work in progress, `resumed` includes the whole group in `earlier_tasks`.
 Opening that page gives the same rows on their turn. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
-task ID. While active, a summary may include a bounded single-line `activity`
-preview of the child's current act or reasoning; once `done`, it may include a
-bounded single-line `excerpt` of the child's settled answer (never the brief,
-raw failure, or full transcript). Here the child has been deleted, so the link is absent.
+task ID. A summary may include `at` (how many bytes of the parent turn's answer
+had come when the task began) and `order` (the parent thread's chronological
+sequence shared across timeline items). While active, a summary may include a
+bounded single-line `activity` preview of the child's current act or reasoning;
+once `done`, it may include a bounded single-line `excerpt` of the child's
+settled answer (never the brief, raw failure, or full transcript). Here the
+child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
@@ -4751,7 +4754,8 @@ which the examples below leave out:
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
-  the act began, over all its messages that are no `prompt`:
+  the act began, over all its messages that are no `prompt`, and its `order`
+  counts acts within that subagent:
 
   ```json
   {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}

@@ -819,4 +819,51 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn wire_decodes_order_key_into_timeline_sequences_without_colliding_with_stream_seq() {
+        let resumed = br#"{
+            "reply": "resumed",
+            "thread": "t-1",
+            "seq": 99,
+            "turns": [{
+                "turn": 1,
+                "message": "Check",
+                "answer": "Done.",
+                "state": "done",
+                "compactions": [{"compaction": "cmp-1", "state": "completed", "at": 0, "order": 1}],
+                "acts": [{"act": "act-1", "kind": "command", "title": "ls", "state": "done", "at": 0, "order": 2}],
+                "thoughts": [{"thought": "th-1", "text": "Plan", "at": 0, "order": 3}],
+                "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "done", "at": 0, "order": 4}],
+                "tasks": [{"id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}]
+            }]
+        }"#;
+        let Some(AgentEvent::Resumed(thread)) = decode_agent_event(resumed).unwrap() else {
+            panic!("expected resumed thread");
+        };
+        let turn = &thread.turns[0];
+        assert_eq!(turn.compactions[0].seq, Some(1));
+        assert_eq!(turn.acts[0].seq, Some(2));
+        assert_eq!(turn.thoughts[0].seq, Some(3));
+        assert_eq!(turn.subagents[0].seq, Some(4));
+        assert_eq!(turn.subagents[0].at, Some(0));
+        assert_eq!(turn.tasks[0].seq, Some(5));
+        assert_eq!(turn.tasks[0].at, Some(5));
+
+        let live_act = br#"{"event":"act","thread":"t-1","turn":1,"act":"act-2","kind":"read","title":"a.rs","state":"done","at":0,"order":11,"seq":200}"#;
+        assert!(matches!(
+            decode_agent_event(live_act).unwrap(),
+            Some(AgentEvent::Act { act, .. }) if act.seq == Some(11)
+        ));
+        let live_thought = br#"{"event":"thought","thread":"t-1","turn":1,"thought":"th-2","text":"Think","at":0,"order":12,"seq":201}"#;
+        assert!(matches!(
+            decode_agent_event(live_thought).unwrap(),
+            Some(AgentEvent::Thought { seq: Some(12), .. })
+        ));
+        let live_sub = br#"{"event":"subagent","thread":"t-1","turn":1,"subagent":"sub-2","title":"Sub","state":"working","at":3,"order":13,"seq":202}"#;
+        assert!(matches!(
+            decode_agent_event(live_sub).unwrap(),
+            Some(AgentEvent::Subagent { subagent, .. }) if subagent.at == Some(3) && subagent.seq == Some(13)
+        ));
+    }
 }

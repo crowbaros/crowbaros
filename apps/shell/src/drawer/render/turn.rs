@@ -244,6 +244,40 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
         })
 }
 
+pub(super) fn turn_harness_mark(state: &agent::AgentState, turn_number: u64) -> Option<rows::HarnessMark> {
+    if let Some(later_move) = state.moves().iter().find(|m| !m.failed && m.turn > turn_number) {
+        return Some(rows::move_endpoint_mark(
+            &later_move.from_instance,
+            &later_move.from_harness_name,
+            later_move.from_kind,
+            later_move.from_accent.as_deref(),
+            state.instances(),
+        ));
+    }
+    if let Some(earlier_move) = state.moves().iter().rev().find(|m| !m.failed && m.turn <= turn_number) {
+        return Some(rows::move_endpoint_mark(
+            &earlier_move.to_instance,
+            &earlier_move.to_harness_name,
+            earlier_move.to_kind,
+            earlier_move.to_accent.as_deref(),
+            state.instances(),
+        ));
+    }
+    if let Some(pending) = state.pending_move() {
+        return Some(rows::move_endpoint_mark(
+            &pending.from_instance,
+            &pending.from_harness_name,
+            pending.from_kind,
+            pending.from_accent.as_deref(),
+            state.instances(),
+        ));
+    }
+    state
+        .active_instance()
+        .and_then(|id| state.instances().iter().find(|i| i.config.id == id))
+        .map(|inst| rows::instance_mark(inst, state.instances()))
+}
+
 pub(super) struct ActRowScope<'a> {
     pub(super) turn: u64,
     pub(super) subagent: Option<&'a str>,
@@ -282,9 +316,11 @@ impl AgentSurface {
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
+        let key_toggle = toggle.clone();
         let review = controller.state.task_parent().is_some();
         let running = review && display.tone == agent::ActTone::Active && !self.act_outcomes.contains_key(&act.id);
         let display_title = act.display_title();
+        let act_aria = format!("{} · {}", act.display_kind_label(), display_title);
         let mut row = div().w_full().flex().flex_col().gap(px(3.)).child(
             div()
                 .id(SharedString::from(id.clone()))
@@ -293,15 +329,29 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(8.))
+                .px(px(4.))
                 .py(px(1.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
                 .when(detail.is_some(), |r| {
-                    r.cursor_pointer()
+                    r.role(Role::Button)
+                        .aria_label(act_aria)
+                        .aria_expanded(open)
+                        .tab_index(0)
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .cursor_pointer()
                         .child(tracked(&self.frame, id, true))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.action(toggle.clone(), w, cx);
                             if focus_composer {
                                 w.focus(&this.input.focus_handle(cx), cx);
                             }
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(key_toggle.clone(), w, cx);
                         }))
                 })
                 .child(
@@ -389,10 +439,8 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child(sel.selectable_plain(&detail_scope, detail_text, "")),
             );
-            let can_read_more = !act.is_share_read()
-                && (whole || !long)
-                && act.next_detail_offset().is_some()
-                && controller.state.thread().is_some();
+            let can_read_more =
+                !act.is_share_read() && act.next_detail_offset().is_some() && controller.state.thread().is_some();
             if long || can_read_more {
                 let mut actions = div().flex().items_center().gap(px(8.));
                 if long {
@@ -675,26 +723,25 @@ impl AgentSurface {
             SubagentStands::Failed => p.danger(),
             _ => p.muted,
         };
-        let harness_icon = controller
-            .state
-            .active_instance()
-            .and_then(|id| controller.state.instances().iter().find(|i| i.config.id == id))
-            .map_or_else(
-                || icon("robot", p.muted, 14.).into_any_element(),
-                |inst| {
-                    let mark = rows::instance_mark(inst, controller.state.instances());
-                    thread_list::harness_icon(&mark, 14., p.canvas, p).into_any_element()
-                },
-            );
+        let harness_mark = turn_harness_mark(&controller.state, turn.turn);
+        let harness_name = harness_mark.as_ref().map(|m| m.name.clone());
+        let harness_icon = harness_mark.map_or_else(
+            || icon("robot", p.muted, 14.).into_any_element(),
+            |mark| thread_list::harness_icon(&mark, 14., p.canvas, p).into_any_element(),
+        );
         let status_word = match stands {
             SubagentStands::Waiting => "Waiting for you",
             SubagentStands::Working => "Working",
             _ => sub.state.label(),
         };
-        let aria = match &preview {
+        let mut aria = match &preview {
             Some(text) => format!("{} · {status_word} · {text} · {right_text}", sub.title),
             None => format!("{} · {status_word} · {right_text}", sub.title),
         };
+        if let Some(name) = harness_name {
+            aria.push_str(" · ");
+            aria.push_str(&name);
+        }
         div()
             .id(SharedString::from(control.clone()))
             .role(Role::Button)
@@ -745,6 +792,9 @@ impl AgentSurface {
             .when(stands == SubagentStands::Waiting, |row| {
                 row.child(
                     div()
+                        .id(SharedString::from(format!("subagent-waiting:{}", sub.id)))
+                        .role(Role::Label)
+                        .aria_label("Waiting for you")
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
@@ -775,6 +825,9 @@ impl AgentSurface {
             )
             .child(
                 div()
+                    .id(SharedString::from(format!("subagent-status:{}", sub.id)))
+                    .role(Role::Label)
+                    .aria_label(right_text.clone())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -971,7 +1024,7 @@ impl AgentSurface {
                 .share_requests
                 .iter()
                 .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
-        if working {
+        if working && !turn.is_background_compaction() {
             let status = if !self.reachable {
                 turn_status("Paused".into(), p.muted, false)
             } else if asks {

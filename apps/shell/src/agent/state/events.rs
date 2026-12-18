@@ -737,7 +737,8 @@ impl AgentState {
                     let has_timeline_context = turn.answer_bytes() > 0
                         || !turn.acts.is_empty()
                         || !turn.thoughts.is_empty()
-                        || !turn.compactions.is_empty();
+                        || !turn.compactions.is_empty()
+                        || turn.subagents.iter().any(|sub| sub.at.is_some() || sub.seq.is_some());
                     let anchor = has_timeline_context.then(|| (turn.answer_bytes() as u64, turn.next_local_seq()));
                     (&mut turn.tasks, anchor)
                 } else {

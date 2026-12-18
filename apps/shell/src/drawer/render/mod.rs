@@ -251,6 +251,9 @@ impl Render for AgentSurface {
         }
         let subagent_beside = open_subagent.is_some() && viewport_width >= style::WIDE_FROM;
         let subagent_narrow = open_subagent.is_some() && viewport_width < style::WIDE_FROM;
+        let narrow_subagent = subagent_narrow
+            .then(|| open_subagent.map(|(turn, sub)| (turn.turn, sub.id.clone())))
+            .flatten();
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
         }
@@ -1056,7 +1059,7 @@ impl Render for AgentSurface {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
                 if this.model.read(cx).agent.fork_folders_open() {
@@ -1392,6 +1395,16 @@ impl Render for AgentSurface {
                         (agent.share_menu_open(), agent.pending_ask())
                     }
                     && docked_ask_visible(this.picker_open, share_open)
+                    && narrow_subagent.as_ref().is_none_or(|(turn_no, sub_id)| {
+                        this.model
+                            .read(cx)
+                            .agent
+                            .state()
+                            .turns()
+                            .iter()
+                            .find(|t| t.turn == *turn_no)
+                            .is_some_and(|t| subagent_pane::subagent_owns_ask(t, sub_id, &ask))
+                    })
                 {
                     let alt_shortcut = modifiers.alt && !modifiers.control && !modifiers.platform;
                     let bare_unfocused_digit = !modifiers.alt
@@ -1490,9 +1503,11 @@ impl Render for AgentSurface {
                             scroll: &self.scroll.subagent,
                             width: main_width,
                             narrow: true,
+                            composer_focused,
                         },
                         p,
                         now,
+                        window,
                         cx,
                     )
                 } else {
@@ -1511,9 +1526,11 @@ impl Render for AgentSurface {
                             scroll: &self.scroll.subagent,
                             width: main_width,
                             narrow: false,
+                            composer_focused,
                         },
                         p,
                         now,
+                        window,
                         cx,
                     ))
                 } else {

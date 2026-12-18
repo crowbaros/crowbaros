@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
-use super::turn::{ActRowScope, SubagentStands, selectable_failure_card};
+use super::turn::{ActRowScope, SubagentStands, selectable_failure_card, turn_harness_mark};
 use super::*;
+
+pub(super) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
+    match &ask.kind {
+        agent::PendingAskKind::Request { request, .. } => request.subagent.as_deref() == Some(sub_id),
+        agent::PendingAskKind::Question(pq) => turn
+            .requests
+            .iter()
+            .any(|r| r.id == pq.request_id && r.subagent.as_deref() == Some(sub_id)),
+        agent::PendingAskKind::Share { .. } => false,
+    }
+}
 
 pub(super) struct SubagentPane<'a> {
     pub(super) turn: &'a agent::Turn,
@@ -9,6 +20,7 @@ pub(super) struct SubagentPane<'a> {
     pub(super) scroll: &'a ScrollHandle,
     pub(super) width: f32,
     pub(super) narrow: bool,
+    pub(super) composer_focused: bool,
 }
 
 impl AgentSurface {
@@ -18,6 +30,7 @@ impl AgentSurface {
         pane: SubagentPane<'_>,
         p: Palette,
         now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let SubagentPane {
@@ -26,6 +39,7 @@ impl AgentSurface {
             scroll,
             width,
             narrow,
+            composer_focused,
         } = pane;
         let column = width.min(style::COLUMN_MAX);
         let waits_on_person = turn.requests.iter().any(|r| {
@@ -62,17 +76,10 @@ impl AgentSurface {
             SubagentStands::Failed => p.danger(),
             SubagentStands::Ended => p.muted,
         };
-        let harness_icon = controller
-            .state
-            .active_instance()
-            .and_then(|id| controller.state.instances().iter().find(|i| i.config.id == id))
-            .map_or_else(
-                || icon("robot", p.muted, 15.).into_any_element(),
-                |inst| {
-                    let mark = rows::instance_mark(inst, controller.state.instances());
-                    thread_list::harness_icon(&mark, 15., p.canvas, p).into_any_element()
-                },
-            );
+        let harness_icon = turn_harness_mark(&controller.state, turn.turn).map_or_else(
+            || icon("robot", p.muted, 15.).into_any_element(),
+            |mark| thread_list::harness_icon(&mark, 15., p.canvas, p).into_any_element(),
+        );
 
         let sel = self.selection_render_ctx(&controller.state, scroll, p, cx);
         let mut inner = div()
@@ -286,14 +293,7 @@ impl AgentSurface {
         let waiting_ask = narrow
             .then_some(controller.pending_ask.as_ref())
             .flatten()
-            .filter(|ask| match &ask.kind {
-                agent::PendingAskKind::Request { request, .. } => request.subagent.as_deref() == Some(sub.id.as_str()),
-                agent::PendingAskKind::Question(pq) => turn
-                    .requests
-                    .iter()
-                    .any(|r| r.id == pq.request_id && r.subagent.as_deref() == Some(sub.id.as_str())),
-                agent::PendingAskKind::Share { .. } => false,
-            });
+            .filter(|ask| subagent_owns_ask(turn, &sub.id, ask));
         let fade_top = scroll.offset().y < px(-1.);
         div()
             .w(px(width))
@@ -324,15 +324,19 @@ impl AgentSurface {
                     .when(fade_top, |area| area.child(top_fade(p))),
             )
             .when_some(waiting_ask, |pane, ask| {
-                pane.child(
-                    div()
-                        .flex_none()
-                        .w(px(column))
-                        .mx_auto()
-                        .px(px(style::GUTTER))
-                        .pb(px(12.))
-                        .child(self.pending_ask_panel(controller, ask, p, cx)),
-                )
+                if matches!(ask.kind, agent::PendingAskKind::Question(_)) {
+                    pane.child(self.composer_area(controller, column, composer_focused, p, window, cx))
+                } else {
+                    pane.child(
+                        div()
+                            .flex_none()
+                            .w(px(column))
+                            .mx_auto()
+                            .px(px(style::GUTTER))
+                            .pb(px(12.))
+                            .child(self.pending_ask_panel(controller, ask, p, cx)),
+                    )
+                }
             })
     }
 }

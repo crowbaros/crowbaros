@@ -734,6 +734,9 @@ impl AgentSurface {
             .when(activity == Activity::Waiting, |row| {
                 row.child(
                     div()
+                        .id(SharedString::from(format!("task-waiting:{}", task.id)))
+                        .role(Role::Label)
+                        .aria_label("Waiting for you")
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
@@ -775,6 +778,9 @@ impl AgentSurface {
             .when(stale, |row| row.child(evidence::stale_note(p)))
             .child(
                 div()
+                    .id(SharedString::from(format!("task-status:{}", task.id)))
+                    .role(Role::Label)
+                    .aria_label(right_text.clone())
                     .flex_none()
                     .flex()
                     .items_center()
