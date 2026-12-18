@@ -1565,6 +1565,39 @@ impl Store {
         Ok((owned, ignored))
     }
 
+    /// Returns every non-empty harness session ID recorded across all threads,
+    /// subagents, and ignored sessions regardless of instance or continuation
+    /// key.
+    pub fn all_known_harness_sessions(&self) -> Result<HashSet<String>, String> {
+        let mut known = HashSet::new();
+        for (label, sql) in [
+            (
+                "thread",
+                "SELECT harness_session_id FROM threads WHERE harness_session_id IS NOT NULL AND harness_session_id <> ''",
+            ),
+            (
+                "subagent",
+                "SELECT harness_session_id FROM subagents WHERE harness_session_id <> ''",
+            ),
+            (
+                "ignored",
+                "SELECT harness_session_id FROM ignored_sessions WHERE harness_session_id <> ''",
+            ),
+        ] {
+            let mut stmt = self
+                .conn
+                .prepare(sql)
+                .map_err(|e| format!("could not prepare all {label} sessions query: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("could not query all {label} sessions: {e}"))?;
+            for row in rows {
+                known.insert(row.map_err(|e| format!("could not read {label} session: {e}"))?);
+            }
+        }
+        Ok(known)
+    }
+
     /// Sessions a harness instance's own export found empty or archived, by the
     /// `updated` stamp they had then: not looked at again until it changes.
     pub fn quiet_sessions(&self, instance_id: &str) -> Result<HashMap<String, String>, String> {

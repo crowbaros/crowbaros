@@ -313,6 +313,12 @@ for line in sys.stdin:
             send(id=i, error={"code": -32603, "message": "goal check failed"})
             continue
         result = {"goal": {"objective": "unexpected"} if (home / "has-goal").exists() else None}
+        if (home / "archive-close-stdin").exists():
+            sys.stdin.close()
+            send(id=i, result=result)
+            while (home / "archive-close-stdin").exists():
+                time.sleep(.01)
+            break
     elif method == "thread/archive":
         target = params["threadId"]
         assert isinstance(target, str) and target
@@ -638,3 +644,5 @@ for line in sys.stdin:
         done("steered")
         continue
     send(id=i, result=result)
+    if method == "thread/fork" and owner and (home / "record-fork-replies").exists():
+        (home / f"fork-replied-{owner}").touch()

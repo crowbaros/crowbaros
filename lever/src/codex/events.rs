@@ -90,7 +90,7 @@ impl Codex {
                         self.finish_fork_discard(DiscardEnd::NoCandidate);
                     }
                 }
-                DiscardPhase::Archiving { request_id } if *request_id == id => {
+                DiscardPhase::Archiving { request_id, .. } if *request_id == id => {
                     self.finish_fork_discard(if error.is_some() || !result.is_object() {
                         DiscardEnd::Failed
                     } else {
@@ -1055,18 +1055,9 @@ impl Codex {
     }
 
     pub(super) fn finish_fork_discard(&mut self, end: DiscardEnd) {
-        let Some(discard) = self.protocol.discarding_fork.take() else {
+        let Some(discard) = self.protocol.take_discard() else {
             return;
         };
-        match discard.phase {
-            DiscardPhase::AwaitingForkReply { open_id } => {
-                self.protocol.pending.remove(&open_id);
-            }
-            DiscardPhase::Archiving { request_id } => {
-                self.protocol.pending.remove(&request_id);
-            }
-            DiscardPhase::AwaitingApproval { .. } => {}
-        }
         self.protocol.fork = None;
         if !self.unsaved && !self.protocol.thread.is_empty() {
             let note = match end {

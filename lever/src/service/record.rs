@@ -972,13 +972,8 @@ impl<'a> Recorded<'a> {
             .flatten()
     }
 
-    pub(super) fn known_sessions_for_peers(&self, peers: &[&str], continuation_key: &str) -> Option<HashSet<String>> {
-        let (mut owned, ignored) = self
-            .store
-            .known_harness_sessions_for_peers(peers, continuation_key)
-            .ok()?;
-        owned.extend(ignored);
-        Some(owned)
+    pub(super) fn all_known_sessions(&self) -> Option<HashSet<String>> {
+        self.store.all_known_harness_sessions().ok()
     }
 
     pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {

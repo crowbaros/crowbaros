@@ -41,6 +41,7 @@ struct ManagedHarness {
     live_list_unanswered: bool,
     /// True when the slot was configured for per-thread cgroup placement.
     in_cgroup: bool,
+    deferred_fork_discard: Option<String>,
 }
 
 /// What a harness sent since Lever last read it.
@@ -211,28 +212,43 @@ impl HarnessSlots {
         &'a self,
         peer_instances: &'a [String],
     ) -> impl Iterator<Item = String> + 'a {
-        self.own_session_ids_of_peers_except(peer_instances, None)
+        self.slots
+            .values()
+            .filter(move |s| peer_instances.iter().any(|p| p == &s.instance_id))
+            .flat_map(|s| s.harness.own_session_ids())
     }
 
-    pub(super) fn own_session_ids_of_peers_except<'a>(
+    pub(super) fn own_session_ids_except<'a>(
         &'a self,
-        peer_instances: &'a [String],
         exclude: Option<&'a HarnessKey>,
     ) -> impl Iterator<Item = String> + 'a {
         self.slots
             .iter()
-            .filter(move |(k, s)| exclude != Some(*k) && peer_instances.iter().any(|p| p == &s.instance_id))
+            .filter(move |(k, _)| exclude != Some(*k))
             .flat_map(|(_, s)| s.harness.own_session_ids())
     }
 
-    pub(super) fn disputed_sessions_of_peers<'a>(
-        &'a self,
-        peer_instances: &'a [String],
-    ) -> impl Iterator<Item = &'a str> + 'a {
-        self.disputed_sessions
+    pub(super) fn all_disputed_sessions(&self) -> impl Iterator<Item = &str> {
+        self.disputed_sessions.iter().map(|(_, sid)| sid.as_str())
+    }
+
+    pub(super) fn defer_fork_discard(&mut self, key: &HarnessKey, session_id: &str) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.deferred_fork_discard = Some(session_id.to_string());
+        }
+    }
+
+    pub(super) fn clear_deferred_fork_discard(&mut self, key: &HarnessKey) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.deferred_fork_discard = None;
+        }
+    }
+
+    pub(super) fn deferred_fork_discards(&self) -> Vec<(HarnessKey, String)> {
+        self.slots
             .iter()
-            .filter(move |(inst, _)| peer_instances.iter().any(|p| p == inst))
-            .map(|(_, sid)| sid.as_str())
+            .filter_map(|(k, s)| s.deferred_fork_discard.as_ref().map(|sid| (k.clone(), sid.clone())))
+            .collect()
     }
 
     /// The slot to ask for an instance's sessions: its probe, or else any
@@ -684,34 +700,40 @@ impl Service {
         self.harnesses.session_owned_by_other(&peers, thread_id, session_id)
     }
 
-    pub(super) fn known_sessions_for_fork_excluding(
-        &self,
-        instance_id: &str,
-        continuation_key: &str,
-        exclude: Option<&HarnessKey>,
-    ) -> Option<Vec<String>> {
-        let (peers, ck) = self.continuation_peers(instance_id);
-        let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
-        let key = if continuation_key.is_empty() {
-            ck.as_str()
-        } else {
-            continuation_key
-        };
-        let mut known = self.recorded().known_sessions_for_peers(&peer_refs, key)?;
-        known.extend(self.harnesses.own_session_ids_of_peers_except(&peers, exclude));
-        known.extend(self.harnesses.disputed_sessions_of_peers(&peers).map(str::to_string));
+    fn slot_kind(&self, key: &HarnessKey) -> Option<crowbar_protocol::lever::HarnessKind> {
+        self.harnesses
+            .instance_of(key)
+            .and_then(|id| self.instance_config(id))
+            .map(|inst| inst.kind)
+    }
+
+    fn has_competing_unresolved_fork_reply(&self, exclude: &HarnessKey) -> bool {
+        let kind = self.slot_kind(exclude);
+        self.harnesses.slots.iter().any(|(key, slot)| {
+            key != exclude
+                && slot.harness.has_unresolved_fork_reply()
+                && (kind.is_none()
+                    || self
+                        .instance_config(&slot.instance_id)
+                        .is_none_or(|inst| Some(inst.kind) == kind))
+        })
+    }
+
+    pub(super) fn known_sessions_for_fork_excluding(&self, exclude: Option<&HarnessKey>) -> Option<Vec<String>> {
+        let mut known = self.recorded().all_known_sessions()?;
+        known.extend(self.harnesses.own_session_ids_except(exclude));
+        known.extend(self.harnesses.all_disputed_sessions().map(str::to_string));
         Some(known.into_iter().collect())
     }
 
     pub(super) fn can_discard_fork(&self, key: &HarnessKey, session_id: &str) -> bool {
-        let Some(instance_id) = self.harnesses.instance_of(key) else {
+        if self.has_competing_unresolved_fork_reply(key) {
             return false;
-        };
+        }
         let Some(harness) = self.harnesses.harness(key) else {
             return false;
         };
-        let continuation_key = self.session_store_key(key).unwrap_or_default();
-        let Some(known) = self.known_sessions_for_fork_excluding(instance_id, continuation_key, Some(key)) else {
+        let Some(known) = self.known_sessions_for_fork_excluding(Some(key)) else {
             return false;
         };
         !known.iter().any(|owned| harness.same_session_id(session_id, owned))
@@ -721,13 +743,36 @@ impl Service {
         if key.thread_id() != Some(thread_id) {
             return;
         }
+        if self.has_competing_unresolved_fork_reply(key) {
+            self.harnesses.defer_fork_discard(key, session_id);
+            return;
+        }
+        self.harnesses.clear_deferred_fork_discard(key);
         let allowed = self.can_discard_fork(key, session_id);
         if let Some(harness) = self.harnesses.harness_mut(key) {
             harness.resolve_fork_discard(session_id, allowed);
         }
     }
 
+    pub(super) fn recheck_deferred_fork_discards(&mut self) {
+        for (key, session_id) in self.harnesses.deferred_fork_discards() {
+            if self.harnesses.harness(&key).and_then(Harness::pending_fork_discard) != Some(session_id.as_str()) {
+                self.harnesses.clear_deferred_fork_discard(&key);
+                continue;
+            }
+            if self.has_competing_unresolved_fork_reply(&key) {
+                continue;
+            }
+            self.harnesses.clear_deferred_fork_discard(&key);
+            let allowed = self.can_discard_fork(&key, &session_id);
+            if let Some(harness) = self.harnesses.harness_mut(&key) {
+                harness.resolve_fork_discard(&session_id, allowed);
+            }
+        }
+    }
+
     pub(super) fn resolve_pending_fork_discard(&mut self, key: &HarnessKey) {
+        self.harnesses.clear_deferred_fork_discard(key);
         let Some(session_id) = self
             .harnesses
             .harness(key)
@@ -1149,6 +1194,7 @@ impl Service {
                 kill_wanted: None,
                 live_list_unanswered: false,
                 in_cgroup: slot_in_cgroup,
+                deferred_fork_discard: None,
             },
         );
         Ok(())

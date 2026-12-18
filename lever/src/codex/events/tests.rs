@@ -461,7 +461,10 @@ fn discard_deadline_reports_pending_wait_until_expired() {
     assert!(p.discard_timeout().is_none());
     assert!(!p.discard_timed_out());
     p.discarding_fork = Some(ForkDiscard {
-        phase: DiscardPhase::Archiving { request_id: 1 },
+        phase: DiscardPhase::Archiving {
+            session_id: "fork-1".into(),
+            request_id: 1,
+        },
         message: "failed".into(),
         stop_for_access: false,
         deadline: Instant::now() + Duration::from_secs(60),
@@ -469,7 +472,10 @@ fn discard_deadline_reports_pending_wait_until_expired() {
     assert!(p.discard_timeout().is_some_and(|wait| !wait.is_zero()));
     assert!(!p.discard_timed_out());
     p.discarding_fork = Some(ForkDiscard {
-        phase: DiscardPhase::Archiving { request_id: 1 },
+        phase: DiscardPhase::Archiving {
+            session_id: "fork-1".into(),
+            request_id: 1,
+        },
         message: "failed".into(),
         stop_for_access: false,
         deadline: Instant::now()
@@ -492,7 +498,124 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
     assert!(ids.contains(&"loading-1".to_string()));
     assert!(ids.contains(&"candidate-1".to_string()));
     assert!(ids.contains(&"child-1".to_string()));
+
+    codex.protocol.fork_candidate = None;
+    codex.protocol.discarding_fork = Some(ForkDiscard {
+        phase: DiscardPhase::AwaitingForkReply { open_id: 1 },
+        message: "failed".into(),
+        stop_for_access: true,
+        deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+    });
+    assert!(!codex.own_session_ids().contains(&"discard-1".to_string()));
+
+    codex.protocol.discarding_fork = Some(ForkDiscard {
+        phase: DiscardPhase::AwaitingApproval {
+            session_id: "discard-1".into(),
+        },
+        message: "failed".into(),
+        stop_for_access: false,
+        deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+    });
+    assert!(codex.own_session_ids().contains(&"discard-1".to_string()));
+
+    codex.protocol.discarding_fork = Some(ForkDiscard {
+        phase: DiscardPhase::Archiving {
+            session_id: "discard-2".into(),
+            request_id: 2,
+        },
+        message: "failed".into(),
+        stop_for_access: false,
+        deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+    });
+    assert!(codex.own_session_ids().contains(&"discard-2".to_string()));
+    assert!(!codex.own_session_ids().contains(&"discard-1".to_string()));
+
     finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn has_unresolved_fork_reply_tracks_in_flight_native_forks() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    assert!(!codex.has_unresolved_fork_reply());
+
+    let start_id = codex.call("thread/start", json!({}), Pending::Open);
+    assert!(!codex.has_unresolved_fork_reply());
+    codex.protocol.pending.remove(&start_id);
+
+    codex.protocol.fork = Some(crate::harness::NativeFork {
+        session: "source-1".into(),
+        continuation_key: "key".into(),
+        turns: Vec::new(),
+        known_sessions: Some(vec!["source-1".into()]),
+    });
+    assert!(!codex.has_unresolved_fork_reply());
+
+    let open_id = codex.call("thread/fork", json!({}), Pending::Open);
+    assert!(codex.has_unresolved_fork_reply());
+
+    codex.protocol.fork_candidate = Some("fork-1".into());
+    assert!(!codex.has_unresolved_fork_reply());
+
+    codex.protocol.fork_candidate = None;
+    codex.protocol.pending.remove(&open_id);
+    assert!(!codex.has_unresolved_fork_reply());
+
+    codex.protocol.discarding_fork = Some(ForkDiscard {
+        phase: DiscardPhase::AwaitingForkReply { open_id: 99 },
+        message: "failed".into(),
+        stop_for_access: true,
+        deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+    });
+    assert!(codex.has_unresolved_fork_reply());
+
+    codex.protocol.discarding_fork = Some(ForkDiscard {
+        phase: DiscardPhase::AwaitingApproval {
+            session_id: "fork-1".into(),
+        },
+        message: "failed".into(),
+        stop_for_access: false,
+        deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
+    });
+    assert!(!codex.has_unresolved_fork_reply());
+
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
+    let dir = TempDir::new("epipe");
+    let closed_marker = dir.join("stdin-closed");
+    let mut codex = test_codex(r#"exec 0<&-; touch "$1"; sleep 30"#, Some(&closed_marker));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !closed_marker.exists() {
+        assert!(Instant::now() < deadline, "child never closed stdin");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    codex.protocol.work = Some(Work::Open {
+        turn: 1,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    codex.request_fork_discard("fork-epipe".into(), "original fork failure".into(), false);
+    codex.protocol.events.clear();
+    codex.resolve_fork_discard("fork-epipe", true);
+    assert!(codex.wants_write());
+    assert!(!codex.on_writable());
+    assert!(codex.protocol.discarding_fork.is_none());
+    assert!(codex.has_pending_events());
+    let events = codex.on_readable();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                Event::UnknownUpdate { plain_text, .. },
+                Event::SessionFailed { turn: 1, message, .. },
+                Event::Exited
+            ] if plain_text.contains("ended before confirming") && message == "original fork failure"
+        ),
+        "{events:?}"
+    );
+    Box::new(codex).kill_tree(&[]);
 }
 
 #[test]
@@ -712,6 +835,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
     codex.resolve_fork_discard("fork-new", true);
     let DiscardPhase::Archiving {
         request_id: new_archive_id,
+        ..
     } = codex.protocol.discarding_fork.as_ref().unwrap().phase
     else {
         panic!("expected Archiving phase");
@@ -764,7 +888,9 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         codex.request_fork_discard("fork-malformed".into(), "malformed archive".into(), false);
         codex.protocol.events.clear();
         codex.resolve_fork_discard("fork-malformed", true);
-        let DiscardPhase::Archiving { request_id: archive_id } = codex.protocol.discarding_fork.as_ref().unwrap().phase
+        let DiscardPhase::Archiving {
+            request_id: archive_id, ..
+        } = codex.protocol.discarding_fork.as_ref().unwrap().phase
         else {
             panic!("expected Archiving phase");
         };
@@ -933,7 +1059,9 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     ));
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-early", true);
-    let DiscardPhase::Archiving { request_id: archive_id } = codex.protocol.discarding_fork.as_ref().unwrap().phase
+    let DiscardPhase::Archiving {
+        request_id: archive_id, ..
+    } = codex.protocol.discarding_fork.as_ref().unwrap().phase
     else {
         panic!("expected Archiving phase");
     };

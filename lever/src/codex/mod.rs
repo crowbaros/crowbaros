@@ -149,7 +149,7 @@ struct Protocol {
 enum DiscardPhase {
     AwaitingForkReply { open_id: u64 },
     AwaitingApproval { session_id: String },
-    Archiving { request_id: u64 },
+    Archiving { session_id: String, request_id: u64 },
 }
 
 struct ForkDiscard {
@@ -157,6 +157,25 @@ struct ForkDiscard {
     message: String,
     stop_for_access: bool,
     deadline: Instant,
+}
+
+impl ForkDiscard {
+    fn session_id(&self) -> Option<&str> {
+        match &self.phase {
+            DiscardPhase::AwaitingForkReply { .. } => None,
+            DiscardPhase::AwaitingApproval { session_id } | DiscardPhase::Archiving { session_id, .. } => {
+                Some(session_id.as_str())
+            }
+        }
+    }
+
+    fn pending_id(&self) -> Option<u64> {
+        match self.phase {
+            DiscardPhase::AwaitingForkReply { open_id } => Some(open_id),
+            DiscardPhase::AwaitingApproval { .. } => None,
+            DiscardPhase::Archiving { request_id, .. } => Some(request_id),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -342,18 +361,16 @@ impl Protocol {
         });
     }
 
-    fn clear_discard(&mut self) {
-        if let Some(discard) = self.discarding_fork.take() {
-            match discard.phase {
-                DiscardPhase::AwaitingForkReply { open_id } => {
-                    self.pending.remove(&open_id);
-                }
-                DiscardPhase::Archiving { request_id } => {
-                    self.pending.remove(&request_id);
-                }
-                DiscardPhase::AwaitingApproval { .. } => {}
-            }
+    fn take_discard(&mut self) -> Option<ForkDiscard> {
+        let discard = self.discarding_fork.take()?;
+        if let Some(id) = discard.pending_id() {
+            self.pending.remove(&id);
         }
+        Some(discard)
+    }
+
+    fn clear_discard(&mut self) {
+        let _ = self.take_discard();
     }
 
     fn fail(&mut self, message: &str) {
@@ -459,13 +476,22 @@ impl Harness for Codex {
         self.process.wants_write()
     }
     fn on_writable(&mut self) -> bool {
-        let ok = self.process.on_writable();
+        if !self.process.on_writable() {
+            if self.protocol.discarding_fork.is_some() {
+                self.finish_fork_discard(DiscardEnd::Exited);
+                self.push_exited();
+            }
+            return false;
+        }
         if !self.process.wants_write() {
             self.protocol.fork_archive_unflushed = false;
         }
-        ok
+        true
     }
     fn on_readable(&mut self) -> Vec<Event> {
+        if matches!(self.protocol.events.last(), Some(Event::Exited)) {
+            return std::mem::take(&mut self.protocol.events);
+        }
         let mut lines = Vec::new();
         let exit = self.process.read_messages(|line| lines.push(line));
         for line in lines {
@@ -545,11 +571,13 @@ impl Harness for Codex {
     fn own_session_ids(&self) -> Vec<String> {
         self.protocol
             .session
-            .iter()
-            .chain(self.protocol.loading.iter())
-            .chain(self.protocol.fork_candidate.iter())
-            .chain(self.protocol.children.keys())
-            .cloned()
+            .as_deref()
+            .into_iter()
+            .chain(self.protocol.loading.as_deref())
+            .chain(self.protocol.fork_candidate.as_deref())
+            .chain(self.protocol.discarding_fork.as_ref().and_then(ForkDiscard::session_id))
+            .chain(self.protocol.children.keys().map(String::as_str))
+            .map(str::to_string)
             .collect()
     }
     fn launcher_of(&self, sid: &str) -> Option<&str> {
@@ -605,6 +633,14 @@ impl Harness for Codex {
     fn same_session_id(&self, a: &str, b: &str) -> bool {
         fork::same_thread_id(a, b)
     }
+    fn has_unresolved_fork_reply(&self) -> bool {
+        matches!(
+            self.protocol.discarding_fork.as_ref().map(|d| &d.phase),
+            Some(DiscardPhase::AwaitingForkReply { .. })
+        ) || (self.protocol.fork.is_some()
+            && self.protocol.fork_candidate.is_none()
+            && self.protocol.pending.values().any(|task| matches!(task, Pending::Open)))
+    }
     fn pending_fork_discard(&self) -> Option<&str> {
         match self.protocol.discarding_fork.as_ref() {
             Some(ForkDiscard {
@@ -625,7 +661,11 @@ impl Harness for Codex {
                 if let Some(request_id) = self.queue_fork_archive(session_id, true)
                     && let Some(discard) = self.protocol.discarding_fork.as_mut()
                 {
-                    discard.phase = DiscardPhase::Archiving { request_id };
+                    discard.phase = DiscardPhase::Archiving {
+                        session_id: session_id.to_string(),
+                        request_id,
+                    };
+                    discard.deadline = Instant::now() + FORK_ARCHIVE_TIMEOUT;
                 }
             } else {
                 self.finish_fork_discard(DiscardEnd::Refused);

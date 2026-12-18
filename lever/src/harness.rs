@@ -884,6 +884,10 @@ pub trait Harness {
         a == b
     }
 
+    fn has_unresolved_fork_reply(&self) -> bool {
+        false
+    }
+
     fn pending_fork_discard(&self) -> Option<&str> {
         None
     }

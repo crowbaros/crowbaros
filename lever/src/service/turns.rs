@@ -2044,11 +2044,7 @@ impl Service {
                 .and_then(|_| self.recorded().native_fork(thread_id, turn, slot_instance))
         }
         .and_then(|mut fork| {
-            fork.known_sessions = Some(self.known_sessions_for_fork_excluding(
-                slot_instance,
-                &fork.continuation_key,
-                Some(&thread_key),
-            )?);
+            fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
             Some(fork)
         })
     }
