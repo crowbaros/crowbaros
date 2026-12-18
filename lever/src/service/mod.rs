@@ -81,6 +81,7 @@ use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
 use crate::store::Store;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use std::collections::BTreeSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -201,6 +202,8 @@ pub struct Service {
     trees: trees::TreeBridgeState,
     /// The runs that write threads' titles.
     titles: titles::TitleCoordinator,
+    /// Threads whose recorded work could not be recovered after a harness stop.
+    pending_recorded_recoveries: BTreeSet<String>,
 }
 
 struct ServiceTiming {
@@ -311,6 +314,7 @@ impl Service {
             pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
+            pending_recorded_recoveries: BTreeSet::new(),
         }
     }
 
@@ -577,6 +581,14 @@ impl Service {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns)
     }
 
+    pub(super) fn recover_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<wire::Broadcast> {
+        let broadcasts = self.record().interrupt_recorded_thread(thread_id, log);
+        if self.recorded().end_unsaved(thread_id) {
+            self.pending_recorded_recoveries.insert(thread_id.to_string());
+        }
+        broadcasts
+    }
+
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {
@@ -737,6 +749,10 @@ impl Service {
 
     fn defer_broadcast(&mut self, broadcast: wire::Broadcast) {
         self.peers.keep_broadcasts([broadcast]);
+    }
+
+    fn defer_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
+        self.peers.keep_broadcasts(broadcasts);
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

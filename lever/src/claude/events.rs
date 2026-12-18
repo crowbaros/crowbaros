@@ -6,15 +6,26 @@ use crate::harness::REVIEW_ACCESS;
 pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
     let first = value.lines().next()?.trim();
-    if first.is_empty()
-        || value.contains('\n')
-        || first.len() > 120
-        || [
-            "bash ", "cat ", "cd ", "for ", "python", "rev=", "s=", "sh ", "S=", "/bin/",
-        ]
-        .iter()
-        .any(|prefix| first.starts_with(prefix))
-    {
+    let mut words = first.split_whitespace();
+    let command = words.next().unwrap_or("");
+    let argument = words.next().unwrap_or("");
+    let assignment = command.split_once('=').is_some_and(|(name, value)| {
+        !name.is_empty() && !value.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    let command_like = first.starts_with("#!")
+        || first.contains(" && ")
+        || first.contains(" || ")
+        || first.starts_with("./")
+        || first.starts_with('/')
+        || first.starts_with('~')
+        || assignment
+        || matches!(command, "bash" | "sh" | "zsh" | "cd" | "cat" | "env" | "export" | "set")
+            && (argument.starts_with('.')
+                || argument.starts_with('/')
+                || argument.starts_with('~')
+                || argument.starts_with('-')
+                || first.contains('='));
+    if first.is_empty() || value.contains('\n') || first.chars().count() > 120 || command_like {
         return None;
     }
     Some(first.to_string())

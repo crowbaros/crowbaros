@@ -478,14 +478,6 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     let thread_id = sent["thread"].as_str().unwrap().to_string();
     while read_frame(&mut peer).unwrap()["event"] != "done" {}
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute(
-        "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
-        [&thread_id],
-    )
-    .unwrap();
-    drop(db);
-
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
 
@@ -498,6 +490,135 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
         assert!(Instant::now() < deadline, "harness did not stop after idle timeout");
         std::thread::sleep(Duration::from_millis(30));
     }
+
+    write_frame(
+        &mut peer,
+        &json!({ "op": "send", "thread": thread_id, "text": "Again" }),
+    )
+    .unwrap();
+    let sent2 = read_frame(&mut peer).unwrap();
+    assert_eq!(sent2["turn"], 2);
+    while read_frame(&mut peer).unwrap()["event"] != "done" {}
+
+    let rpc_text = std::fs::read_to_string(&rpc_log).unwrap();
+    assert_eq!(
+        rpc_text.matches("\"method\":\"initialize\"").count(),
+        2,
+        "harness must have started twice: {rpc_text}"
+    );
+    assert!(
+        rpc_text.contains("\"method\":\"session/load\""),
+        "resuming on a restarted harness should call session/load: {rpc_text}"
+    );
+
+    write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
+    let resumed = read_frame(&mut peer).unwrap();
+    for turn in resumed["turns"].as_array().unwrap() {
+        assert_eq!(turn["answer"], "First turn.", "{resumed}");
+        assert_eq!(turn["acts"], json!([]), "{resumed}");
+        assert_eq!(turn["notes"], json!([]), "{resumed}");
+    }
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+
+    let log = lever.log_text();
+    assert!(log.contains("after idle timeout"), "expected idle stop in log: {log}");
+    assert!(
+        !log.contains("SUPER_SECRET_PERSON_TEXT"),
+        "person text leaked to log: {log}"
+    );
+}
+
+#[test]
+fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let script = dir.0.join("script.json");
+    let rpc_log = dir.0.join("rpc.jsonl");
+    std::fs::write(
+        &script,
+        serde_json::to_string(&json!({
+            "load_replay": [
+                { "kind": "text", "text": "REPLAYED ANSWER" },
+                { "kind": "act", "id": "acp-replayed-call", "title": "Replayed act", "status": "completed" },
+                { "kind": "unknown", "update": { "sessionUpdate": "replayed_note", "summary": "Replayed note" } }
+            ],
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "First turn." }] },
+                { "steps": [{ "kind": "text", "text": "Second turn." }] }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, Some(&rpc_log), Some(200));
+    let mut peer = handshake(&lever.person);
+
+    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+    assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
+
+    write_frame(
+        &mut peer,
+        &json!({ "op": "send", "text": "SUPER_SECRET_PERSON_TEXT", "cwd": dir.0.to_str().unwrap() }),
+    )
+    .unwrap();
+    let sent = read_frame(&mut peer).unwrap();
+    let thread_id = sent["thread"].as_str().unwrap().to_string();
+    while read_frame(&mut peer).unwrap()["event"] != "done" {}
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
+        [&thread_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, seq) \
+         VALUES ('stale-subagent', ?1, 1, 'stale-session', 'Stale helper', 'working', 1, 1)",
+        [&thread_id],
+    )
+    .unwrap();
+    drop(db);
+
+    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+    assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_interrupted = false;
+    let mut saw_subagent_interrupted = false;
+    let saw_harness_stopped = 'poll: loop {
+        write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+        loop {
+            let frame = read_frame(&mut peer).unwrap();
+            if frame["event"] == "interrupted" && frame["thread"] == thread_id && frame["turn"] == 1 {
+                saw_interrupted = true;
+            }
+            if frame["event"] == "subagent"
+                && frame["thread"] == thread_id
+                && frame["state"] == "interrupted"
+                && frame["subagent"] == "stale-subagent"
+                && frame["title"] == "Stale helper"
+            {
+                saw_subagent_interrupted = true;
+            }
+            if frame.get("harness_started").is_some() {
+                if frame["harness_started"] == false {
+                    break 'poll true;
+                }
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "harness did not stop after idle timeout");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert!(saw_harness_stopped, "idle recovery must stop the harness");
+    assert!(saw_interrupted, "idle recovery must broadcast the interrupted turn");
+    assert!(
+        saw_subagent_interrupted,
+        "idle recovery must broadcast interrupted subagents"
+    );
 
     write_frame(
         &mut peer,
@@ -527,6 +648,13 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     let resumed = read_frame(&mut peer).unwrap();
     assert_eq!(resumed["turns"][0]["state"], "interrupted", "{resumed}");
+    let stale_subagent = resumed["turns"][0]["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|subagent| subagent["subagent"] == "stale-subagent")
+        .unwrap_or_else(|| panic!("stale subagent remains in the resumed record: {resumed}"));
+    assert_eq!(stale_subagent["state"], "interrupted", "{resumed}");
     for turn in resumed["turns"].as_array().unwrap() {
         assert_eq!(turn["answer"], "First turn.", "{resumed}");
         assert_eq!(turn["acts"], json!([]), "{resumed}");

@@ -8,23 +8,6 @@ use crate::harness::HarnessEvent;
 use crate::log::Log;
 
 impl Service {
-    fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<wire::Broadcast> {
-        let turns = match self.store.interrupt_thread_working(thread_id, wire::unix_now()) {
-            Ok(turns) => turns,
-            Err(err) => {
-                wire::store_failed(log, &err);
-                return Vec::new();
-            }
-        };
-        turns
-            .into_iter()
-            .map(|turn| wire::Broadcast {
-                thread_id: thread_id.to_string(),
-                message: wire::turn_ended(wire::TurnEnd::Interrupted, thread_id, turn),
-            })
-            .collect()
-    }
-
     /// Pollable descriptors for every running harness process.
     pub fn harness_poll_fds(&self) -> Vec<HarnessPollFd> {
         self.harnesses.poll_fds().chain(self.title_poll_fds()).collect()
@@ -76,7 +59,11 @@ impl Service {
             let stale = self.harnesses.is_env_stale(&key);
             let active = self.slot_has_active_work(&key);
             if stale && !active {
+                let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
+                if let Some(thread_id) = thread_id {
+                    broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
+                }
             } else if let HarnessKey::Probe(ref inst_id) = key
                 && self.models_refresh_pending(inst_id)
                 && !active
@@ -87,8 +74,7 @@ impl Service {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after idle timeout", log);
                 if let Some(thread_id) = thread_id {
-                    broadcasts.extend(self.interrupt_thread(&thread_id, log));
-                    broadcasts.extend(self.interrupt_recorded_thread(&thread_id, log));
+                    broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
                 }
             }
         }

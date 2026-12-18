@@ -142,6 +142,10 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
+        let pending_recoveries = std::mem::take(&mut self.pending_recorded_recoveries);
+        for thread_id in pending_recoveries {
+            effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
+        }
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();

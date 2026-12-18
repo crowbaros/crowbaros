@@ -27,6 +27,14 @@ fn ignores_shell_scripts_as_subagent_titles() {
         usable_task_title(Some("Check the wallpaper")),
         Some("Check the wallpaper".into())
     );
+    assert_eq!(
+        usable_task_title(Some("python parser audit")),
+        Some("python parser audit".into())
+    );
+    assert_eq!(
+        usable_task_title(Some("for the settings screen")),
+        Some("for the settings screen".into())
+    );
     assert_eq!(usable_task_title(Some("cd /tmp/work\npython3 render.py")), None);
     assert_eq!(usable_task_title(Some("rev=1")), None);
 }
@@ -41,6 +49,7 @@ fn ignores_non_agent_task_events() {
         ..Default::default()
     };
     let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.thread_to_session.insert("parent".into(), "session".into());
     let mut events = Vec::new();
     harness.handle_message(
         json!({
@@ -74,6 +83,22 @@ fn ignores_non_agent_task_events() {
     assert!(
         events.is_empty(),
         "non-agent tasks must not become subagents: {events:?}"
+    );
+
+    harness.handle_message(
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_type": "local_agent",
+            "task_id": "agent-task",
+            "tool_use_id": "agent-call",
+            "description": "Review the settings screen"
+        }),
+        &mut events,
+    );
+    assert!(
+        events.iter().any(|event| matches!(event, crate::harness::HarnessEvent::SubagentUpdated { harness_subagent_id, .. } if harness_subagent_id == "agent-task")),
+        "local agent tasks must still become subagents: {events:?}"
     );
 }
 

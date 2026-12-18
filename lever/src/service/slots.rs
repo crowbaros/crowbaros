@@ -1212,7 +1212,12 @@ impl Service {
                 continue;
             }
             if !self.slot_has_active_work(&key) {
+                let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
+                if let Some(thread_id) = thread_id {
+                    let broadcasts = self.recover_recorded_thread(&thread_id, log);
+                    self.defer_broadcasts(broadcasts);
+                }
             } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
                 slot.env_stale = true;
             }
@@ -1230,7 +1235,12 @@ impl Service {
                 continue;
             }
             if !self.slot_has_active_work(&key) {
+                let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
+                if let Some(thread_id) = thread_id {
+                    let broadcasts = self.recover_recorded_thread(&thread_id, log);
+                    self.defer_broadcasts(broadcasts);
+                }
             } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
                 slot.env_stale = true;
                 slot.free_models_stale = true;

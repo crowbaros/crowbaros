@@ -1044,6 +1044,43 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.journal.flush(self.store);
+        if self.journal.has_unsaved_for_thread(thread_id) {
+            return Vec::new();
+        }
+        let ended = match self.store.interrupt_thread_working(thread_id, unix_now()) {
+            Ok(ended) => ended,
+            Err(err) => {
+                store_failed(log, &err);
+                return Vec::new();
+            }
+        };
+        for turn in &ended.turns {
+            match self.store.is_assigned_turn(thread_id, *turn) {
+                Ok(false) => {}
+                Ok(true) => self.journal.keep_task_ending(thread_id.to_string(), *turn, false),
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.journal.keep_task_ending(thread_id.to_string(), *turn, true);
+                }
+            }
+        }
+        let mut broadcasts = ended
+            .turns
+            .into_iter()
+            .map(|turn| Broadcast {
+                thread_id: thread_id.to_string(),
+                message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
+            })
+            .collect::<Vec<_>>();
+        broadcasts.extend(ended.subagents.into_iter().map(|(turn, record)| Broadcast {
+            thread_id: thread_id.to_string(),
+            message: super::wire::subagent_event(thread_id, turn, &record),
+        }));
+        broadcasts
+    }
+
     pub(super) fn fork_thread(&self, request: &ForkThread) -> Result<(String, ForkOrigin), ProjectError> {
         if self.turns.deleting(&request.thread)
             || self.turns.session_reset_pending(&request.thread)
