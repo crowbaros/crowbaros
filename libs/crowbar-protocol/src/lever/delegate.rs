@@ -277,6 +277,21 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         }
     }
     if exact.len() == 1 {
+        for &(target, model, effort) in &available {
+            if matches_inst(target, query) || eq_ci(model, query) {
+                push_unique(
+                    &mut exact,
+                    TurnDelegate {
+                        instance: target.instance.clone(),
+                        name: target_display(target).to_string(),
+                        model: model.to_string(),
+                        effort: effort.to_string(),
+                    },
+                );
+            }
+        }
+    }
+    if exact.len() == 1 {
         return Ok(exact.swap_remove(0));
     }
     if exact.len() > 1 {
@@ -480,6 +495,24 @@ mod tests {
             assert_eq!(resolved.model, "opus", "{input}");
             assert_eq!(resolved.effort, "high", "{input}");
         }
+
+        let competing_name_targets = vec![
+            target("claude", "Claude Opus", ReviewStatus::Available, &[("opus", &["high"])]),
+            target(
+                "other",
+                "Claude Opus High",
+                ReviewStatus::Available,
+                &[("gpt-5.4", &["high"])],
+            ),
+        ];
+        let ambiguous_competing = resolve_delegate_target(
+            &competing_name_targets,
+            &SendDelegate::Named {
+                name: "claude opus high".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(ambiguous_competing.contains("ambiguous"), "{ambiguous_competing}");
 
         let unknown_inst = resolve_delegate_target(
             &targets,

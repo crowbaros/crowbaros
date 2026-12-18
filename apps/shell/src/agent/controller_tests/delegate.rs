@@ -400,6 +400,25 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
         "Instances invalidation while @ menu is open must reset latch and re-fetch targets: {effects:?}"
     );
 
+    for (label, event) in [
+        ("Resumed", AgentEvent::Resumed(resumed_parent())),
+        ("Recovered", AgentEvent::Recovered(resumed_parent())),
+    ] {
+        let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+            key: key.clone(),
+            targets: sample_review_targets(),
+        });
+        assert!(ctrl.render_snapshot().state.review_targets_known());
+        let refetch_effects = ctrl.handle_event(event);
+        assert!(
+            refetch_effects.iter().any(|e| matches!(
+                e,
+                AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key: refetched }) if refetched == &key
+            )),
+            "{label} while @ menu is open must reset latch and re-fetch targets for the same key: {refetch_effects:?}"
+        );
+    }
+
     let stale_key = ReviewTargetsKey {
         thread: Some("t-deleted".into()),
         ..key.clone()
