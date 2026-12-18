@@ -1,3 +1,5 @@
+mod reviews;
+
 use super::*;
 use crowbar_lever::channel::PeerProcess;
 use serde_json::Value;

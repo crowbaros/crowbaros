@@ -7,7 +7,7 @@ use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
-use super::instances::{AutomaticStart, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
+use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
@@ -40,7 +40,13 @@ use crowbar_protocol::lever::{
 };
 use std::collections::HashSet;
 
-type CheckedStarts = [(AutomaticStart, Option<Result<Vec<Folder>, ProjectError>>)];
+pub(super) struct CheckedStart {
+    pub(super) start: AutomaticStart,
+    pub(super) destination: Option<Result<Vec<Folder>, ProjectError>>,
+    pub(super) copy: Option<CheckedCopy>,
+}
+
+type CheckedStarts = [CheckedStart];
 
 enum StartFolder {
     Ready(Option<FolderFingerprint>),
@@ -556,7 +562,7 @@ impl Service {
                     || delay.is_zero() && !self.turns.is_drain_stuck(tid)
                     || checked
                         .iter()
-                        .any(|(start, _)| start.thread == **tid && start.queued.is_some())
+                        .any(|item| item.start.thread == **tid && item.start.queued.is_some())
             })
             .map(|(tid, _)| tid.clone())
             .collect();
@@ -640,8 +646,8 @@ impl Service {
             cwd: meta.cwd,
             queued: queued.map(str::to_owned),
         };
-        if let Some((_, result)) = checked.iter().find(|(target, _)| *target == start) {
-            let folders = match result {
+        if let Some(checked) = checked.iter().find(|item| item.start == start) {
+            let folders = match &checked.destination {
                 Some(Ok(folders)) => folders,
                 None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
                 Some(Err(_)) => return StartFolder::Changed,
@@ -649,7 +655,23 @@ impl Service {
             match self.recorded().check_catalog_folder(thread, folders) {
                 Ok(true) => {}
                 Ok(false) => return StartFolder::Changed,
-                Err(_) => return StartFolder::Retry,
+                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+                Err(_) => return StartFolder::Changed,
+            }
+            match self.recorded().copy_for_thread(thread) {
+                Ok(current) if current == checked.copy => {}
+                Ok(_) => return StartFolder::Changed,
+                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+                Err(_) => return StartFolder::Changed,
+            }
+            match self
+                .recorded()
+                .checked_copy_folder_matches(&start.cwd, folders, checked.copy.is_some())
+            {
+                Ok(true) => {}
+                Ok(false) => return StartFolder::Changed,
+                Err(ProjectError::Storage(_)) => return StartFolder::Retry,
+                Err(_) => return StartFolder::Changed,
             }
             let folder = FolderFingerprint::checked(folders);
             let expected = match expected {
@@ -674,10 +696,10 @@ impl Service {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
-        if outcome.reply.is_some() {
-            StartFolder::Retry
-        } else {
-            StartFolder::Checking
+        match outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) {
+            None => StartFolder::Checking,
+            Some(ErrorCode::InvalidRequest | ErrorCode::ProjectError) => StartFolder::Changed,
+            Some(_) => StartFolder::Retry,
         }
     }
 
@@ -1189,6 +1211,7 @@ impl Service {
         id: u64,
         cwd: &str,
         destination: Option<Result<Vec<Folder>, ProjectError>>,
+        checked_copy: Option<&CheckedCopy>,
         effects: &mut Effects,
         log: &mut Log,
     ) {
@@ -1199,7 +1222,7 @@ impl Service {
         send.refused = match destination {
             Some(Ok(folders)) if request.catalog_folder == Some(FolderFingerprint::checked(&folders)) => {
                 if let Some(thread) = &request.thread {
-                    self.checked_thread_folder(thread, cwd, &folders).err()
+                    self.checked_thread_folder(thread, cwd, &folders, checked_copy).err()
                 } else {
                     let chosen = match &request.project {
                         Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
@@ -1321,13 +1344,41 @@ impl Service {
         self.send_or_query(client, request, None, log)
     }
 
-    fn checked_thread_folder(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<ThreadMeta, RequestOutcome> {
+    fn checked_thread_folder(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+        checked_copy: Option<&CheckedCopy>,
+    ) -> Result<ThreadMeta, RequestOutcome> {
         let meta = self
             .recorded()
             .meta(thread)
             .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
             .ok_or_else(|| error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}.")))?;
-        if meta.cwd != cwd || !self.recorded().catalog_folder_matches(thread, folders) {
+        let copy_matches = match self.recorded().copy_for_thread(thread) {
+            Ok(copy) => copy.as_ref() == checked_copy,
+            Err(error @ ProjectError::Storage(_)) => {
+                return Err(error_outcome(error.code(), error.message()));
+            }
+            Err(_) => false,
+        };
+        let copy_folder_ok =
+            match self
+                .recorded()
+                .checked_copy_folder_matches(&meta.cwd, folders, checked_copy.is_some())
+            {
+                Ok(matches) => matches,
+                Err(error @ ProjectError::Storage(_)) => {
+                    return Err(error_outcome(error.code(), error.message()));
+                }
+                Err(_) => false,
+            };
+        if meta.cwd != cwd
+            || !self.recorded().catalog_folder_matches(thread, folders)
+            || !copy_matches
+            || !copy_folder_ok
+        {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The working folder changed. Check its location and try again.",
@@ -1342,6 +1393,7 @@ impl Service {
         request: DirectoryRequest,
         cwd: &str,
         destination: Option<Result<Vec<Folder>, ProjectError>>,
+        checked_copy: Option<&CheckedCopy>,
         log: &mut Log,
     ) -> RequestOutcome {
         match destination {
@@ -1365,7 +1417,7 @@ impl Service {
                     }
                 };
                 if let Some(thread) = target {
-                    let meta = match self.checked_thread_folder(thread, cwd, &folders) {
+                    let meta = match self.checked_thread_folder(thread, cwd, &folders, checked_copy) {
                         Ok(meta) => meta,
                         Err(outcome) => return outcome,
                     };

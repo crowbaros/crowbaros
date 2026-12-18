@@ -408,22 +408,51 @@ impl FolderCheck {
     ) -> Option<Vec<Folder>> {
         let folders = self.verified_folders(home, reserved)?;
         if let Some(copy) = copy {
-            let working = folders.first()?;
-            if working.path != copy.working.path || working.identity != copy.working.identity {
-                return None;
-            }
-            crate::project::copies::verify_launch(copy).ok()?;
-            let source = resolve(Some(copy.source.path.clone().into()), rules, true, None)?;
-            let root = source.verified_folders(home, reserved)?.into_iter().next()?;
-            if root.path != copy.source.path || root.identity != copy.source.identity {
-                return None;
-            }
-            for (applies, also) in self.matches.iter_mut().zip(source.matches) {
-                *applies |= also;
-            }
+            verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut self.matches)).ok()?;
         }
         Some(folders)
     }
+}
+
+fn verify_copy_destination(
+    folders: &[Folder],
+    home: &Path,
+    reserved: &[Folder],
+    copy: &ProjectCopy,
+    exact_root: bool,
+    rules: &[PathBuf],
+    matches: Option<&mut [bool]>,
+) -> Result<(), ProjectError> {
+    let invalid = || {
+        ProjectError::Filesystem(
+            "The copy, its Git branch or its original folder is unavailable or changed. Check the project’s copies."
+                .into(),
+        )
+    };
+    let working = if exact_root {
+        folders.first()
+    } else {
+        folders.iter().find(|folder| folder.path == copy.working.path)
+    }
+    .ok_or_else(invalid)?;
+    if working.path != copy.working.path || working.identity != copy.working.identity {
+        return Err(invalid());
+    }
+    crate::project::copies::verify_launch(copy)?;
+    let source = resolve(Some(copy.source.path.clone().into()), rules, true, None).ok_or_else(invalid)?;
+    let root = source
+        .verified_folders(home, reserved)
+        .and_then(|items| items.into_iter().next())
+        .ok_or_else(invalid)?;
+    if root.path != copy.source.path || root.identity != copy.source.identity {
+        return Err(invalid());
+    }
+    if let Some(matches) = matches {
+        for (applies, also) in matches.iter_mut().zip(source.matches) {
+            *applies |= also;
+        }
+    }
+    Ok(())
 }
 
 fn resolve(
@@ -475,11 +504,14 @@ fn resolve(
     })
 }
 
+pub(in super::super) type CheckedCopy = (Box<ProjectCopy>, bool);
+
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
+    pub(in super::super) checked_copy: Option<CheckedCopy>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
@@ -777,6 +809,11 @@ impl Service {
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
+            ProjectCheck::Steer { request, .. } => request
+                .thread
+                .as_deref()
+                .and_then(|child| self.thread_harness(child))
+                .and_then(crate::harness::Harness::review_process_cwd),
             _ => None,
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
@@ -807,7 +844,17 @@ impl Service {
                 "Project folders are being checked. Try again shortly.",
             );
         }
-        let failed = || error_outcome(ErrorCode::ProjectError, "Lever could not check the project folders.");
+        let automatic = matches!(check, ProjectCheck::Automatic { .. });
+        let failed = || {
+            error_outcome(
+                if automatic {
+                    ErrorCode::Refused
+                } else {
+                    ErrorCode::ProjectError
+                },
+                "Lever could not check the project folders.",
+            )
+        };
         let Ok((wake, signal)) = UnixStream::pair() else {
             return failed();
         };
@@ -847,7 +894,7 @@ impl Service {
         };
         let destination_copy = match check
             .destination_thread()
-            .map(|thread| self.recorded().thread_copy(thread))
+            .map(|thread| self.recorded().copy_for_thread(thread))
             .transpose()
         {
             Ok(copy) => copy.flatten(),
@@ -953,10 +1000,19 @@ impl Service {
                         .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))
                         .map(Ok),
                     None => destination.map(|(path, reserved)| {
-                        if let Some(copy) = destination_copy {
-                            crate::project::copies::verify_launch(&copy)?;
+                        let checked = Folder::for_start(&path, &home, &reserved)?;
+                        if let Some((copy, exact_root)) = destination_copy.as_ref() {
+                            verify_copy_destination(
+                                &checked,
+                                &home,
+                                &reserved,
+                                copy,
+                                *exact_root,
+                                &folders,
+                                resolved.as_mut().map(|check| check.matches.as_mut_slice()),
+                            )?;
                         }
-                        Folder::for_start(&path, &home, &reserved)
+                        Ok(checked)
                     }),
                 };
                 let scope = scope
@@ -970,10 +1026,12 @@ impl Service {
                         Some((checked, caller.matches))
                     })
                     .unwrap_or_default();
+                let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,
+                    checked_copy,
                     prepared,
                     source,
                     source_matches,

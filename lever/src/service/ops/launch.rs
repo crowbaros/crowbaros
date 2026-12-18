@@ -215,6 +215,9 @@ impl Service {
             && result
                 .launch_folders()
                 .is_some_and(|checked| FolderFingerprint::checked(checked) == chosen.fingerprint)
+            && record
+                .thread_copy(thread)
+                .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()))
             && result.matches().is_some_and(|applies| {
                 applies.len() == folders.rules.len()
                     && folders
