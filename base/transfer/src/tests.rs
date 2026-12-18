@@ -122,6 +122,24 @@ fn message() -> TransferItem {
 }
 
 #[test]
+fn a_symlinked_download_folder_is_refused_before_it_is_saved() {
+    let fixture = Fixture::new(local(), WAIT);
+    let before = fixture.status().config;
+    let link = fixture.dir.path().join("link");
+    std::os::unix::fs::symlink(fixture.dir.path(), &link).unwrap();
+    let request = Request::Set {
+        download_dir: Some(link.join("received").display().to_string()),
+        discoverable: None,
+        alias: None,
+        trust_peer: None,
+        revoke_peer: None,
+    };
+    assert!(matches!(fixture.call(request), Reply::Error { .. }));
+    assert_eq!(fixture.status().config, before);
+    assert_eq!(config(fixture.dir.path()).load().unwrap(), before);
+}
+
+#[test]
 fn off_binds_nothing_and_toggle_releases_both_protocols_even_during_a_handshake() {
     let block = UdpSocket::bind(local()).unwrap();
     let address = block.local_addr().unwrap();

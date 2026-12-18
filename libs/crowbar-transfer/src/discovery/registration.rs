@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Announcement, DiscoveryError, MAX_ANNOUNCEMENT, REGISTER};
+use super::{Announcement, DiscoveryError, MAX_ANNOUNCEMENT, REGISTER, peer_address};
 use crate::Identity;
 use crowbar_protocol::transfer::Peer;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use ureq::unversioned::resolver::DefaultResolver;
@@ -83,14 +83,8 @@ fn failed(error: impl std::fmt::Display) -> DiscoveryError {
 
 pub fn register(identity: &Identity, peer: &Peer, local: &Announcement) -> Result<Announcement, DiscoveryError> {
     local.validate()?;
-    if peer.protocol != "https" || peer.port == 0 {
-        return Err(DiscoveryError::Invalid);
-    }
-    let ip = peer.address.parse::<IpAddr>().map_err(failed)?;
-    if ip.is_unspecified() || ip.is_multicast() {
-        return Err(DiscoveryError::Invalid);
-    }
-    let address = SocketAddr::new(ip, peer.port);
+    let address = peer_address(peer)?;
+    let ip = address.ip();
     let config = Arc::new(identity.pinned_client_config(&peer.fingerprint).map_err(failed)?);
     let connector = ().chain(TcpConnector::default()).chain(Pin { config, ip });
     let settings = ureq::Agent::config_builder()

@@ -9,6 +9,19 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 #[test]
+fn wildcard_binding_does_not_require_a_multicast_route_at_startup() {
+    let listener = DiscoveryListener::bind_at((Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
+    assert_ne!(listener.socket().local_addr().unwrap().port(), 0);
+}
+
+#[test]
+fn explicit_null_announce_is_a_reply_not_a_request() {
+    let mut packet = json!(Announcement::local("Phone", &"f".repeat(64), PORT));
+    packet["announce"] = serde_json::Value::Null;
+    assert!(!serde_json::from_value::<Announcement>(packet).unwrap().announce);
+}
+
+#[test]
 fn published_multicast_shape_round_trips_on_loopback_and_expires_from_the_latest_packet() {
     let first = DiscoveryListener::bind_at("127.0.0.1:0".parse().unwrap()).unwrap();
     let second = DiscoveryListener::bind_at("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -157,7 +170,10 @@ fn registration_and_discovery_require_a_specific_unicast_device_address() {
     let mut peer = discovery
         .announce("192.0.2.1:53317".parse().unwrap(), announcement.clone(), 1)
         .unwrap();
-    for ip in ["0.0.0.0", "224.0.0.167", "::", "ff02::1"] {
+    peer.port = 0;
+    assert!(peer_address(&peer).is_err());
+    peer.port = PORT;
+    for ip in ["0.0.0.0", "224.0.0.167", "255.255.255.255", "::", "ff02::1"] {
         let address = SocketAddr::new(ip.parse().unwrap(), PORT);
         assert!(matches!(
             discovery.announce(address, announcement.clone(), 1),

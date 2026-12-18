@@ -1698,6 +1698,7 @@ dependencies = [
 name = "crowbar-transfer-service"
 version = "0.1.0"
 dependencies = [
+ "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-transfer",

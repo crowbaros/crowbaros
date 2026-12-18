@@ -118,10 +118,11 @@ impl Receiver {
                 peer.validate().map_err(|_| 400u16)?;
                 if sender
                     .fingerprint
-                    .is_some_and(|pin| peer.fingerprint.eq_ignore_ascii_case(&pin))
+                    .is_some_and(|pin| !peer.fingerprint.eq_ignore_ascii_case(&pin))
                 {
-                    inbox.register(address, peer);
+                    return Err(403);
                 }
+                inbox.register(address, peer);
                 json(&inbox.local())
             }
             ("POST", PREPARE) => {
@@ -157,7 +158,7 @@ impl Receiver {
             sender: offer.info.alias,
             model: offer.info.device_model,
             device_type: offer.info.device_type,
-            fingerprint: offer.info.fingerprint,
+            fingerprint: offer.info.fingerprint.to_ascii_uppercase(),
             verified: sender.fingerprint.is_some(),
             paths: if text.is_none() {
                 offer.files.values().map(|file| file.file_name.clone()).collect()

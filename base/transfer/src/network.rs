@@ -131,7 +131,7 @@ fn serve(link: &Arc<Link>, receiver: &Arc<Receiver>, wake: &UnixStream, tcp: &Tc
     let registrations = Workers::new(4);
     let (fallback, replies) = sync_channel(8);
     let multicast = link.address.ip().is_unspecified();
-    let mut announced: Option<Instant> = None;
+    let mut next_announcement = Instant::now();
     let mut last_cleanup = Instant::now();
     let timeout = Timespec { tv_sec: 1, tv_nsec: 0 };
     while !link.stop.is_cancelled() {
@@ -139,11 +139,11 @@ fn serve(link: &Arc<Link>, receiver: &Arc<Receiver>, wake: &UnixStream, tcp: &Tc
             receiver.expire(link.as_ref());
             last_cleanup = Instant::now();
         }
-        if multicast && announced.is_none_or(|time| time.elapsed() >= Duration::from_secs(15)) {
+        if multicast && Instant::now() >= next_announcement {
             let mut local = link.local();
             local.announce = true;
-            let _ = udp.send(&local);
-            announced = Some(Instant::now());
+            let interval = if udp.send(&local).is_ok() { 15 } else { 1 };
+            next_announcement = Instant::now() + Duration::from_secs(interval);
         }
         if replies.try_iter().count() > 0 && multicast {
             let _ = udp.send(&link.local());

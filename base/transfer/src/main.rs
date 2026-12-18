@@ -75,6 +75,9 @@ impl Service {
         let mut config = state.config.clone();
         change(&mut config);
         config.validate().map_err(io::Error::other)?;
+        if config.download_dir != state.config.download_dir {
+            crowbar_fs::refuse_symlink_ancestors(Path::new(&config.download_dir))?;
+        }
         let prepared = if config.discoverable && network.is_none() {
             Some(Network::prepare(self.address, &self.shared)?)
         } else {
@@ -309,7 +312,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state_dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".local/state"))
+        })
         .ok_or_else(|| io::Error::other("Missing state directory"))?
         .join("crowbaros/transfer");
     let service = Arc::new(Service::new(

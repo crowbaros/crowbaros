@@ -23,19 +23,19 @@ const MAX_PEERS: usize = 256;
 pub struct Announcement {
     pub alias: String,
     pub version: String,
-    #[serde(default, deserialize_with = "nullable_string")]
+    #[serde(default, deserialize_with = "nullable")]
     pub device_model: String,
-    #[serde(default, deserialize_with = "nullable_string")]
+    #[serde(default, deserialize_with = "nullable")]
     pub device_type: String,
     pub protocol: String,
     pub port: u16,
     pub fingerprint: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     pub announce: bool,
 }
 
-fn nullable_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(deserializer: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Announcement {
@@ -104,6 +104,18 @@ impl From<serde_json::Error> for DiscoveryError {
     }
 }
 
+fn unicast(ip: std::net::IpAddr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && ip != Ipv4Addr::BROADCAST
+}
+
+pub(crate) fn peer_address(peer: &Peer) -> Result<SocketAddr, DiscoveryError> {
+    let ip = peer.address.parse().map_err(|_| DiscoveryError::Invalid)?;
+    if peer.protocol != "https" || peer.port == 0 || !unicast(ip) {
+        return Err(DiscoveryError::Invalid);
+    }
+    Ok(SocketAddr::new(ip, peer.port))
+}
+
 #[derive(Default)]
 pub struct Discovery {
     peers: HashMap<String, Peer>,
@@ -121,7 +133,7 @@ impl Discovery {
         now: u64,
     ) -> Result<Peer, DiscoveryError> {
         announcement.validate()?;
-        if source.ip().is_unspecified() || source.ip().is_multicast() {
+        if !unicast(source.ip()) {
             return Err(DiscoveryError::Invalid);
         }
         let peer = Peer {
@@ -176,7 +188,6 @@ impl DiscoveryListener {
     pub fn bind_at(address: SocketAddr) -> Result<Self, DiscoveryError> {
         let socket = UdpSocket::bind(address)?;
         if address.ip().is_unspecified() {
-            socket.join_multicast_v4(&MULTICAST_ADDRESS, &Ipv4Addr::UNSPECIFIED)?;
             socket.set_multicast_ttl_v4(1)?;
         }
         socket.set_nonblocking(true)?;
@@ -189,6 +200,13 @@ impl DiscoveryListener {
 
     pub fn send(&self, announcement: &Announcement) -> Result<(), DiscoveryError> {
         announcement.validate()?;
+        if let Err(error) = self
+            .socket
+            .join_multicast_v4(&MULTICAST_ADDRESS, &Ipv4Addr::UNSPECIFIED)
+            && error.kind() != io::ErrorKind::AddrInUse
+        {
+            return Err(error.into());
+        }
         let bytes = announcement_bytes(announcement)?;
         self.socket.send_to(&bytes, (MULTICAST_ADDRESS, PORT))?;
         Ok(())

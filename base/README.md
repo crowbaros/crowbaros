@@ -683,6 +683,9 @@ IPv4 multicast group at `224.0.0.167:53317` over UDP and serves HTTPS on
 TCP port 53317. [`crowbar transfer set`](../libs/crowbar-actions/README.md#nearby-transfers)
 opens or closes those listeners without a restart. Turning discovery off
 also clears nearby devices and cancels transfers.
+When the service starts before the network is ready, it keeps the saved
+choice and retries multicast as the connection comes up. Registration
+can add a device to the nearby list without granting it trust.
 
 The hostname and `~/Downloads` supply the initial name and destination.
 The service saves schema 1 settings and trusted device fingerprints in

@@ -343,7 +343,17 @@ fn a_client_without_a_certificate_cannot_prove_a_pin_by_claiming_it_in_json() {
         pair.request_with(config.clone(), "POST", REGISTER, &registration).0,
         200
     );
-    assert!(pair.inbox.registered.lock().unwrap().is_empty());
+    let registered = pair.inbox.registered.lock().unwrap().clone();
+    assert_eq!(registered.len(), 1);
+    assert_eq!(registered[0].fingerprint, pair.source.fingerprint);
+    let mut mismatch = offer["info"].clone();
+    mismatch["fingerprint"] = json!("c".repeat(64));
+    assert_eq!(
+        pair.request("POST", REGISTER, &serde_json::to_vec(&mismatch).unwrap())
+            .0,
+        403
+    );
+    assert_eq!(*pair.inbox.registered.lock().unwrap(), registered);
     pair.inbox.approve.store(false, Ordering::Relaxed);
     let data = serde_json::to_vec(&offer).unwrap();
     assert_eq!(pair.request_with(config, "POST", PREPARE, &data).0, 403);

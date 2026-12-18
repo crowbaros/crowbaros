@@ -144,10 +144,7 @@ struct Client {
 
 impl Client {
     fn new(identity: &Identity, peer: &Peer) -> io::Result<Self> {
-        if peer.protocol != "https" {
-            return Err(invalid("Only encrypted LocalSend peers are supported"));
-        }
-        let address = SocketAddr::new(peer.address.parse().map_err(invalid)?, peer.port);
+        let address = crate::discovery::peer_address(peer).map_err(invalid)?;
         let config = Arc::new(identity.pinned_client_config(&peer.fingerprint).map_err(invalid)?);
         Ok(Self { address, config })
     }
@@ -182,7 +179,10 @@ impl Client {
         let mut buffer = [0; 64 * 1024];
         while remaining > 0 {
             cancel.check()?;
-            let n = source.take(remaining).read(&mut buffer)?;
+            let n = match source.take(remaining).read(&mut buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
             if n == 0 {
                 return Err(invalid("Source file was truncated during transfer"));
             }
