@@ -6402,7 +6402,7 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
     win.update(|w, _| w.refresh());
     win.run_until_parked();
 
-    model.update(win, |m, _| {
+    let resumed_effects = model.update(win, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply": "resumed",
@@ -6416,8 +6416,34 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
                 }]
             }))
             .unwrap(),
-        );
+        )
     });
+    assert!(
+        resumed_effects.iter().any(|e| matches!(
+            e,
+            crate::agent::AgentEffect::SendLeverCommand(crate::agent::types::AgentCommand::EarlierTurns {
+                thread,
+                before: 2,
+            }) if thread == "parent"
+        )),
+        "pending parent subagent on an earlier page must actively request EarlierTurns: {resumed_effects:?}"
+    );
+    let duplicate_effects = model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event": "thread-changes",
+                "threads": [{"thread": "parent", "title": "Mixed agents", "working": true, "waiting": true}]
+            }))
+            .unwrap(),
+        )
+    });
+    assert!(
+        !duplicate_effects.iter().any(|e| matches!(
+            e,
+            crate::agent::AgentEffect::SendLeverCommand(crate::agent::types::AgentCommand::EarlierTurns { .. })
+        )),
+        "unrelated events while EarlierTurns is in flight must not send duplicate EarlierTurns"
+    );
     win.update(|w, _| w.refresh());
     win.run_until_parked();
     assert_eq!(

@@ -753,6 +753,7 @@ impl AgentController {
                     if let Some((thread, turn_no)) = target
                         && let Some(command) = self.unfolded.toggle_changes(&self.state, thread, turn_no, None)
                     {
+                        self.unfolded.pending_subagent = None;
                         if let Some(closed) = self.unfolded.open_subagent.take() {
                             self.clear_closed_subagent_ask(&closed);
                             self.sync_pending_question(effects);
@@ -767,6 +768,7 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(command));
                 }
                 if opening && self.unfolded.changes.is_some() {
+                    self.unfolded.pending_subagent = None;
                     if let Some(closed) = self.unfolded.open_subagent.take() {
                         self.clear_closed_subagent_ask(&closed);
                         self.sync_pending_question(effects);
@@ -816,7 +818,11 @@ impl AgentController {
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 } else {
                     self.open_thread(parent.clone(), None, effects);
-                    self.unfolded.pending_subagent = Some((parent, subagent));
+                    self.unfolded.pending_subagent = Some(super::unfolded::PendingSubagent {
+                        thread: parent,
+                        subagent,
+                        requested_before: None,
+                    });
                 }
             }
             ThreadAction::CloseSubagent => {

@@ -690,16 +690,36 @@ impl AgentController {
             notify_drawer = true;
         }
 
-        if let Some((target_thread, sub_id)) = self.unfolded.pending_subagent.clone() {
-            if self.state.list_view() || self.state.thread() != Some(target_thread.as_str()) {
+        if let Some(pending) = self.unfolded.pending_subagent.clone() {
+            if self.state.list_view() || self.state.thread() != Some(pending.thread.as_str()) || !self.state.connected()
+            {
                 self.unfolded.pending_subagent = None;
             } else if !self.state.loading() {
-                if self.state.find_subagent(&sub_id).is_some() {
+                if self.state.find_subagent(&pending.subagent).is_some() {
                     self.unfolded.pending_subagent = None;
                     self.unfolded.changes = None;
-                    self.unfolded.open_subagent = Some(sub_id);
+                    self.unfolded.open_subagent = Some(pending.subagent);
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
-                } else if self.state.earlier_before().is_none() {
+                } else if let Some(before) = self.state.earlier_before() {
+                    if pending.requested_before != Some(before) {
+                        if let Some(slot) = self.unfolded.pending_subagent.as_mut() {
+                            slot.requested_before = Some(before);
+                        }
+                        let already_requested = effects.iter().any(|e| {
+                            matches!(
+                                e,
+                                AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns { thread, before: b })
+                                    if thread == &pending.thread && *b == before
+                            )
+                        });
+                        if !already_requested {
+                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
+                                thread: pending.thread,
+                                before,
+                            }));
+                        }
+                    }
+                } else {
                     self.unfolded.pending_subagent = None;
                 }
             }

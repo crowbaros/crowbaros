@@ -87,6 +87,13 @@ impl OpenChanges {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingSubagent {
+    pub(super) thread: String,
+    pub(super) subagent: String,
+    pub(super) requested_before: Option<u64>,
+}
+
 #[derive(Debug)]
 pub(super) struct Unfolded {
     pub(super) expanded_acts: HashSet<String>,
@@ -98,7 +105,7 @@ pub(super) struct Unfolded {
     pub(super) opened_turns: HashSet<u64>,
     pub(super) changes: Option<OpenChanges>,
     pub(super) open_subagent: Option<String>,
-    pub(super) pending_subagent: Option<(String, String)>,
+    pub(super) pending_subagent: Option<PendingSubagent>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
     /// The thread's header shows its menu of further actions.
