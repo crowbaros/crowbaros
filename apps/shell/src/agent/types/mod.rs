@@ -6,6 +6,7 @@
 pub(crate) use crowbar_protocol::lever::DesktopDisplay;
 #[cfg(test)]
 pub(crate) use crowbar_protocol::lever::DesktopWindow;
+#[cfg(any(test, feature = "gallery"))]
 pub(crate) use crowbar_protocol::lever::RequestQuestionOption;
 pub(crate) use crowbar_protocol::lever::{
     CommandInfo, DesktopContext, DirEntry, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode,
