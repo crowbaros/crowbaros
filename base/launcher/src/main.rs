@@ -915,6 +915,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     mod clone;
+    mod transfer;
 
     use super::*;
     use crowbar_theme::{
