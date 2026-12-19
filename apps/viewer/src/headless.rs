@@ -129,7 +129,8 @@ fn info(path: &Path) -> Result<Report, String> {
             duration_ms,
             streams,
             chapters,
-            resume_ms: duration_ms.and_then(|duration| crate::playback_state::PlaybackState::open(path).resume_ms(duration)),
+            resume_ms: duration_ms
+                .and_then(|duration| crate::playback_state::PlaybackState::open(path).resume_ms(duration)),
         })
     } else {
         let image = image_document::load_image(path)?;

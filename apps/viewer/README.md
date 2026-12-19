@@ -327,6 +327,13 @@ cargo test --locked
 ../../target/release/crowbaros-viewer draft.png notes.pdf final.png
 ```
 
+To start on a citation, use `crowbar viewer open document.pdf --page 2`
+or `crowbar viewer open movie.mp4 --at 1.5`. Page numbers start at 1 and
+media opens paused. The [Viewer actions](../../libs/crowbar-actions/README.md#viewer)
+also inspect files without a display and save frames and page crops.
+For local builds, put the directory containing both `crowbar` and
+`crowbaros-viewer` on `PATH`.
+
 `--inspect PATH` reads a document without opening a window and prints JSON
 with its kind and dimensions or page count. It exercises the same input
 guards used by the window. Non-regular files, oversized inputs, and images

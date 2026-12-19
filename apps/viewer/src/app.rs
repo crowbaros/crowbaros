@@ -312,7 +312,11 @@ impl Viewer {
     }
 
     fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.load(Request::Open(paths), cx);
+        self.open_at(paths, Location::Start, cx);
+    }
+
+    pub(crate) fn open_at(&mut self, paths: Vec<PathBuf>, location: Location, cx: &mut Context<Self>) {
+        self.load(Request::Open(paths, location), cx);
     }
 
     pub(crate) fn can_step_file(&self, forward: bool) -> bool {
@@ -367,13 +371,17 @@ impl Viewer {
     }
 
     fn load(&mut self, request: Request, cx: &mut Context<Self>) {
-        if self.busy || (!matches!(request, Request::Open(_)) && !self.can_change_file()) {
+        if self.busy || (!matches!(request, Request::Open(..)) && !self.can_change_file()) {
             return;
         }
         self.busy = true;
         let reload = matches!(request, Request::Reload(..));
         let requested_page = self.page;
-        let fresh = matches!(request, Request::Open(_));
+        let start = match &request {
+            Request::Open(_, Location::Time(ms)) => Some(*ms),
+            _ => None,
+        };
+        let fresh = matches!(request, Request::Open(..));
         if !reload {
             self.status = "Opening…".into();
         }
@@ -417,6 +425,7 @@ impl Viewer {
                             s,
                             path,
                             autoplay,
+                            start,
                             move |s, result, cx| {
                                 if let Err(error) = result {
                                     s.open_failed(collection, error, &status, reload, fresh, cx);
@@ -561,6 +570,12 @@ impl Viewer {
             self.reset_tiles();
         }
         self.fit_image();
+        if pdf && !reload && self.page > 0 {
+            self.scroll_pdf_to_page();
+            self.thumbnail_top = self.page;
+            self.thumbnail_scroll
+                .scroll_to_item_strict(self.page, ScrollStrategy::Top);
+        }
         self.page_text = loaded.text;
         self.text_page = Some(self.page);
         self.update_text_field(cx);

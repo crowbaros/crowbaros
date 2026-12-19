@@ -335,6 +335,7 @@ pub(crate) fn open(
     view: &mut Viewer,
     path: PathBuf,
     autoplay: bool,
+    start: Option<u64>,
     finish: impl FnOnce(&mut Viewer, Result<(), String>, &mut Context<Viewer>) + 'static,
     cx: &mut Context<Viewer>,
 ) {
@@ -381,6 +382,16 @@ pub(crate) fn open(
                 finish(view, Err(error), cx);
                 return None;
             }
+            if let Some(ms) = start {
+                if latest.source.info.duration().is_some_and(|end| ms > end) {
+                    finish(view, Err("The requested time is past the end of this file.".into()), cx);
+                    return None;
+                }
+                if let Err(error) = playback.send(Control::Seek(ms)) {
+                    finish(view, Err(error), cx);
+                    return None;
+                }
+            }
             let previous_player = if let Some(Document::Media(current)) = &view.document {
                 state_store.continuing(&current.state_store, current.checkpoint(), &current.preferences);
                 Some(current.activity.clone())
@@ -413,7 +424,7 @@ pub(crate) fn open(
                 state_store: state_store.writer(),
                 sibling_subtitles,
                 last_saved: 0,
-                pending_resume: None,
+                pending_resume: start,
                 restoring_volume: preferences.volume.is_some(),
                 stopped: false,
                 loop_enabled: false,
@@ -427,7 +438,9 @@ pub(crate) fn open(
             if let Some(volume) = media.preferences.volume {
                 let _ = media.playback.send(Control::SetVolume(volume));
             }
-            if let Some(position) = resume {
+            if start.is_none()
+                && let Some(position) = resume
+            {
                 media.resume(position);
             }
             media.choose_tracks();
@@ -1853,6 +1866,42 @@ pub(crate) mod tests {
             if percent >= 100 {
                 proptest::prop_assert_eq!(at, duration);
             }
+        }
+    }
+
+    #[gpui::test]
+    fn viewer_startup_seeks_the_paused_video_to_the_requested_frame(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let video = media::tests::fixture(root.path(), "mp4");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.open_at(vec![video], location(&["--at".into(), "1.5".into()]).unwrap(), cx);
+            viewer
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            win.run_until_parked();
+            let reached = win.update(|_, cx| {
+                let viewer = viewer.read(cx);
+                let Some(Document::Media(media)) = &viewer.document else {
+                    assert!(viewer.busy, "{}", viewer.status);
+                    return false;
+                };
+                media.latest.state.paused
+                    && (1450..=1550).contains(&media.position())
+                    && media
+                        .latest
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.as_bytes(0).unwrap()[0] > 200)
+            });
+            if reached {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 

@@ -133,6 +133,36 @@ fn init(cx: &mut gpui::App) {
     cx.bind_keys(shortcuts::bindings());
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Location {
+    #[default]
+    Start,
+    Page(usize),
+    Time(u64),
+}
+
+fn location(args: &[std::ffi::OsString]) -> Result<Location, String> {
+    let [.., flag, value] = args else {
+        return Ok(Location::Start);
+    };
+    let value = value.to_str().unwrap_or_default();
+    if flag == "--page" {
+        return value
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=2000).contains(n))
+            .map(|n| Location::Page(n - 1))
+            .ok_or_else(|| "Choose a PDF page from 1 to 2000.".into());
+    }
+    if flag == "--at" {
+        let seconds = crowbar_actions::viewer::seconds(value).map_err(|e| e.to_string())?;
+        return media_worker::milliseconds(seconds)
+            .map(Location::Time)
+            .ok_or_else(|| "Invalid media time.".into());
+    }
+    Ok(Location::Start)
+}
+
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
@@ -172,16 +202,31 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let (paths, comparison) = if first.as_deref() == Some(std::ffi::OsStr::new("compare")) {
+    let (paths, comparison, location) = if first.as_deref() == Some(std::ffi::OsStr::new("compare")) {
         match lightbox::Launch::parse(args) {
-            Ok(launch) => (Vec::new(), Some(launch)),
+            Ok(launch) => (Vec::new(), Some(launch), Location::Start),
             Err(error) => {
                 eprintln!("{error}");
                 return std::process::ExitCode::FAILURE;
             }
         }
     } else {
-        (first.into_iter().chain(args).map(PathBuf::from).collect(), None)
+        let mut paths: Vec<_> = first.into_iter().chain(args).collect();
+        let location = match location(&paths) {
+            Ok(location) => location,
+            Err(error) => {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        if location != Location::Start {
+            paths.truncate(paths.len() - 2);
+            if paths.is_empty() {
+                eprintln!("Choose a file for this location.");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        (paths.into_iter().map(PathBuf::from).collect(), None, location)
     };
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
@@ -197,9 +242,11 @@ fn main() -> std::process::ExitCode {
                 },
                 move |w, cx| {
                     let v = cx.new(|cx| {
-                        let mut viewer = Viewer::new(paths, w, cx);
+                        let mut viewer = Viewer::new(None, w, cx);
                         if let Some(launch) = comparison {
                             lightbox::open(&mut viewer, launch, cx);
+                        } else if !paths.is_empty() {
+                            viewer.open_at(paths, location, cx);
                         }
                         viewer
                     });
@@ -217,6 +264,37 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::app::{readable_pdf_text, rotated_pixels};
     use super::*;
+    #[gpui::test]
+    fn viewer_startup_uses_the_requested_page_without_clamping_invalid_citations(cx: &mut gpui::TestAppContext) {
+        let file = pdf_document::tests::fixture_with_outlines();
+        cx.update(init);
+        for page in ["2", "4"] {
+            let target = location(&["--page".into(), page.into()]).unwrap();
+            let (viewer, win) = cx.add_window_view(|w, cx| {
+                let mut viewer = Viewer::new(None, w, cx);
+                viewer.open_at(vec![file.path().into()], target, cx);
+                viewer
+            });
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let viewer = viewer.read(cx);
+                if page == "2" {
+                    assert_eq!(viewer.position(), Some((1, 3)));
+                    assert_eq!(viewer.text_page, Some(1));
+                    assert!(viewer.pages.contains_key(&1));
+                } else {
+                    assert!(viewer.document.is_none());
+                    assert!(!viewer.status.is_empty());
+                }
+            });
+        }
+        assert_eq!(
+            location(&["--at".into(), "01:02.125".into()]).unwrap(),
+            Location::Time(62125)
+        );
+        assert!(location(&["--page".into(), "0".into()]).is_err());
+    }
+
     #[gpui::test]
     fn a_large_image_opens_in_view_and_manual_zoom_survives_rotation(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

@@ -29,12 +29,13 @@ impl Loaded {
         width: f32,
         scale_factor: f32,
         motion: fn() -> bool,
+        reload: bool,
     ) -> Result<Self, String> {
         let watch = watch::Subscription::new(path).ok();
         let target = FileTarget::inspect(path).ok();
         let (document, raster, page, text, pdf, playback) = if is_pdf(path) {
             let doc = Arc::new(PdfDocument::open(path)?);
-            let page = page.min(doc.page_count() - 1);
+            let page = if reload { page.min(doc.page_count() - 1) } else { page };
             let rendered = doc.render_page_viewport(page, width, scale_factor)?;
             let initial = InitialPage {
                 size: doc.page_size(page)?,
@@ -88,7 +89,7 @@ impl Loaded {
 }
 
 pub(super) enum Request {
-    Open(Vec<PathBuf>),
+    Open(Vec<PathBuf>, Location),
     Select(Collection, String),
     Reload(Collection, usize, u8),
 }
@@ -101,8 +102,20 @@ pub(super) enum Outcome {
 
 impl Request {
     pub(super) fn run(self, width: f32, scale_factor: f32, motion: fn() -> bool) -> Result<Outcome, String> {
+        let reload = matches!(self, Self::Reload(..));
         let (collection, page, turns, status) = match self {
-            Request::Open(paths) => (Collection::open(paths)?, 0, 0, String::new()),
+            Request::Open(paths, location) => {
+                let collection = Collection::open(paths)?;
+                let first = collection.current.map(|index| &collection.paths[index]);
+                let page = match location {
+                    Location::Start => 0,
+                    Location::Page(index) if first.is_some_and(|path| is_pdf(path)) => index,
+                    Location::Time(_) if first.is_some_and(|path| media::is_media(path)) => 0,
+                    Location::Page(_) => return Err("Choose a PDF for a page citation.".into()),
+                    Location::Time(_) => return Err("Choose a video or audio file for a time citation.".into()),
+                };
+                (collection, page, 0, String::new())
+            }
             Request::Select(items, status) => (items, 0, 0, status),
             Request::Reload(items, page, turns) => (items, page, turns, String::new()),
         };
@@ -115,7 +128,7 @@ impl Request {
             let watch = watch::Subscription::new(&path).ok();
             return Ok(Outcome::Media(collection, path, status, watch));
         }
-        let document = Loaded::read(path, page, turns, width, scale_factor, motion).map(Box::new);
+        let document = Loaded::read(path, page, turns, width, scale_factor, motion, reload).map(Box::new);
         Ok(Outcome::Document(collection, document, status))
     }
 }
