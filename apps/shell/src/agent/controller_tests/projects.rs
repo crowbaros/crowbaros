@@ -1338,6 +1338,55 @@ fn a_loaded_project_catalog_refreshes_without_losing_its_own_model() {
 }
 
 #[test]
+fn an_empty_offer_does_not_turn_inherited_defaults_into_unavailable_explicit_picks() {
+    for project in [false, true] {
+        for supported in [false, true] {
+            let mut ctrl = project_with_settings();
+            let AgentEvent::Instances(mut settings) = settings_event() else {
+                unreachable!()
+            };
+            settings.new_thread.effort = None;
+            ctrl.handle_event(AgentEvent::Instances(settings));
+            act(
+                &mut ctrl,
+                if project {
+                    ThreadAction::NewInProject("two".into())
+                } else {
+                    ThreadAction::New
+                },
+            );
+            assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+            ctrl.handle_intent(AgentIntent::PickerOpened);
+            let mut offer = sample_offer();
+            offer.instance = Some("other".into());
+            offer.supported = supported;
+            offer.models.clear();
+            offer.default_model = None;
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+            ctrl.handle_intent(AgentIntent::PickerClosed);
+            assert!(ctrl.state().shown_model().is_none());
+            assert!(ctrl.state().draft_problem().is_none());
+            assert_eq!(ctrl.state().no_models_available(), supported);
+            ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+            let effects = ctrl.handle_intent(AgentIntent::Enter);
+            if supported {
+                no_start(&effects);
+                assert!(ctrl.state().missing_model().is_some());
+                assert_eq!(ctrl.current_draft(), "Read this");
+            } else {
+                assert!(
+                    has_command(&effects, |cmd| matches!(cmd,
+                        AgentCommand::Send { project: target, model: None, effort: None, text, .. }
+                            if target.is_some() == project && text == "Read this"
+                    )),
+                    "{effects:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_open_picker_rechecks_a_changed_hidden_project_model_before_accepting_results() {
     let mut ctrl = project_with_settings();
     let AgentEvent::Instances(mut settings) = settings_event() else {
