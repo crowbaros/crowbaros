@@ -510,6 +510,7 @@ impl<'a> Capabilities<'a> {
             model,
             keyring: self.instances.keyring(),
             provider_key: ProviderKey::for_provider(provider_cfg),
+            settings_current: std::sync::Arc::new(self.instances.settings.check_on_worker()),
             allow_insecure_http: provider_cfg.allow_insecure_http,
         })
     }

@@ -877,11 +877,16 @@ impl SettingsManager {
             .is_none_or(|path| self.error.is_none() && matches_saved_settings(path, self.last_raw.as_deref()))
     }
 
-    pub(crate) fn check_on_worker(&self) -> impl FnOnce() -> bool + Send + 'static {
+    pub(crate) fn check_on_worker(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let path = self.path().map(Path::to_path_buf);
         let expected = self.last_raw.clone();
         let readable = self.error.is_none();
-        move || readable && path.is_none_or(|path| matches_saved_settings(&path, expected.as_deref()))
+        move || {
+            readable
+                && path
+                    .as_deref()
+                    .is_none_or(|path| matches_saved_settings(path, expected.as_deref()))
+        }
     }
 
     /// Validates, atomically persists (when file-backed), and activates `next`.

@@ -175,6 +175,7 @@ fn make_spec(
         model: model.to_string(),
         keyring,
         provider_key,
+        settings_current: Arc::new(|| true),
         allow_insecure_http: false,
     }
 }
@@ -780,6 +781,7 @@ fn worker_reads_destination_bound_secret_lazily_and_fails_closed_when_locked_or_
         model: "gpt-image-1".to_string(),
         keyring: Arc::clone(&keyring) as Arc<dyn Keyring>,
         provider_key: ProviderKey::for_provider(&mismatched_cfg),
+        settings_current: Arc::new(|| true),
         allow_insecure_http: false,
     };
     assert!(!format!("{mismatched_spec:?}").contains(secret));
@@ -946,4 +948,54 @@ fn provider_model_names_and_automatic_size_preserve_the_requested_choice() {
         let size = |size| validate::ImageSizing::parse(Some(ratio), size).unwrap().openai_size();
         assert_eq!(size(Some("auto")), size(None));
     }
+}
+
+#[test]
+fn moving_a_prepared_image_folder_never_redirects_publication_into_a_replacement() {
+    let dir = temp_dir("moved");
+    let original = dir.join("album");
+    let moved = dir.join("old-album");
+    fs::create_dir(&original).unwrap();
+    let output = original.join("art.png");
+    let prepared = storage::OutputDestination::prepare(&dir, Some(&output)).unwrap();
+    fs::rename(&original, &moved).unwrap();
+    fs::create_dir(&original).unwrap();
+    let verified = validate::verify_output_image(&encode_sample_image(8, 8, ImageFormat::Png)).unwrap();
+    assert!(storage::publish_verified_image(&prepared, &verified, &CancelHandle::new()).is_err());
+    for path in [&original, &moved] {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explicit_nested_folders_are_private_and_created_only_for_ready_images() {
+    let dir = temp_dir("nested");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = dir.join("new/album/drawing.png");
+    let prepared = storage::OutputDestination::prepare(&dir, Some(&target)).unwrap();
+    let verified = validate::verify_output_image(&encode_sample_image(8, 8, ImageFormat::Png)).unwrap();
+    let cancelled = CancelHandle::new();
+    cancelled.cancel();
+    assert_eq!(
+        storage::publish_verified_image(&prepared, &verified, &cancelled)
+            .unwrap_err()
+            .kind,
+        ImageGenErrorKind::Cancelled
+    );
+    assert!(!dir.join("new").exists());
+    assert_eq!(
+        storage::publish_verified_image(&prepared, &verified, &CancelHandle::new()).unwrap(),
+        target
+    );
+    assert_eq!(fs::read(&target).unwrap(), verified.bytes);
+    for (path, mode) in [
+        (dir.clone(), 0o755),
+        (dir.join("new"), 0o700),
+        (dir.join("new/album"), 0o700),
+        (target, 0o600),
+    ] {
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

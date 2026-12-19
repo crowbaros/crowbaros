@@ -171,7 +171,10 @@ fn sample_png(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn build_service(dir: &TempDir, settings: LeverSettings, keyring: Arc<dyn Keyring>) -> (Service, Log) {
-    let mgr = SettingsManager::in_memory(settings);
+    service_for_settings(dir, SettingsManager::in_memory(settings), keyring)
+}
+
+fn service_for_settings(dir: &TempDir, mgr: SettingsManager, keyring: Arc<dyn Keyring>) -> (Service, Log) {
     let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
     let log = Log::open(dir.0.join("lever.log")).unwrap();
     let harness = FakeHarnessHandle::new(HarnessCapabilities::default());
@@ -1025,4 +1028,47 @@ fn no_key_custom_provider_runs_under_locked_keyring_and_harness_pin_never_substi
         assert_eq!(reply["reply"], "error");
         assert_eq!(reply["code"], "unsupported");
     }
+}
+
+#[test]
+fn a_settings_edit_awaiting_reload_prevents_generation_on_the_old_destination() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    let mut settings = LeverSettings::default();
+    let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let provider = ProviderConfig {
+        id: "art".into(),
+        kind: ProviderKind::OpenaiImages,
+        name: "Art".into(),
+        base_url: Some(format!("http://{address}")),
+        api_key_secret: Some("API_KEY".into()),
+        default_model: None,
+        models: vec![],
+        enabled: true,
+        allow_insecure_http: false,
+    };
+    let keyring = SpyKeyring::unlocked();
+    keyring.seed(&provider, "fixture-only");
+    settings.providers.push(provider);
+    let mut manager = SettingsManager::from_file(path.clone());
+    manager.save(settings).unwrap();
+    let (mut service, mut log) = service_for_settings(&dir, manager, keyring.clone());
+    assert_eq!(
+        ask_capability_status(&mut service, &mut log, 11)["image_generation"]["state"],
+        "ready"
+    );
+    std::fs::write(&path, b"unfinished edit").unwrap();
+    let result = service.handle_request(
+        12,
+        true,
+        false,
+        &json!({"op":"generate-image", "prompt":"test"}),
+        &mut log,
+    );
+    let reply = result
+        .reply
+        .unwrap_or_else(|| wait_for_peer_reply(&mut service, &mut log, 12));
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(keyring.read_calls.load(Ordering::SeqCst), 0);
+    assert!(!dir.0.join("generated-images").exists());
 }

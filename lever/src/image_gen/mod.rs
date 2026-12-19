@@ -25,6 +25,7 @@ pub(crate) struct DirectProviderSpec {
     pub(crate) model: String,
     pub(crate) keyring: Arc<dyn Keyring>,
     pub(crate) provider_key: Option<ProviderKey>,
+    pub(crate) settings_current: Arc<dyn Fn() -> bool + Send + Sync>,
     pub(crate) allow_insecure_http: bool,
 }
 
@@ -120,6 +121,17 @@ pub(crate) fn execute_direct_image_generation(
         return Err(ImageGenError::cancelled());
     }
 
+    let check_settings = || {
+        if (spec.settings_current)() {
+            Ok(())
+        } else {
+            Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "Lever settings changed. Check the current Provider before trying again.",
+            ))
+        }
+    };
+    check_settings()?;
     let destination = storage::OutputDestination::prepare(store_dir, request.output_path.as_deref())?;
     let references = validate::load_reference_images(&request.reference_images)?;
 
@@ -150,6 +162,7 @@ pub(crate) fn execute_direct_image_generation(
         return Err(ImageGenError::cancelled());
     }
 
+    check_settings()?;
     let raw_image_bytes = match spec.kind {
         ProviderKind::OpenaiImages => openai::generate(spec, api_key.as_ref(), request, &references, timeouts, cancel)?,
         ProviderKind::GoogleGemini => gemini::generate(spec, api_key.as_ref(), request, &references, timeouts, cancel)?,

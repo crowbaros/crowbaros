@@ -146,6 +146,22 @@ pub(crate) fn open_lever_runtime_subdir(
     Ok((sub_fd, tmp_path.join(user_dir_name).join(subdir)))
 }
 
+pub(crate) fn open_private_file_at(dir_fd: BorrowedFd<'_>, filename: &str) -> io::Result<File> {
+    let fd = openat(
+        dir_fd,
+        filename,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    if let Err(err) = sys::fchmod(&file, 0o600) {
+        unlink_at(dir_fd, filename);
+        return Err(err);
+    }
+    Ok(file)
+}
+
 /// Atomically creates a `0600` regular file inside `dir_fd` using `O_CREAT | O_EXCL | O_NOFOLLOW`.
 /// Unlinks the partial entry on write error.
 pub(crate) fn create_private_file_at(
@@ -154,16 +170,9 @@ pub(crate) fn create_private_file_at(
     bytes: &[u8],
     flush_file: bool,
 ) -> io::Result<()> {
-    let fd = openat(
-        dir_fd,
-        filename,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )
-    .map_err(io::Error::from)?;
-    let mut file = File::from(fd);
-    let write_res = sys::fchmod(&file, 0o600)
-        .and_then(|()| file.write_all(bytes))
+    let mut file = open_private_file_at(dir_fd, filename)?;
+    let write_res = file
+        .write_all(bytes)
         .and_then(|()| if flush_file { file.flush() } else { Ok(()) });
     if let Err(err) = write_res {
         let _ = unlinkat(dir_fd, filename, AtFlags::empty());
