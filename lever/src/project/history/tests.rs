@@ -102,8 +102,8 @@ fn watcher_startup_and_cleanup_do_not_count_as_project_edits() {
     let p = Project::new();
     let scratch = format!("claude-{}", crate::sys::current_uid());
     let empty = p.capture();
-    for id in ["0123456789ab", "fedcba987654"] {
-        p.write(&format!("{scratch}/fswatch-probe-{id}/probe"), "x");
+    for (id, contents) in [("0123456789ab", "0"), ("fedcba987654", "1"), ("123456789012", "")] {
+        p.write(&format!("{scratch}/fswatch-probe-{id}/probe"), contents);
     }
     let started = compare(empty, p.capture());
     assert!(!started.incomplete && started.files.is_empty());
@@ -116,10 +116,15 @@ fn watcher_startup_and_cleanup_do_not_count_as_project_edits() {
 #[test]
 fn files_alongside_a_watcher_probe_and_similar_names_still_have_diffs() {
     let p = Project::new();
-    let scratch = format!("tmp/claude-{}", crate::sys::current_uid());
+    let uid = crate::sys::current_uid();
+    let scratch = format!("tmp/claude-{uid}");
     let probe = format!("{scratch}/fswatch-probe-abcdef012345");
     let mut files = vec![
         format!("{probe}/notes"),
+        format!("{scratch}/fswatch-probe-ABCDEF012345/probe"),
+        format!("{scratch}/src/fswatch-probe-abcdef012345/probe"),
+        format!("{scratch}/fswatch-probe-9876543210ab/probe/nested"),
+        format!("tmp/claude-{}/fswatch-probe-abcdef012345/probe", uid.wrapping_add(1)),
         format!("{scratch}/fswatch-probe-123/probe"),
         format!("{scratch}/fswatch-probe-abcdef01234g/probe"),
         format!("{scratch}/fswatch-probe-abcdef0123456/probe"),
@@ -127,16 +132,43 @@ fn files_alongside_a_watcher_probe_and_similar_names_still_have_diffs() {
         "fswatch-probe-notes.txt".into(),
     ];
     files.sort();
-    p.write(&format!("{probe}/probe"), "x");
+    p.write(&format!("{probe}/probe"), "1");
     let before = p.capture();
     fs::remove_file(p.root.join(&probe).join("probe")).unwrap();
     for path in &files {
-        p.write(path, "kept");
+        p.write(path, "1");
     }
     let result = compare(before, p.capture());
     assert!(!result.incomplete);
     let changed = result.files.iter().map(|(file, _)| &file.path).collect::<Vec<_>>();
     assert_eq!(changed, files.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn another_accounts_probe_in_the_same_directory_is_not_ours() {
+    let uid = crate::sys::current_uid();
+    let path = PathBuf::from(format!("claude-{uid}/fswatch-probe-abcdef012345/probe"));
+    assert!(!is_watcher_probe(
+        &path,
+        uid.wrapping_add(1),
+        &Contents::Text("1".into())
+    ));
+}
+
+#[test]
+fn real_content_at_a_watcher_probe_path_still_counts_as_an_edit() {
+    let p = Project::new();
+    let path = format!("claude-{}/fswatch-probe-111111111111/probe", crate::sys::current_uid());
+    for contents in ["x", "10", "the user's work"] {
+        p.write(&path, "1");
+        let before = p.capture();
+        p.write(&path, contents);
+        let result = compare(before, p.capture());
+        assert!(!result.incomplete);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].0.path, path);
+        assert!(result.files[0].1.as_ref().unwrap().contains(contents));
+    }
 }
 
 #[test]

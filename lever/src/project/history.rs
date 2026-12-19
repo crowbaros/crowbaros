@@ -177,8 +177,8 @@ fn unavailable() -> ProjectError {
     ProjectError::Filesystem("The project could not be read completely.".into())
 }
 
-fn is_watcher_probe(path: &Path) -> bool {
-    if !path.ends_with("probe") {
+fn is_watcher_probe(path: &Path, owner: u32, contents: &Contents) -> bool {
+    if !path.ends_with("probe") || !matches!(contents.text(), Some("" | "0" | "1")) {
         return false;
     }
     let Some(dir) = path.parent() else {
@@ -193,9 +193,10 @@ fn is_watcher_probe(path: &Path) -> bool {
     };
     nonce.len() == 12
         && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && owner == crate::sys::current_uid()
         && dir
             .parent()
-            .is_some_and(|root| root.ends_with(format!("claude-{}", crate::sys::current_uid())))
+            .is_some_and(|root| root.ends_with(format!("claude-{owner}")))
 }
 
 fn is_text(text: &str) -> bool {
@@ -323,9 +324,6 @@ impl Scan<'_> {
                 self.visit(&child, full, depth + 1)?;
             }
             FileType::RegularFile if stat.st_nlink == 1 => {
-                if is_watcher_probe(full) {
-                    return Ok(true);
-                }
                 let (file, meta) = open_entry(dir, name, READ_FILE, &stat)?;
                 let len = usize::try_from(meta.len()).map_err(|_| unavailable())?;
                 if len > MAX_FILE || len > MAX_READ - self.read {
@@ -333,7 +331,9 @@ impl Scan<'_> {
                 }
                 let contents = self.read_file(&file, len)?;
                 unchanged(&file, &meta)?;
-                self.snapshot.files.insert(self.relative(full), contents);
+                if !is_watcher_probe(full, meta.uid(), &contents) {
+                    self.snapshot.files.insert(self.relative(full), contents);
+                }
             }
             _ => return Ok(false),
         }
