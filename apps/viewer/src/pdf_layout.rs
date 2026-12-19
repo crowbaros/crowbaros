@@ -145,6 +145,17 @@ impl PageTextLayout {
         self.words.is_empty()
     }
 
+    /// Reconcile layout page dimensions with the rotated media box reported by
+    /// `pdfinfo`, since Poppler's `pdftotext -bbox-layout` rotates word
+    /// coordinates on 90°/270° pages while keeping unrotated `<page>` extents.
+    pub(crate) fn with_page_size(mut self, width: f32, height: f32) -> Self {
+        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+            self.width = width;
+            self.height = height;
+        }
+        self
+    }
+
     /// Hit-test a pointer click in PDF point coordinates. Returns `None` when
     /// clicking far from any text so empty margin clicks clear the selection.
     pub(crate) fn hit_test(&self, x_pts: f32, y_pts: f32) -> Option<usize> {
@@ -156,8 +167,9 @@ impl PageTextLayout {
         }
         let mut best: Option<(usize, f32)> = None;
         for (index, word) in self.words.iter().enumerate() {
-            let tol_y = word.bounds.height().clamp(6.0, 28.0) * 0.75;
-            let tol_x = word.bounds.height().clamp(8.0, 32.0) * 1.5;
+            let extent = word.bounds.width().min(word.bounds.height()).clamp(6.0, 28.0);
+            let tol_y = extent * 0.75;
+            let tol_x = extent * 1.5;
             let dy = if y_pts < word.bounds.y_min {
                 word.bounds.y_min - y_pts
             } else if y_pts > word.bounds.y_max {
@@ -428,7 +440,7 @@ fn slice_word_rect(word: &TextWord, span: Range<usize>) -> PdfRect {
         return word.bounds;
     }
     let total_chars = word.text.chars().count();
-    if total_chars == 0 {
+    if total_chars == 0 || word.bounds.height() > word.bounds.width() * 1.5 {
         return word.bounds;
     }
     let rel_start = overlap_start.saturating_sub(word.byte_range.start).min(word.text.len());

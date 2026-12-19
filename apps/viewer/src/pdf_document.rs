@@ -455,7 +455,9 @@ impl PdfDocument {
             MAX_TEXT_BYTES,
         )?;
         let xml = String::from_utf8(bytes).map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())?;
-        crate::pdf_layout::parse_bbox_layout(&xml)
+        let layout = crate::pdf_layout::parse_bbox_layout(&xml)?;
+        let (width, height) = self.page_size(index)?;
+        Ok(layout.with_page_size(width, height))
     }
 
     /// Parse document bookmarks/outlines via `qpdf --json --json-key=outlines`.

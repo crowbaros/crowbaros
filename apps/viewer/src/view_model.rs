@@ -255,60 +255,175 @@ impl<K: Clone + Ord, T> TileCache<K, T> {
     }
 }
 
+pub(crate) const PDF_PAGE_PADDING: f32 = 16.0;
+pub(crate) const PDF_THUMBNAIL_RAIL_WIDTH: f32 = 144.0;
+pub(crate) const PDF_OUTLINE_RAIL_WIDTH: f32 = 220.0;
+pub(crate) const PDF_TEXT_PANEL_WIDTH: f32 = 320.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PagePlacement {
+    pub(crate) page_w: f32,
+    pub(crate) page_h: f32,
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) max_scroll_x: f32,
+    pub(crate) scroll_x: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PdfViewport {
+    pub(crate) scroll_offset_x: f32,
     pub(crate) scroll_offset_y: f32,
-    pub(crate) viewport_width: f32,
-    pub(crate) viewport_height: f32,
-    pub(crate) page_width: f32,
+    pub(crate) pane_width: f32,
+    pub(crate) pane_height: f32,
+    pub(crate) layout_width: f32,
     pub(crate) row_height: f32,
-    pub(crate) thumbnails: bool,
-    pub(crate) outline: bool,
-    pub(crate) text: bool,
+}
+
+pub(crate) fn pdf_pane_width(viewport_width: f32, thumbnails: bool, outline: bool, text: bool) -> f32 {
+    if !viewport_width.is_finite() {
+        return 200.0;
+    }
+    (viewport_width
+        - if thumbnails { PDF_THUMBNAIL_RAIL_WIDTH } else { 0.0 }
+        - if outline { PDF_OUTLINE_RAIL_WIDTH } else { 0.0 }
+        - if text { PDF_TEXT_PANEL_WIDTH } else { 0.0 })
+    .max(200.0)
+}
+
+pub(crate) fn pdf_pane_height(viewport_height: f32, chrome_height: f32, has_matches: bool, has_prompt: bool) -> f32 {
+    if !viewport_height.is_finite() || !chrome_height.is_finite() {
+        return 120.0;
+    }
+    (viewport_height - chrome_height - if has_matches { 40.0 } else { 0.0 } - if has_prompt { 56.0 } else { 0.0 })
+        .max(120.0)
+}
+
+/// Single-source-of-truth page box dimensions and horizontal offset shared by
+/// GPUI layout, pointer hit-testing, horizontal scrollbar, and tile culling.
+pub(crate) fn compute_page_placement(
+    page_aspect: f32,
+    layout_width: f32,
+    row_height: f32,
+    pane_width: f32,
+    scroll_x: f32,
+) -> PagePlacement {
+    let aspect = if page_aspect.is_finite() && page_aspect > 0.0 {
+        page_aspect
+    } else {
+        1.0 / 1.414
+    };
+    let width = if layout_width.is_finite() && layout_width > 0.0 {
+        layout_width
+    } else {
+        200.0
+    };
+    let max_h = if row_height.is_finite() {
+        (row_height - PDF_PAGE_PADDING * 2.0).max(1.0)
+    } else {
+        1.0
+    };
+    let (page_w, page_h) = if width / aspect <= max_h {
+        (width, (width / aspect).max(1.0))
+    } else {
+        ((max_h * aspect).max(1.0), max_h)
+    };
+    let pane_w = if pane_width.is_finite() && pane_width > 0.0 {
+        pane_width
+    } else {
+        200.0
+    };
+    let content_w = page_w + PDF_PAGE_PADDING * 2.0;
+    let max_scroll_x = (content_w - pane_w).max(0.0);
+    let clamped_scroll_x = if scroll_x.is_finite() {
+        scroll_x.clamp(0.0, max_scroll_x)
+    } else {
+        0.0
+    };
+    let left = if max_scroll_x > 0.0 {
+        PDF_PAGE_PADDING - clamped_scroll_x
+    } else {
+        (pane_w - page_w) * 0.5
+    };
+    PagePlacement {
+        page_w,
+        page_h,
+        left,
+        top: PDF_PAGE_PADDING,
+        max_scroll_x,
+        scroll_x: clamped_scroll_x,
+    }
+}
+
+pub(crate) fn horizontal_center_norm(placement: PagePlacement, pane_width: f32) -> f32 {
+    if placement.max_scroll_x <= 0.0 || placement.page_w <= 0.0 || !pane_width.is_finite() {
+        return 0.5;
+    }
+    ((pane_width * 0.5 - placement.left) / placement.page_w).clamp(0.0, 1.0)
+}
+
+pub(crate) fn scroll_x_for_center_norm(page_w: f32, pane_width: f32, center_norm: f32) -> f32 {
+    if !page_w.is_finite() || !pane_width.is_finite() || !center_norm.is_finite() || page_w <= 0.0 {
+        return 0.0;
+    }
+    let max_scroll_x = (page_w + PDF_PAGE_PADDING * 2.0 - pane_width).max(0.0);
+    if max_scroll_x <= 0.0 {
+        return 0.0;
+    }
+    let target = PDF_PAGE_PADDING + center_norm.clamp(0.0, 1.0) * page_w - pane_width * 0.5;
+    target.clamp(0.0, max_scroll_x)
 }
 
 /// Normalized `(x_min, y_min, x_max, y_max)` slice of `page` currently visible
 /// inside the PDF scroll viewport, or `None` when the page is off-screen.
 pub(crate) fn visible_page_norm_rect(
     page: usize,
-    page_height: f32,
+    page_aspect: f32,
     viewport: PdfViewport,
 ) -> Option<(f32, f32, f32, f32)> {
-    if !viewport.scroll_offset_y.is_finite()
-        || !viewport.viewport_width.is_finite()
-        || !viewport.viewport_height.is_finite()
-        || !viewport.page_width.is_finite()
+    if !viewport.scroll_offset_x.is_finite()
+        || !viewport.scroll_offset_y.is_finite()
+        || !viewport.pane_width.is_finite()
+        || !viewport.pane_height.is_finite()
+        || !viewport.layout_width.is_finite()
         || !viewport.row_height.is_finite()
-        || !page_height.is_finite()
-        || viewport.viewport_height <= 0.0
-        || viewport.page_width <= 0.0
+        || !page_aspect.is_finite()
+        || page_aspect <= 0.0
+        || viewport.pane_width <= 0.0
+        || viewport.pane_height <= 0.0
+        || viewport.layout_width <= 0.0
         || viewport.row_height <= 0.0
-        || page_height <= 0.0
     {
         return None;
     }
+    let placement = compute_page_placement(
+        page_aspect,
+        viewport.layout_width,
+        viewport.row_height,
+        viewport.pane_width,
+        viewport.scroll_offset_x,
+    );
     let view_top = (-viewport.scroll_offset_y).max(0.0);
-    let view_bottom = view_top + viewport.viewport_height;
-    let img_top = page as f32 * viewport.row_height + 16.0;
-    let img_bottom = img_top + page_height;
+    let view_bottom = view_top + viewport.pane_height;
+    let img_top = page as f32 * viewport.row_height + placement.top;
+    let img_bottom = img_top + placement.page_h;
     let iy0 = view_top.max(img_top);
     let iy1 = view_bottom.min(img_bottom);
     if iy1 <= iy0 {
         return None;
     }
-    let y_min = ((iy0 - img_top) / page_height).clamp(0.0, 1.0);
-    let y_max = ((iy1 - img_top) / page_height).clamp(0.0, 1.0);
-    let content_width = (viewport.viewport_width
-        - if viewport.thumbnails { 192.0 } else { 40.0 }
-        - if viewport.outline { 220.0 } else { 0.0 }
-        - if viewport.text { 320.0 } else { 0.0 })
-    .max(200.0);
-    let (x_min, x_max) = if viewport.page_width <= content_width {
-        (0.0, 1.0)
-    } else {
-        let half = (content_width / viewport.page_width) * 0.5;
-        ((0.5 - half).clamp(0.0, 1.0), (0.5 + half).clamp(0.0, 1.0))
-    };
+    let y_min = ((iy0 - img_top) / placement.page_h).clamp(0.0, 1.0);
+    let y_max = ((iy1 - img_top) / placement.page_h).clamp(0.0, 1.0);
+
+    let img_left = placement.left;
+    let img_right = placement.left + placement.page_w;
+    let ix0 = 0.0_f32.max(img_left);
+    let ix1 = viewport.pane_width.min(img_right);
+    if ix1 <= ix0 {
+        return None;
+    }
+    let x_min = ((ix0 - img_left) / placement.page_w).clamp(0.0, 1.0);
+    let x_max = ((ix1 - img_left) / placement.page_w).clamp(0.0, 1.0);
     (x_max > x_min && y_max > y_min).then_some((x_min, y_min, x_max, y_max))
 }
 
@@ -662,37 +777,49 @@ mod tests {
     }
 
     #[test]
-    fn visible_page_norm_rect_computes_vertical_and_centered_horizontal_slices() {
+    fn visible_page_norm_rect_computes_vertical_and_horizontal_pan_slices() {
         let vp = PdfViewport {
+            scroll_offset_x: 0.0,
             scroll_offset_y: 0.0,
-            viewport_width: 1000.0,
-            viewport_height: 700.0,
-            page_width: 800.0,
+            pane_width: 856.0,
+            pane_height: 700.0,
+            layout_width: 800.0,
             row_height: 1164.0,
-            thumbnails: true,
-            outline: false,
-            text: false,
         };
-        let rect = visible_page_norm_rect(0, 1132.0, vp).unwrap();
+        let aspect = 800.0 / 1132.0;
+        let rect = visible_page_norm_rect(0, aspect, vp).unwrap();
         assert_eq!(rect.0, 0.0);
         assert_eq!(rect.2, 1.0);
         assert_eq!(rect.1, 0.0);
-        assert!((rect.3 - ((700.0 - 16.0) / 1132.0)).abs() < 1e-4);
-        assert!(visible_page_norm_rect(1, 1132.0, vp).is_none());
+        assert!((rect.3 - ((700.0 - 16.0) / 1132.0)).abs() < 1e-3);
+        assert!(visible_page_norm_rect(1, aspect, vp).is_none());
 
         let zoomed = PdfViewport {
+            scroll_offset_x: 0.0,
             scroll_offset_y: -400.0,
-            page_width: 2400.0,
+            pane_width: 856.0,
+            pane_height: 700.0,
+            layout_width: 2400.0,
             row_height: 3426.0,
-            ..vp
         };
-        let zrect = visible_page_norm_rect(0, 3394.0, zoomed).unwrap();
-        assert!(zrect.0 > 0.3 && zrect.2 < 0.7);
-        assert!(zrect.1 > 0.1 && zrect.3 < 0.4);
+        let placement = compute_page_placement(aspect, zoomed.layout_width, zoomed.row_height, zoomed.pane_width, 0.0);
+        let left_rect = visible_page_norm_rect(0, aspect, zoomed).unwrap();
+        assert_eq!(left_rect.0, 0.0);
+        assert!(left_rect.2 < 0.4);
+        assert!(left_rect.1 > 0.1 && left_rect.3 < 0.4);
+
+        let right_vp = PdfViewport {
+            scroll_offset_x: placement.max_scroll_x,
+            ..zoomed
+        };
+        let right_rect = visible_page_norm_rect(0, aspect, right_vp).unwrap();
+        assert!(right_rect.0 > 0.6);
+        assert_eq!(right_rect.2, 1.0);
+
         assert!(
             visible_page_norm_rect(
                 0,
-                100.0,
+                aspect,
                 PdfViewport {
                     scroll_offset_y: f32::NAN,
                     ..vp
