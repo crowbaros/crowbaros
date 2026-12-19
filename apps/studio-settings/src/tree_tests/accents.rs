@@ -993,17 +993,30 @@ fn crossing_the_contrast_boundary_keeps_the_picker_under_the_pointer(cx: &mut Te
             .center_logical(scale)
             .unwrap()
     };
-    let start = center(cx);
-    cx.simulate_mouse_down(start, Left, Modifiers::none());
-    for y in [-52., 52., -40., 40.] {
-        cx.simulate_mouse_move(start + point(px(-50.), px(y)), Left, Modifiers::none());
-        let moved = center(cx);
-        assert!((moved.y - start.y).abs() <= px(2.), "{start:?} to {moved:?}");
-        let adjusted = assert_window_tree(cx)
-            .controls
-            .iter()
-            .any(|c| c.name.starts_with("Accent: ") && c.name.contains("Adjusted for contrast"));
-        assert_eq!(adjusted, y > 0.);
+    for (width, height, distance) in [
+        (980., 720., 52.),
+        (800., 720., 52.),
+        (704., 740., 52.),
+        (354., 720., 52.),
+        (213., 133., 14.),
+    ] {
+        super::compact::resize(cx, width, height);
+        let start = center(cx);
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        for y in [-distance, distance, -distance * 0.8, distance * 0.8] {
+            cx.simulate_mouse_move(start + point(px(-50.), px(y)), Left, Modifiers::none());
+            let moved = center(cx);
+            assert!(
+                (moved.y - start.y).abs() <= px(1.),
+                "{width}×{height}: {start:?} to {moved:?}"
+            );
+            let adjusted = assert_window_tree(cx)
+                .controls
+                .iter()
+                .any(|c| c.name.starts_with("Accent: ") && c.name.contains("Adjusted for contrast"));
+            assert_eq!(adjusted, y > 0.);
+        }
+        keypress(cx, "escape");
+        cx.simulate_mouse_up(start, Left, Modifiers::none());
     }
-    cx.simulate_mouse_up(start, Left, Modifiers::none());
 }

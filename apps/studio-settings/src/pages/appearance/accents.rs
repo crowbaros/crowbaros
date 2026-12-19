@@ -4,7 +4,7 @@ mod custom;
 
 use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
-use crowbar_theme::personalization::Accent;
+use crowbar_theme::personalization::{Accent, Source};
 use crowbar_ui::{
     compact::{SWATCHES, accent_caption, color_sample, focus_ring, signal},
     toggle_pill,
@@ -56,6 +56,10 @@ impl Controls {
         self.custom.focused(window) || self.choices.iter().chain([&self.lock]).any(|f| f.is_focused(window))
     }
 
+    pub(super) fn custom_open(&self) -> bool {
+        self.custom.expanded()
+    }
+
     fn activate(this: &mut Settings, edit: Edit, window: &mut Window, cx: &mut Context<Settings>) {
         let page = &mut this.pages.appearance;
         let state = &mut page.state;
@@ -101,10 +105,13 @@ impl Controls {
         let accents = state.working_accents(state.chosen_design());
         let editable = !state.in_flight() && !state.load_error;
         let studio = state.displayed().studio;
-        let codes = if accent.choice == accent.value {
-            accent.value.to_string()
-        } else {
+        let expanded = self.custom_open();
+        let codes = if accent.choice != accent.value {
             format!("{} → {}", accent.choice, accent.value)
+        } else if expanded {
+            format!("On screen {}", accent.value)
+        } else {
+            accent.value.to_string()
         };
         let width = super::content_width(window);
         let available = if width < 568. { width - 16. } else { (width - 48.) * 0.5 };
@@ -150,8 +157,7 @@ impl Controls {
                 .aria_label(format!("Accent: {name}"))
                 .aria_description(format!("#{color:06x} for this theme"))
                 .when(index == CUSTOM, |b| {
-                    b.aria_expanded(self.custom.expanded())
-                        .aria_value(format!("#{color:06x}"))
+                    b.aria_expanded(expanded).aria_value(format!("#{color:06x}"))
                 })
                 .aria_disabled(!editable)
                 .aria_toggled(toggled(selected))
@@ -213,7 +219,16 @@ impl Controls {
             choices = choices.child(button);
         }
         let tools = Tools { palette: p, window, cx };
-        let expanded = self.custom.expanded();
+        let caption = if expanded && wrap {
+            match accent.source {
+                Source::Accessibility => "Adjusted",
+                Source::Locked => "Locked",
+                source => source.label(),
+            }
+            .to_owned()
+        } else {
+            accent_caption(accent)
+        };
         let local = Accent::adjustment_label(accents.adjustment);
         let locked = accents.locked.is_some();
         div()
@@ -226,15 +241,19 @@ impl Controls {
                     .role(Role::Status)
                     .aria_label(format!("Accent: {}", accent.explanation()))
                     .flex()
-                    .flex_wrap()
+                    .when(!expanded, gpui::Styled::flex_wrap)
                     .items_center()
                     .gap_2()
-                    .when(expanded, gpui::Styled::gap_y_0)
                     .text_size(p.interface.px(13.))
                     .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.text))
                     .child(div().text_size(p.interface.px(15.)).child("Accent"))
-                    .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
+                    .child(
+                        div()
+                            .when(expanded, |d| d.flex_1().min_w_0().truncate())
+                            .text_color(rgb(p.muted))
+                            .child(caption),
+                    )
                     .when(!expanded, |d| {
                         d.child(div().flex_1()).child(
                             div()
