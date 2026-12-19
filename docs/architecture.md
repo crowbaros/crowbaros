@@ -823,6 +823,32 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   every file that holds any, with the reason each must
   ([`unsafe` code](#unsafe-code)).
 
+### Viewer actions
+
+The Viewer types in `crowbar-protocol` carry the seven actions through
+`crowbar-actions`, the CLI and Lever's discovered tools. For info, frame,
+page and text, the action starts `crowbaros-viewer --headless` before any
+display setup. One JSON `Read` on standard input gets one bounded
+`Result<Report, ActionError>` on standard output. Viewer owns the readers
+and the no-replace PNG writer for both uses.
+
+Thread launches announce the app to Fulcrum and use that thread's
+Wayland socket. A person launching from the CLI or activating **Inspect
+in Viewer** goes through Base's launcher. The launcher checks the peer's
+control group on the person's socket and refuses Viewer requests from
+Lever's subtree or from an unidentified peer. The shell uses its own
+socket when the person activates the card. When a tool targets the person,
+Lever records the offered presentation as a completed act in the calling
+turn. The drawer renders the act without moving focus. Arguments cannot
+assert that the person approved a launch.
+
+Jump looks up the Viewer window in Fulcrum. The request goes to
+`viewer-person-<window>.sock` or `viewer-thread-<id>-<window>.sock` under
+the runtime directory. `crowbar_actions::viewer::jump_socket` checks the
+names. Each connection carries one JSON line of `JumpArgs` and one line
+of `Result<(), ActionError>`. A missing response fails the action. There
+is no fallback to a new window or another workspace.
+
 ### Viewer media
 
 Only opening local media starts a playback thread. It holds a regular file

@@ -1618,6 +1618,7 @@ impl AgentSurface {
                     agent::TimelineItem::Compaction(_)
                         | agent::TimelineItem::LegacyCompaction(_)
                         | agent::TimelineItem::Thought(_)
+                        | agent::TimelineItem::InspectViewer(..)
                         | agent::TimelineItem::GeneratedImage(_)
                         | agent::TimelineItem::WorkBurst { .. }
                         | agent::TimelineItem::Subagent(_)
@@ -1708,6 +1709,9 @@ impl AgentSurface {
                         compaction_row(&comp_state, p).into_any_element()
                     }
                 }
+                agent::TimelineItem::InspectViewer(id, presentation) => self
+                    .viewer_offer(id, presentation.clone(), &reading.handle, p, window, cx)
+                    .into_any_element(),
                 agent::TimelineItem::GeneratedImage(card) => self
                     .generated_image(
                         self.connected_thread(&controller.state),

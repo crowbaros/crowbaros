@@ -1134,6 +1134,7 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>], running: bool
 /// One chronological element in a turn's permanently interleaved timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TimelineItem<'a> {
+    InspectViewer(&'a str, crowbar_protocol::viewer::Presentation),
     GeneratedImage(&'a GeneratedImageCard),
     Compaction(&'a Compaction),
     LegacyCompaction(&'a Act),
@@ -1193,7 +1194,15 @@ pub(super) fn words(text: &str) -> Option<&str> {
 }
 
 fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec<TimelineItem<'a>>) {
-    if let Some(card) = &act.generated_image {
+    if act.kind == crowbar_protocol::viewer::INSPECT
+        && act.state == ActState::Done
+        && act.cut_bytes.unwrap_or_default() == 0
+        && let Some(presentation) = act.detail.as_deref().and_then(|s| serde_json::from_str(s).ok())
+        && crowbar_actions::viewer::validate_presentation(&presentation).is_ok()
+    {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::InspectViewer(&act.id, presentation));
+    } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));
     } else {

@@ -172,7 +172,29 @@ impl Service {
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
-        effects.replies.extend(self.pending_actions.drain_replies());
+        let (mut replies, offers) = self.pending_actions.drain_replies();
+        for offer in offers {
+            let detail = serde_json::to_string(&offer.presentation).unwrap_or_default();
+            let recorded = self.record().own_act(
+                &offer.thread,
+                offer.turn,
+                None,
+                super::own_act::OwnAct {
+                    call_id: &format!("viewer-{}", crate::sys::random_hex(12)),
+                    kind: crowbar_protocol::viewer::INSPECT,
+                    title: "Inspect in Viewer",
+                    state: &crowbar_protocol::lever::ActState::Done,
+                    detail: Some(&detail),
+                },
+            );
+            if recorded.is_empty()
+                && let Some(reply) = replies.iter_mut().find(|reply| reply.peer_id == offer.peer)
+            {
+                reply.message = wire::mcp_result(false, "Could not save the Viewer card. Nothing opened.".into(), None);
+            }
+            effects.broadcasts.extend(recorded);
+        }
+        effects.replies.extend(replies);
         effects.replies.extend(self.pending_actions.drain_capability_replies());
         for (peer, run) in self.advance_project_scripts(&mut effects) {
             let outcome = self.launch_setup_update(peer, run);
