@@ -616,7 +616,10 @@ historical behavior evidence, not a current Fedora workflow.
   with its first message, and a new thread starts with Lever's configured start
   or else the Model and effort last picked, which Lever keeps in SQLite across
   restarts (`set-last-pick`). Which harnesses, providers, and Models are offered
-  comes from Lever's harness settings.
+  comes from Lever's harness settings. Once the drawer has loaded a harness's
+  Models, it refreshes them when their visibility changes in Lever Settings.
+  An empty composer follows the saved default while it is available. An
+  explicit pick, a project's own Model or a thread's Model takes precedence.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Taking one puts `/` and its name in the message box, for

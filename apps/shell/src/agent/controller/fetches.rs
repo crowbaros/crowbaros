@@ -267,7 +267,7 @@ impl CatalogFetches {
         if state.configured()
             && !self.asked_offer
             && state.connected()
-            && state.harness_started()
+            && (state.harness_started() || state.active_offer_loaded_before())
             && !state.loading()
             && state.active_instance_enabled()
             && !state.offer_known()

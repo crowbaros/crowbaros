@@ -247,12 +247,19 @@ impl AgentState {
             .then_some(model.as_str())
     }
 
+    fn inherited_model_available(&self, model: &str) -> bool {
+        let active = self.active_instance();
+        !self
+            .instances
+            .iter()
+            .any(|i| Some(i.config.id.as_str()) == active && i.config.models.hidden.iter().any(|id| id == model))
+            && (!self.offer_known || self.offer_unsupported || self.models.iter().any(|m| m.id == model))
+    }
+
     fn project_model(&self) -> Option<(&str, StartSource)> {
         self.project_defaults()?
             .model(self.active_instance()?)
-            .filter(|(model, source)| {
-                *source == StartSource::Project || !self.offer_known || self.models.iter().any(|m| m.id == *model)
-            })
+            .filter(|(model, source)| *source == StartSource::Project || self.inherited_model_available(model))
     }
 
     /// The Model a new thread's first message asks for, if any.
@@ -263,7 +270,7 @@ impl AgentState {
             }
             self.last_model
                 .clone()
-                .filter(|model| self.models.is_empty() || self.models.iter().any(|m| &m.id == model))
+                .filter(|model| self.inherited_model_available(model))
         })
     }
 
@@ -561,6 +568,10 @@ impl AgentState {
     /// Whether Lever's Model/mode offer for `instance` is cached.
     pub(crate) fn has_instance_offer(&self, instance: &str) -> bool {
         self.instance_offers.contains_key(instance)
+    }
+
+    pub(crate) fn active_offer_loaded_before(&self) -> bool {
+        self.offer_instance.is_some() && self.offer_instance.as_deref() == self.active_instance()
     }
 
     pub(crate) fn offer_modes(&self, target: &str) -> Option<&[ModeInfo]> {

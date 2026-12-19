@@ -1575,10 +1575,14 @@ impl AgentState {
                     self.last_effort = None;
                     changed = true;
                 }
+                let same_instance = prev_active.as_deref() == self.active_instance();
                 self.reset_catalog_for_instance_switch(prev_active);
-                if active_offer_invalidated {
+                if active_offer_invalidated && same_instance {
                     self.offer_known = false;
                     self.offer_unsupported = false;
+                    self.models.clear();
+                    self.default_model = None;
+                    self.modes_loading = false;
                     self.modes_error = None;
                 }
                 if catalog_invalidated {
