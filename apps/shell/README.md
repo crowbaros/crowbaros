@@ -726,9 +726,8 @@ historical behavior evidence, not a current Fedora workflow.
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. The picker reserves space for
   the list so the harnesses stay under the pointer as Models arrive.
-  Tab moves through its
-  harnesses, providers, Models, current settings, the free hosted
-  Models switch when available, and Lever Settings. The focused item
+  Tab moves through its harnesses, providers, Models, current settings,
+  the free hosted Models switch when available, and Lever Settings. The focused item
   scrolls into view. Enter picks it. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
   asks nothing for what the person's account can do, shows its mode in the

@@ -146,25 +146,16 @@ fn composer_harness(state: &agent::AgentState) -> Option<rows::HarnessMark> {
     Some(rows::move_endpoint_mark(id, name, kind, None, instances))
 }
 
-/// The most room the picker's lists take, on a surface this tall: what is
-/// left once the header, the picker's other rows, and the message box have
-/// theirs. Past it the lists scroll, so nothing of the picker is pushed off
-/// a small window. Never less than three rows.
-pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
-    const AROUND: f32 = 390.;
-    (surface_height - AROUND).clamp(MIN_LISTS_ROOM, 420.)
+pub(crate) fn picker_panel_height(surface_height: f32) -> f32 {
+    const HEADER_AND_COMPOSER: f32 = 232.;
+    const MAX_PANEL: f32 = 644.;
+    const COMPACT_PANEL: f32 = 292.;
+    (surface_height - HEADER_AND_COMPOSER).clamp(COMPACT_PANEL, MAX_PANEL)
 }
 
 /// The height of a line of a heading over one of the picker's lists.
 const PICKER_HEADING: f32 = 16.;
 const MIN_LISTS_ROOM: f32 = 3. * style::CONTROL + PICKER_HEADING + 20.;
-
-/// The room one of the picker's lists has under its heading, of the room
-/// they have together. Past it that list scrolls, and its heading stays.
-pub(crate) fn picker_list_room(lists_room: f32) -> f32 {
-    // The space around the lists, and the heading with the gap under it.
-    lists_room - 16. - (PICKER_HEADING + 4.)
-}
 
 /// Why a harness has no Models to pick, where its state says, as the
 /// picker's rail and its list tell the person. `offer_known` is whether
@@ -1198,12 +1189,11 @@ impl AgentSurface {
 
         let height = f32::from(window.viewport_size().height);
         let short = height < 580.;
-        let lists_room = picker_lists_room(height);
-        let panel_height = lists_room + 224.;
-        let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
-        let min_lists = if inline_harness || searching {
+        let min_lists = if inline_harness {
+            2. * style::CONTROL + PICKER_HEADING + 12.
+        } else if searching {
             MIN_LISTS_ROOM
         } else if stacked {
             MIN_LISTS_ROOM + PICKER_HEADING + 6.
@@ -1343,7 +1333,8 @@ impl AgentSurface {
             .id("agent-picker-providers")
             .track_scroll(&providers_scroll)
             .w_full()
-            .max_h(px(list_room))
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1405,7 +1396,8 @@ impl AgentSurface {
             .id("agent-picker-models")
             .track_scroll(&models_scroll)
             .w_full()
-            .max_h(px(list_room))
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1705,7 +1697,8 @@ impl AgentSurface {
         let (above, beside) = if stacked { (harnesses, None) } else { (None, harnesses) };
         let columns = div()
             .w_full()
-            .flex_none()
+            .flex_1()
+            .min_h(px(PICKER_HEADING + 6. + style::CONTROL))
             .flex()
             .gap(px(8.))
             .children(beside)
@@ -1722,7 +1715,8 @@ impl AgentSurface {
             );
         div()
             .id("agent-picker")
-            .h(px(panel_height))
+            .debug_selector(|| "picker-panel".into())
+            .h(px(picker_panel_height(height)))
             .track_scroll(&panel_scroll)
             .w_full()
             .min_h_0()
@@ -1739,6 +1733,7 @@ impl AgentSurface {
             .child(
                 div()
                     .id("agent-picker-lists")
+                    .debug_selector(|| "picker-lists".into())
                     .track_scroll(&lists_scroll)
                     .flex_1()
                     .min_h(px(min_lists))
