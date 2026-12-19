@@ -3040,6 +3040,21 @@ fn project_capability_gallery_shows_the_local_choice_and_every_effective_limit(c
             tree.find(Role::ComboBox, "Folder").unwrap().value.as_deref(),
             Some("/projects/tide/release")
         );
+        if choice == "Choose allowed targets" {
+            for (target, blocked) in [("OpenAI Images", true), ("Studio", inherited == "Off")] {
+                let hint = if blocked {
+                    ". Blocked by an enclosing folder"
+                } else {
+                    ""
+                };
+                let label = format!("Allow Provider · {target}{hint}");
+                assert_eq!(
+                    tree.find(Role::Switch, &label).unwrap().toggled,
+                    Some(gpui::Toggled::True),
+                    "{scene} {label}"
+                );
+            }
+        }
         let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
         for control in tree.controls.iter().filter(|control| !control.hidden) {
             if let Some(bounds) = control.bounds {
@@ -3149,7 +3164,10 @@ fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_par
     window.simulate_keystrokes("space");
     assert!(project_image_text(window, "Effective").contains("Provider · Studio / illustrator"));
     window.simulate_keystrokes("shift-tab");
-    assert_eq!(focus_name(window), "Allow Provider · OpenAI Images");
+    assert_eq!(
+        focus_name(window),
+        "Allow Provider · OpenAI Images. Blocked by an enclosing folder"
+    );
     tab_to(window, "This folder");
     window.simulate_keystrokes("enter");
     tab_to(window, "Provider · Studio / pencil");

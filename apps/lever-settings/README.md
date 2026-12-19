@@ -178,7 +178,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   and their explicit requests. A thread opened before its folder was
   checked may need a new turn. Under **This folder**, pick a Provider and
   Model, a Harness or **Off**. **Choose allowed targets** starts with every
-  switch off. Each switch saves immediately. **Inherit** clears just this
+  switch off. Each switch saves immediately. A switched-on target marked
+  **Blocked by an enclosing folder** stays unavailable. **Inherit** clears just this
   folder's choice. Use it to remove a limit on a missing folder.
   No choice can override an enclosing limit or turn on a Capability that
   is off globally. Tab and Shift+Tab move through the controls, Enter opens

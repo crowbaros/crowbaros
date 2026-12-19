@@ -303,9 +303,25 @@ fn allowlist(
             let focus = view.focus_for(&key, cx);
             let on = rule.permits(backend, &id);
             let text = name(image, backend, &id);
+            let blocked = on
+                && view
+                    .project_images
+                    .as_ref()
+                    .and_then(|editor| editor.preview.as_ref()?.as_ref().ok())
+                    .is_some_and(|status| {
+                        status
+                            .inherited
+                            .iter()
+                            .any(|p| !p.image_generation.permits(backend, &id))
+                    });
+            let hint = blocked.then_some("Blocked by an enclosing folder");
+            let label = match hint {
+                Some(reason) => format!("Allow {text}. {reason}"),
+                None => format!("Allow {text}"),
+            };
             let toggle = switch(
                 key,
-                format!("Allow {text}"),
+                label,
                 on,
                 editable(view),
                 WidgetCtx::new(&focus, focus.is_focused(window), view.palette),
@@ -332,7 +348,7 @@ fn allowlist(
             .when(view.providers.saving && focus.is_focused(window), |control| {
                 control.track_focus(&focus)
             });
-            rows = rows.child(settings_row(div().truncate().child(text), None, toggle, view.palette));
+            rows = rows.child(settings_row(div().truncate().child(text), hint, toggle, view.palette));
         }
     }
     rows
