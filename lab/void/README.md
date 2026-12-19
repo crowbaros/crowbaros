@@ -30,7 +30,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
-| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
+| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Image transforms, visual Quote, selection, search, zoom tiles and bookmarks |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -583,9 +583,10 @@ Dismiss each preview without staging it. In frames 14–16, drag across the
 PDF heading. Check the cropped preview, page number and region in Quote.
 
 In frames 17–18, drag across “A quiet place” on the page and copy it.
-Shift+Right extends the selection to “to”. In frame 19, seven zoom steps
+Shift+Right extends the selection to “to”. Ask Agent shows those four words
+with the page number. In frame 19, seven zoom steps
 reach 300%. Check the letter edges and the joins between tiles. In frames
-20–21, Ctrl+Shift+O opens the outline. Clicking **Final chapter** shows page
+20–21, switch to Light and press Ctrl+Shift+O to open the outline. Clicking **Final chapter** shows page
 12 and highlights the matching bookmark. In frames 05–06 the active
 highlight must move between the two occurrences on the page itself.
 

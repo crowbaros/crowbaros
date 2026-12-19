@@ -268,6 +268,17 @@ def heading_bounds(body):
     return min(x for _, x in spans), spans[0][0], (spans[-1][0] - spans[0][0] + 1) / 100
 
 
+def heading_selected(before, after, bounds):
+    left, top, scale = bounds
+
+    def changed(x):
+        start = (left - 64 + round(x * scale)) * 3
+        y = top - 80 + round(44 * scale)
+        return sum(abs(a - b) > 14 for a, b in zip(before[y][start:start + 30], after[y][start:start + 30])) >= 5
+
+    return all(changed(x) for x in (19, 48, 91, 116)) and not any(changed(x) for x in (7, 139, 168))
+
+
 def viewer_reading(session, directory):
     log = '/tmp/viewer-reading.log'
     window = open_document(session, 'Viewer', directory + '/sample.pdf', log)
@@ -286,7 +297,8 @@ def viewer_reading(session, directory):
         session.qmp.pointer((left + 108 * scale) / 1280, y)
     finally:
         session.button(False)
-    capture('18-selection', body)
+    frame(session, 'Viewer', 'sample.pdf', window, '18-selection',
+          lambda candidate: heading_selected(body, candidate, (left, top, scale)))
     session.key('ctrl', 'c')
     copied = session.wait('Viewer copies the selected words',
                           lambda: session.clipboard('text/plain;charset=utf-8'))
@@ -295,6 +307,7 @@ def viewer_reading(session, directory):
     session.key('ctrl', 'c')
     session.wait('Shift+Right extends the selection by one word',
                  lambda: session.clipboard('text/plain;charset=utf-8') == b'A quiet place to')
+    visual_quote.review_capture(session, 'viewer-18-text-quote', lambda: session.key('ctrl', 'shift', 'a'))
     session.tap('esc')
     for _ in range(7):
         session.key('ctrl', 'equal')
@@ -304,6 +317,7 @@ def viewer_reading(session, directory):
     session.tap('down')
     capture('19-tiles', body, 540)
     session.key('ctrl', '0')
+    notifications.use_theme(session, 'light')
     session.key('ctrl', 'shift', 'o')
     rail = capture('20-outline', body)
     session.click(293, 202)
@@ -313,3 +327,4 @@ def viewer_reading(session, directory):
     session.wait('The bookmarked page has the last chapter text', lambda:
                  b'CrowbarOS Viewer - page 12' in (session.clipboard('text/plain;charset=utf-8') or b''))
     close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')

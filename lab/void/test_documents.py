@@ -162,6 +162,18 @@ class DocumentChecks(unittest.TestCase):
         self.assertTrue(documents.match_highlights(before, after))
         self.assertFalse(documents.match_highlights(after, before))
 
+    def test_heading_selection_requires_subtle_tint_on_exactly_the_first_three_words(self):
+        blue = bytes((38, 64, 97))
+        tint = bytes((51, 104, 128))
+        base = [blue * 876] * 590
+
+        def selected(start, end):
+            return [blue * (220 + start) + tint * (end - start) + blue * (656 - end)] * 590
+
+        for start, end in ((0, 0), (18, 80), (18, 153), (45, 126)):
+            self.assertFalse(documents.heading_selected(base, selected(start, end), (284, 190, 1)))
+        self.assertTrue(documents.heading_selected(base, selected(16, 130), (284, 190, 1)))
+
     def test_pdf_drag_tracks_the_large_heading_and_ignores_the_rail(self):
         blue = bytes((38, 64, 97))
         background = blue * 90 + bytes((876 - 90) * 3)
