@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::{assert_window_tree, capture_window_tree};
+use crowbar_theme::editing::{Vision, max_srgb_chroma};
+use gpui::{Context, Modifiers, Render, TestAppContext, point, size};
+
+struct Editor {
+    picker: ColorPicker,
+    color: u32,
+    events: Vec<ColorPick>,
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.picker.inline(
+            self.color,
+            ContrastTargets::against([(0xffffff, 4.5)], Vision::Standard),
+            UiPalette::default(),
+            window,
+            cx.listener(|this, event: &ColorPick, _, cx| {
+                if let ColorPick::Commit(rgb) = event {
+                    this.color = *rgb;
+                }
+                this.events.push(*event);
+                cx.notify();
+            }),
+        )
+    }
+}
+
+fn fixture(cx: &mut TestAppContext) -> (gpui::Entity<Editor>, &mut gpui::VisualTestContext) {
+    let (editor, cx) = cx.add_window_view(|w, cx| {
+        let picker = ColorPicker::new(cx);
+        picker.focus(w, cx);
+        Editor {
+            picker,
+            color: 0x49d7e8,
+            events: Vec::new(),
+        }
+    });
+    cx.simulate_resize(size(px(320.), px(300.)));
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+#[gpui::test]
+fn the_window_names_both_sliders_and_reports_live_values_and_focus(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crate::audit_tree(Some(&tree)).unwrap();
+    for label in ["Lightness and chroma", "Hue"] {
+        let slider = report.find(Role::Slider, label).unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == slider.id).unwrap();
+        assert!(node.1.description().is_some());
+        assert!(slider.numeric_value.is_some());
+        assert!(slider.value.is_some());
+    }
+    let plane = report.find(Role::Slider, "Lightness and chroma").unwrap();
+    assert_eq!(tree.focus, plane.id);
+    cx.simulate_keystrokes("down shift-down");
+    let after = assert_window_tree(cx);
+    let moved = after.find(Role::Slider, "Lightness and chroma").unwrap();
+    let delta = plane.numeric_value.unwrap() - moved.numeric_value.unwrap();
+    assert!((delta - 11.).abs() < 1e-8);
+    assert_ne!(moved.value, plane.value);
+    cx.read(|cx| {
+        assert!(matches!(
+            editor.read(cx).events.as_slice(),
+            [ColorPick::Commit(_), ColorPick::Commit(_)]
+        ));
+    });
+}
+
+#[gpui::test]
+fn drags_preview_until_one_release_even_outside_and_escape_restores_the_cursor(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    let tree = assert_window_tree(cx);
+    let scale = cx.update(|w, _| w.scale_factor());
+    let plane = tree.find(Role::Slider, "Lightness and chroma").unwrap();
+    let center = plane.center_logical(scale).unwrap();
+    let beyond = point(px(339.), px(34.));
+    let events = |cx: &gpui::VisualTestContext| cx.read(|cx| editor.read(cx).events.clone());
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(beyond, MouseButton::Left, Modifiers::default());
+    assert!(matches!(
+        events(cx).as_slice(),
+        [ColorPick::Preview(_), ColorPick::Preview(_)]
+    ));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(beyond, MouseButton::Left, Modifiers::default());
+    assert!(matches!(events(cx).as_slice(), [_, _, ColorPick::Cancel]));
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::Slider, "Lightness and chroma")
+            .unwrap()
+            .value,
+        plane.value
+    );
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(beyond, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(beyond, MouseButton::Left, Modifiers::default());
+    assert!(matches!(&events(cx)[3..], [ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit(b)] if a == b));
+    cx.read(|cx| {
+        let selection = editor.read(cx).picker.0.selection.get();
+        assert!((selection.chroma - max_srgb_chroma(selection.lightness, selection.hue)).abs() < 1e-8);
+    });
+}
+
+#[gpui::test]
+fn gray_retains_hue_and_the_strip_accepts_fine_coarse_and_page_steps(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    let cursor = |cx: &gpui::VisualTestContext| cx.read(|cx| editor.read(cx).picker.0.selection.get());
+    let original = cursor(cx);
+    cx.simulate_keystrokes("home");
+    assert!(cursor(cx).chroma.abs() < 1e-8);
+    assert!((cursor(cx).hue - original.hue).abs() < 1e-8);
+    cx.update(|w, cx| editor.read(cx).picker.0.hue.clone().focus(w, cx));
+    for (keys, expected) in [
+        ("end", 360.),
+        ("pagedown left", 329.),
+        ("home shift-up", 10.),
+        ("pageup right", 41.),
+    ] {
+        cx.simulate_keystrokes(keys);
+        assert!((cursor(cx).hue - expected).abs() < 1e-8);
+    }
+    cx.update(|w, cx| editor.read(cx).picker.clone().focus(w, cx));
+    cx.simulate_keystrokes("shift-right");
+    let saturated = cursor(cx);
+    assert!((saturated.chroma - 0.02).abs() < 1e-8);
+    assert!((saturated.hue - 41.).abs() < 1e-8);
+    cx.simulate_keystrokes("end");
+    let edge = cursor(cx);
+    assert!((edge.chroma - max_srgb_chroma(edge.lightness, 41.)).abs() < 1e-8);
+}
