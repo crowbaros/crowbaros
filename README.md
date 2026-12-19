@@ -13,8 +13,9 @@ anywhere, and out of the way until the person asks.
 2. [Glossary](GLOSSARY.md): the words this project uses, and the ones it avoids.
 3. [Architecture guide](docs/architecture.md): how it is built, and where a
    change goes.
-4. [Design system](DESIGN.md) and [product brief](PRODUCT.md): how CrowbarOS
-   looks and what its interfaces must do.
+4. [Design system](DESIGN.md), [product brief](PRODUCT.md), and
+   [craft guide](docs/design-craft.md): how CrowbarOS looks, what its
+   interfaces must do, and the UI craft defaults to follow.
 
 ## Status
 
@@ -50,7 +51,7 @@ the Agent do its work. The first investigation is code review.
 | [`docs/branding/`](docs/branding/) | The approved brand kit and the rounds that led to it |
 | [`docs/development/`](docs/development/) | Current Void build and run guidance, and dated validation records |
 | [`docs/archive/`](docs/archive/) | The Fedora blueprint and the substrate vision. Not current. Do not build on them |
-| [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md), [`.impeccable/`](.impeccable/) | The design system, the product brief, and the design review evidence |
+| [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md), [`docs/design-craft.md`](docs/design-craft.md), [`.impeccable/`](.impeccable/) | The design system, the product brief, the UI craft defaults, and the design review evidence |
 
 ## Build and test
 
