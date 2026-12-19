@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::media_worker::{decode, seconds};
+use std::{fs, process::Command};
+
+#[test]
+fn media_detection_keeps_images_and_documents_on_their_existing_path() {
+    assert!(is_media(Path::new("clip.MP4")));
+    assert!(is_media(Path::new("song.flac")));
+    assert!(!is_media(Path::new("poster.png")));
+    assert!(!is_media(Path::new("paper.pdf")));
+}
+
+pub(crate) fn fixture(root: &Path, ext: &str) -> PathBuf {
+    let path = root.join(format!("a clip.{ext}"));
+    let chapters = root.join("chapters");
+    fs::write(&chapters,b";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Red\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=Blue\n").unwrap();
+    let mut command = Command::new("ffmpeg");
+    command.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=3",
+    ]);
+    if ext != "wav" {
+        command
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=96x64:r=10:d=1[r];color=blue:s=96x64:r=10:d=2[b];[r][b]concat=n=2:v=1:a=0",
+                "-i",
+            ])
+            .arg(chapters)
+            .args([
+                "-map",
+                "1:v",
+                "-map",
+                "0:a",
+                "-map_chapters",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+                "-threads",
+                "1",
+            ]);
+    }
+    assert!(command.arg(&path).status().unwrap().success());
+    path
+}
+
+fn until(rx: &Updates, condition: impl Fn(&Update) -> bool) -> Update {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.try_recv() {
+            Ok(Ok(update)) if condition(&update) => return update,
+            Ok(Err(error)) => panic!("{error}"),
+            Err(async_channel::TryRecvError::Closed) => panic!("Playback closed"),
+            _ => {}
+        }
+        assert!(Instant::now() < deadline, "Missing playback event");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
+    let root = tempfile::tempdir().unwrap();
+    for ext in ["mp4", "mkv", "wav"] {
+        let path = fixture(root.path(), ext);
+        let (player, rx) = Playback::start(path.clone()).unwrap();
+        let first = until(&rx, |u| u.state.paused);
+        let info = &first.source.info;
+        assert!(info.streams.iter().any(|s| s.codec_type == "audio"));
+        assert_eq!(first.image.is_some(), ext != "wav");
+        fs::remove_file(&path).unwrap();
+        player.send(Control::Pause(false)).unwrap();
+        until(&rx, |u| !u.state.paused && u.state.position.unwrap() > 0.15);
+        player.send(Control::Pause(true)).unwrap();
+        until(&rx, |u| u.state.paused);
+        player.send(Control::Seek(1500)).unwrap();
+        let sought = until(&rx, |u| {
+            u.state.paused && (u.state.position.unwrap() - 1.5).abs() < 0.11
+        });
+        if ext != "wav" {
+            assert_eq!(info.chapters.len(), 2);
+            assert_eq!(info.chapters[1].tags.title.as_deref(), Some("Blue"));
+            let captured =
+                |time| decode(&player.frames.capture(time).unwrap().recv_blocking().unwrap().unwrap()).unwrap();
+            assert!(captured(0.5)[(0, 0)][0] > 200);
+            let blue = captured(sought.state.position.unwrap());
+            assert_eq!(blue.dimensions(), (96, 64));
+            assert!(blue[(0, 0)][2] > 200);
+            let strip = player.frames.preview().unwrap().recv_blocking().unwrap().unwrap();
+            assert!(strip.len() >= 3);
+            assert!(strip[0].1[(0, 0)][0] > 200 && strip[2].1[(0, 0)][2] > 200);
+            let _pending = player.frames.preview().unwrap();
+        }
+        drop(player);
+        assert!(rx.is_closed());
+    }
+}
+
+#[test]
+fn refuses_nonregular_inputs_and_playlist_content() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("list.mp4");
+    fs::write(&path, b"#EXTM3U\nmissing.mp4\n").unwrap();
+    for target in [root.path(), &path] {
+        assert!(Source::open(target, &AtomicBool::new(false)).is_err());
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn valid_times_round_trip_through_milliseconds(ms in 0..9_000_000_000_000_u64) {
+        proptest::prop_assert_eq!(seconds(ms as f64/1000.),Some(ms));
+    }
+}

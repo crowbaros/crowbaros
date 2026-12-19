@@ -67,6 +67,7 @@
     "libspa-bluetooth",
     "bluez",
     "mpv",
+    "ffmpeg",
     "poppler",
     "qpdf",
     "ffmpeg6",

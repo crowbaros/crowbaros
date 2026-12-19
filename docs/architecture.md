@@ -796,6 +796,28 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   every file that holds any, with the reason each must
   ([`unsafe` code](#unsafe-code)).
 
+### Viewer media
+
+Only opening local media starts a playback thread. It holds a regular file
+descriptor checked by `crowbar-fs`. The player and the readers reopen that
+descriptor through procfs, so renaming or replacing the path cannot redirect
+a frame capture. Viewer owns `ffprobe` for stream and chapter information and
+`ffmpeg` for preview strips and full-resolution PNGs. The readers accept
+local file input and a bounded list of containers. They share the Poppler
+child runner in `apps/viewer/src/worker.rs`, whose only unsafe operation sets
+address space, CPU and file size limits before exec. On timeout or cancellation
+the runner kills and waits for the child.
+
+[mpv_ffi.rs](../apps/viewer/src/mpv_ffi.rs) is the sole libmpv exception in
+`UNSAFE_FILES`. It resolves the C ABI of `libmpv.so.2` on first use. Only the
+owner thread uses the client and render context. Both callbacks wake that
+thread through a stable pointer held until context release and synchronous
+player destruction. Events are read before the next poll invalidates their
+data. The software renderer writes into aligned four-byte pixels with a
+matching stride. Viewer keeps only the latest GPUI image. Captures use
+the source at the playback position, independent of display scaling.
+Closing the session cancels its readers and joins both threads.
+
 ## Inside Fulcrum and inside Lever
 
 Fulcrum and Lever are the two long-running programs with the most state, and
