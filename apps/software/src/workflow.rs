@@ -371,6 +371,8 @@ impl Packages {
             let _ = this.update_in(cx, |app, w, cx| {
                 app.workflow.page = Page::VendorFinished(op);
                 app.workflow.pending = false;
+                app.workflow.vendor_check_generation += 1;
+                app.workflow.vendor_checking = false;
                 app.workflow.vendor_checks.clear();
                 app.workflow.vendor_checks_stale = true;
                 app.workflow.error = result.err();

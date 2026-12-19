@@ -27,9 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let notices = notice::start();
     let mut plan = read_plan(&state);
     loop {
-        if let Some(went) = notices.went() {
+        if let Some((went, at)) = notices.went() {
             match went {
-                notice::Went::Unseen => plan.unseen(now()),
+                notice::Went::Unseen => plan.unseen(at),
                 notice::Went::Seen | notice::Went::Clicked => plan.seen(),
             }
             keep(&state, &plan);

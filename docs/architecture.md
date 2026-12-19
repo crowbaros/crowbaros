@@ -246,7 +246,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status` and `commands` for one instance, with no thread ID. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
-| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer and Lever | D-Bus |
+| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer, the vendor-app update check and Lever | D-Bus |
 
 One contract is a file and no socket: Base's service report, which root
 writes at `/run/crowbar-monitor/services` and `crowbar-actions` and Lever

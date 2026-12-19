@@ -119,6 +119,9 @@ impl Plan {
                     )
             })
         });
+        if self.available.is_empty() {
+            self.seen();
+        }
         self.checked = Some(now);
         self.failed = None;
         self.failures = 0;
@@ -146,8 +149,9 @@ impl Plan {
         self.unseens = self.unseens.saturating_add(1);
     }
 
-    /// The person saw the last card.
+    /// The person saw the last card, or there is no card left to show.
     pub(crate) fn seen(&mut self) {
+        self.unseen = None;
         self.unseens = 0;
     }
 }
@@ -432,7 +436,7 @@ mod tests {
                         unseen = Some(*at);
                         unseens += 1;
                     }
-                    Done::Seen => unseens = 0,
+                    Done::Seen => (unseen, unseens) = (None, 0),
                     Done::Settled { at, untold: true } => {
                         let resend = (RESEND << (unseens.max(1) - 1).min(20)).min(INTERVAL);
                         let quiet = unseen.is_some_and(|u| *at >= u && at - u < resend);
@@ -590,6 +594,27 @@ mod tests {
             },
         );
         assert!(matches!(plan.next(101), Some(Act::Notify(_))));
+    }
+
+    #[test]
+    fn a_card_seen_or_nothing_left_to_tell_ends_the_hold_off_and_its_back_off() {
+        let codex = |status, release| VendorAppCheckResult {
+            results: vec![item("codex", status, release)],
+        };
+        let mut plan = Plan::default();
+        plan.checked(0, &codex(VendorAppCheckStatus::Available, Some("v2")));
+        plan.unseen(10);
+        plan.unseen(20);
+        plan.seen();
+        assert!(matches!(plan.next(21), Some(Act::Notify(_))));
+
+        plan.unseen(30);
+        plan.unseen(40);
+        plan.checked(50, &codex(VendorAppCheckStatus::UpToDate, Some("v2")));
+        plan.checked(60, &codex(VendorAppCheckStatus::Available, Some("v3")));
+        plan.unseen(70);
+        assert_eq!(plan.next(70 + RESEND - 1), None);
+        assert!(matches!(plan.next(70 + RESEND), Some(Act::Notify(_))));
     }
 
     #[test]

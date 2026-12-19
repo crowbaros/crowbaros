@@ -18,12 +18,13 @@ pub(crate) struct Notices {
     /// The card showing, by its ID, or 0. Held while a card is sent, so its
     /// close is matched only once its ID is known.
     shown: Arc<Mutex<u32>>,
-    went: Arc<Mutex<Option<Went>>>,
+    /// What became of the last card, and when, in seconds since the epoch.
+    went: Arc<Mutex<Option<(Went, u64)>>>,
 }
 
 impl Notices {
-    /// What became of the last card since this was last asked, if it went.
-    pub(crate) fn went(&self) -> Option<Went> {
+    /// What became of the last card since this was last asked, and when, if it went.
+    pub(crate) fn went(&self) -> Option<(Went, u64)> {
         self.went.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
@@ -36,6 +37,7 @@ impl Notices {
             .map_err(|_| "the notification link was poisoned".to_string())?;
         if bus.as_ref().is_some_and(|connection| connection.inner().is_closed()) {
             *bus = None;
+            *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = 0;
         }
         if bus.is_none() {
             *bus = Some(self.connect()?);
@@ -65,6 +67,8 @@ impl Notices {
         let id: u32 = match reply.and_then(|message| message.body().deserialize()) {
             Ok(id) => id,
             Err(error) => {
+                *shown = 0;
+                drop(shown);
                 if let Some(connection) = bus.take() {
                     let _ = zbus::block_on(connection.inner().clone().close());
                 }
@@ -111,7 +115,7 @@ impl Notices {
                     if went == Went::Clicked {
                         open_packages();
                     }
-                    *went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some(went);
+                    *went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some((went, crate::now()));
                 }
             })
             .map_err(|e| e.to_string())?;
