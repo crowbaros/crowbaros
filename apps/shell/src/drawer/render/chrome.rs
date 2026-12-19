@@ -2132,8 +2132,7 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let compact = column < 520.;
-        let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
+        let stacked = column < 580. || controller.pending_question.is_some() || (state.can_stop() && column < 640.);
         let settings = state
             .thread_options_available()
             .then(|| self.settings(state, column, p, cx));

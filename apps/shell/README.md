@@ -667,9 +667,12 @@ historical behavior evidence, not a current Fedora workflow.
   not send is there when they come back to that thread, and when the drawer
   is put away and summoned again. In the box, under what is typed, two
   controls show the harness mark with its Model and effort, and the
-  thread's mode. Either opens the picker. Each harness has a name and a
-  mark. The Harness, Provider and Model lists sit side by side. In a
-  narrow drawer the harnesses sit above the providers and Models.
+  thread's mode. A long Model name shortens without cutting into the
+  effort. The attachment, sharing and send buttons move below these
+  controls when space is tight. Either control opens the picker.
+  Each harness has a name and a mark. The Harness, Provider and Model
+  lists sit side by side. In a narrow drawer the harnesses sit above
+  the providers and Models.
   **Current** marks the thread’s harness and a check marks the selected
   Model. During a pending move **Next** marks the new destination.
   A fill shows the harness and provider being browsed. Keyboard focus

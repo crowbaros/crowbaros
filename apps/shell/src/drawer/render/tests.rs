@@ -1650,6 +1650,109 @@ fn a_locked_picker_skips_disabled_choices_and_ignores_clicks(cx: &mut gpui::Test
     }
 }
 
+#[test]
+fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_font() {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, slash::Run, wire::parse_agent_event};
+    use gpui::{TestAppContext, TestDispatcher, TextRun, font, px, size};
+    use serde_json::json;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = review_drawer(&mut cx);
+    model.update(&mut cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_event(AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"work","kind":"codex","name":"Codex","program":"codex","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ));
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"models","instance":"work","supported":true,
+                "models":[{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra"}],
+                "modes":[{"id":"read-only+automatic","name":"Read only · auto review"}]
+            }))
+            .unwrap(),
+        );
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"efforts","instance":"work","model":"gpt-6.1-terra",
+                "efforts":[{"id":"medium","name":"medium"}]
+            }))
+            .unwrap(),
+        );
+        for pick in [
+            Run::PickModel("gpt-6.1-terra".into()),
+            Run::PickEffort("medium".into()),
+            Run::PickMode("read-only+automatic".into()),
+        ] {
+            ctrl.handle_intent(AgentIntent::Pick(pick));
+        }
+        assert_eq!(ctrl.state().effort_label(Some("gpt-6.1-terra"), "medium"), "medium");
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("gpt-6.1-terra"));
+        assert_eq!(ctrl.state().shown_effort().as_deref(), Some("medium"));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("read-only+automatic"));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    for width in [360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600.] {
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        let mut right = px(0.);
+        for (selector, label) in [
+            ("composer-model", "GPT-6.1 Terra"),
+            ("composer-effort", "· medium"),
+            ("composer-access", "Read only · auto review"),
+        ] {
+            let needed = win.update(|w, _| {
+                let run = TextRun {
+                    font: font(crowbar_ui::FONT_UI),
+                    len: label.len(),
+                    ..Default::default()
+                };
+                w.text_system()
+                    .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
+                    .width()
+            });
+            let text = win.debug_bounds(selector).unwrap();
+            assert!(
+                text.left() >= right && text.size.width >= needed,
+                "{width} {label} needs {needed:?}, got {text:?}"
+            );
+            right = text.right();
+        }
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
+            assert!(control("mode").left() >= control("picker").right());
+            assert!(control("mode").right() >= right && right <= px(width));
+            let mut last = if control("attach-files").top() >= control("mode").bottom() {
+                px(0.)
+            } else {
+                control("mode").right()
+            };
+            for id in [
+                "attach-files",
+                "reference-files",
+                "share-clipboard",
+                "share-window",
+                "share-use",
+                "send",
+            ] {
+                let button = control(id);
+                assert!(
+                    button.left() >= last && button.right() <= px(width) && button.bottom() <= px(960.),
+                    "{width} {id} {button:?}"
+                );
+                last = button.right();
+            }
+        });
+    }
+}
+
 #[gpui::test]
 fn offline_model_and_mode_labels_stay_out_of_the_tab_order(cx: &mut gpui::TestAppContext) {
     let (view, win) = picker_for_move(cx);
