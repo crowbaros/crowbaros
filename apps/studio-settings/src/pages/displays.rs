@@ -282,10 +282,6 @@ impl DisplaysState {
         }
     }
 
-    pub(crate) fn clear_revert_on_arrival(&mut self) {
-        self.revert_mode_on_arrival = false;
-    }
-
     pub(crate) fn take_revert_on_arrival(&mut self) -> bool {
         std::mem::take(&mut self.revert_mode_on_arrival)
     }
@@ -372,7 +368,7 @@ impl DisplaysState {
         output_name: String,
         previous: DisplayMode,
         applied_mode: DisplayMode,
-    ) -> Result<u64, String> {
+    ) -> Result<Option<u64>, String> {
         self.mode_apply_in_flight = false;
         let ApplyOutcome {
             live,
@@ -394,14 +390,15 @@ impl DisplaysState {
         match result {
             Ok((applied, refreshed)) => {
                 if !applied.contains(&output_name) {
+                    self.revert_mode_on_arrival = false;
                     self.async_state
                         .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), "");
-                    return Err("Display resolution unchanged.".into());
+                    return Ok(None);
                 }
                 let status = format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
                 self.async_state
                     .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), status);
-                Ok(arm_confirm(self, output_name))
+                Ok(Some(arm_confirm(self, output_name)))
             }
             Err(failure) => {
                 let target_applied = match &failure {
@@ -413,7 +410,7 @@ impl DisplaysState {
                 if target_applied {
                     self.async_state.status =
                         format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
-                    Ok(arm_confirm(self, output_name))
+                    Ok(Some(arm_confirm(self, output_name)))
                 } else {
                     self.revert_mode_on_arrival = false;
                     Err(msg)
@@ -599,6 +596,10 @@ impl DisplaysPage {
         }
     }
 
+    pub(crate) fn focus_revert(&self, window: &mut Window, cx: &mut Context<Settings>) {
+        window.focus(&self.revert_focus, cx);
+    }
+
     /// Synchronously reverts any unconfirmed resolution/refresh change before closing.
     /// Returns `true` if no revert was needed or the revert succeeded, `false` if rollback failed.
     pub(crate) fn revert_pending_mode_sync(&mut self) -> bool {
@@ -616,7 +617,10 @@ impl DisplaysPage {
             .ok()
             .or_else(|| self.state.async_state.value().map(|data| data.outputs.clone()));
         let Some(outputs) = outputs else {
-            self.state.mode_confirm = Some(confirm);
+            let mut retained = confirm;
+            retained.seconds_left = 0;
+            self.state.mode_confirm = Some(retained);
+            self.state.async_state.error = Some("Could not read displays to revert resolution.".into());
             return false;
         };
         let Some((live, drafts)) = DisplaysState::revert_request_for_confirm(&outputs, &confirm) else {
@@ -631,14 +635,15 @@ impl DisplaysPage {
                 true
             }
             Err(err) => {
+                let msg = err.error.message().to_string();
                 log::warn!(
-                    "STUDIO event=display-mode-revert-on-close-failed output={} error={}",
-                    confirm.output_name,
-                    err.error.message()
+                    "STUDIO event=display-mode-revert-on-close-failed output={} error={msg}",
+                    confirm.output_name
                 );
                 let mut retained = confirm;
                 retained.seconds_left = 0;
                 self.state.mode_confirm = Some(retained);
+                self.state.async_state.error = Some(msg);
                 false
             }
         }
@@ -727,7 +732,7 @@ impl DisplaysPage {
         .detach();
     }
 
-    fn apply_mode(&mut self, selected: usize, mode: DisplayMode, cx: &mut Context<Settings>) {
+    pub(crate) fn apply_mode(&mut self, selected: usize, mode: DisplayMode, cx: &mut Context<Settings>) {
         let Some(ModeApplyRequest {
             live: cached_live,
             selected_name: previous_name,
@@ -763,7 +768,7 @@ impl DisplaysPage {
                     previous,
                     mode,
                 ) {
-                    Ok(id) => {
+                    Ok(Some(id)) => {
                         if this.pages.displays.state.take_revert_on_arrival() {
                             log::info!("STUDIO event=display-mode-reverting-after-leave");
                             this.pages.displays.revert_mode(cx);
@@ -772,6 +777,9 @@ impl DisplaysPage {
                             this.pages.displays.start_mode_countdown(id, cx);
                             log::info!("STUDIO event=display-mode-applied awaiting-confirm=true");
                         }
+                    }
+                    Ok(None) => {
+                        log::info!("STUDIO event=display-mode-unchanged");
                     }
                     Err(msg) => {
                         log::warn!("STUDIO event=display-mode-apply-failed {msg}");
@@ -979,7 +987,6 @@ fn run_apply_outputs(
 
 impl SettingsPage for DisplaysPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
-        self.state.clear_revert_on_arrival();
         if self.state.async_state.is_idle()
             || (self.state.async_state.value().is_some()
                 && !self.state.async_state.is_in_flight()
@@ -1567,6 +1574,7 @@ mod tests {
                 req.previous,
                 next,
             )
+            .unwrap()
             .unwrap();
         assert_eq!(fake.fetch_outputs().unwrap()[0].width, 1280);
         assert_eq!(state.mode_confirm.as_ref().unwrap().seconds_left, MODE_CONFIRM_SECS);
@@ -1605,6 +1613,7 @@ mod tests {
                 req.previous,
                 next,
             )
+            .unwrap()
             .unwrap();
         assert!(state.keep_mode());
         assert!(state.mode_confirm.is_none());
@@ -1681,7 +1690,8 @@ mod tests {
                 req.previous,
                 next,
             )
-            .expect("acknowledged modeset must arm rollback even when reread fails");
+            .expect("acknowledged modeset must arm rollback even when reread fails")
+            .expect("confirmation id present");
         assert!(state.mode_confirm.is_some());
         assert_eq!(state.async_state.value().unwrap().outputs[0].width, 1280);
         assert_eq!(state.tick_mode_confirm(id), Some(false));

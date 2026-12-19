@@ -415,8 +415,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         outputs: Mutex<Vec<OutputInfo>>,
         fail_next_reread: AtomicBool,
         reject_revert: AtomicBool,
-        gate_apply: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-        apply_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        saw_slower_applied: AtomicBool,
     }
 
     impl FulcrumControl for FlakyModes {
@@ -428,12 +427,6 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         }
 
         fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
-            if let Some(tx) = self.apply_started.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-            if let Some(rx) = self.gate_apply.lock().unwrap().take() {
-                let _ = rx.recv();
-            }
             let mut outputs = self.outputs.lock().unwrap();
             let mut applied = Vec::new();
             for index in 0..outputs.len().min(drafts.len()).min(live.len()) {
@@ -446,6 +439,9 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
                         applied: Vec::new(),
                         error: DisplayError::Failed("Revert refused".into()),
                     });
+                }
+                if draft.refresh == 59_940 {
+                    self.saw_slower_applied.store(true, Ordering::SeqCst);
                 }
                 applied.push(outputs[index].name.clone());
                 outputs[index].width = draft.width;
@@ -469,8 +465,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         outputs: Mutex::new(outputs),
         fail_next_reread: AtomicBool::new(false),
         reject_revert: AtomicBool::new(false),
-        gate_apply: Mutex::new(None),
-        apply_started: Mutex::new(None),
+        saw_slower_applied: AtomicBool::new(false),
     });
     backends.fulcrum = flaky.clone();
     cx.update(crate::bind_settings_keys);
@@ -498,32 +493,37 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     click_control(cx, Role::Button, "Revert");
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
     visible(cx, Role::Button, "Revert");
-    assert!(!view.update(cx, |this, _| this.pages.displays.revert_pending_mode_sync()));
+    let closed_on_failed_revert =
+        cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
+    assert!(!closed_on_failed_revert);
+    cx.run_until_parked();
+    visible(cx, Role::Button, "Revert");
     flaky.reject_revert.store(false, Ordering::SeqCst);
-    assert!(view.update(cx, |this, _| this.pages.displays.revert_pending_mode_sync()));
+    let closed_after_revert = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
+    assert!(closed_after_revert);
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
     keypress(cx, "f5");
 
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *flaky.apply_started.lock().unwrap() = Some(started_tx);
-    *flaky.gate_apply.lock().unwrap() = Some(release_rx);
-    click_control(cx, Role::Button, initial);
-    let slower_pos = assert_window_tree(cx)
-        .find(Role::RadioButton, slower)
-        .unwrap()
-        .bounds
-        .unwrap();
-    cx.simulate_click(
-        gpui::point(
-            gpui::px((slower_pos.x0 + slower_pos.x1) as f32 / 2.0),
-            gpui::px((slower_pos.y0 + slower_pos.y1) as f32 / 2.0),
-        ),
-        gpui::Modifiers::none(),
-    );
-    let _ = started_rx.recv_timeout(std::time::Duration::from_secs(2));
-    click_control(cx, Role::Tab, "About");
-    let _ = release_tx.send(());
+    flaky.saw_slower_applied.store(false, Ordering::SeqCst);
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.pages.displays.apply_mode(
+                0,
+                DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh: 59_940,
+                },
+                cx,
+            );
+            assert!(this.pages.displays.state.async_state.busy);
+            assert!(!flaky.saw_slower_applied.load(Ordering::SeqCst));
+            this.select_page(crate::pages::PageId::About, window, cx);
+            this.select_page(crate::pages::PageId::Displays, window, cx);
+        });
+    });
     cx.run_until_parked();
+    assert!(flaky.saw_slower_applied.load(Ordering::SeqCst));
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
 }

@@ -305,8 +305,11 @@ impl Settings {
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
+        } else if !self.pages.displays.revert_pending_mode_sync() {
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
+            cx.notify();
         } else {
-            self.pages.displays.revert_pending_mode_sync();
             cx.quit();
         }
     }
@@ -319,8 +322,12 @@ impl Settings {
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
             false
+        } else if !self.pages.displays.revert_pending_mode_sync() {
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
+            cx.notify();
+            false
         } else {
-            self.pages.displays.revert_pending_mode_sync();
             true
         }
     }

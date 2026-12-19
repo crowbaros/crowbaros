@@ -308,7 +308,7 @@ impl Render for OsdOverlay {
                 div()
                     .debug_selector(|| "osd-pill".into())
                     .h(px(38.))
-                    .max_w_full()
+                    .max_w(window.viewport_size().width.min(px(380.)))
                     .min_w_0()
                     .px(px(if compact { 8. } else { 12. }))
                     .rounded(px(12.))
@@ -414,21 +414,18 @@ pub(crate) fn show_osd_with_detail(
         let _ = w.update(cx, |_, _, cx| cx.notify());
     } else {
         let model2 = model.clone();
-        let width = cx.displays().first().map_or(380.0_f32, |d| {
-            (f32::from(d.bounds().size.width) - 16.0).clamp(180.0, 380.0)
-        });
         match cx.open_window(
             with_margin(
                 layer(
                     "osd",
                     Layer::Overlay,
-                    Anchor::BOTTOM,
-                    width,
+                    Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                    0.,
                     44.,
                     Some(-1.),
                     KeyboardInteractivity::None,
                 ),
-                (px(0.), px(0.), px(DOCK_HEIGHT + 20.), px(0.)),
+                (px(0.), px(8.), px(DOCK_HEIGHT + 20.), px(8.)),
             ),
             move |_, cx| {
                 cx.new(|_| OsdOverlay {
