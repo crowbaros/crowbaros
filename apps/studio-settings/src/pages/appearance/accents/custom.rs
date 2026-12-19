@@ -25,11 +25,15 @@ pub(super) struct Custom {
     _subscription: Subscription,
 }
 
-fn nonpreset(accents: Accents) -> Option<Accent> {
-    accents
-        .adjustment
-        .or(accents.locked)
-        .filter(|value| !swatches().any(|(_, swatch)| swatch == Some(*value)))
+fn nonpreset(value: &Accent) -> bool {
+    !swatches().any(|(_, swatch)| swatch == Some(*value))
+}
+
+fn stored_custom(accents: Accents) -> Option<Accent> {
+    [accents.adjustment, accents.locked]
+        .into_iter()
+        .flatten()
+        .find(nonpreset)
 }
 
 impl Custom {
@@ -89,7 +93,7 @@ impl Custom {
         }
         let Some(accent) = state.accent() else { return };
         let accents = state.accents(state.chosen_design());
-        let color = nonpreset(accents).or(accents.adjustment).unwrap_or(accent.choice);
+        let color = stored_custom(accents).or(accents.adjustment).unwrap_or(accent.choice);
         self.session = Some(Session {
             original: accents.adjustment,
             color,
@@ -100,7 +104,10 @@ impl Custom {
     }
 
     pub(super) fn swatch(&self, accents: Accents) -> Option<Accent> {
-        self.session.as_ref().map(|s| s.color).or_else(|| nonpreset(accents))
+        self.session
+            .as_ref()
+            .map(|s| s.color)
+            .or_else(|| accents.adjustment.or(accents.locked).filter(nonpreset))
     }
 
     pub(super) fn expanded(&self) -> bool {
@@ -250,7 +257,7 @@ impl Controls {
         }
         if self.custom.observed != Custom::observe(state) {
             self.custom.close(state);
-            if nonpreset(state.accents(state.chosen_design())).is_some() {
+            if stored_custom(state.accents(state.chosen_design())).is_some() {
                 self.custom.open(state, cx);
             }
         }

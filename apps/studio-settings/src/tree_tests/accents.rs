@@ -667,7 +667,22 @@ fn cli_accents_open_with_their_own_color_and_a_cross_theme_lock_stays_independen
             .find(Role::Status, "This theme: Inherited")
             .is_some()
     );
-    click_control(cx, Role::RadioButton, "Accent: Custom");
+    click_control(cx, Role::RadioButton, "Accent: Blue");
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Accent: Blue")
+            .unwrap()
+            .toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "ctrl-i");
+    keypress(cx, "ctrl-i");
+    check(cx);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: #587dfb")
+            .is_some()
+    );
     replace_hex(cx, "#704090");
     assert!(
         assert_window_tree(cx)
