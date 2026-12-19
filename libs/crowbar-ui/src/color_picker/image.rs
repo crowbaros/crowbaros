@@ -21,6 +21,9 @@ struct PlaneKey {
 impl PlaneKey {
     fn render(&self) -> Option<Arc<RenderImage>> {
         let mut plane = ColorPlane::render(self.width, self.height, f64::from_bits(self.hue), &self.targets);
+        for i in plane.subpixel {
+            plane.in_gamut[i] = true;
+        }
         for (i, pixel) in plane.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let [r, g, b, _] = *pixel;
             let color = from_rgb(r, g, b);
@@ -129,6 +132,33 @@ impl Images {
 mod tests {
     use super::*;
     use crowbar_theme::editing::Vision;
+
+    #[test]
+    fn a_blue_interval_thinner_than_one_pixel_is_visible_between_muted_neighbors() {
+        use crowbar_theme::editing::{MAX_CHROMA, rgb_to_oklch};
+        let [l, c, h] = rgb_to_oklch(0x0000ff);
+        let key = PlaneKey {
+            hue: h.to_bits(),
+            width: 401,
+            height: 101,
+            canvas: 0,
+            targets: ContrastTargets::default(),
+        };
+        let image = key.render().unwrap();
+        let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        let width = usize::from(key.width);
+        let plane = ColorPlane::render(key.width, key.height, h, &key.targets);
+        for y in 56..=80 {
+            let lightness = 1. - y as f64 / 100.;
+            let blue = c * lightness / l;
+            let x = (blue / MAX_CHROMA * (width - 1) as f64).round() as usize;
+            let i = y * width + x;
+            assert!(!plane.in_gamut[i]);
+            let (_, _, b) = rgb_components(oklch_to_rgb(lightness, blue, h).rgb);
+            assert_eq!(pixels[i][0], b, "row {y}");
+            assert!(pixels[i - 1][0] < b && pixels[i + 1][0] < b);
+        }
+    }
 
     #[test]
     fn the_strip_is_opaque_and_covers_the_rail_without_stretching_one_texel() {

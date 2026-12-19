@@ -288,6 +288,8 @@ impl ColorPlan {
 pub struct ColorPlane {
     pub rgba: Vec<u8>,
     pub in_gamut: Vec<bool>,
+    /// Nearest pixel for each selectable interval that falls between pixel centers.
+    pub subpixel: Vec<usize>,
     pub passes: Vec<bool>,
     pub boundary: Vec<bool>,
 }
@@ -301,6 +303,7 @@ impl ColorPlane {
         let mut plane = Self {
             rgba: Vec::with_capacity(len * 4),
             in_gamut: Vec::with_capacity(len),
+            subpixel: Vec::new(),
             passes: Vec::with_capacity(len),
             boundary: vec![false; len],
         };
@@ -309,6 +312,9 @@ impl ColorPlane {
         for y in 0..height {
             let lightness = 1. - y as f64 / height.saturating_sub(1).max(1) as f64;
             let gamut = hue.gamut(lightness);
+            plane
+                .subpixel
+                .extend(gamut.subpixel_columns(width).map(|x| y * width + x));
             let mut edge = None;
             let mut sample = |c| {
                 let rgb = srgb(hue.linear(lightness, c));

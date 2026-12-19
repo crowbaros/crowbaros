@@ -261,6 +261,14 @@ impl SrgbGamut {
         self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&chroma))
     }
 
+    pub(super) fn subpixel_columns(&self, width: usize) -> impl Iterator<Item = usize> {
+        let scale = width.saturating_sub(1) as f64 / MAX_CHROMA;
+        self.0.iter().filter_map(move |&(lo, hi)| {
+            let (left, right) = (lo * scale, hi * scale);
+            (left.ceil() > right.floor()).then(|| f64::midpoint(left, right).round() as usize)
+        })
+    }
+
     fn neighbors(&self, chroma: f64) -> (f64, f64) {
         let mut previous = 0.;
         for &(start, end) in &self.0 {
