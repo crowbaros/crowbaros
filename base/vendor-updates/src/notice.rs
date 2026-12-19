@@ -13,7 +13,7 @@ use zbus::zvariant::Value;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const PACKAGES: &str = "com.crowbaros.Software";
+const PACKAGES: &str = "com.crowbaros.Software.desktop";
 
 /// The person's notification service, and what became of the last card.
 pub(crate) struct Notices {
@@ -138,14 +138,18 @@ fn went(reason: u32) -> Went {
 }
 
 fn open_packages() {
-    let args = AppsStartArgs {
+    if let Err(error) = crowbar_actions::apps::start(&packages_on_vendor_apps()) {
+        eprintln!("could not open Packages on Vendor apps: {}", error.message);
+    }
+}
+
+/// What starts Packages on Vendor apps.
+fn packages_on_vendor_apps() -> AppsStartArgs {
+    AppsStartArgs {
         id: PACKAGES.into(),
         files: Vec::new(),
         link: Some(PACKAGES_VENDOR_APPS_LINK.into()),
         start_for: Some(StartFor::Person),
-    };
-    if let Err(error) = crowbar_actions::apps::start(&args) {
-        eprintln!("could not open Packages on Vendor apps: {}", error.message);
     }
 }
 
@@ -192,6 +196,18 @@ mod tests {
             words(&available(&[("ghostty", "1"), ("codex", "2"), ("cursor", "3")])).0,
             "Updates for codex, cursor and ghostty"
         );
+    }
+
+    #[test]
+    fn a_click_starts_packages_by_its_launcher_entry_with_the_vendor_apps_link() {
+        let args = packages_on_vendor_apps();
+        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/software/packaging")
+            .join(&args.id);
+        let text = std::fs::read_to_string(&entry).unwrap();
+        assert!(text.lines().any(|line| line == "Exec=crowbaros-software %u"), "{text}");
+        assert!(crowbar_actions::apps::is_valid_uri(args.link.as_deref().unwrap()));
+        assert_eq!(args.start_for, Some(StartFor::Person));
     }
 
     #[test]
