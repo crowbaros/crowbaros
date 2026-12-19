@@ -1799,6 +1799,215 @@ fn a_locked_picker_skips_disabled_choices_and_ignores_clicks(cx: &mut gpui::Test
     }
 }
 
+#[test]
+fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_font() {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, slash::Run, wire::parse_agent_event};
+    use gpui::{TestAppContext, TestDispatcher, TextRun, font, px, size};
+    use serde_json::json;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = review_drawer(&mut cx);
+    model.update(&mut cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_event(AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"work","kind":"codex","name":"Codex","program":"codex","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ));
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"models","instance":"work","supported":true,
+                "models":[{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra"}],
+                "modes":[
+                    {"id":"read-only+automatic","name":"Read only · auto review"},
+                    {"id":"workspace-write+automatic+network+no-tmp","name":"Workspace write + network · limited temp files · auto review"}
+                ]
+            }))
+            .unwrap(),
+        );
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"efforts","instance":"work","model":"gpt-6.1-terra",
+                "efforts":[{"id":"medium","name":"medium"}]
+            }))
+            .unwrap(),
+        );
+        for pick in [
+            Run::PickModel("gpt-6.1-terra".into()),
+            Run::PickEffort("medium".into()),
+            Run::PickMode("read-only+automatic".into()),
+        ] {
+            ctrl.handle_intent(AgentIntent::Pick(pick));
+        }
+        assert_eq!(ctrl.state().effort_label(Some("gpt-6.1-terra"), "medium"), "medium");
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("gpt-6.1-terra"));
+        assert_eq!(ctrl.state().shown_effort().as_deref(), Some("medium"));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("read-only+automatic"));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    let resume = |win: &mut gpui::VisualTestContext, mode: &str| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"resumed","thread":"parent","working":true,"instance":"work",
+                        "model":"gpt-6.1-terra", "effort":"medium","mode":mode,
+                        "turns":[{"turn":1,"message":"Check the work","state":"working"}]
+                    }))
+                    .unwrap(),
+                );
+                assert!(m.agent.state().can_stop());
+                assert_eq!(m.agent.state().shown_mode().as_deref(), Some(mode));
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+    };
+    let check = |win: &mut gpui::VisualTestContext,
+                 widths: &[f32],
+                 working: bool,
+                 children: bool,
+                 quotes: bool,
+                 inline_at: f32| {
+        for &width in widths {
+            win.simulate_resize(size(px(width), px(960.)));
+            win.run_until_parked();
+            let mut right = px(0.);
+            for (selector, label) in [
+                ("composer-model", "GPT-6.1 Terra"),
+                ("composer-effort", "· medium"),
+                ("composer-access", "Read only · auto review"),
+            ] {
+                let needed = win.update(|w, _| {
+                    let run = TextRun {
+                        font: font(crowbar_ui::FONT_UI),
+                        len: label.len(),
+                        ..Default::default()
+                    };
+                    w.text_system()
+                        .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
+                        .width()
+                });
+                let text = win.debug_bounds(selector).unwrap();
+                assert!(
+                    text.left() >= right && text.size.width >= needed,
+                    "{width} {label} needs {needed:?}, got {text:?}"
+                );
+                right = text.right();
+            }
+            view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
+                assert!(control("mode").left() >= control("picker").right());
+                assert!(control("mode").right() >= right && right <= px(width));
+                if working {
+                    assert_eq!(control("stop").size.width > px(32.), children);
+                }
+                assert_eq!(control("send").size.width > px(32.), quotes);
+                let separate = control("attach-files").top() >= control("mode").bottom();
+                assert_eq!(
+                    separate,
+                    width.min(crate::drawer::style::COLUMN_MAX) < inline_at,
+                    "{width} at {inline_at}"
+                );
+                let mut last = if separate { px(0.) } else { control("mode").right() };
+                for id in [
+                    "attach-files",
+                    "reference-files",
+                    "share-clipboard",
+                    "share-window",
+                    "share-use",
+                    "stop",
+                    "send",
+                ] {
+                    if id == "stop" && !working {
+                        continue;
+                    }
+                    let button = control(id);
+                    assert!(
+                        button.left() >= last
+                            && button.right() <= px(width - crate::drawer::style::GUTTER)
+                            && button.bottom() <= px(960.),
+                        "{width} {id} {button:?}"
+                    );
+                    last = button.right();
+                }
+            });
+        }
+    };
+    let stage = |win: &mut gpui::VisualTestContext, count: usize| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                for number in m.agent.render_snapshot().staged_quotes.len()..count {
+                    let excerpt = format!("Excerpt {number}");
+                    m.agent.handle_intent(AgentIntent::AddQuote {
+                        preview: excerpt.clone(),
+                        markdown: excerpt,
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                    });
+                }
+                m.agent.handle_intent(AgentIntent::DraftChanged("Compare these".into()));
+                assert_eq!(m.agent.render_snapshot().staged_quotes.len(), count);
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+    };
+    let widths = [
+        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
+    ];
+    check(win, &widths, false, false, false, 580.);
+    stage(win, 2);
+    check(win, &[520., 600., 639., 640.], false, false, true, 640.);
+    stage(win, 12);
+    check(win, &[639., 640., 651., 652.], false, false, true, 652.);
+    stage(win, 100);
+    check(win, &[640., 652., 663., 664.], false, false, true, 664.);
+    resume(win, "read-only+automatic");
+    check(win, &widths, true, false, false, 616.);
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Review the work"},
+                    {"thread":"child","title":"Check the tests","working":true,
+                     "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                ]}))
+                .unwrap(),
+            );
+            assert!(m.agent.state().attached_work());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
+    stage(win, 12);
+    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 736.);
+    resume(win, "workspace-write+automatic+network+no-tmp");
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
+        && node.label() == Some("Workspace write + network · limited temp files · auto review")));
+    let name = win.debug_bounds("composer-model").unwrap();
+    let effort = win.debug_bounds("composer-effort").unwrap();
+    let mode = win.debug_bounds("composer-access").unwrap();
+    assert!(name.size.width >= px(55.) && name.right() <= effort.left(), "{name:?}");
+    assert!(
+        mode.size.height <= px(24.) && effort.right() <= mode.left() && mode.right() <= px(360.),
+        "{effort:?} {mode:?}"
+    );
+}
+
 #[gpui::test]
 fn offline_model_and_mode_labels_stay_out_of_the_tab_order(cx: &mut gpui::TestAppContext) {
     let (view, win) = picker_for_move(cx);

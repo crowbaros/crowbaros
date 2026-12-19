@@ -836,22 +836,13 @@ impl AgentSurface {
         if compact {
             runs_on = short_model_name(&runs_on).to_string();
         }
-        if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+        let effort = state.shown_effort().filter(|effort| effort != "default").map(|effort| {
             let label = state.effort_label(model.as_deref(), &effort);
             description.push_str(" · ");
             description.push_str(&label);
-            let compact_label = if compact && runs_on.chars().count() > 9 {
-                match label.as_str() {
-                    "Medium" => "Med",
-                    "Minimal" => "Min",
-                    other => other,
-                }
-            } else {
-                label.as_str()
-            };
-            runs_on.push_str(if compact { " · " } else { "  ·  " });
-            runs_on.push_str(compact_label);
-        }
+            format!("· {label}")
+        });
+        let narrow = column < 400.;
         let mode = state.shown_mode();
         let full_access = mode.as_deref().is_some_and(unrestricted_writes);
         if let Some(mark) = &harness
@@ -881,7 +872,7 @@ impl AgentSurface {
                 .relative()
                 .min_w_0()
                 .h(px(24.))
-                .px(px(6.))
+                .px(px(if narrow { 4. } else { 6. }))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(transparent_black())
@@ -919,33 +910,59 @@ impl AgentSurface {
                     .when_some(harness, |c, mark| {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
                     })
-                    .child(div().min_w_0().truncate().text_ellipsis_middle().child(runs_on))
                     .child(
                         div()
-                            .flex_none()
-                            .child(icon("chevron-down", p.muted, if compact { 9. } else { 12. })),
-                    ),
+                            .debug_selector(|| "composer-model".into())
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(runs_on),
+                    )
+                    .when_some(effort, |c, label| {
+                        c.child(
+                            div()
+                                .debug_selector(|| "composer-effort".into())
+                                .flex_none()
+                                .max_w(px(84.))
+                                .truncate()
+                                .child(label),
+                        )
+                    })
+                    .when(!narrow || mode.is_none(), |c| {
+                        c.child(
+                            div()
+                                .flex_none()
+                                .child(icon("chevron-down", p.muted, if compact { 9. } else { 12. })),
+                        )
+                    }),
             )
             .when_some(mode, |row, mode| {
                 let name = agent::mode_name(&mode, state.modes());
+                let tip = name.clone();
+                let access = chip("agent-picker-mode", "mode")
+                    .aria_label(name.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .flex_none()
+                    .max_w(gpui::relative(0.53));
+                let label = div()
+                    .debug_selector(|| "composer-access".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(name);
                 row.child(if full_access {
-                    chip("agent-picker-mode", "mode")
-                        .aria_label(name.clone())
-                        .flex_none()
+                    access
                         .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
                         .text_color(rgb(p.warning()))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("shield-off", p.warning(), 13.))
-                        .child(name)
+                        .child(div().flex_none().child(icon("shield-off", p.warning(), 13.)))
+                        .child(label)
                         .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
                 } else {
-                    chip("agent-picker-mode", "mode")
-                        .aria_label(name.clone())
-                        .flex_none()
+                    access
                         .bg(rgb(fill))
                         .text_color(rgb(p.muted))
                         .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))
-                        .child(name)
+                        .child(label)
                         .child(
                             div()
                                 .flex_none()
