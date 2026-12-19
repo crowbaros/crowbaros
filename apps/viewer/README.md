@@ -135,9 +135,12 @@ design's last picture. If the selected artwork is missing or invalid, the
 picture stays pinned. A change made in another app while Viewer is saving
 cannot silently replace the newer picture.
 
-PDF text selection is in the **Select text** panel; it does not overlay text
-on the page image. Click or open that panel to select with the mouse, Shift
-and the arrow keys, or Ctrl+A; Ctrl+C copies the selection. **Copy page** copies
-all available text from that page. Scanned pages without text say so. The
-thumbnail rail renders its own visible pages and neighbors, without requiring
-the document to visit those pages first.
+Drag over the words on a PDF page, triple-click a line or use Shift and
+the arrow keys to extend the selection. Ctrl+A selects the current page and
+Ctrl+C copies the selection. **Select text** opens a separate text panel
+with character-level selection and **Copy page**. Selecting in either place
+clears the other selection. Ask Agent quotes the highlighted text and page.
+Scanned pages without text say so. Find highlights each match on the page.
+Use **Outline** to jump to a bookmark or **Pages** to browse thumbnails.
+The thumbnail rail renders visible pages and their neighbors independently
+of the reading position.

@@ -160,6 +160,13 @@ impl Viewer {
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
         });
+        let panel = gpui::Focusable::focus_handle(s.text_field.read(cx), cx);
+        cx.on_focus_in(&panel, w, |s, _, cx| {
+            if s.page_selection.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         s.focus.focus(w, cx);
         if let Some(path) = path {
             s.open(path, cx);
@@ -631,6 +638,7 @@ impl Viewer {
         };
         let page = hit.page;
         self.match_index = index;
+        self.page_selection = None;
         self.text = true;
         self.text_focus_pending = true;
         self.status = format!(
@@ -667,6 +675,8 @@ impl Viewer {
         if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
+        self.page_selection = None;
+        self.clear_panel_selection(cx);
         self.prompt = Some(prompt);
         self.field.update(cx, |f, cx| {
             f.set_value("", w, cx);
@@ -835,7 +845,7 @@ impl Viewer {
         .detach();
     }
     pub(crate) fn selected_page_text(&self) -> Option<String> {
-        let sel = self.page_selection?;
+        let sel = self.page_selection.filter(|sel| sel.page == self.page)?;
         let layout = self.page_layouts.get(&sel.page)?;
         let text = layout.selected_text(sel.word_range());
         (!text.is_empty()).then_some(text)
@@ -870,6 +880,7 @@ impl Viewer {
         click_count: usize,
         cx: &mut Context<Self>,
     ) {
+        self.clear_panel_selection(cx);
         let Some(layout) = self.page_layouts.get(&page) else {
             return;
         };
@@ -936,6 +947,7 @@ impl Viewer {
         if !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
+        self.clear_panel_selection(cx);
         let Some(layout) = self.page_layouts.get(&self.page) else {
             return;
         };
@@ -957,6 +969,7 @@ impl Viewer {
         if !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
+        self.clear_panel_selection(cx);
         let Some(layout) = self.page_layouts.get(&self.page) else {
             return;
         };
@@ -990,6 +1003,32 @@ impl Viewer {
         cx.notify();
     }
 
+    fn clear_panel_selection(&self, cx: &mut Context<Self>) {
+        let range = self.text_field.read(cx).selected_range();
+        if !range.is_empty() {
+            self.text_field
+                .update(cx, |field, cx| field.set_selected_range(range.end..range.end, cx));
+        }
+    }
+
+    pub(crate) fn page_text_range(&self) -> Option<(&str, std::ops::Range<usize>)> {
+        let selection = self.page_selection.filter(|sel| sel.page == self.page)?;
+        let layout = self.page_layouts.get(&self.page)?;
+        Some((&layout.plain_text, layout.selected_byte_range(selection.word_range())?))
+    }
+
+    pub(crate) fn panel_selection<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> Option<(&'a gpui_component::Rope, std::ops::Range<usize>)> {
+        if !self.text || self.text_page != Some(self.page) {
+            return None;
+        }
+        let input = self.text_field.read(cx);
+        let range = input.selected_range();
+        (!range.is_empty()).then(|| (input.text(), range))
+    }
+
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
@@ -999,31 +1038,16 @@ impl Viewer {
             Some(Document::Image(..)) => None,
             None => return Err("Open a document to quote it.".into()),
         };
-        let panel_selection = (page.is_some() && self.text && self.text_page == Some(self.page))
-            .then(|| {
-                let input = self.text_field.read(cx);
-                let range = input.selected_range();
-                (!range.is_empty()).then(|| (input.text(), range))
-            })
-            .flatten();
-        if let Some(selection) = panel_selection {
-            return crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), Some(selection), page);
-        }
-        if page.is_some()
-            && let Some(sel) = self.page_selection
-            && sel.page == self.page
-            && let Some(layout) = self.page_layouts.get(&sel.page)
-            && let Some(range) = layout.selected_byte_range(sel.word_range())
-        {
-            let rope = gpui_component::Rope::from(layout.plain_text.as_str());
-            return crowbar_ui::quote::document(
-                "com.crowbaros.Viewer",
-                self.path.as_deref(),
-                Some((&rope, range)),
-                page,
-            );
-        }
-        crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), None, page)
+        let rope;
+        let selection = if page.is_none() {
+            None
+        } else if let Some((text, range)) = self.page_text_range() {
+            rope = gpui_component::Rope::from(text);
+            Some((&rope, range))
+        } else {
+            self.panel_selection(cx)
+        };
+        crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {

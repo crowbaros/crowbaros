@@ -1024,6 +1024,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quoting_uses_only_the_latest_visible_text_selection(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::quote::QuoteRequest;
+
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj ET"]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-t ctrl-a");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.text_field.read(cx).selected_range().is_empty());
+            viewer.focus.clone().focus(w, cx);
+        });
+        win.simulate_keystrokes("shift-right");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            let QuoteRequest::Submit { text, metadata, .. } = viewer.quote(cx).unwrap();
+            assert_eq!(text.as_deref(), Some("Hello"));
+            assert_eq!(metadata.page, Some(1));
+            assert!(viewer.text_field.read(cx).selected_range().is_empty());
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let QuoteRequest::Submit { text, .. } = view.read(cx).quote(cx).unwrap();
+            assert_eq!(text.as_deref(), file.path().to_str());
+        });
+        win.simulate_keystrokes("shift-right ctrl-f");
+        win.simulate_input("Hello");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).page_selection.is_none()));
+    }
+
+    #[gpui::test]
     fn on_page_text_selection_copies_quotes_highlights_matches_and_notices_scanned_pages(
         cx: &mut gpui::TestAppContext,
     ) {
