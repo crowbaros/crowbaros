@@ -164,6 +164,38 @@ fn a_project_default_replaces_a_global_pin_but_never_reopens_global_off() {
 }
 
 #[test]
+fn project_previews_check_pinned_and_requested_models_with_the_selected_provider() {
+    let mut rig = Rig::with_image_providers();
+    let folder = rig._dir.0.clone();
+    let scope = json!({"folder":folder});
+    let provider = json!({"id":"paint","name":"Paint","kind":"google-gemini"});
+    let added = rig
+        .ask(json!({"op":"add-provider","provider":provider,"api_key":SENTINEL}))
+        .0;
+    assert_eq!(added["reply"], "capability-status", "{added}");
+    let model = "org/image";
+    let local = rig.preview(&scope, json!({"provider":"desk","model":model}));
+    assert_eq!(local["resolved"]["model"], model);
+    let supported = rig.preview(
+        &scope,
+        json!({"provider":"paint","model":"models/gemini-2.5-flash-image"}),
+    );
+    assert_eq!(supported["state"], "ready", "{supported}");
+    let requested = rig.preview(&scope, json!({"provider":"paint","model":model}));
+    let pin = json!([{"folder":folder,"image_generation":{"mode":"provider","provider":"paint","model":model}}]);
+    rig.set_limits(&json!([]), &pin);
+    let pinned = rig.preview(&scope, json!({}));
+    for preview in [requested, pinned] {
+        assert_eq!(preview["state"], "unavailable", "{preview}");
+        assert_eq!(preview["reason_code"], "not-capable");
+        assert!(preview["reason"].as_str().unwrap().contains("Gemini Model"));
+        assert!(preview.get("resolved").is_none());
+    }
+    let blocked = rig.preview(&scope, json!({"provider":"desk"}));
+    assert_eq!(blocked["reason_code"], "project-restricted");
+}
+
+#[test]
 fn a_missing_pinned_provider_never_reopens_automatic_or_explicit_routes() {
     let mut rig = Rig::with_image_providers();
     let folder = rig._dir.0.clone();

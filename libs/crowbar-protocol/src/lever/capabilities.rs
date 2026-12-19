@@ -312,7 +312,7 @@ pub enum CapabilityReason {
     MissingTarget,
     /// The pinned Provider or Harness instance is switched off.
     TargetOff,
-    /// The pinned Harness instance cannot do this job.
+    /// The selected Harness or Provider cannot do this job with the chosen Model.
     NotCapable,
     /// The pinned Harness instance is not installed, signed in or runnable.
     NotRunnable,

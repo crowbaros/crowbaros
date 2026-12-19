@@ -371,6 +371,18 @@ impl<'a> Capabilities<'a> {
             (None, Some(id)) => Some((CapabilityBackend::Provider, id)),
         };
         let (route, model) = resolve_image_route(configured, limit, request, model, &self.image_candidates());
+        if let Route::Resolved(CapabilityBackend::Provider, id) = route
+            && let Some(provider) = settings.provider(id)
+            && provider.kind == crowbar_protocol::lever::ProviderKind::GoogleGemini
+            && let Err(error) =
+                crate::image_gen::gemini_model_id(model.unwrap_or_else(|| provider.effective_default_model()))
+        {
+            return ImageSelection {
+                route: Route::NotReady(CapabilityBackend::Provider, id, BackendReadiness::NotCapable),
+                model: None,
+                reason: Some(error.message),
+            };
+        }
         if let Route::Resolved(CapabilityBackend::Harness, id) = route
             && let Some(requested) = model
             && let Some(instance) = settings.instance(id)
@@ -555,7 +567,9 @@ impl<'a> Capabilities<'a> {
                 Some(CapabilityReason::MissingTarget) => "The selected image generator is not configured.",
                 Some(CapabilityReason::ProjectRestricted) => "The project does not allow this image target or Model.",
                 Some(CapabilityReason::Ambiguous) => "Specify an image backend and target to resolve the ambiguity.",
-                Some(CapabilityReason::NotCapable) if request.model.is_some() => {
+                Some(CapabilityReason::NotCapable)
+                    if error.kind == crate::image_gen::ImageGenErrorKind::Unsupported && request.model.is_some() =>
+                {
                     "The requested image Model is not verified for this Harness."
                 }
                 _ => error.kind.image_tool_message(),
@@ -663,6 +677,11 @@ impl<'a> Capabilities<'a> {
                     )),
                 };
             }
+            Route::NotReady(CapabilityBackend::Provider, _, BackendReadiness::NotCapable) => {
+                return Err(ImageGenError::invalid(
+                    reason.unwrap_or_else(|| "Check the Model for this Provider.".into()),
+                ));
+            }
             Route::NotReady(CapabilityBackend::Provider, id, readiness) if explicit => {
                 let target = settings
                     .provider(id)
@@ -709,9 +728,6 @@ impl<'a> Capabilities<'a> {
 
         let chosen_model = model.unwrap_or_else(|| provider_cfg.effective_default_model());
         let model = validate::validate_model_id(chosen_model)?;
-        if provider_cfg.kind == crowbar_protocol::lever::ProviderKind::GoogleGemini {
-            crate::image_gen::gemini_model_id(&model)?;
-        }
         let base_url =
             validate::validate_base_url(provider_cfg.effective_base_url(), provider_cfg.allow_insecure_http)?;
 
