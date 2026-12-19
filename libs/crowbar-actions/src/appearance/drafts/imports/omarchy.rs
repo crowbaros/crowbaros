@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+mod github;
+pub use github::import_omarchy;
+
 use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Mapping, Palette, backgrounds, invalid, local};
 use crowbar_theme::{
     Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, relative_luminance,

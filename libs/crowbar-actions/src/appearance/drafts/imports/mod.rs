@@ -4,6 +4,8 @@ mod ghostty;
 mod omarchy;
 mod scheme;
 
+pub use omarchy::import_omarchy;
+
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
 use crowbar_fs::ReadError;
@@ -36,10 +38,25 @@ pub enum ImportFormat {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportSource {
-    pub format: ImportFormat,
-    pub path: PathBuf,
+#[serde(untagged, deny_unknown_fields)]
+pub enum ImportSource {
+    Local { format: ImportFormat, path: PathBuf },
+    Repository { format: ImportFormat, repository: String },
+}
+
+impl ImportSource {
+    pub(super) fn preview(&self, cancelled: &dyn Fn() -> bool) -> Result<Draft, ActionError> {
+        match self {
+            Self::Local { format, path } => import_palette(path, Some(*format)),
+            Self::Repository {
+                format: ImportFormat::Omarchy,
+                repository,
+            } => import_omarchy(repository, cancelled),
+            Self::Repository { .. } => Err(ActionError::invalid_input(
+                "Only Omarchy themes can use a GitHub repository.",
+            )),
+        }
+    }
 }
 
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {

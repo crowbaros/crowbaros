@@ -797,11 +797,13 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                     .next()
                     .filter(|v| !v.is_empty() && !v.starts_with("--"))
                     .ok_or_else(usage)?;
-                let path = std::path::absolute(source).map_err(|_| usage())?;
-                (
-                    "import",
-                    json!({"format":format, "path":path.to_str().ok_or_else(usage)?}),
-                )
+                let import = if source.starts_with("https://") || source.starts_with("http://") {
+                    json!({"format":format,"repository":source})
+                } else {
+                    let path = std::path::absolute(source).map_err(|_| usage())?;
+                    json!({"format":format,"path":path.to_str().ok_or_else(usage)?})
+                };
+                ("import", import)
             }
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--image") | (ActionId::ThemeEdit, "--add") => {
                 let path = std::path::absolute(value()?).map_err(|_| usage())?;

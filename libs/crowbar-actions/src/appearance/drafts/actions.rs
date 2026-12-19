@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ColorReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, WallpaperStudy, open_draft,
-    save_draft, storage,
+    ColorChange, ColorReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, WallpaperStudy, open_draft, storage,
 };
 use crate::{
     ActionError,
@@ -234,25 +233,22 @@ pub(in crate::appearance) fn reviewed(
     Ok(draft)
 }
 
-fn finish(
-    paths: &AppearancePaths,
-    mut draft: Draft,
-    variant: Option<Appearance>,
-    study: Option<Study>,
-    accent: Option<Accent>,
-    color: Option<ColorChange>,
-    generate: Option<GenerateArgs>,
-) -> Result<DraftInfo, ActionError> {
+fn choices(draft: &mut Draft, variant: Option<Appearance>, study: Option<Study>, accent: Option<Accent>) {
     draft.variant = variant.unwrap_or(draft.variant);
     draft.study = study.unwrap_or(draft.study);
     draft.accent = accent.unwrap_or(draft.accent);
-    if let Some(edit) = color {
-        draft.change_color(edit)?;
-    }
-    if let Some(make) = generate {
-        make.apply(&mut draft)?;
-    }
-    save_draft(paths, &draft)?
+}
+
+fn finish(paths: &AppearancePaths, draft: &Draft, cancelled: &dyn Fn() -> bool) -> Result<DraftInfo, ActionError> {
+    let check = || {
+        if cancelled() {
+            Err(ActionError::conflict("Draft creation cancelled."))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    storage::save_before_publish(paths, draft, check)?
         .saved
         .map(|row| row.info)
         .ok_or_else(|| ActionError::internal("Missing draft identity."))
@@ -266,10 +262,15 @@ fn picture(draft: &mut Draft, path: &std::path::Path, usage: PictureUse) -> Resu
 }
 
 /// Start a private draft from a blank canvas, a catalog variant, a palette or one picture.
-pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftInfo, ActionError> {
+pub fn create(
+    paths: &AppearancePaths,
+    args: &ThemeCreateArgs,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<DraftInfo, ActionError> {
+    storage::name_id(&args.name)?;
     let mut draft = match (&args.from, &args.image, &args.import) {
         (Some(id), None, None) => Draft::duplicate(paths, id)?,
-        (None, None, Some(source)) => super::import_palette(&source.path, Some(source.format))?,
+        (None, None, Some(source)) => source.preview(cancelled)?,
         (None, _, None) => Draft::blank(),
         _ => return Err(ActionError::invalid_input("Choose just one theme, picture or palette.")),
     };
@@ -277,7 +278,8 @@ pub fn create(paths: &AppearancePaths, args: &ThemeCreateArgs) -> Result<DraftIn
         picture(&mut draft, path, PictureUse::Study)?;
     }
     draft.name.clone_from(&args.name);
-    finish(paths, draft, args.variant, args.study, args.accent, None, None)
+    choices(&mut draft, args.variant, args.study, args.accent);
+    finish(paths, &draft, cancelled)
 }
 
 /// Edit only the requested parts of a reviewed draft.
@@ -307,15 +309,14 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
     if let Some(name) = &args.name {
         draft.name.clone_from(name);
     }
-    finish(
-        paths,
-        draft,
-        args.variant,
-        args.study,
-        args.accent,
-        args.color,
-        args.generate,
-    )
+    choices(&mut draft, args.variant, args.study, args.accent);
+    if let Some(edit) = args.color {
+        draft.change_color(edit)?;
+    }
+    if let Some(make) = args.generate {
+        make.apply(&mut draft)?;
+    }
+    finish(paths, &draft, &|| false)
 }
 
 /// Add the exact reviewed draft to the personal catalog without activating it.

@@ -7,7 +7,7 @@ mod ghostty;
 use super::*;
 use crate::appearance::{
     ThemeTrial,
-    drafts::{Draft, ImportFormat, import_palette, open_draft, save_draft},
+    drafts::{Draft, ImportFormat, Picture, import_palette, open_draft, save_draft},
     tests::ONE_ORANGE_PIXEL_PNG,
 };
 use std::{
@@ -466,7 +466,7 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
         fs::write(folder.join(name), ONE_ORANGE_PIXEL_PNG).unwrap();
     }
     let draft = omarchy(root).unwrap();
-    let names = draft.pictures().iter().map(|p| p.name()).collect::<Vec<_>>();
+    let names = draft.pictures().iter().map(Picture::name).collect::<Vec<_>>();
     assert_eq!(names, (0..16).map(|i| format!("{i:02}.PNG")).collect::<Vec<_>>());
     let report = serde_json::to_value(draft.import_report()).unwrap();
     for label in [
@@ -486,6 +486,44 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
     assert_eq!(omarchy(root).unwrap().pictures().len(), 16);
     fs::write(folder.join("one-more"), "unused").unwrap();
     assert!(omarchy(root).is_err());
+}
+
+#[test]
+fn skipped_mismatches_still_count_against_the_combined_picture_budget() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("backgrounds");
+    fs::create_dir(&folder).unwrap();
+    fs::write(home.path().join("colors.toml"), LEGACY).unwrap();
+    for file in ["1.jpg", "2.jpg"] {
+        let path = folder.join(file);
+        fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+    }
+    assert!(omarchy(home.path()).unwrap().pictures().is_empty());
+    fs::write(folder.join("3.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+    assert!(omarchy(home.path()).is_err());
+}
+
+#[test]
+fn cancellation_after_staging_still_leaves_no_private_draft() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("colors.toml");
+    fs::write(&file, CURRENT).unwrap();
+    let args = serde_json::from_value(json!({"name":"Bay","import":{"format":"omarchy","path":file}})).unwrap();
+    let directory = paths.config_dir().join("theme-drafts");
+    let cancelled = || directory.exists();
+    assert_eq!(
+        super::super::create(&paths, &args, &cancelled).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
 }
 
 #[test]

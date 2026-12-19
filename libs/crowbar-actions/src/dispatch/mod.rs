@@ -244,7 +244,7 @@ pub fn run_json_streaming_in(
         ActionId::ThemeCreate => {
             let parsed: ThemeCreateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme create: {e}")))?;
-            serde_json::json!(drafts::create(appearance_paths()?, &parsed)?)
+            serde_json::json!(drafts::create(appearance_paths()?, &parsed, ctx.cancelled)?)
         }
         ActionId::ThemeEdit => {
             let parsed: ThemeEditArgs = serde_json::from_value(args)

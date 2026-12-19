@@ -20,7 +20,7 @@ pub use actions::{
 };
 pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, keep_artwork};
 pub use colors::{ColorChange, ColorReport, RoleColor};
-pub use imports::{ImportFormat, ImportReport, ImportSource, import_palette};
+pub use imports::{ImportFormat, ImportReport, ImportSource, import_omarchy, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
 pub use suggestions::{Suggestion, SuggestionResult, Suggestions, ThemeSuggestArgs, suggest};

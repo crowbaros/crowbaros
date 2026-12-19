@@ -285,6 +285,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/helpers"],
     },
     OutsideInterface {
+        name: "curl",
+        spelled_by: &["libs/crowbar-actions"],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "dbus-daemon",
         spelled_by: &[],
         started_by: &["base/launcher"],
