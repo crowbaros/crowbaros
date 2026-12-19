@@ -444,6 +444,64 @@ fn wrapped_image_acts_keep_their_details_and_output_out_of_the_drawer_and_histor
 }
 
 #[test]
+fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
+    let (_listener, url) = unused_destination();
+    let mut caller = Caller::new("full-access", &url);
+    for (i, (initial, title)) in [
+        (None, "Run generate_image"),
+        (Some("Tool"), "Run  crowbar_generate_image"),
+        (Some("MCP"), "Worker: Run mcp__crowbar__generate_image"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("late-image-{i}");
+        let act = |is_new, name: Option<&str>, state: &str| HarnessEvent::Act {
+            thread_id: caller.thread.clone(),
+            harness_call_id: call.clone(),
+            is_new,
+            kind: Some("other".into()),
+            title: name.map(str::to_owned),
+            state: Some(state.into()),
+            detail: Some(FENCED.into()),
+        };
+        let stream = || HarnessEvent::ActOutput {
+            thread_id: caller.thread.clone(),
+            harness_call_id: call.clone(),
+            text: FENCED.repeat(512),
+        };
+        caller.harness.push_events([
+            act(true, initial, "working"),
+            stream(),
+            act(false, Some(title), "working"),
+            stream(),
+            act(false, None, "done"),
+        ]);
+        let effects = caller.svc.on_harness_readable(&mut caller.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|b| !b.message.to_string().contains(FENCED)),
+            "{title}"
+        );
+        let resumed = caller
+            .svc
+            .handle_request(
+                13,
+                true,
+                false,
+                &json!({"op":"resume","thread":caller.thread}),
+                &mut caller.log,
+            )
+            .reply
+            .unwrap();
+        assert!(!resumed.to_string().contains(FENCED), "{title}");
+        caller.check_private();
+    }
+}
+
+#[test]
 fn restricted_threads_refuse_before_validation_or_external_effects() {
     for restriction in ["plan", "review", "side", "read-only"] {
         let (listener, url) = unused_destination();

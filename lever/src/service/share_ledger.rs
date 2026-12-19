@@ -319,12 +319,6 @@ impl ShareLedger {
         });
     }
 
-    pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
-        self.share_audits
-            .iter()
-            .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
-    }
-
     /// Matches `raw_detail` against pending in-memory Share payloads for
     /// `thread_id` in priority order (exact text or full image SHA-256 digest
     /// -> strong `>= 12`-byte text / `>= 64`-byte image prefix match -> bounded
@@ -537,9 +531,7 @@ impl ShareLedger {
         if self.share_act_call(&call_key).is_some_and(|s| s.turn == turn) {
             return true;
         }
-        !self.is_known_non_share_act(&call_key)
-            && self.has_pending_share_audit(thread_id)
-            && is_placeholder_act_title(title)
+        !self.is_known_non_share_act(&call_key) && is_placeholder_act_title(title)
     }
 
     pub(super) fn act_output_share_holdback(&self, thread_id: &str) -> usize {
@@ -701,19 +693,10 @@ impl ShareLedger {
             if known_non_share {
                 return (raw_detail.map(str::to_string), false);
             }
-            if self.has_pending_share_audit(thread_id) {
-                if title.is_none_or(is_placeholder_act_title) {
-                    return (None, false);
-                }
-                // Cache unmatched concrete-title acts as non-share so concurrent unrelated acts keep their output.
-                self.note_non_share_act(call_key, turn);
-                return (raw_detail.map(str::to_string), false);
+            if title.is_none_or(is_placeholder_act_title) {
+                return (None, false);
             }
-            if let Some(t) = title
-                && !is_placeholder_act_title(t)
-            {
-                self.note_non_share_act(call_key, turn);
-            }
+            self.note_non_share_act(call_key, turn);
             return (raw_detail.map(str::to_string), false);
         };
         self.forget_non_share_act(&call_key);
