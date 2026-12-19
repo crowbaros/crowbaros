@@ -179,5 +179,14 @@ pub(crate) struct Editor {
     controls: crowbar_ui::FocusPool<&'static str>,
 }
 
+impl Editor {
+    pub(super) fn protects_document(&self) -> bool {
+        self.active
+            || self.draft.confirming_close
+            || self.processing.is_some()
+            || (!self.items.is_empty() && self.draft.is_dirty())
+    }
+}
+
 #[cfg(test)]
 mod tests;

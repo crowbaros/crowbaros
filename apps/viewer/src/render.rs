@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod compare;
 use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crowbar_ui::{ButtonLabel, Icon};
@@ -116,6 +117,9 @@ impl Render for Viewer {
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
         }
+        if self.grid.visible {
+            return self.render_grid(w, cx).into_any_element();
+        }
         let scale_factor = w.scale_factor();
         if (scale_factor - self.window_scale_factor).abs() > 0.01 {
             self.window_scale_factor = scale_factor;
@@ -137,7 +141,9 @@ impl Render for Viewer {
         } else {
             w.set_window_title("Viewer");
         }
-        let content: AnyElement = if let Some(Document::Pdf(doc)) = &self.document {
+        let content: AnyElement = if let Some(comparison) = self.comparison() {
+            comparison
+        } else if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
             let (width, height) = self.pdf_layout();
             let (pane_width, _) = self.pdf_pane_size();
@@ -849,7 +855,7 @@ impl Render for Viewer {
                 .into_any_element()
         };
         let chrome = self.layers().chrome_shown();
-        let mut body = div().flex().flex_1().min_h_0().overflow_hidden().child(
+        let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
                 .key_context(shortcuts::CANVAS)
@@ -863,7 +869,7 @@ impl Render for Viewer {
         );
         if self.inspector
             && chrome
-            && let Some(Document::Image(image, _, _)) = &self.document
+            && let Some(Document::Image(image, _)) = &self.document
         {
             body = body.child(
                 div()
@@ -937,6 +943,9 @@ impl Render for Viewer {
                     })),
             );
         }
+        if self.previous.is_some() && self.can_change_file() {
+            body = body.child(self.update_pill(w));
+        }
         let weak = cx.weak_entity();
         let mut root = div()
             .size_full()
@@ -970,6 +979,12 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
+            .on_action(cx.listener(|s, _: &PreviousFile, _, cx| s.step_file(false, cx)))
+            .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))
+            .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete_current(cx)))
+            .on_action(cx.listener(|s, _: &Undo, _, cx| s.undo_delete(cx)))
+            .on_action(cx.listener(|s, _: &ComparePrevious, _, cx| s.toggle_compare(cx)))
             .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
             .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
@@ -1183,9 +1198,21 @@ impl Render for Viewer {
                                 })
                                 .child(footer_status),
                         )
+                        .when(self.trash.can_undo(), |footer| {
+                            footer.child(
+                                self.button("undo", "Undo", Undo, self.can_change_file(), w)
+                                    .aria_keyshortcuts("Control+Z")
+                                    .mr_2(),
+                            )
+                        })
                         .when(has && !self.fill.active, |footer| {
                             let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
                             footer
+                                .child(
+                                    self.button("grid", "Grid", ToggleGrid, self.can_change_file(), w)
+                                        .aria_keyshortcuts("Control+M")
+                                        .mr_2(),
+                                )
                                 .child(
                                     self.button("mark-up", "Mark up", MarkUp, ready, w)
                                         .aria_keyshortcuts("Control+E"),
@@ -1337,6 +1364,7 @@ impl Viewer {
             Some(quiet::Layer::Sheet) => self.sheet = false,
             Some(quiet::Layer::Prompt) => self.prompt = None,
             _ if self.dismiss_fill(cx) => {}
+            _ if self.previous.is_some() => self.dismiss_previous(),
             Some(top) => {
                 let next = layers.without(top);
                 if next.fullscreen != layers.fullscreen {

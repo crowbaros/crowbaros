@@ -8,7 +8,7 @@ PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, and PDF files.
 Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
-to browse images in the same folder. **Image tools** groups Actual size,
+to browse files in the same folder. **Image tools** groups Actual size,
 Copy image, wallpaper actions, **Create theme in Theme Studio** and image
 metadata. Theme Studio receives the original picture only while the file
 on disk is still the one Viewer opened. For a rotated picture, animation
@@ -34,7 +34,7 @@ picture or page remains. Press `F` or double-click a picture or a blank
 part of a PDF to enter or leave fullscreen. Double-click a word to select
 it. The footer offers **Hide controls** and **Fullscreen**. Move the pointer
 to the top of the window to get the controls back. `Esc` closes the shortcut
-sheet, a prompt, fullscreen and hidden controls one layer at a time.
+sheet, a prompt, an update, fullscreen and hidden controls one layer at a time.
 While the footer is hidden, zoom,
 position and outcomes such as a copy or a pinned wallpaper appear briefly in
 a small notice at the bottom.
@@ -84,9 +84,9 @@ a field or a button has focus.
 | --- | --- |
 | Tab | Hide or show the controls |
 | F or double-click | Fullscreen |
-| Escape | Close the shortcut sheet, a prompt, fullscreen, then hidden controls |
+| Escape | Return from the grid or close the top layer, including an update |
 | ? | Show keyboard shortcuts |
-| Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
+| Ctrl+O | Choose one or more files in Files. Cancel or a failed open keeps the current view |
 | Ctrl+Shift+A | Ask Agent about a selection, edit or file |
 | Ctrl+Shift+L | Select an area to quote |
 | Ctrl+E | Mark up a picture or PDF page |
@@ -97,6 +97,13 @@ a field or a button has focus.
 | R or Ctrl+R / Shift+R | Rotate an image clockwise / counterclockwise |
 | Left / Right | Browse sibling images or turn PDF pages. Pan sideways when a PDF is wider than the window |
 | Up / Down | Scroll a PDF up or down |
+| Alt+Left / Alt+Right | Previous / next file, including from a PDF |
+| Ctrl+M | Switch between the open file and the grid |
+| Arrows, Page Up / Down, Home / End | Move the grid selection |
+| Ctrl++ / Ctrl+- | Enlarge / shrink grid tiles |
+| Enter / Space | Open the selected tile |
+| Delete / Ctrl+Z | Move to Trash / undo the last move |
+| Ctrl+Shift+D | Toggle the comparison after an update |
 | N / P | Next / previous sibling image or PDF page |
 | Home / End | First / last sibling image or PDF page |
 | Space | Play or pause an animation |
@@ -117,6 +124,46 @@ a field or a button has focus.
 | Ctrl+Shift+C | Copy the current PDF page's text |
 | Ctrl+Shift+S | Open or leave Fill & Sign |
 | Ctrl+Q | Quit |
+
+## Folder grid and playlists
+
+Open a folder to start in the grid. The grid lists regular files in filename
+order, skips subfolders and symbolic links, and accepts up to 10,000 items.
+If a folder is too large, open a file directly to view it on its own.
+Click a tile or press Enter to view it. One worker loads up to three visible
+previews per batch. The grid retains at most 192 previews, each up to
+224 pixels on a side. Unavailable previews keep their filenames.
+
+When you open one file, Viewer groups photos with videos, songs with videos,
+and PDFs with other PDFs. Opening a video in a folder with audio selects
+the music group, which skips album covers. The grid shows all supported files.
+Selecting multiple files in Files or passing several paths starts a playlist
+in the supplied order, including repeated files, without adding siblings.
+Audio and video tiles identify the media type. This build has no audio or
+video playback or video previews.
+
+**Move to Trash** uses the same [home Trash as Files](../files/README.md).
+Deleting an open file advances to the next file or, at the end, the previous
+one. Deleting from the grid keeps the grid open. **Undo** restores the most
+recent move in this folder or playlist. If the original name is taken, the
+restored file gets a copy name. Earlier moves remain in Trash in Files.
+
+## Live updates
+
+Viewer watches the open file for saves and replacements with inotify.
+A successful reload keeps the zoom, pan, image rotation and PDF page, moving to
+the last page if the document became shorter. If a reload fails, Viewer
+keeps the last good view and tries again on the next save.
+
+During Markup, Fill & Sign, a prompt or an ongoing operation, Viewer waits
+to reload. An unsaved signature or text box still holds the current document
+after **Done**. Save a copy and leave Fill & Sign to resume live updates.
+Move to Trash and Undo are unavailable during edits.
+
+Choose **Updated · Compare** to see the previous and current renderings
+side by side. **Show current** returns to the document. Viewer keeps one
+previous rendering in memory until you dismiss it, change pages, rotate,
+open another file or receive another successful update.
 
 ## Fill & Sign
 
@@ -177,6 +224,8 @@ cargo test --locked
 ../../target/release/crowbaros-viewer --version
 ../../target/release/crowbaros-viewer picture.png
 ../../target/release/crowbaros-viewer document.pdf
+../../target/release/crowbaros-viewer pictures/
+../../target/release/crowbaros-viewer draft.png notes.pdf final.png
 ```
 
 `--inspect PATH` reads a document without opening a window and prints JSON

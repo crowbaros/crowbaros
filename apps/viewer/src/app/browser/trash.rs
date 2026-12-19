@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+
+use crate::app::*;
+use crowbar_fs::FileTarget;
+
+struct Removed {
+    entry: FileTarget,
+    original: PathBuf,
+    indices: Vec<usize>,
+    from_grid: bool,
+}
+
+pub(crate) struct Trash {
+    pub(in crate::app) root: Result<PathBuf, String>,
+    undo: Option<Removed>,
+}
+
+impl Default for Trash {
+    fn default() -> Self {
+        Self {
+            root: crowbar_fs::trash::trash_root(),
+            undo: None,
+        }
+    }
+}
+
+impl Trash {
+    pub(in crate::app) fn clear(&mut self) {
+        self.undo = None;
+    }
+    pub(crate) fn can_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+}
+
+fn move_file(path: &Path, expected: FileTarget, root: &Path) -> Result<FileTarget, String> {
+    let target = FileTarget::inspect(path).map_err(|e| e.to_string())?;
+    if !target.exists() || expected != target {
+        return Err("The file changed. Reopen it before moving it to Trash.".into());
+    }
+    let trashed = crowbar_fs::move_to_trash_in(target.path(), root)?;
+    FileTarget::inspect(&trashed).map_err(|e| format!("Moved to Trash. Restore it in Files. {e}"))
+}
+
+impl Viewer {
+    pub(crate) fn delete_current(&mut self, cx: &mut Context<Self>) {
+        if !self.can_change_file() {
+            return;
+        }
+        let index = if self.grid.visible {
+            self.collection.selected
+        } else if let Some(i) = self.collection.current {
+            i
+        } else {
+            return;
+        };
+        let Some(path) = self.collection.paths.get(index).cloned() else {
+            return;
+        };
+        let deleting_document = self.path.as_ref() == Some(&path);
+        let expected = if self.grid.visible {
+            self.grid.target(index)
+        } else {
+            self.target.as_ref()
+        };
+        let Some(target) = expected.cloned() else {
+            self.report(
+                "Wait for the preview or open a regular file before moving it to Trash.",
+                cx,
+            );
+            cx.notify();
+            return;
+        };
+        let original = target.path().to_owned();
+        let root = self.trash.root.clone();
+        self.busy = true;
+        self.status = "Moving to Trash…".into();
+        let task = cx
+            .background_executor()
+            .spawn(async move { move_file(&path, target, &root?) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Err(e) => s.report(e, cx),
+                    Ok(entry) => {
+                        let indices = s.collection.remove(index);
+                        s.trash.undo = Some(Removed {
+                            entry,
+                            original,
+                            indices,
+                            from_grid: s.grid.visible,
+                        });
+                        s.reset_tiles();
+                        let status = "Moved to Trash · Ctrl+Z to undo".to_string();
+                        if s.grid.visible {
+                            if deleting_document {
+                                s.clear_document();
+                                s.collection.current = None;
+                            }
+                            s.status = status;
+                            s.reveal_tile();
+                        } else {
+                            s.open_after_mutation(status, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn undo_delete(&mut self, cx: &mut Context<Self>) {
+        if !self.can_change_file() {
+            return;
+        }
+        let Some(removed) = &self.trash.undo else {
+            return;
+        };
+        let entry = removed.entry.clone();
+        let original = removed.original.clone();
+        let root = self.trash.root.clone();
+        self.busy = true;
+        self.status = "Restoring…".into();
+        let task = cx.background_executor().spawn(async move {
+            entry
+                .verify()
+                .map_err(|_| "The Trash item changed. Check Trash in Files.".to_string())?;
+            crowbar_fs::trash::undo_move_in(entry.path(), &root?, &original)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Err(e) => s.report(e, cx),
+                    Ok(path) => {
+                        let Some(removed) = s.trash.undo.take() else {
+                            return;
+                        };
+                        s.collection.restore(&removed.indices, path);
+                        s.reset_tiles();
+                        let status = "Restored from Trash.".to_string();
+                        if s.grid.visible && (removed.from_grid || s.collection.paths.len() > removed.indices.len()) {
+                            s.status = status;
+                            s.reveal_tile();
+                        } else {
+                            s.collection.select(s.collection.selected);
+                            s.open_after_mutation(status, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[gpui::test]
+    fn ordered_playlist_trash_advance_and_restore_do_not_overwrite(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["z.png", "a.png", "m.png"].map(|name| dir.path().join(name));
+        for path in &paths {
+            image::RgbaImage::new(8, 4).save(path).unwrap();
+        }
+        let trash = dir.path().join("Trash");
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(paths.clone(), w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(trash.clone())));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&paths[1])));
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(!paths[1].exists());
+        assert!(trash.join("files/a.png").exists());
+        cx.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&paths[2])));
+        fs::write(&paths[1], b"another file").unwrap();
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(fs::read(&paths[1]).unwrap(), b"another file");
+        assert!(!trash.join("files/a.png").exists());
+        cx.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert_eq!(s.path, Some(dir.path().join("a (copy).png")));
+            assert_eq!(s.position(), Some((1, 3)));
+        });
+        cx.simulate_keystrokes("ctrl-m home");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(!paths[0].exists());
+        assert!(dir.path().join("a (copy).png").exists());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(paths[0].exists());
+    }
+
+    #[gpui::test]
+    fn last_item_can_be_restored_and_failed_undo_remains_available(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one.png");
+        image::RgbaImage::new(4, 4).save(&path).unwrap();
+        let trash = dir.path().join("Trash");
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(trash.clone())));
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(viewer.read(cx).document.is_none()));
+        let info = trash.join("info/one.png.trashinfo");
+        let backup = fs::read(&info).unwrap();
+        fs::remove_file(&info).unwrap();
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(!path.exists());
+        let other = dir.path().join("different.png");
+        fs::write(
+            &info,
+            format!("[Trash Info]\nPath={}\n", crowbar_fs::percent_encode_path(&other)),
+        )
+        .unwrap();
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(!other.exists() && trash.join("files/one.png").exists());
+        fs::write(info, backup).unwrap();
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&path)));
+    }
+
+    #[gpui::test]
+    fn grid_delete_refuses_a_replacement_and_undo_stays_in_the_folder(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        image::RgbaImage::new(4, 4).save(&path).unwrap();
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(dir.path().join("Trash"))));
+        image::RgbaImage::new(5, 5).save(&path).unwrap();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(path.exists());
+        cx.update(|_, cx| assert!(viewer.read(cx).status.contains("changed")));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(!path.exists());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(path.exists());
+        cx.update(|_, cx| assert!(viewer.read(cx).grid.visible));
+    }
+}

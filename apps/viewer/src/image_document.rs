@@ -2,9 +2,9 @@
 //! Bounded, window-independent image loading and view state.
 
 use image::{ImageDecoder, ImageFormat, ImageReader};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 pub(crate) const MAX_SIDE: u32 = 16_384;
@@ -13,7 +13,6 @@ const HEADER_BYTES: u64 = 256 << 10;
 const MAX_SVG_BYTES: u64 = 4 << 20;
 const MAX_DECODE_BYTES: u64 = 160 << 20;
 const MAX_EXIF_BYTES: usize = 256 << 10;
-const MAX_SIBLINGS: usize = 10_000;
 const MAX_SVG_NODES: usize = 20_000;
 const MAX_SVG_SEGMENTS: usize = 200_000;
 const MAX_SVG_DEPTH: usize = 128;
@@ -398,28 +397,6 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
     })
 }
 
-/// Deterministic filesystem-name order, preserving paths that are not UTF-8.
-pub(crate) fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let entries = fs::read_dir(parent).map_err(|e| format!("Cannot list sibling images: {e}"))?;
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        if is_image_path(&path) && entry.file_type().map_err(|e| e.to_string())?.is_file() {
-            paths.push(path);
-            if paths.len() > MAX_SIBLINGS {
-                return Err("This folder has more than 10,000 images; open an image directly.".into());
-            }
-        }
-    }
-    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    Ok(paths)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ViewState {
     pub(crate) zoom: f32,
@@ -482,8 +459,8 @@ impl ViewState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::os::unix::fs::symlink;
+    use std::{fs, io::Write};
 
     #[test]
     fn animated_images_must_still_match_the_inspected_dimensions() {
@@ -704,24 +681,6 @@ mod tests {
         );
         assert!(load_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>"#).is_err());
         assert!(load_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="/dev/zero" width="4" height="4"/></svg>"#).unwrap_err().contains("linked or embedded"));
-    }
-
-    #[test]
-    fn sibling_discovery_is_sorted_and_skips_directories_and_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["z.png", "a.JPG", "note.txt", "middle.tiff"] {
-            fs::write(dir.path().join(name), []).unwrap();
-        }
-        fs::create_dir(dir.path().join("folder.png")).unwrap();
-        symlink("/dev/zero", dir.path().join("pipe.png")).unwrap();
-        let paths = sibling_images(&dir.path().join("z.png")).unwrap();
-        assert_eq!(
-            paths
-                .iter()
-                .map(|p| p.file_name().unwrap().to_str().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["a.JPG", "middle.tiff", "z.png"]
-        );
     }
 
     #[test]
