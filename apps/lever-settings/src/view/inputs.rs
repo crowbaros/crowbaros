@@ -204,7 +204,7 @@ impl LeverSettingsView {
         clear_entry(&self.wiz_new_env_secret_input, cx);
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 21] {
+    fn all_inputs(&self) -> [&Entity<TextInput>; 25] {
         [
             &self.name_input,
             &self.accent_input,
@@ -227,10 +227,14 @@ impl LeverSettingsView {
             &self.wiz_new_env_key_input,
             &self.wiz_new_env_val_input,
             &self.wiz_new_env_secret_input,
+            &self.provider_name_input,
+            &self.provider_base_url_input,
+            &self.provider_model_id_input,
+            &self.provider_secret_input,
         ]
     }
 
-    pub(super) fn sync_input_palettes(&self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_input_palettes(&self, cx: &mut Context<Self>) {
         let p = field_palette(self.palette);
         for input in self.all_inputs() {
             input.update(cx, |i, cx| {
@@ -247,6 +251,48 @@ impl LeverSettingsView {
                 i.set_disabled(disabled);
                 cx.notify();
             });
+        }
+    }
+
+    pub(super) fn pull_provider_inputs(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.providers;
+        let Some(draft) = state.draft.as_mut() else { return };
+        let base = self.provider_base_url_input.read(cx).text();
+        let name = self.provider_name_input.read(cx).text();
+        let model = self.provider_model_id_input.read(cx).text();
+        let pending = !self.provider_secret_input.read(cx).is_empty();
+        if draft.base_url.as_deref() != Some(base) {
+            draft.allow_insecure_http = false;
+            draft.base_url = Some(base.into());
+        } else if name == draft.name && draft.default_model.as_deref() == Some(model) && pending == state.secret_pending
+        {
+            return;
+        }
+        draft.name = name.into();
+        draft.default_model = Some(model.into());
+        state.secret_pending = pending;
+        if pending {
+            state.secret_clear = false;
+        }
+        self.state.notice = None;
+        cx.notify();
+    }
+
+    pub(super) fn sync_provider_inputs(&self, cx: &mut Context<Self>) {
+        clear_entry(&self.provider_secret_input, cx);
+        if let Some(p) = self.providers.draft.as_ref() {
+            for (input, value) in [
+                (&self.provider_name_input, p.name.as_str()),
+                (&self.provider_base_url_input, p.base_url.as_deref().unwrap_or_default()),
+                (
+                    &self.provider_model_id_input,
+                    p.default_model.as_deref().unwrap_or_default(),
+                ),
+            ] {
+                if input.read(cx).text() != value {
+                    input.update(cx, |i, cx| i.set_text(value, cx));
+                }
+            }
         }
     }
 

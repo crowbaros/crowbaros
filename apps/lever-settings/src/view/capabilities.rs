@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+
+use crate::state::CapabilityTarget;
+use crate::view::LeverSettingsView;
+use crate::view::widgets::{WidgetCtx, page, page_title, section_title, settings_group, settings_row, subtle_button};
+use crowbar_protocol::lever::{CapabilityAvailability, CapabilityResolvedTarget, CapabilitySettings};
+use crowbar_ui::UiPalette;
+use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
+
+pub(crate) fn render(
+    view: &LeverSettingsView,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> impl IntoElement {
+    let settings = &view.providers;
+    let enabled = view.state.connected && settings.connected && settings.error.is_none();
+    let image = &settings.status.image_generation;
+    let mut configured = image.configured.clone();
+    if let CapabilityTarget::Provider { provider, model } = &mut configured
+        && model.is_none()
+        && let Some(p) = image.providers.iter().find(|p| &p.id == provider)
+    {
+        *model = Some(p.default_model.clone());
+    }
+    let mut choices = vec![
+        ("Automatic".to_string(), CapabilityTarget::Auto),
+        ("Off".to_string(), CapabilityTarget::Off),
+    ];
+    for harness in image.harnesses.iter().filter(|h| h.ready) {
+        choices.push((
+            format!("Harness · {}", harness.name),
+            CapabilityTarget::Harness {
+                instance: harness.instance.clone(),
+            },
+        ));
+    }
+    for p in image.providers.iter().filter(|p| p.enabled) {
+        let pinned = match &image.configured {
+            CapabilityTarget::Provider { provider, model } if provider == &p.id => model.as_ref(),
+            _ => None,
+        };
+        let models = std::iter::once(&p.default_model)
+            .chain(p.models.iter().filter(|m| **m != p.default_model))
+            .chain(pinned.filter(|m| **m != p.default_model && !p.models.contains(m)));
+        for model in models {
+            choices.push((
+                format!("Provider · {} / {}", p.name, model),
+                CapabilityTarget::Provider {
+                    provider: p.id.clone(),
+                    model: Some(model.clone()),
+                },
+            ));
+        }
+    }
+    let status = match image.state {
+        CapabilityAvailability::Off => "Image generation is off.".to_string(),
+        CapabilityAvailability::Ambiguous => {
+            "More than one target is ready. Choose a Harness or a Provider and Model.".into()
+        }
+        CapabilityAvailability::Ready => match image.resolved.as_ref() {
+            Some(CapabilityResolvedTarget::Provider {
+                provider_name, model, ..
+            }) => format!("Image generation uses {provider_name} · {model}."),
+            Some(CapabilityResolvedTarget::Harness { name, .. }) => format!("Image generation uses Harness · {name}."),
+            None => "Image generation is ready.".into(),
+        },
+        CapabilityAvailability::Unavailable => image
+            .reason
+            .clone()
+            .unwrap_or_else(|| "No image generation target is available.".into()),
+    };
+    let mut targets = settings_group(palette).child(
+        div()
+            .id("capability-routing-status")
+            .px(px(16.))
+            .py(px(12.))
+            .role(Role::Status)
+            .aria_label(status.clone())
+            .text_color(rgb(palette.text))
+            .child(status),
+    );
+    for (i, (label, target)) in choices.into_iter().enumerate() {
+        let id = format!("capability-target-{i}");
+        let focus = view.focus_for(&id, cx);
+        let selected = configured == target;
+        let button = subtle_button(
+            id,
+            if selected { "Selected" } else { "Use" },
+            selected,
+            false,
+            enabled,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, move |this, _, cx| {
+                this.state.refusal_error = None;
+                match this.backend.set_capabilities(CapabilitySettings {
+                    image_generation: target.clone(),
+                }) {
+                    Ok(status) => this.apply_provider_update(status, cx),
+                    Err(error) => this.state.refusal_error = Some(error.to_string()),
+                }
+                cx.notify();
+            }),
+        )
+        .role(Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .aria_toggled(if selected {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        });
+        targets = targets.child(settings_row(div().truncate().child(label), None, button, palette));
+    }
+    page(&view.state, palette)
+        .child(page_title("Capabilities", palette))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(section_title("Image generation", palette))
+                .child(targets),
+        )
+}

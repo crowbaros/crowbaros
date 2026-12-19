@@ -228,6 +228,13 @@ impl FakeBackend {
 }
 
 impl LeverBackend for FakeBackend {
+    fn capability_request(
+        &self,
+        _: crowbar_protocol::lever::ClientRequest,
+    ) -> Result<crowbar_protocol::lever::CapabilityStatus, BackendError> {
+        unreachable!()
+    }
+
     fn status(&self) -> Result<StatusInfo, BackendError> {
         let mut inner = self.inner.lock().unwrap();
         Self::take_refusal(&mut inner)?;

@@ -2,7 +2,7 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, and the Agent's surface.
+threads, image generation and the Agent's surface.
 
 ## Build and run on Void
 
@@ -24,6 +24,8 @@ You can also open directly on a specific page:
 ```sh
 crowbaros-lever-settings --page harnesses
 crowbaros-lever-settings --page projects
+crowbaros-lever-settings --page providers
+crowbaros-lever-settings --page capabilities
 crowbaros-lever-settings crowbar-lever-settings://projects/p-book
 crowbaros-lever-settings crowbar-lever-settings://harnesses
 ```
@@ -40,6 +42,10 @@ The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
 `project-limits` and `general`. Check availability with `connecting`,
 `stopped` and `settings-error`. The Claude Code scenes simulate the install
 with `install-confirm`, `installing`, `install-failed` and `installed`.
+Provider scenes are `providers-empty`, `providers-configured`,
+`providers-locked`, `providers-http` and `providers-unsaved`. Capability scenes are
+`capabilities-automatic`, `capabilities-ambiguous`, `capabilities-harness`,
+`capabilities-provider` and `capabilities-off`.
 
 ## Pages and live sync
 
@@ -177,6 +183,23 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `save_drawer_place` on the person's launcher socket. The shell uses the
   same operation on its own socket. If the launcher cannot be reached or
   refuses, the window says so and keeps showing the saved place.
+
+- **Providers** manages OpenAI Images and Google Gemini. Set a name, base
+  URL and default Model ID. For a local OpenAI-compatible server that needs
+  no authentication, turn off **Require an API key**. Plain HTTP outside
+  loopback requires explicit consent for that address.
+  Enter or replace an API key in the masked field, or choose **Clear API key**,
+  then **Save Provider**. Lever keeps the key in the keyring. Settings shows
+  **Set in keyring**, **Not set** or **Locked**. Removing a Provider also
+  removes its key and returns a selection that used it to **Automatic**.
+  Switching Providers, leaving the page or closing asks before discarding
+  edits. If another window changes the same Provider, discard the draft to
+  load the latest settings.
+- **Capabilities** changes **Image generation** immediately. **Automatic**
+  names the sole ready target or asks you to choose when several are ready.
+  Select a specific Harness, a Provider and Model, or **Off**. Settings reads
+  `capability-status` after subscribing to Lever's `watch` stream so both pages
+  follow changes from other clients.
 
 ## Saving and keyboard navigation
 

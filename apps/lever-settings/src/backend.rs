@@ -10,9 +10,9 @@ use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
-    ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, ProjectSummary, Reply, SecretValue, ServerMessage,
-    SetProjectStart, StatusInfo, TitleModel, read_reply,
+    CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig,
+    HarnessInstanceStatus, InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, ProjectSummary, ProviderConfig,
+    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -65,6 +65,8 @@ pub(crate) enum LiveEvent {
     Models(Box<Offer>),
     Projects(Result<Vec<ProjectSummary>, String>),
     DrawerPlace(DrawerPlace),
+    Providers(Box<CapabilityStatus>),
+    ProviderError(String),
 }
 
 pub(crate) trait LeverBackend: Send + Sync {
@@ -134,6 +136,32 @@ pub(crate) trait LeverBackend: Send + Sync {
     ) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
+    fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError>;
+    fn add_provider(
+        &self,
+        provider: ProviderConfig,
+        api_key: Option<SecretValue>,
+    ) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::AddProvider { provider, api_key })
+    }
+    fn update_provider(&self, provider: ProviderConfig) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::UpdateProvider { provider })
+    }
+    fn remove_provider(&self, id: &str) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::RemoveProvider { id: id.into() })
+    }
+    fn set_provider_secret(&self, id: &str, value: SecretValue) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::SetProviderSecret {
+            provider: id.into(),
+            value,
+        })
+    }
+    fn remove_provider_secret(&self, id: &str) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::RemoveProviderSecret { provider: id.into() })
+    }
+    fn set_capabilities(&self, capabilities: CapabilitySettings) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::SetCapabilities { capabilities })
+    }
 }
 
 pub(crate) struct LiveLeverBackend {
@@ -247,26 +275,39 @@ impl LiveLeverBackend {
                                 )));
                             }
                         };
-                        stream
-                            .write_frame_before(&ClientRequest::Projects { watch: true }, deadline)
-                            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
-                        let projects = read_reply(
-                            &mut stream,
-                            |stream| {
-                                stream
-                                    .read_frame_before(deadline)
-                                    .map_err(|e| BackendError::Disconnected(e.to_string()))
-                            },
-                            |_, event| {
-                                initial_events.extend(live_event(event));
-                                Ok(())
-                            },
-                        )?;
-                        initial_events.push(LiveEvent::Projects(match projects {
-                            Reply::Projects { projects, .. } => Ok(projects),
-                            Reply::Error { message, .. } => Err(message),
-                            _ => Err("Lever could not list projects. Reopen Lever Settings to try again.".into()),
-                        }));
+                        for request in [ClientRequest::CapabilityStatus, ClientRequest::Projects { watch: true }] {
+                            stream
+                                .write_frame_before(&request, deadline)
+                                .map_err(|e| BackendError::Disconnected(e.to_string()))?;
+                            let reply = read_reply(
+                                &mut stream,
+                                |stream| {
+                                    stream
+                                        .read_frame_before(deadline)
+                                        .map_err(|e| BackendError::Disconnected(e.to_string()))
+                                },
+                                |_, event| {
+                                    initial_events.extend(live_event(event));
+                                    Ok(())
+                                },
+                            )?;
+                            initial_events.push(match (request, reply) {
+                                (ClientRequest::CapabilityStatus, Reply::CapabilityStatus(status)) => {
+                                    LiveEvent::Providers(Box::new(status))
+                                }
+                                (ClientRequest::CapabilityStatus, Reply::Error { message, .. }) => {
+                                    LiveEvent::ProviderError(message)
+                                }
+                                (ClientRequest::CapabilityStatus, _) => {
+                                    LiveEvent::ProviderError("Lever could not read the capability settings.".into())
+                                }
+                                (_, Reply::Projects { projects, .. }) => LiveEvent::Projects(Ok(projects)),
+                                (_, Reply::Error { message, .. }) => LiveEvent::Projects(Err(message)),
+                                _ => LiveEvent::Projects(Err(
+                                    "Lever could not list projects. Reopen Lever Settings to try again.".into(),
+                                )),
+                            });
+                        }
                         Ok((status, snapshot))
                     })();
 
@@ -355,6 +396,7 @@ fn live_event(event: Event) -> Option<LiveEvent> {
         Event::Instances(snapshot) => Some(LiveEvent::Instances(Box::new(snapshot))),
         Event::Models(offer) => Some(LiveEvent::Models(Box::new(offer))),
         Event::Projects { projects } => Some(LiveEvent::Projects(Ok(projects))),
+        Event::CapabilityStatus(status) => Some(LiveEvent::Providers(Box::new(status))),
         _ => None,
     }
 }
@@ -625,6 +667,15 @@ impl LeverBackend for LiveLeverBackend {
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to set-title-model: {other:?}"
             ))),
+        }
+    }
+
+    fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {
+        match self.request(&request)? {
+            Reply::CapabilityStatus(status) => Ok(status),
+            _ => Err(BackendError::Transport(
+                "Lever did not confirm the capability settings.".into(),
+            )),
         }
     }
 
@@ -1109,6 +1160,15 @@ mod tests {
 
             let req: ClientRequest =
                 serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+            assert_eq!(req, ClientRequest::CapabilityStatus);
+            stream
+                .write_all(&encode_frame(&ServerMessage::Reply(Reply::CapabilityStatus(
+                    test_capability_status(),
+                ))))
+                .unwrap();
+
+            let req: ClientRequest =
+                serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
             assert_eq!(req, ClientRequest::Projects { watch: true });
             let mut updated = sample_snapshot();
             updated.instances[0].config.name = "OpenCode Edited".into();
@@ -1136,6 +1196,11 @@ mod tests {
                     projects: vec![book],
                 })))
                 .unwrap();
+            stream
+                .write_all(&encode_frame(&ServerMessage::Event(Event::CapabilityStatus(
+                    test_capability_status(),
+                ))))
+                .unwrap();
 
             drop(stream);
         });
@@ -1155,6 +1220,9 @@ mod tests {
             }
             other => panic!("expected Connected, got {other:?}"),
         }
+        assert!(
+            matches!(rx.recv_blocking().unwrap(), LiveEvent::Providers(status) if *status == test_capability_status())
+        );
         match rx.recv_blocking().unwrap() {
             LiveEvent::Instances(snapshot) => {
                 assert_eq!(snapshot.instances[0].config.name, "OpenCode Edited");
@@ -1163,12 +1231,112 @@ mod tests {
         }
         assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows.is_empty()));
         assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows[0].id == "p-book"));
+        assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Providers(status) if status.settings_error.is_none()));
         match rx.recv_blocking().unwrap() {
             LiveEvent::Disconnected(_) => {}
             other => panic!("expected Disconnected after server drop, got {other:?}"),
         }
 
         drop(rx);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_capability_status() -> CapabilityStatus {
+        CapabilityStatus {
+            image_generation: crowbar_protocol::lever::ImageGenerationStatusWire {
+                state: crowbar_protocol::lever::CapabilityAvailability::Unavailable,
+                configured: crowbar_protocol::lever::CapabilityTarget::Auto,
+                resolved: None,
+                reason: Some("No Provider".into()),
+                reason_code: Some(crowbar_protocol::lever::CapabilityReason::NoBackend),
+                providers: vec![],
+                harnesses: vec![],
+            },
+            settings_error: None,
+        }
+    }
+
+    #[test]
+    fn live_backend_roundtrips_typed_provider_capability_requests() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-providers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let provider = ProviderConfig {
+            id: "openai-images".into(),
+            kind: crowbar_protocol::lever::ProviderKind::OpenaiImages,
+            name: "OpenAI Images".into(),
+            base_url: None,
+            api_key_secret: Some("API_KEY".into()),
+            default_model: Some("gpt-image-1".into()),
+            models: vec!["gpt-image-1".into()],
+            enabled: true,
+            allow_insecure_http: false,
+        };
+        let settings = CapabilitySettings {
+            image_generation: crowbar_protocol::lever::CapabilityTarget::Off,
+        };
+        let expected_settings = settings.clone();
+        let expected_provider = provider.clone();
+        let server = std::thread::spawn(move || {
+            let expected = 7;
+            for index in 0..expected {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                    .unwrap();
+                let request: ClientRequest =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                match index {
+                    0 => assert_eq!(request, ClientRequest::CapabilityStatus),
+                    1 => assert!(
+                        matches!(request, ClientRequest::AddProvider {provider, api_key:Some(value)} if provider == expected_provider && value.as_str() == "placeholder")
+                    ),
+                    2 => assert!(
+                        matches!(request, ClientRequest::UpdateProvider {provider} if provider == expected_provider)
+                    ),
+                    3 => assert_eq!(
+                        request,
+                        ClientRequest::RemoveProvider {
+                            id: "openai-images".into()
+                        }
+                    ),
+                    4 => assert!(
+                        matches!(request, ClientRequest::SetProviderSecret { provider, value } if provider == "openai-images" && value.as_str() == "replacement")
+                    ),
+                    5 => assert_eq!(
+                        request,
+                        ClientRequest::RemoveProviderSecret {
+                            provider: "openai-images".into()
+                        }
+                    ),
+                    6 => assert!(
+                        matches!(request, ClientRequest::SetCapabilities { capabilities } if capabilities == expected_settings)
+                    ),
+                    _ => unreachable!(),
+                }
+                stream
+                    .write_all(&encode_frame(&ServerMessage::Reply(Reply::CapabilityStatus(
+                        test_capability_status(),
+                    ))))
+                    .unwrap();
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        backend.capability_request(ClientRequest::CapabilityStatus).unwrap();
+        backend
+            .add_provider(provider.clone(), Some(SecretValue::new("placeholder")))
+            .unwrap();
+        backend.update_provider(provider).unwrap();
+        backend.remove_provider("openai-images").unwrap();
+        backend
+            .set_provider_secret("openai-images", SecretValue::new("replacement"))
+            .unwrap();
+        backend.remove_provider_secret("openai-images").unwrap();
+        backend.set_capabilities(settings).unwrap();
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

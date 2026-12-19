@@ -7,6 +7,8 @@ pub(super) enum Icon {
     Threads,
     Projects,
     General,
+    Providers,
+    Capabilities,
     Star(bool),
     Earlier,
     Later,
@@ -32,6 +34,10 @@ impl Icon {
             Self::Harnesses => "M3 7 12 3 21 7 12 11Z M3 12 12 16 21 12 M3 17 12 21 21 17",
             Self::Threads => "M8 18 3 21V6Q3 3 6 3H18Q21 3 21 6V15Q21 18 18 18Z M8 8H16 M8 13H13",
             Self::Projects => "M3 6Q3 4 5 4H10L13 7H19Q21 7 21 9V18Q21 20 19 20H5Q3 20 3 18Z M3 10H21",
+            Self::Providers => "M4 4H20V10H4Z M4 14H20V20H4Z M7 7H9 M7 17H9",
+            Self::Capabilities => {
+                "M3 12H9Q12 12 12 9V7Q12 5 14 5H21 M17 1L21 5L17 9 M9 12Q12 12 12 15V17Q12 19 14 19H21 M17 15L21 19L17 23"
+            }
             Self::General => {
                 "M3 7H7 M13 7H21 M3 17H12 M18 17H21 M7 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M12 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"
             }

@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: MIT
+
+use super::{LeverSettingsView, inputs, widgets::*};
+use crate::state::{PendingConfirm, ProviderDestination};
+use crowbar_protocol::lever::{
+    DEFAULT_PROVIDER_SECRET_NAME, ProviderKeyStatus, ProviderKind, SecretValue, check_base_url,
+};
+use crowbar_ui::{TextInput, UiPalette};
+use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
+
+fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) {
+    let state = &mut view.providers;
+    let Some(mut provider) = state.draft.clone() else {
+        return;
+    };
+    let id = provider.id.clone();
+    let secret = state
+        .secret_pending
+        .then(|| SecretValue::new(view.provider_secret_input.update(cx, TextInput::take_text)));
+    state.secret_pending = false;
+    view.state.refusal_error = None;
+    if secret.is_some() && !provider.needs_secret() {
+        provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.into());
+    }
+    let clear = state.secret_clear;
+    let mut saved_config = false;
+    let result = if let Some(base) = &state.draft_base {
+        let updated = if &provider != base {
+            view.backend.update_provider(provider).map(|status| {
+                saved_config = true;
+                state.apply_status(status);
+                state.reset_draft();
+            })
+        } else {
+            Ok(())
+        };
+        updated.and_then(|()| {
+            if let Some(value) = secret {
+                view.backend.set_provider_secret(&id, value)
+            } else if clear {
+                view.backend.remove_provider_secret(&id)
+            } else {
+                Ok(state.status.clone())
+            }
+        })
+    } else {
+        view.backend.add_provider(provider, secret)
+    };
+    match result {
+        Ok(status) => {
+            state.apply_status(status);
+            state.select(Some(id));
+            view.state.notice = Some("Saved Provider settings.".into());
+            view.sync_provider_inputs(cx);
+            view.focus_provider(window, cx);
+        }
+        Err(error) => {
+            view.state.refusal_error = Some(if saved_config {
+                view.sync_provider_inputs(cx);
+                format!("Provider saved, but the API key could not be changed. {error}")
+            } else {
+                error.to_string()
+            });
+        }
+    }
+    cx.notify();
+}
+
+fn key_label(status: ProviderKeyStatus) -> &'static str {
+    if status == ProviderKeyStatus::NotRequired {
+        ProviderKeyStatus::NotSet.label()
+    } else {
+        status.label()
+    }
+}
+
+pub(crate) fn render(
+    view: &LeverSettingsView,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> impl IntoElement {
+    let state = &view.providers;
+    let enabled = view.state.connected && state.connected && state.error.is_none();
+    let mut list = settings_group(palette);
+    if state.status.image_generation.providers.is_empty() && enabled {
+        list = list.child(
+            div()
+                .id("providers-empty")
+                .px(px(16.))
+                .py(px(12.))
+                .role(Role::Status)
+                .aria_label("No Providers configured")
+                .text_color(rgb(palette.muted))
+                .child("No Providers configured yet."),
+        );
+    }
+    for provider in &state.status.image_generation.providers {
+        let id = provider.id.clone();
+        let selected = state.selected_id.as_ref() == Some(&id);
+        let key = format!("provider-row-{id}");
+        let focus = view.focus_for(&key, cx);
+        let key_status = key_label(provider.key_status);
+        let detail = if provider.insecure_http_warning {
+            format!("{key_status} · Plain HTTP")
+        } else {
+            key_status.to_string()
+        };
+        let label = format!("{} · {detail}", provider.name);
+        let row = div()
+            .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(selected)
+            .w_full()
+            .px(px(14.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .when(selected, |d| d.bg(gpui::rgba(palette.selection_bg())))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(provider.name.clone()))
+                    .child(
+                        div()
+                            .text_color(rgb(palette.muted))
+                            .text_size(px(crowbar_ui::TEXT_SUPPORTING))
+                            .child(detail),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(palette.muted))
+                    .text_size(px(crowbar_ui::TEXT_TECHNICAL))
+                    .child(provider.base_url.clone()),
+            );
+        list = list.child(attach_activation(
+            row,
+            &focus,
+            focus.is_focused(window),
+            enabled,
+            false,
+            palette,
+            view.action_cb(cx, move |this, w, cx| {
+                if selected {
+                    this.focus_provider(w, cx);
+                } else {
+                    this.open_provider(ProviderDestination::Existing(id.clone()), w, cx);
+                }
+            }),
+        ));
+    }
+    let mut add = div().flex().flex_wrap().gap(px(8.));
+    for kind in ProviderKind::ALL {
+        let id = format!("providers-add-{}", kind.as_str());
+        let focus = view.focus_for(&id, cx);
+        add = add.child(subtle_button(
+            id,
+            format!("Add {}", kind.label()),
+            false,
+            false,
+            enabled,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, move |this, w, cx| {
+                this.open_provider(ProviderDestination::New(kind), w, cx);
+            }),
+        ));
+    }
+    let page = page(&view.state, palette)
+        .child(page_title("Providers", palette))
+        .child(div().flex().flex_col().gap(px(8.)).child(list).child(add));
+    let Some(provider) = &state.draft else { return page };
+    let key_status = state
+        .selected_status()
+        .map_or(ProviderKeyStatus::NotSet, |p| p.key_status);
+    let status = if state.secret_clear {
+        "Remove on save"
+    } else {
+        key_label(key_status)
+    };
+    let secret_control = if state.locked() {
+        div()
+            .text_color(rgb(palette.muted))
+            .child("Unlock the keyring to edit this key.")
+            .into_any_element()
+    } else {
+        input_field(view.provider_secret_input.clone()).into_any_element()
+    };
+    let mut body = settings_group(palette)
+        .child(settings_row(
+            "Provider name",
+            Some(provider.kind.label()),
+            input_field(view.provider_name_input.clone()),
+            palette,
+        ))
+        .child(settings_row(
+            "Base URL",
+            Some("Leave blank for the standard endpoint."),
+            input_field(view.provider_base_url_input.clone()),
+            palette,
+        ));
+    let warning = check_base_url(provider.effective_base_url()).is_ok_and(|url| url.is_insecure());
+    if warning {
+        let focus = view.focus_for("providers-http", cx);
+        let warning = "Plain HTTP sends API keys and images to another machine without encryption.";
+        body = body.child(settings_row(
+            div()
+                .id("providers-http-warning")
+                .role(Role::Alert)
+                .aria_label(warning)
+                .child(warning),
+            Some("Allow plain HTTP for this address"),
+            switch(
+                "providers-http",
+                "Allow plain HTTP",
+                provider.allow_insecure_http,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, |this, _, cx| {
+                    if let Some(draft) = this.providers.draft.as_mut() {
+                        draft.allow_insecure_http = !draft.allow_insecure_http;
+                    }
+                    cx.notify();
+                }),
+            ),
+            palette,
+        ));
+    }
+    body = body
+        .child(settings_row(
+            "Default Model ID",
+            None,
+            input_field(view.provider_model_id_input.clone()),
+            palette,
+        ))
+        .child(settings_row("API key", Some(status), secret_control, palette));
+    if provider.kind == ProviderKind::OpenaiImages
+        && !state.locked()
+        && key_status != ProviderKeyStatus::Set
+        && !state.secret_pending
+    {
+        let focus = view.focus_for("providers-auth", cx);
+        body = body.child(settings_row(
+            "Require an API key",
+            Some("Turn off for a server without authentication."),
+            switch(
+                "providers-auth",
+                "Require an API key",
+                provider.needs_secret(),
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, |this, _, cx| {
+                    if let Some(draft) = this.providers.draft.as_mut() {
+                        draft.api_key_secret = (!draft.needs_secret()).then(|| DEFAULT_PROVIDER_SECRET_NAME.into());
+                    }
+                    cx.notify();
+                }),
+            ),
+            palette,
+        ));
+    }
+    let save = view.focus_for("providers-save", cx);
+    let discard = view.focus_for("providers-discard", cx);
+    let remove = view.focus_for("providers-remove", cx);
+    let clear = view.focus_for("providers-clear-secret", cx);
+    let dirty = state.draft_is_dirty();
+    if state.conflict() {
+        let warning = "This Provider changed elsewhere. Discard your edits to load the latest settings.";
+        body = body.child(
+            div()
+                .id("provider-conflict")
+                .role(Role::Alert)
+                .aria_label(warning)
+                .px(px(16.))
+                .child(warning),
+        );
+    }
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(subtle_button(
+            "providers-save",
+            "Save Provider",
+            true,
+            false,
+            enabled
+                && dirty
+                && !state.conflict()
+                && !provider.name.trim().is_empty()
+                && (!warning || provider.allow_insecure_http),
+            WidgetCtx::new(&save, save.is_focused(window), palette),
+            view.action_cb(cx, save_provider),
+        ))
+        .child(subtle_button(
+            "providers-discard",
+            "Discard",
+            false,
+            false,
+            dirty,
+            WidgetCtx::new(&discard, discard.is_focused(window), palette),
+            view.action_cb(cx, |this, w, cx| {
+                this.open_provider(ProviderDestination::Discard, w, cx);
+            }),
+        ))
+        .child(subtle_button(
+            "providers-clear-secret",
+            "Clear API key",
+            false,
+            false,
+            enabled && key_status == ProviderKeyStatus::Set && !state.secret_clear,
+            WidgetCtx::new(&clear, clear.is_focused(window), palette),
+            view.action_cb(cx, |this, w, cx| {
+                this.providers.secret_clear = true;
+                this.providers.secret_pending = false;
+                inputs::clear_entry(&this.provider_secret_input, cx);
+                w.focus(&this.focus_for("providers-save", cx), cx);
+                cx.notify();
+            }),
+        ))
+        .child(subtle_button(
+            "providers-remove",
+            "Remove Provider",
+            false,
+            true,
+            enabled && !dirty && !state.locked() && state.selected_id.is_some(),
+            WidgetCtx::new(&remove, remove.is_focused(window), palette),
+            view.action_cb(cx, |this, _, cx| {
+                if let Some(p) = this.providers.selected_status() {
+                    this.state.confirm = Some(PendingConfirm::RemoveProvider {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                    });
+                }
+                cx.notify();
+            }),
+        ));
+    page.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_title(
+                if state.selected_id.is_some() {
+                    "Provider details"
+                } else {
+                    "New Provider"
+                },
+                palette,
+            ))
+            .child(body)
+            .child(actions),
+    )
+}
