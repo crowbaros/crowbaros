@@ -1852,10 +1852,15 @@ When an edit conflicts with a change to the settings file, read the
 current settings before retrying.
 
 For example, a local OpenAI-compatible server can run without an API key.
-Send each request separately.
+First add the server.
 
 ```json
 {"op":"add-provider","provider":{"id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"}}
+```
+
+Then select it for image generation.
+
+```json
 {"op":"set-capabilities","capabilities":{"image_generation":{"mode":"provider","provider":"local","model":"illustrator"}}}
 ```
 

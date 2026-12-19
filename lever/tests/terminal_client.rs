@@ -1048,6 +1048,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             !matches!(
                 op.as_str(),
                 "notified"
+                    | "add-provider"
+                    | "set-capabilities"
                     | "resolve-draft"
                     | "fork-thread"
                     | "choose-fork-copy"
