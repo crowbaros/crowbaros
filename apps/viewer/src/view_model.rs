@@ -608,8 +608,8 @@ mod tests {
             let down = step_pdf_zoom(current, false);
             prop_assert!((current..=16.).contains(&up));
             prop_assert!((0.01..=current).contains(&down));
-            prop_assert!(up > current || current == 16.);
-            prop_assert!(down < current || current == 0.01);
+            prop_assert!(up > current || current >= 16.);
+            prop_assert!(down < current || current <= 0.01);
         }
 
         #[test]
