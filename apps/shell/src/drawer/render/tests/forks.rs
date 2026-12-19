@@ -1228,3 +1228,148 @@ fn a_click_on_the_model_chip_over_the_header_menu_only_closes_the_menu(cx: &mut 
     assert!(view.read_with(win, |v, _| v.picker_open));
     assert!(!header_menu_open(&view, win));
 }
+
+#[gpui::test]
+fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut TestAppContext) {
+    use chrono::TimeZone;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let same_day_ts = chrono::Local
+        .timestamp_opt(now, 0)
+        .single()
+        .unwrap()
+        .date_naive()
+        .and_hms_opt(16, 18, 0)
+        .and_then(|dt| chrono::Local.from_local_datetime(&dt).single())
+        .unwrap()
+        .timestamp();
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        let mut ctrl = AgentController::restore(Default::default(), 12);
+        ctrl.handle_event(AgentEvent::Connected {
+            status: StatusInfo {
+                lever_version: "test".into(),
+                harness_started: true,
+                harnesses: vec!["Codex".into()],
+                harness_ids: vec!["work".into()],
+                free_hosted_models: false,
+                models_chosen: true,
+                default_mode: None,
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                settings_error: None,
+            },
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"t-source","title":"Color picker","cwd":"/work/site","project":"site","turns":2,"last_reply":2}
+            ]}))
+            .unwrap(),
+        );
+        ctrl.handle_event(
+            parse_agent_event(
+                &json!({"reply":"projects","projects":[{"id":"site","name":"Site","primary":"/work/site"}]}),
+            )
+            .unwrap(),
+        );
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-source".into())));
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply": "resumed",
+                "thread": "t-source",
+                "cwd": "/work/site",
+                "turns": [
+                    {
+                        "turn": 1,
+                        "message": "First prompt",
+                        "answer": "First answer",
+                        "state": "done",
+                        "started": same_day_ts,
+                        "ended": same_day_ts + 5,
+                        "steered": [
+                            {"text": "Add wheel", "at": 5, "created_at": same_day_ts + 60}
+                        ]
+                    },
+                    {
+                        "turn": 2,
+                        "message": "Second prompt",
+                        "answer": "Second answer",
+                        "state": "done",
+                        "started": same_day_ts + 120,
+                        "ended": same_day_ts + 125
+                    }
+                ]
+            }))
+            .unwrap(),
+        );
+        m.agent = ctrl;
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 960., false, cx));
+    win.simulate_resize(size(px(960.), px(860.)));
+    win.run_until_parked();
+
+    let expected_time = crate::drawer::render::turn::format_message_time(same_day_ts, now).unwrap();
+    assert_eq!(expected_time, "4:18 PM");
+    let earlier_day = same_day_ts - 86_400 * 2;
+    let earlier_day_text = crate::drawer::render::turn::format_message_time(earlier_day, now).unwrap();
+    assert!(
+        earlier_day_text.ends_with("4:18 PM") && earlier_day_text.contains(','),
+        "{earlier_day_text}"
+    );
+    let earlier_year = same_day_ts - 86_400 * 400;
+    let earlier_year_text = crate::drawer::render::turn::format_message_time(earlier_year, now).unwrap();
+    assert!(earlier_year_text.matches(',').count() == 2, "{earlier_year_text}");
+
+    click_drawer_control(&view, win, "message-copy:2");
+    assert_eq!(
+        win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("Second prompt".to_string())
+    );
+    assert!(view.read_with(win, |v, _| v.is_copied("message-copy:t-source:2")));
+
+    click_drawer_control(&view, win, "message-link:2");
+    assert_eq!(
+        win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("crowbar-thread://t-source#turn-2".to_string())
+    );
+    assert!(view.read_with(win, |v, _| v.is_copied("message-link:t-source:2")));
+
+    click_drawer_control(&view, win, "message-link:1:steer-0");
+    assert_eq!(
+        win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("crowbar-thread://t-source#turn-1-steer-1".to_string())
+    );
+
+    click_drawer_control(&view, win, "message-menu:2:message");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let menu_labels: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::MenuItem)
+        .filter_map(|(_, n)| n.label())
+        .collect();
+    assert_eq!(
+        menu_labels,
+        vec!["Branch from here", "Edit in fork", "Copy message", "Copy link"]
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+
+    click_drawer_control(&view, win, "message-edit:1");
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), None);
+        assert_eq!(agent.state().draft_project().map(|p| p.id.as_str()), Some("site"));
+        assert_eq!(agent.current_draft(), "First prompt");
+    });
+}

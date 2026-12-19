@@ -155,9 +155,9 @@ impl AgentSurface {
                 .child(self.thread_control(id))
                 .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                     cx.stop_propagation();
-                    this.open_thread_link(keyboard.clone(), w, cx);
+                    this.open_thread_link(keyboard.clone(), None, w, cx);
                 }))
-                .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), w, cx))),
+                .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), None, w, cx))),
             );
         }
         group
@@ -174,7 +174,8 @@ impl AgentSurface {
         let fork = current.fork.as_ref()?;
         let source = state.threads().iter().find(|t| !t.archived && t.thread == fork.thread);
         let label = format!(
-            "From {} · {}",
+            "{} {} · {}",
+            if fork.before { "Edited from" } else { "From" },
             source_label(fork.point),
             source.map_or("Source unavailable", |t| t.title.as_str())
         );
@@ -236,7 +237,8 @@ impl AgentSurface {
         }
         let row = active(state)?;
         let fork = row.fork.as_ref()?;
-        let fresh = row.turns == fork.point.turn && state.turns().last()?.turn == fork.point.turn;
+        let inherited = fork.inherited_turns();
+        let fresh = row.turns == inherited && state.turns().last().is_some_and(|t| t.turn == inherited);
         if fork.native && fork.copy.is_none() {
             return None;
         }
@@ -246,7 +248,7 @@ impl AgentSurface {
         } else {
             format!("Working in {folder}")
         };
-        let detail = if fresh && fork.copy.is_none() && fork.point.message == ForkMessage::Reply {
+        let detail = if fresh && fork.copy.is_none() && fork.at_turn_boundary() {
             "If the harness cannot fork here, the Agent starts with up to 64 KiB of conversation text and can read the rest on demand."
         } else {
             "Separate session · Up to 64 KiB of conversation text at the start. The Agent can read the rest on demand."

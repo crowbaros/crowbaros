@@ -90,6 +90,31 @@ impl Line {
     }
 }
 
+/// Returns a valid bare `crowbar-thread://...` address starting at byte offset `at`
+/// in `source`, when it sits on a whitespace or start-of-line boundary.
+pub(crate) fn bare_thread_link_at(source: &str, at: usize, start_boundary: bool) -> Option<&str> {
+    let rest = source.get(at..)?;
+    if !rest.starts_with(crowbar_protocol::lever::THREAD_LINK_PREFIX) {
+        return None;
+    }
+    let on_boundary = match source[..at].chars().next_back() {
+        Some(ch) => ch.is_whitespace(),
+        None => start_boundary,
+    };
+    if !on_boundary {
+        return None;
+    }
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        .unwrap_or(rest.len());
+    let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+    matches!(
+        LinkTarget::parse(address),
+        LinkTarget::Thread(_) | LinkTarget::Message(_, _)
+    )
+    .then_some(address)
+}
+
 /// Reads one line's worth of words: `**strong**`, `*emphasis*`, `~~struck~~`,
 /// `` `code` ``, `[a link](where)`, and a bare `https://` address.
 pub(crate) fn line(source: &str) -> Line {
@@ -234,6 +259,16 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     }
                     None => at += 1,
                 }
+            }
+            b'c' if look.link.is_none()
+                && let Some(address) = bare_thread_link_at(source, at, true) =>
+            {
+                flush!(at);
+                let mut inner = look.clone();
+                inner.link = Some(address.to_string());
+                out.push(address, &inner);
+                at += address.len();
+                plain_from = at;
             }
             b'h' if (rest.starts_with("https://") || rest.starts_with("http://"))
                 && !before.is_some_and(char::is_alphanumeric)
@@ -619,6 +654,35 @@ mod tests {
         let parsed = line("[`Code`](crowbar-thread://t-abc)");
         assert_eq!(parsed.text, "Code");
         assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
+    }
+
+    #[test]
+    fn bare_thread_and_message_links_parse_only_when_standalone_and_valid() {
+        let parsed = line("See crowbar-thread://t-abc#turn-3, and crowbar-thread://t-def.");
+        let links: Vec<(&str, &str)> = parsed
+            .spans
+            .iter()
+            .filter_map(|span| Some((&parsed.text[span.range.clone()], span.look.link.as_deref()?)))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("crowbar-thread://t-abc#turn-3", "crowbar-thread://t-abc#turn-3"),
+                ("crowbar-thread://t-def", "crowbar-thread://t-def"),
+            ]
+        );
+        for literal in [
+            "crowbar-thread://t-abc#turn",
+            "crowbar-thread://t-abc#turn-0",
+            "![Image](crowbar-thread://t-abc)",
+            r"\[Literal](crowbar-thread://t-abc)",
+            "`crowbar-thread://t-abc#turn-1`",
+        ] {
+            assert!(
+                line(literal).spans.iter().all(|span| span.look.link.is_none()),
+                "{literal}"
+            );
+        }
     }
 
     #[test]

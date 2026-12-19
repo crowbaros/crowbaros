@@ -376,3 +376,263 @@ fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
         AgentCommand::CreateProjectCopy(c) if c.folder.as_deref() == Some("/work/site")
     )));
 }
+
+#[test]
+fn editing_a_later_message_forks_before_it_and_prefills_the_composer() {
+    let mut ctrl = with_source();
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 2,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    let fork = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Fork(request)) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    assert!(fork.before);
+    assert_eq!(
+        fork.point,
+        Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Message,
+        })
+    );
+    let opened = receive(
+        &mut ctrl,
+        json!({
+            "reply": "forked",
+            "thread": "child",
+            "key": fork.key,
+            "origin": {
+                "thread": "source",
+                "point": fork.point.unwrap(),
+                "before": true,
+            }
+        }),
+    );
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.current_draft(), "Check again");
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    assert!(opened.contains(&AgentEffect::SetComposerText("Check again".into())));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+
+    let archive = opened
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            AgentEffect::SaveDrafts(archive) => Some((**archive).clone()),
+            _ => None,
+        })
+        .unwrap();
+    let restored = AgentController::restore(archive, 99);
+    assert_eq!(restored.draft_for("source"), Some("Next, format the dates"));
+    assert_eq!(restored.draft_for("child"), Some("Check again"));
+}
+
+#[test]
+fn delayed_edit_fork_receipt_never_overwrites_source_composer_while_busy_and_saves_child_draft() {
+    let mut ctrl = with_source();
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 2,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    let fork = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Fork(request)) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep typing on source".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().is_busy());
+    let late = receive(
+        &mut ctrl,
+        json!({
+            "reply": "forked",
+            "thread": "child",
+            "key": fork.key,
+            "origin": {
+                "thread": "source",
+                "point": fork.point.unwrap(),
+                "before": true,
+            }
+        }),
+    );
+    assert_eq!(ctrl.state().thread(), Some("source"));
+    assert!(!late.contains(&AgentEffect::SetComposerText("Check again".into())));
+    assert_eq!(ctrl.draft_for("child"), Some("Check again"));
+}
+
+#[test]
+fn editing_the_first_message_starts_a_new_draft_in_the_same_project_and_falls_back_when_unloaded() {
+    let mut ctrl = with_source();
+    let fallback = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert_eq!(ctrl.state().thread(), None);
+    assert_eq!(ctrl.current_draft(), "Which day?");
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    let archive = fallback
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            AgentEffect::SaveDrafts(archive) => Some((**archive).clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        AgentController::restore(archive, 77).draft_for("source"),
+        Some("Next, format the dates")
+    );
+
+    let mut ctrl = with_source();
+    receive(
+        &mut ctrl,
+        json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+    );
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::EditMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Fork(_))));
+    assert_eq!(ctrl.state().thread(), None);
+    assert_eq!(ctrl.state().draft_project().map(|p| p.id.as_str()), Some("one"));
+    assert_eq!(ctrl.current_draft(), "Which day?");
+    assert_eq!(ctrl.draft_for("source"), Some("Next, format the dates"));
+    assert!(effects.contains(&AgentEffect::SetComposerText("Which day?".into())));
+    assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+}
+
+#[test]
+fn copying_and_editing_a_truncated_message_reads_the_full_text_across_multibyte_slices() {
+    let mut ctrl = with_source();
+    let head = "Prefix é";
+    let tail = "—suffix";
+    let full = format!("{head}{tail}");
+    receive(
+        &mut ctrl,
+        json!({
+            "reply": "resumed",
+            "thread": "source",
+            "cwd": "/work/site",
+            "turns": [
+                {"turn": 1, "message": "First", "state": "done", "answer": "One"},
+                {
+                    "turn": 2,
+                    "message": head,
+                    "state": "done",
+                    "answer": "Two",
+                    "cut": [{"text": "message", "bytes": full.len()}]
+                }
+            ]
+        }),
+    );
+    let start_copy = act(
+        &mut ctrl,
+        ThreadAction::CopyMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 2,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(has_command(&start_copy, |cmd| matches!(
+        cmd,
+        AgentCommand::ReadMessage { thread, turn: 2, offset } if thread == "source" && *offset == head.len() as u64
+    )));
+    let mid_len = "—".len();
+    let mid = receive(
+        &mut ctrl,
+        json!({
+            "reply": "text",
+            "thread": "source",
+            "turn": 2,
+            "text": "message",
+            "offset": head.len(),
+            "bytes": full.len(),
+            "slice": &tail[..mid_len],
+        }),
+    );
+    assert!(has_command(&mid, |cmd| matches!(
+        cmd,
+        AgentCommand::ReadMessage { thread, turn: 2, offset }
+            if thread == "source" && *offset == (head.len() + mid_len) as u64
+    )));
+    let done = receive(
+        &mut ctrl,
+        json!({
+            "reply": "text",
+            "thread": "source",
+            "turn": 2,
+            "text": "message",
+            "offset": head.len() + mid_len,
+            "bytes": full.len(),
+            "slice": &tail[mid_len..],
+        }),
+    );
+    assert!(done.contains(&AgentEffect::Copy(full.clone())));
+    assert_eq!(ctrl.state().turns()[1].message, full);
+    assert_eq!(ctrl.state().turns()[1].cut_message, None);
+
+    ctrl.handle_intent(AgentIntent::DraftChanged("Another prompt".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().is_busy());
+    let while_busy = act(
+        &mut ctrl,
+        ThreadAction::CopyMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(while_busy.contains(&AgentEffect::Copy("First".into())));
+}
+
+#[test]
+fn open_origin_on_the_current_thread_resets_scroll_and_remembers_the_target_message() {
+    let mut ctrl = with_source();
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::OpenOrigin {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(effects.contains(&AgentEffect::ResetScroll));
+    let place = ctrl.render_snapshot().place.unwrap();
+    assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Message)));
+}

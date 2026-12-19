@@ -557,6 +557,9 @@ pub(crate) enum MenuItem {
     RecentUse,
     Fork,
     Branch,
+    EditMessage,
+    CopyMessage,
+    CopyMessageLink,
     New,
     Rename,
     RegenerateTitle,
@@ -587,6 +590,9 @@ impl MenuItem {
             MenuItem::RecentUse => "recent-use",
             MenuItem::Fork => "fork",
             MenuItem::Branch => "branch",
+            MenuItem::EditMessage => "edit-message",
+            MenuItem::CopyMessage => "copy-message",
+            MenuItem::CopyMessageLink => "copy-message-link",
             MenuItem::New => "new",
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
@@ -740,8 +746,14 @@ pub(crate) fn fork_entry(thread: &ThreadSummary, connected: bool) -> MenuEntry {
     entry(MenuItem::Fork, "Fork", connected && enabled)
 }
 
-pub(crate) fn message_menu(enabled: bool) -> Vec<Vec<MenuEntry>> {
-    vec![vec![entry(MenuItem::Branch, "Branch from here", enabled)]]
+pub(crate) fn message_menu(enabled: bool, edit: bool, copy: bool, link: bool, is_reply: bool) -> Vec<Vec<MenuEntry>> {
+    let mut primary = vec![entry(MenuItem::Branch, "Branch from here", enabled)];
+    if !is_reply {
+        primary.push(entry(MenuItem::EditMessage, "Edit in fork", enabled && edit));
+        primary.push(entry(MenuItem::CopyMessage, "Copy message", copy));
+        primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
+    }
+    vec![primary]
 }
 
 pub(crate) fn commands(thread: &ThreadSummary, connected: bool, query: &str) -> Vec<Vec<MenuEntry>> {

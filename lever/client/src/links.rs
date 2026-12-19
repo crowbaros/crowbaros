@@ -1,4 +1,4 @@
-use crowbar_protocol::lever::LinkTarget;
+use crowbar_protocol::lever::{LinkTarget, message_fragment};
 
 #[derive(Default)]
 pub(crate) struct AnswerLinks {
@@ -111,7 +111,8 @@ impl AnswerLinks {
                     && let Some(at) = self.destination.take()
                 {
                     let title = &self.pending[1..at - 2];
-                    if let LinkTarget::Thread(id) = LinkTarget::parse(&self.pending[at..])
+                    let parsed = LinkTarget::parse(&self.pending[at..]);
+                    if let Some(id) = parsed.thread_id()
                         && !title.trim().is_empty()
                     {
                         let mut chars = title.trim().chars().peekable();
@@ -126,6 +127,10 @@ impl AnswerLinks {
                         }
                         out.push_str(" (");
                         out.push_str(id);
+                        if let Some(fragment) = parsed.point().and_then(message_fragment) {
+                            out.push('#');
+                            out.push_str(&fragment);
+                        }
                         out.push(')');
                     } else {
                         out.push_str(&self.pending);
@@ -265,5 +270,21 @@ mod tests {
         let long = format!("[{}", "x".repeat(10_000));
         assert_eq!(links.push(&long), long);
         assert_eq!(links.push("[Next](crowbar-thread://t-3)"), "Next (t-3)");
+    }
+
+    #[test]
+    fn message_links_keep_their_fragment_across_chunk_boundaries() {
+        let source =
+            "See [Message](crowbar-thread://t-abc#turn-3) and [Follow-up](crowbar-thread://t-abc#turn-3-steer-1).";
+        for (split, _) in source.char_indices() {
+            let mut links = AnswerLinks::default();
+            let mut output = links.push(&source[..split]);
+            output.push_str(&links.push(&source[split..]));
+            output.push_str(&links.finish());
+            assert_eq!(
+                output, "See Message (t-abc#turn-3) and Follow-up (t-abc#turn-3-steer-1).",
+                "{split}"
+            );
+        }
     }
 }

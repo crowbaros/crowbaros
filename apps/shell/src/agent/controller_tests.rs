@@ -692,6 +692,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
         }],
     }));
@@ -1468,6 +1469,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2087,6 +2089,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2230,6 +2233,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2534,6 +2538,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -3465,6 +3470,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
@@ -5112,6 +5118,7 @@ fn answering_structured_question_emits_answer_question_command() {
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
         }],
     }));
@@ -5224,6 +5231,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
         }],
     }));
@@ -5437,6 +5445,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
         }],
     }));
@@ -5673,6 +5682,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 from_task: false,
                 assignment: None,
                 changes: None,
+                cut_message: None,
                 cut_answer: None,
             }],
         }));
@@ -5870,6 +5880,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             from_task: false,
             assignment: None,
             changes: None,
+            cut_message: None,
             cut_answer: None,
         }],
     };

@@ -672,6 +672,8 @@ pub struct SteerRecord {
     pub at: u64,
     /// Thread-wide chronological sequence shared with acts, thoughts, compactions, and agents.
     pub seq: Option<u64>,
+    /// Unix timestamp in seconds when the steer was recorded.
+    pub created_at: Option<i64>,
 }
 
 /// One message in a subagent's record: either the `prompt` given to it or

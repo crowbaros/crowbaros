@@ -144,6 +144,14 @@ impl AgentState {
             | AgentEvent::ReviewEvidence { .. }
             | AgentEvent::DraftStorage { .. }
             | AgentEvent::DraftResolved { .. } => false,
+            AgentEvent::MessageSlice(part) => {
+                self.thread() == Some(&part.thread)
+                    && self
+                        .turns
+                        .iter_mut()
+                        .find(|t| t.turn == part.turn)
+                        .is_some_and(|turn| turn.append_message(part))
+            }
             AgentEvent::AnswerSlice(part) => {
                 self.thread() == Some(&part.thread)
                     && self.task_parent().is_some()
@@ -476,6 +484,7 @@ impl AgentState {
                         from_harness,
                         from_wait,
                         changes: None,
+                        cut_message: None,
                         cut_answer: None,
                         from_task,
                         assignment,

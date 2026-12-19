@@ -123,9 +123,37 @@ impl ThreadMenu {
         }
     }
 
-    fn groups(&self, row: &agent::types::ThreadSummary, connected: bool) -> Vec<Vec<MenuEntry>> {
-        if self.message.is_some() {
-            return rows::message_menu(connected);
+    fn groups(
+        &self,
+        row: &agent::types::ThreadSummary,
+        state: &agent::AgentState,
+        connected: bool,
+    ) -> Vec<Vec<MenuEntry>> {
+        if let Some(point) = self.message {
+            let is_reply = point.message == ForkMessage::Reply;
+            let has_text =
+                state
+                    .turns()
+                    .iter()
+                    .find(|t| t.turn == point.turn)
+                    .is_some_and(|turn| match point.message {
+                        ForkMessage::Message => !turn.message.trim().is_empty(),
+                        ForkMessage::Steer(index) => turn
+                            .steered
+                            .get(index as usize)
+                            .is_some_and(|s| !s.text.trim().is_empty()),
+                        ForkMessage::Reply => false,
+                    });
+            let can_copy = has_text
+                && (connected
+                    || point.message != ForkMessage::Message
+                    || state
+                        .turns()
+                        .iter()
+                        .find(|t| t.turn == point.turn)
+                        .is_none_or(|t| t.cut_message.is_none()));
+            let can_link = crowbar_protocol::lever::message_link(&row.thread, point).is_some();
+            return rows::message_menu(connected, has_text, can_copy, can_link, is_reply);
         }
         let mut thread = row.clone();
         thread.last_reply = self.reply;

@@ -516,3 +516,131 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
         });
     });
 }
+
+#[gpui::test]
+fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ForkMessage;
+
+    let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
+    let text = shown(&view, win);
+    assert!(text.contains("Check the tables · turn 2\u{a0}●\u{a0}Working"), "{text}");
+    check_links(win, &["Open thread Check the tables · turn 2, Working"]);
+
+    let control = view
+        .read_with(win, |v, _| v.control_anchor("thread-link:t-abc"))
+        .unwrap();
+    win.simulate_mouse_move(control, None, gpui::Modifiers::none());
+    win.simulate_mouse_down(control, MouseButton::Left, gpui::Modifiers::none());
+    win.simulate_mouse_up(control, MouseButton::Left, gpui::Modifiers::none());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        let place = agent.render_snapshot().place.unwrap();
+        assert_eq!((place.turn, place.message), (2, Some(ForkMessage::Message)));
+    });
+
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply": "resumed",
+                    "thread": "t-abc",
+                    "turns": [
+                        {"turn": 1, "message": "Jump to crowbar-thread://t-abc#turn-2", "state": "done", "answer": "First"},
+                        {"turn": 2, "message": "Second question", "state": "done", "answer": "Second"}
+                    ]
+                }))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check_links(win, &["Open thread Check the tables · turn 2, Working"]);
+    let self_link = view
+        .read_with(win, |v, _| v.control_anchor("thread-link:t-abc"))
+        .unwrap();
+    win.simulate_mouse_move(self_link, None, gpui::Modifiers::none());
+    win.simulate_mouse_down(self_link, MouseButton::Left, gpui::Modifiers::none());
+    win.simulate_mouse_up(self_link, MouseButton::Left, gpui::Modifiers::none());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        let place = agent.render_snapshot().place.unwrap();
+        assert_eq!((place.turn, place.message), (2, Some(ForkMessage::Message)));
+    });
+}
+
+#[gpui::test]
+fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respect_backtick_boundaries(
+    cx: &mut TestAppContext,
+) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+
+    let url = "crowbar-thread://t-abc#turn-2";
+    let (view, win) = drawer(cx, url);
+    let title = "Report](https://example.org) [Other";
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-abc","title":title,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    win.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
+            let expected_label = format!("{title} · turn 2");
+            assert!(segment.display_text.starts_with(&expected_label));
+            let anchor = SelectionPoint {
+                segment: segment.segment_ix,
+                offset: 0,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor,
+                head: SelectionPoint {
+                    offset: segment.display_text.len(),
+                    ..anchor
+                },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(v.copy_text_selection(false, cx));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(expected_label.as_str())
+            );
+            assert!(v.copy_text_selection(true, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(url));
+            v.quotes.selection.as_mut().unwrap().head.offset = "Report](https://example.org)".len();
+            assert!(v.copy_text_selection(true, cx));
+            let partial = cx.read_from_clipboard().unwrap().text().unwrap();
+            let parsed = crate::markdown::line(&partial);
+            assert_eq!(parsed.spans.len(), 1, "{partial}");
+            assert_eq!(parsed.spans[0].look.link.as_deref(), Some(url));
+            assert_eq!(parsed.text, "Report](https://example.org)");
+        });
+    });
+
+    let glued = crate::drawer::render::markdown_view::code_spans("`code`crowbar-thread://t-abc#turn-1");
+    assert!(glued.spans.iter().all(|span| span.look.link.is_none()));
+    let empty_ticks = crate::drawer::render::markdown_view::code_spans("``crowbar-thread://t-abc#turn-1");
+    assert!(empty_ticks.spans.iter().all(|span| span.look.link.is_none()));
+    let spaced = crate::drawer::render::markdown_view::code_spans("`code` crowbar-thread://t-abc#turn-1");
+    assert!(
+        spaced
+            .spans
+            .iter()
+            .any(|span| span.look.link.as_deref() == Some("crowbar-thread://t-abc#turn-1"))
+    );
+}

@@ -1496,7 +1496,11 @@ mod tests {
             ClientRequest::ForkThread(crowbar_protocol::lever::ForkThread {
                 thread: thread(),
                 key: "example".into(),
-                point: None,
+                point: Some(crowbar_protocol::lever::ForkPoint {
+                    turn: 2,
+                    message: crowbar_protocol::lever::ForkMessage::Message,
+                }),
+                before: true,
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {

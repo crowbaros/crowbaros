@@ -913,6 +913,7 @@ mod tests {
             documents: Vec::new(),
             at: 5,
             seq: None,
+            created_at: None,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
         let t3 = sample_turn(3, "Current turn", "");
@@ -1349,6 +1350,7 @@ mod tests {
             text: String::new(),
             at: 10,
             seq: None,
+            created_at: None,
             context: None,
             shares: Vec::new(),
             images: Vec::new(),

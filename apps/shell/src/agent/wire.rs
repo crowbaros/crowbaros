@@ -197,6 +197,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
+        WireReply::Text(slice) if slice.text == TurnText::Message => Some(AgentEvent::MessageSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
         WireReply::Text(slice) if matches!(slice.text, TurnText::Act | TurnText::SubagentAct) => {
@@ -530,6 +531,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
         text: s.text,
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
         seq: s.seq,
+        created_at: s.created_at,
         shares: s.shares,
         images: s.images,
         documents: s.documents,
@@ -673,6 +675,7 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
 }
 
 fn turn_from_wire(mut t: TurnWire) -> Turn {
+    let cut_message = t.cut.iter().find(|c| c.text == TurnText::Message).map(|c| c.bytes);
     let cut_answer = t.cut.iter().find(|c| c.text == TurnText::Answer).map(|c| c.bytes);
     let cut_thoughts: std::collections::HashMap<String, u64> = t
         .cut
@@ -743,6 +746,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         mode: t.mode,
         answer: t.answer,
         changes: t.changes,
+        cut_message,
         cut_answer,
         state,
         started: t.started,

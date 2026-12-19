@@ -236,16 +236,36 @@ pub struct ForkThread {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<ForkPoint>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkOrigin {
     pub thread: String,
     pub point: ForkPoint,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
     #[serde(default)]
     pub native: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+}
+
+impl ForkOrigin {
+    /// Returns the number of turns inherited from the source thread when this fork was created.
+    pub fn inherited_turns(&self) -> u64 {
+        if self.before && self.point.message == ForkMessage::Message {
+            self.point.turn.saturating_sub(1)
+        } else {
+            self.point.turn
+        }
+    }
+
+    /// Returns whether this fork ends on a complete turn boundary eligible for native harness forking.
+    pub fn at_turn_boundary(&self) -> bool {
+        self.point.message == ForkMessage::Reply || (self.before && self.point.message == ForkMessage::Message)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -652,6 +672,8 @@ pub struct SteerWire {
     pub at: Option<u64>,
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

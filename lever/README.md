@@ -3509,9 +3509,14 @@ Omitting `point` chooses the latest completed reply at receipt. Until
 one exists Lever explains why Fork is unavailable. **Branch from here**
 takes an explicit point. Use `"message"` for the person's opening message
 in a turn, `{"steer":0}` for the first follow-up within it, or `"reply"`
-for the completed answer. Supply a unique key of up to 128 bytes.
+for the completed answer. Set `"before":true` with a person `"message"`
+after turn 1 or a `{"steer":k}` point to fork immediately before that
+message (for **Edit in fork**): Lever keeps every turn before a `"message"`,
+or the answer prefix and earlier follow-ups before `{"steer":k}`, records
+`before:true` on `origin`, and refuses `"before":true` on turn 1, on
+`"reply"`, or without `point`. Supply a unique key of up to 128 bytes.
 Repeat the same request to recover the same thread after a lost reply
-or restart. Another point needs a new key.
+or restart. Another point or `before` setting needs a new key.
 
 Lever saves the conversation text through that point, including the
 answer up to a selected follow-up. The `fork` field in the list and on
@@ -4264,7 +4269,7 @@ compactions (`"compactions":[...]`, each with Lever's `compaction` ID, `state`,
 empty). A turn the harness took messages into while it worked carries them in
 the order it took them (`"steered":[...]`, each with its `text`, the `context`
 it carried when it had one, `at` for how many bytes of the turn's `answer` had
-come when the harness took it, and optional `order` sharing the thread-wide
+come when the harness took it, optional `created_at` in Unix seconds, and optional `order` sharing the thread-wide
 chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 `tasks`; an act of the turn carries the same `at` and `order` for where it
 began),
@@ -4665,11 +4670,12 @@ which the examples below leave out:
   ```
 
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, with optional `order`
-  sharing the thread-wide timeline sequence:
+  under way. It shows after what of the answer has come, with optional
+  `created_at` in Unix seconds and optional `order` sharing the thread-wide
+  timeline sequence:
 
   ```json
-  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","order":2}
+  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","created_at":1797634680,"order":2}
   ```
 
 - **`queued`** — a message that waits behind the turn, and each change to it.

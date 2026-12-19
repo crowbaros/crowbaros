@@ -52,6 +52,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Side { quote: Some(_), .. } => "ask-in-side".into(),
         ThreadAction::AddToConversation { .. } => "add-to-conversation".into(),
         ThreadAction::Fork { thread, point } => format!("fork:{thread}:{}", point.turn),
+        ThreadAction::EditMessage { thread, point } => format!("edit-message:{thread}:{}", point.turn),
+        ThreadAction::CopyMessage { thread, point } => format!("copy-message:{thread}:{}", point.turn),
         ThreadAction::OpenOrigin { thread, point } => format!("fork-origin:{thread}:{}", point.turn),
         ThreadAction::ForkFolder(action) => {
             use crate::agent::controller::FolderAction;

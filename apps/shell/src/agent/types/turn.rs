@@ -655,6 +655,8 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) changes: Option<crowbar_protocol::lever::ChangeSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_message: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cut_answer: Option<u64>,
     pub(crate) state: TurnState,
     /// When the turn began and ended, in seconds: Lever's for a turn read
@@ -710,6 +712,8 @@ pub(crate) struct Steer {
     pub(crate) at: usize,
     #[serde(rename = "order", skip_serializing_if = "Option::is_none")]
     pub(crate) seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) created_at: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1596,6 +1600,30 @@ impl Turn {
         } else {
             crowbar_protocol::lever::steer_offset(&self.answer, from, at)
         }
+    }
+
+    pub(crate) fn next_message_offset(&self) -> Option<u64> {
+        let bytes = self.cut_message?;
+        let offset = self.message.strip_suffix('…')?.len() as u64;
+        (offset < bytes).then_some(offset)
+    }
+
+    pub(crate) fn append_message(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        if self.cut_message != Some(part.bytes)
+            || self.next_message_offset() != Some(part.offset)
+            || part.slice.is_empty()
+            || part.slice.len() as u64 > part.bytes.saturating_sub(part.offset)
+        {
+            return false;
+        }
+        self.message.pop();
+        self.message.push_str(&part.slice);
+        if self.message.len() as u64 == part.bytes {
+            self.cut_message = None;
+        } else {
+            self.message.push('…');
+        }
+        true
     }
 
     pub(crate) fn append_answer(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {

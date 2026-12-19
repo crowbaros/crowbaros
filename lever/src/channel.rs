@@ -1413,6 +1413,7 @@ mod tests {
                     text: "Switch approach".into(),
                     at: None,
                     seq: Some(9),
+                    created_at: None,
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),

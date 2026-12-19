@@ -889,6 +889,7 @@ impl Service {
         let documents_json = (!pending.documents.is_empty())
             .then(|| serde_json::to_string(&pending.documents).ok())
             .flatten();
+        let now = super::unix_now();
         let seq = match self.record().steer_taken(
             &pending.queued.id,
             crate::store::NewSteer {
@@ -898,7 +899,7 @@ impl Service {
                 shares: shares_json.as_deref(),
                 images: images_json.as_deref(),
                 documents: documents_json.as_deref(),
-                now: super::unix_now(),
+                now,
             },
         ) {
             Ok(seq) => Some(seq),
@@ -915,6 +916,7 @@ impl Service {
                 text: pending.text,
                 at: None,
                 seq,
+                created_at: Some(now),
                 shares: pending.shares,
                 images: pending.images,
                 documents: pending.documents,

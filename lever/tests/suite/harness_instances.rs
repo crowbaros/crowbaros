@@ -2116,9 +2116,22 @@ fn antigravity_steers_two_messages_into_one_turn_and_ends_only_on_the_last_promp
     let turns = record["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["answer"], "One. Two. Three.");
+    let steered_rows = turns[0]["steered"].as_array().unwrap();
+    assert_eq!(steered_rows.len(), 2);
+    assert!(
+        steered_rows
+            .iter()
+            .all(|s| s["created_at"].as_i64().is_some_and(|t| t > 0))
+    );
     assert_eq!(
-        turns[0]["steered"],
-        json!([{"text":"second task","at":5,"order":1},{"text":"third task","at":10,"order":2}])
+        steered_rows
+            .iter()
+            .map(|s| json!({"text": s["text"], "at": s["at"], "order": s["order"]}))
+            .collect::<Vec<_>>(),
+        vec![
+            json!({"text":"second task","at":5,"order":1}),
+            json!({"text":"third task","at":10,"order":2}),
+        ]
     );
     assert!(turns[0]["steered"][1]["order"].as_u64() > turns[0]["steered"][0]["order"].as_u64());
     let calls = live_log_entries(&dir.0.join("stub.log"));
