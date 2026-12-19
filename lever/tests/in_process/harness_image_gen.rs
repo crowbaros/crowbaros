@@ -368,7 +368,7 @@ impl Rig {
         }
     }
 
-    fn drive_image_run_to_prompt(&mut self, run_name: &str, session_id: &str) -> String {
+    fn select_image_model(&mut self, run_name: &str, session_id: &str) {
         self.harness.push_event(HarnessEvent::Initialized);
         self.read_replies();
         self.harness.push_event(HarnessEvent::SessionReady {
@@ -392,7 +392,10 @@ impl Rig {
             )),
             "ephemeral Antigravity run must explicitly select gemini-4-neon"
         );
+    }
 
+    fn drive_image_run_to_prompt(&mut self, run_name: &str, session_id: &str) -> String {
+        self.select_image_model(run_name, session_id);
         self.harness.push_event(HarnessEvent::ModelSet {
             thread_id: run_name.into(),
             turn: None,
@@ -452,6 +455,51 @@ fn default_antigravity_settings() -> LeverSettings {
             image_generation: CapabilityTarget::Auto,
         },
         ..LeverSettings::default()
+    }
+}
+
+#[test]
+fn the_model_acknowledgement_must_belong_to_the_ephemeral_session_before_sending_the_brief() {
+    for turn in [Some(1), None] {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let (_, auth, session) = rig.start_thread("opencode", "main");
+        let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"generate_image",
+            "arguments":{"prompt":"A paper kite"}});
+        assert!(rig.tool(72, call).is_none());
+        let (name, staging, _, _) = rig.latest_image_run();
+        rig.select_image_model(&name, "draw");
+        rig.harness.push_event(HarnessEvent::ModelSet {
+            thread_id: name.clone(),
+            turn,
+            model: "gemini-4-neon".into(),
+            catalog: turn.map(|_| ModelCatalog {
+                supported: true,
+                models: Vec::new(),
+                efforts: Default::default(),
+                default_model: Some("gemini-4-neon".into()),
+                modes: Vec::new(),
+            }),
+        });
+        assert!(rig.read_replies().is_empty());
+        assert!(
+            !rig.harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt {thread_id,..} if thread_id == &name))
+        );
+        assert!(rig.harness.calls().contains(&RecordedCall::DeleteSession {
+            thread_id: name.clone(),
+            session_id: "draw".into()
+        }));
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(72);
+        assert_eq!(reply["ok"], false, "{reply}");
+        let message = reply["text"].as_str().unwrap();
+        assert!(message.contains("Harness") && message.contains("model"), "{message}");
+        Rig::wait_for_staging_removed(&staging);
     }
 }
 

@@ -307,7 +307,15 @@ fn reply_for_caller(peer_id: u64, is_mcp: bool, outcome: Result<ImageCompletion,
                     .unwrap_or_else(|_| format!("Generated image saved to {}", completion.metadata.path));
                 mcp_result(true, text, completion.preview)
             }
-            Err(err) => mcp_result(false, err.kind.image_tool_message().into(), None),
+            Err(err) => {
+                let reason = match err.kind {
+                    ImageGenErrorKind::ProviderError => {
+                        "The Harness did not return a usable image. Check the model and image tool."
+                    }
+                    kind => kind.image_tool_message(),
+                };
+                mcp_result(false, reason.into(), None)
+            }
         }
     } else {
         match outcome {
@@ -696,14 +704,21 @@ impl Service {
                         )));
                     }
                 }
-                HarnessEvent::ModelSet { model, catalog, .. } if matches!(run.phase, Phase::Model) => {
+                HarnessEvent::ModelSet {
+                    thread_id,
+                    turn,
+                    model,
+                    catalog,
+                } if matches!(run.phase, Phase::Model) => {
                     if run.outcome.is_none() {
                         if !destination_current {
                             run.outcome = Some(Err(ImageGenError::new(
                                 ImageGenErrorKind::Refused,
                                 "The image destination changed. Request image generation again.",
                             )));
-                        } else if model == run.target_model
+                        } else if thread_id == run.name
+                            && turn.is_none()
+                            && model == run.target_model
                             && catalog.and_then(|c| c.default_model).as_ref() == Some(&model)
                         {
                             Self::send_image_gen_prompt(run);
