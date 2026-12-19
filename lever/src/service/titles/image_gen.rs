@@ -12,7 +12,6 @@ use crate::image_gen::storage::{OutputDestination, publish_verified_image};
 use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images, verify_output_image};
 use crate::image_gen::{CancelHandle, ImageCompletion, ImageGenError, ImageGenErrorKind, image_preview};
 use crate::log::{Event, Log};
-use crate::sys;
 use crowbar_protocol::lever::{GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -72,6 +71,7 @@ struct HarnessImageRun {
     session: Option<String>,
     brain_session: Option<String>,
     allowed_act_call_id: Option<String>,
+    generator_completed: bool,
     answer_text: String,
     deadline: Instant,
     ready_to_finalize: bool,
@@ -156,6 +156,7 @@ impl HarnessImageCoordinator {
         let now = Instant::now();
         self.runs
             .values()
+            .filter(|run| !run.cancel.is_publishing())
             .map(|run| run.deadline.saturating_duration_since(now))
             .min()
     }
@@ -230,7 +231,7 @@ fn reply_for_caller(peer_id: u64, is_mcp: bool, outcome: Result<ImageCompletion,
                     .unwrap_or_else(|_| format!("Generated image saved to {}", completion.metadata.path));
                 mcp_result(true, text, completion.preview)
             }
-            Err(err) => mcp_result(false, err.message, None),
+            Err(err) => mcp_result(false, err.kind.image_tool_message().into(), None),
         }
     } else {
         match outcome {
@@ -314,29 +315,11 @@ impl Service {
             ));
         }
 
-        let request_id = validated
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("cap-{}", sys::random_hex(6)));
-        if self
-            .titles
-            .image_gen
-            .runs
-            .values()
-            .any(|run| run.request_id == request_id)
-        {
-            return Err(ImageGenError::already_exists(format!(
-                "A capability request with id '{request_id}' is already running."
-            )));
-        }
-
+        let request_id = self.image_request_id(validated.request_id.as_deref())?;
         let store_dir = self
             .store_dir()
             .ok_or_else(|| ImageGenError::storage("Lever store directory is unavailable."))?;
-        let config = self.resolve_harness_config(&target_id).map_err(|err| match err {
-            crate::keyring::KeyringError::Locked(msg) => ImageGenError::new(ImageGenErrorKind::Locked, msg),
-            crate::keyring::KeyringError::Failed(msg) => ImageGenError::new(ImageGenErrorKind::Refused, msg),
-        })?;
+        let config = crate::settings::to_harness_config(&inst);
         let free_hosted_models = self.free_hosted_models_for(&target_id);
         let run_id = self.titles.image_gen.next_id;
         self.titles.image_gen.next_id += 1;
@@ -409,6 +392,7 @@ impl Service {
             session: None,
             brain_session: None,
             allowed_act_call_id: None,
+            generator_completed: false,
             answer_text: String::new(),
             deadline: Instant::now() + self.titles.image_gen.timeout,
             ready_to_finalize: false,
@@ -602,9 +586,13 @@ impl Service {
                         )));
                     }
                 }
-                HarnessEvent::ModelSet { .. } if matches!(run.phase, Phase::Model) => {
+                HarnessEvent::ModelSet { model, .. } if matches!(run.phase, Phase::Model) => {
                     if run.outcome.is_none() {
-                        Self::send_image_gen_prompt(run);
+                        if model == run.target_model {
+                            Self::send_image_gen_prompt(run);
+                        } else {
+                            run.outcome = Some(Err(ImageGenError::provider("The Harness selected a different Model.")));
+                        }
                     }
                 }
                 HarnessEvent::TextChunk { text, .. } if matches!(run.phase, Phase::Generating) => {
@@ -636,22 +624,35 @@ impl Service {
                     harness_call_id,
                     kind,
                     title,
+                    state,
+                    is_new,
                     ..
                 } => {
-                    let allowed = match run.allowed_act_call_id.as_deref() {
-                        None => {
-                            if is_expected_native_image_act(run.native_tool, kind.as_deref(), title.as_deref(), true) {
-                                run.allowed_act_call_id = Some(harness_call_id);
-                                true
-                            } else {
-                                false
+                    let allowed = matches!(run.phase, Phase::Generating)
+                        && !harness_call_id.is_empty()
+                        && state.as_deref() != Some("failed")
+                        && match run.allowed_act_call_id.as_deref() {
+                            None => {
+                                if is_expected_native_image_act(
+                                    run.native_tool,
+                                    kind.as_deref(),
+                                    title.as_deref(),
+                                    true,
+                                ) {
+                                    run.allowed_act_call_id = Some(harness_call_id);
+                                    true
+                                } else {
+                                    false
+                                }
                             }
-                        }
-                        Some(existing) if existing == harness_call_id => {
-                            is_expected_native_image_act(run.native_tool, kind.as_deref(), title.as_deref(), false)
-                        }
-                        Some(_) => false,
-                    };
+                            Some(existing) if !is_new && existing == harness_call_id => {
+                                is_expected_native_image_act(run.native_tool, kind.as_deref(), title.as_deref(), false)
+                            }
+                            Some(_) => false,
+                        };
+                    if allowed && state.as_deref() == Some("done") {
+                        run.generator_completed = true;
+                    }
                     if !allowed && run.outcome.is_none() {
                         run.cancel.cancel();
                         if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
@@ -685,7 +686,12 @@ impl Service {
                         run.outcome = Some(Err(ImageGenError::cancelled()));
                     } else {
                         match outcome {
-                            TurnOutcome::Done => run.ready_to_finalize = true,
+                            TurnOutcome::Done if run.generator_completed => run.ready_to_finalize = true,
+                            TurnOutcome::Done => {
+                                run.outcome = Some(Err(ImageGenError::provider(
+                                    "The Harness did not complete its image tool.",
+                                )));
+                            }
                             TurnOutcome::Stopped => run.outcome = Some(Err(ImageGenError::cancelled())),
                             TurnOutcome::Failed(_) => {
                                 run.outcome = Some(Err(ImageGenError::provider(
@@ -740,6 +746,7 @@ impl Service {
             return self.settle_image_gen_run(id, log);
         };
         run.phase = Phase::Finalizing;
+        run.deadline = Instant::now() + self.titles.image_gen.timeout;
         run.ready_to_finalize = false;
         let cancel = Arc::clone(&run.cancel);
         let answer_text = std::mem::take(&mut run.answer_text);
@@ -899,7 +906,10 @@ impl Service {
         for id in ids {
             let mut record = None;
             if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
-                run.cancel.cancel();
+                if run.outcome.is_some() || !run.cancel.cancel() {
+                    run.reply_sent |= suppress_reply;
+                    continue;
+                }
                 run.ready_to_finalize = false;
                 if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
                     harness.cancel_session(session);
@@ -936,18 +946,33 @@ impl Service {
         reason: &str,
         log: &mut Log,
     ) -> bool {
-        let exists = self
-            .titles
-            .image_gen
-            .runs
-            .values()
-            .any(|run| run.request_id == request_id);
-        if !exists {
-            return false;
-        }
         let replies = self.abort_image_gen_runs(|run| run.request_id == request_id, reason, false, Some(log));
+        let accepted = !replies.is_empty();
         self.reply_later_all(replies);
-        true
+        accepted
+    }
+
+    pub(in crate::service) fn has_native_image_request(&self, id: &str) -> bool {
+        self.titles.image_gen.runs.values().any(|run| run.request_id == id)
+    }
+
+    pub(in crate::service) fn cancel_native_images(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        subagent: Option<&str>,
+        reason: &str,
+    ) {
+        let replies = self.abort_image_gen_runs(
+            |run| {
+                run.matches_thread(thread, turn)
+                    && subagent.is_none_or(|id| run.act.as_ref().and_then(|act| act.subagent.as_deref()) == Some(id))
+            },
+            reason,
+            false,
+            None,
+        );
+        self.reply_later_all(replies);
     }
 
     pub(in crate::service) fn cancel_image_gen_for_peer(&mut self, peer_id: u64) {
@@ -1042,12 +1067,7 @@ impl Service {
                         "The harness ended before image generation finished.",
                     )));
                 }
-            } else if run.outcome.is_none()
-                && !run.ready_to_finalize
-                && !matches!(run.phase, Phase::Finalizing)
-                && now >= run.deadline
-            {
-                run.cancel.cancel();
+            } else if run.outcome.is_none() && !run.ready_to_finalize && now >= run.deadline && run.cancel.cancel() {
                 if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
                     harness.cancel_session(session);
                 }

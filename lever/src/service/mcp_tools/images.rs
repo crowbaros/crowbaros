@@ -142,12 +142,14 @@ impl PendingImage {
 
 impl Service {
     pub(in crate::service) fn stop_thread_images(&mut self, thread: &str, reason: &str) -> Vec<Broadcast> {
+        self.cancel_native_images(thread, None, None, reason);
         let cancelled = self.pending_actions.cancel_thread_images(thread, reason);
         self.reply_later_all(cancelled);
         self.take_image_broadcasts()
     }
 
     pub(in crate::service) fn stop_subagent_images(&mut self, thread: &str, subagent: &str) -> Vec<Broadcast> {
+        self.cancel_native_images(thread, None, Some(subagent), "The subagent stopped.");
         let cancelled = self.pending_actions.cancel_subagent_images(thread, subagent);
         self.reply_later_all(cancelled);
         self.take_image_broadcasts()

@@ -4,7 +4,7 @@ use crate::harness::{
     NativeImageGeneratorSpec, resolve_executable,
 };
 use crowbar_fs::{ensure_dir, refuse_symlink_ancestors, write_private_atomic};
-use crowbar_protocol::lever::{ANTIGRAVITY_INHERITED_ENV, HarnessInstanceConfig};
+use crowbar_protocol::lever::HarnessInstanceConfig;
 use serde_json::json;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -57,28 +57,13 @@ fn allowed_args(args: &[String]) -> bool {
     args.iter().all(|arg| ALLOWED_FLAGS.contains(&arg.as_str()))
 }
 
-fn disallowed_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "HOME"
-            | "GEMINI_HOME"
-            | "XDG_CONFIG_HOME"
-            | "XDG_CACHE_HOME"
-            | "XDG_DATA_HOME"
-            | "WAYLAND_DISPLAY"
-            | "LD_PRELOAD"
-            | "LD_LIBRARY_PATH"
-    ) || upper.starts_with("CROWBAR_")
-}
-
 pub(crate) fn supported(instance: &HarnessInstanceConfig, version: Option<&str>) -> bool {
     instance.enabled
         && version.map(str::trim) == Some(VERIFIED_VERSION)
         && instance.validate_launch().is_ok()
         && allowed_args(&instance.args)
-        && !instance.env.keys().any(|key| disallowed_env_key(key))
-        && !instance.sensitive_env.iter().any(|key| disallowed_env_key(key))
+        && instance.env.is_empty()
+        && instance.sensitive_env.is_empty()
 }
 
 fn sanitize_brief_fence(text: &str) -> String {
@@ -190,7 +175,7 @@ fn build_isolated_command(
             "Antigravity instance has unsupported extra arguments for isolated image generation.",
         ));
     }
-    if config.env.iter().any(|(k, _)| disallowed_env_key(k)) {
+    if !config.env.is_empty() {
         return Err(refused(
             "Antigravity instance sets disallowed environment overrides for isolated image generation.",
         ));
@@ -215,13 +200,6 @@ fn build_isolated_command(
         ..config.clone()
     };
     let mut cmd = resolved_config.command(&[], &[], &[]);
-    let path_env = config
-        .env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map_or("/usr/bin:/bin", |(_, v)| v.as_str());
-
     cmd.current_dir(&session.staging_dir)
         .env_clear()
         .env("HOME", &home)
@@ -229,7 +207,8 @@ fn build_isolated_command(
         .env("XDG_CACHE_HOME", &xdg_cache)
         .env("XDG_DATA_HOME", &xdg_data)
         .env("LANG", "C.UTF-8")
-        .env("PATH", path_env)
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", &home)
         .args([
             "acp",
             "--disable-telemetry",
@@ -243,13 +222,6 @@ fn build_isolated_command(
 
     if config.args.iter().any(|arg| arg == "--stdio") {
         cmd.arg("--stdio");
-    }
-
-    for (key, value) in &config.env {
-        if key == "PATH" || ANTIGRAVITY_INHERITED_ENV.contains(&key.as_str()) {
-            continue;
-        }
-        cmd.env(key, value);
     }
 
     for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
@@ -352,7 +324,12 @@ mod tests {
         assert!(!supported(&inst, Some("1.6.1")));
         inst.env = BTreeMap::from([("CROWBAR_MCP_AUTH".into(), "secret".into())]);
         assert!(!supported(&inst, Some("1.6.1")));
+        inst.env = BTreeMap::from([("TMPDIR".into(), "/tmp/other".into())]);
+        assert!(!supported(&inst, Some("1.6.1")));
         inst.env.clear();
+        inst.sensitive_env.push("PRIVATE_SETTING".into());
+        assert!(!supported(&inst, Some("1.6.1")));
+        inst.sensitive_env.clear();
         assert!(supported(&inst, Some("1.6.1")));
     }
 

@@ -266,35 +266,7 @@ pub(crate) fn is_expected_native_image_act(
     if lower.is_empty() {
         return !require_title;
     }
-    const FORBIDDEN: &[&str] = &[
-        "mcp",
-        "subagent",
-        "command",
-        "shell",
-        "bash",
-        "terminal",
-        "read_file",
-        "write_file",
-        "edit_file",
-        "delete",
-        "fetch",
-        "url",
-        "http",
-        "swarm",
-        "invoke_subagent",
-        "browser",
-        "computer",
-    ];
-    if FORBIDDEN.iter().any(|word| lower.contains(word)) {
-        return false;
-    }
-    let tool = native_tool.to_ascii_lowercase();
-    let tool_spaced = tool.replace('_', " ");
-    lower == tool
-        || lower.contains(&tool)
-        || lower.contains(&tool_spaced)
-        || lower.contains("generating image")
-        || lower.starts_with("generating ")
+    lower == native_tool || lower == native_tool.replace('_', " ") || lower.strip_prefix("run ") == Some(native_tool)
 }
 
 #[cfg(test)]
@@ -461,9 +433,20 @@ mod tests {
         assert!(is_expected_native_image_act(
             "generate_image",
             Some("other"),
-            Some("Generating turquoise_kite"),
+            Some("Run generate_image"),
             true
         ));
+        for title in [
+            "Generating arbitrary output",
+            "another_generate_image",
+            "Run generate_image then list",
+            "Generate image metadata",
+        ] {
+            assert!(
+                !is_expected_native_image_act("generate_image", Some("other"), Some(title), true),
+                "{title}"
+            );
+        }
         assert!(is_expected_native_image_act("generate_image", None, None, false));
         assert!(!is_expected_native_image_act("generate_image", None, None, true));
         assert!(!is_expected_native_image_act(

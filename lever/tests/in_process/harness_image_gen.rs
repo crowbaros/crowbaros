@@ -414,6 +414,18 @@ impl Rig {
             .expect("ephemeral image prompt sent")
     }
 
+    fn generated(&self, run: &str) {
+        self.harness.push_event(HarnessEvent::Act {
+            thread_id: run.into(),
+            harness_call_id: "image-tool".into(),
+            is_new: true,
+            kind: Some("other".into()),
+            title: Some("Run generate_image".into()),
+            state: Some("done".into()),
+            detail: None,
+        });
+    }
+
     fn thread_count(&self) -> i64 {
         let conn = rusqlite::Connection::open(self.dir.0.join("lever.db")).unwrap();
         conn.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
@@ -769,6 +781,90 @@ fn permissions_unexpected_tools_subagents_and_harness_errors_fail_closed_without
 }
 
 #[test]
+fn a_native_file_requires_a_successful_generator_act() {
+    for state in [None, Some("working"), Some("failed")] {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let path = rig.dir.0.join("missing-act.png");
+        assert!(
+            rig.person(
+                15,
+                json!({"op":"generate-image","prompt":"Green hills","output_path":path})
+            )
+            .is_none()
+        );
+        let (run, staging, output, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run, "missing-act");
+        fs::write(output.join("result.png"), sample_png(8, 8)).unwrap();
+        if let Some(state) = state {
+            rig.harness.push_event(HarnessEvent::Act {
+                thread_id: run.clone(),
+                harness_call_id: "image-tool".into(),
+                is_new: true,
+                kind: Some("other".into()),
+                title: Some("Run generate_image".into()),
+                state: Some(state.into()),
+                detail: None,
+            });
+        }
+        rig.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: run.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        rig.read_replies();
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(15);
+        assert_eq!(reply["reply"], "error", "{state:?} {reply}");
+        assert!(!path.exists());
+        Rig::wait_for_staging_removed(&staging);
+    }
+}
+
+#[test]
+fn a_native_publication_cannot_be_reported_as_cancelled_before_its_reply() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+    let path = rig.dir.0.join("complete.png");
+    assert!(
+        rig.person(
+            15,
+            json!({"op":"generate-image","prompt":"A boat","request_id":"complete","output_path":path})
+        )
+        .is_none()
+    );
+    let (run, staging, output, _) = rig.latest_image_run();
+    rig.drive_image_run_to_prompt(&run, "complete");
+    let bytes = sample_png(8, 8);
+    fs::write(output.join("result.png"), &bytes).unwrap();
+    rig.generated(&run);
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: run.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    rig.read_replies();
+    rig.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: run,
+        result: Ok(()),
+    });
+    assert!(rig.read_replies().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !path.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let cancel = rig
+        .person(16, json!({"op":"cancel-capability","request_id":"complete"}))
+        .unwrap();
+    assert_eq!(cancel["code"], "no-request", "{cancel}");
+    assert_eq!(rig.wait_for_peer_reply(15)["reply"], "generated-image");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    Rig::wait_for_staging_removed(&staging);
+}
+
+#[test]
 fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_output() {
     {
         let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
@@ -958,6 +1054,7 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 rig.drive_image_run_to_prompt(&run_name, "ephem-from-claude");
                 let png = sample_png(10, 10);
                 fs::write(output_dir.join("generated.png"), &png).unwrap();
+                rig.generated(&run_name);
                 rig.harness.push_event(HarnessEvent::PromptFinished {
                     thread_id: run_name.clone(),
                     turn: 1,
@@ -1042,6 +1139,7 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 rig.drive_image_run_to_prompt(&run_name, "ephem-codex-approved");
                 let png = sample_png(8, 8);
                 fs::write(output_dir.join("generated.png"), &png).unwrap();
+                rig.generated(&run_name);
                 rig.harness.push_event(HarnessEvent::PromptFinished {
                     thread_id: run_name.clone(),
                     turn: 1,
@@ -1171,6 +1269,7 @@ fn malformed_output_symlink_escape_and_plan_mode_are_rejected_cleanly() {
     let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
     rig.drive_image_run_to_prompt(&run_name, "sess-bad");
     fs::write(output_dir.join("generated.png"), b"definitely not png bytes").unwrap();
+    rig.generated(&run_name);
     rig.harness.push_event(HarnessEvent::PromptFinished {
         thread_id: run_name.clone(),
         turn: 1,
@@ -1331,6 +1430,7 @@ fn explicit_override_bypasses_same_harness_deferral_and_unverified_version_fails
         rig.drive_image_run_to_prompt(&run_name, "ephem-work");
         let png = sample_png(6, 6);
         fs::write(output_dir.join("generated.png"), &png).unwrap();
+        rig.generated(&run_name);
         rig.harness.push_event(HarnessEvent::PromptFinished {
             thread_id: run_name.clone(),
             turn: 1,
@@ -1431,6 +1531,7 @@ fn shared_provider_and_harness_id_requires_explicit_backend_and_mode_change_canc
             101,
             json!({
                 "op": "generate-image",
+                "request_id": "shared-call",
                 "prompt": "Explicit harness target",
                 "backend": "harness",
                 "provider": "shared",
@@ -1441,8 +1542,13 @@ fn shared_provider_and_harness_id_requires_explicit_backend_and_mode_change_canc
     );
     let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
     rig.drive_image_run_to_prompt(&run_name, "sess-shared-harness");
+    let duplicate = rig.person(110, json!({
+        "op": "generate-image", "request_id":"shared-call", "prompt":"Another image", "backend":"provider", "provider":"shared"
+    }));
+    assert_eq!(duplicate.unwrap()["code"], "already-exists");
     let png = sample_png(6, 6);
     fs::write(output_dir.join("generated.png"), &png).unwrap();
+    rig.generated(&run_name);
     rig.harness.push_event(HarnessEvent::PromptFinished {
         thread_id: run_name.clone(),
         turn: 1,

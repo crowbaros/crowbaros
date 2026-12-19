@@ -6,7 +6,6 @@ use crate::image_gen::{
 };
 use crate::service::own_act::{ImageAct, ImageRecord};
 use crate::service::wire::{PeerReply, error_reply, mcp_result};
-use crate::sys;
 use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, Reply};
 use std::collections::HashMap;
 use std::io::Write;
@@ -179,19 +178,6 @@ impl PendingActions {
         request: GenerateImageRequest,
     ) -> Result<(), ImageGenError> {
         self.capabilities.check_capacity()?;
-        if let Some(id) = request.request_id.as_deref()
-            && (self.capabilities.active.values().any(|entry| entry.request_id == id)
-                || self
-                    .capabilities
-                    .deferred
-                    .iter()
-                    .any(|entry| entry.request.request_id.as_deref() == Some(id)))
-        {
-            return Err(ImageGenError::new(
-                ImageGenErrorKind::AlreadyExists,
-                format!("A capability request with id '{id}' is already running."),
-            ));
-        }
         self.capabilities.deferred.push(DeferredCapability {
             deadline: Instant::now() + PROVIDER_STATUS_TIMEOUT,
             peer_id,
@@ -226,31 +212,21 @@ impl PendingActions {
         std::mem::take(&mut self.capabilities.records)
     }
 
-    pub(in crate::service) fn start_image_generation(&mut self, job: CapabilityJob) -> Result<String, ImageGenError> {
-        self.capabilities.check_capacity()?;
-
-        let request_id = job
-            .request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("cap-{}", sys::random_hex(6)));
-        if self
-            .capabilities
-            .active
-            .values()
-            .any(|entry| entry.request_id == request_id)
+    pub(in crate::service) fn has_capability_request(&self, id: &str) -> bool {
+        self.capabilities.active.values().any(|entry| entry.request_id == id)
             || self
                 .capabilities
                 .deferred
                 .iter()
-                .any(|entry| entry.request.request_id.as_deref() == Some(request_id.as_str()))
-        {
-            return Err(ImageGenError::new(
-                ImageGenErrorKind::AlreadyExists,
-                format!("A capability request with id '{request_id}' is already running."),
-            ));
-        }
+                .any(|entry| entry.request.request_id.as_deref() == Some(id))
+    }
 
+    pub(in crate::service) fn start_image_generation(
+        &mut self,
+        job: CapabilityJob,
+        request_id: String,
+    ) -> Result<String, ImageGenError> {
+        self.capabilities.check_capacity()?;
         let wake = self
             .wake_tx
             .as_ref()
