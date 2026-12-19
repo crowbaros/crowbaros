@@ -110,11 +110,7 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
             fixture::provider(),
             "Provider Studio Images (studio) · Model coast-1 · https://example.org",
         ),
-        (
-            false,
-            fixture::harness(),
-            "Harness Work (work) · Model chosen by the Harness",
-        ),
+        (false, fixture::harness(), "Harness Work (work) · Model gemini-4-neon"),
     ] {
         let session = Session::new();
         let (studio, cx) = session.open(cx, pointer);
@@ -169,12 +165,16 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
         assert_eq!(request["aspect_ratio"], "16:9");
         if pointer {
             assert_eq!(request["reference_images"], json!([session.reference]));
+            assert_eq!(request["backend"], "provider");
             assert_eq!(request["provider"], "studio");
             assert_eq!(request["expected_provider"], status["image_generation"]["providers"][0]);
             assert_eq!(request["model"], "coast-1");
         } else {
             assert!(request.get("reference_images").is_none());
+            assert_eq!(request["backend"], "harness");
             assert_eq!(request["provider"], "work");
+            assert_eq!(request["model"], "gemini-4-neon");
+            assert!(request.get("expected_provider").is_none());
         }
         cx.condition(&studio, |s, _| s.reviewing_artwork() && !s.busy).await;
         cx.run_until_parked();
@@ -388,7 +388,7 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
     }
     let tree = assert_window_tree(cx);
     assert!(
-        tree.find(Role::Status, "Harness Work (work) · Model chosen by the Harness")
+        tree.find(Role::Status, "Harness Work (work) · Model gemini-4-neon")
             .is_some()
     );
     assert_eq!(

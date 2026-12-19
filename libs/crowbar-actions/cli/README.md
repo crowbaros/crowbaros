@@ -80,7 +80,7 @@ use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../
 to add and select it in one reversible desktop change.
 
 [`crowbar theme artwork --json`](../README.md#agent-artwork) checks Lever's
-image generation capability. Review the target and use
+image generation capability. Review the Provider or Harness and Model, then use
 `crowbar theme artwork --offer "$offer" --prompt "$prompt"` with an optional
 `--reference "$picture"` for one 16:9 wallpaper. Ctrl+C stops the request.
 In an Agent thread, use `generate_image` and return its result with

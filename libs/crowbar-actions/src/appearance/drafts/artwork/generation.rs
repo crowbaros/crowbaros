@@ -5,7 +5,7 @@ use super::{
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, ClientRequest, ErrorCode, GenerateImageRequest, GeneratedImageResult, MAX_IMAGE_DIMENSION,
-    MAX_IMAGE_PIXELS, MAX_IMAGE_PROMPT_BYTES, MAX_OUTPUT_IMAGE_BYTES, Reply, is_valid_model_id, read_reply,
+    MAX_IMAGE_PIXELS, MAX_IMAGE_PROMPT_BYTES, MAX_OUTPUT_IMAGE_BYTES, Reply, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -96,7 +96,7 @@ pub fn generate_artwork(
     let reference_images = generation.validate()?;
     let (status, mut stream) = query(paths, Instant::now() + CHECK_TIMEOUT).map_err(|_| unavailable())?;
     let offer = super::ArtworkResult::confirm(&status, &generation.offer)?;
-    let (backend, model) = offer.route();
+    let (backend, id, model) = offer.route().ok_or_else(unavailable)?;
     let staging = tempfile::Builder::new()
         .prefix("artwork-")
         .rand_bytes(24)
@@ -116,9 +116,10 @@ pub fn generate_artwork(
         aspect_ratio: Some("16:9".into()),
         size: None,
         output_path: Some(output.to_str().ok_or_else(unavailable)?.to_owned()),
-        provider: Some(backend.to_owned()),
+        backend: Some(backend),
+        provider: Some(id.to_owned()),
         expected_provider: super::resolved_provider(&status).cloned().map(Box::new),
-        model: model.map(str::to_owned),
+        model: Some(model.to_owned()),
     });
     if cancelled() {
         return Err(stopped());
@@ -204,12 +205,11 @@ fn verified(
     offer: &ArtworkOffer,
 ) -> Result<Draft, ActionError> {
     let invalid = || ActionError::corrupt_state("Could not verify the generated picture. No draft created.");
-    let (backend, model) = offer.route();
+    let (_, id, model) = offer.route().ok_or_else(invalid)?;
     if image.request_id.as_deref() != Some(request_id)
         || image.path != output.to_str().ok_or_else(invalid)?
-        || image.provider != backend
-        || !is_valid_model_id(&image.model)
-        || model.is_some_and(|model| model != image.model)
+        || image.provider != id
+        || image.model != model
         || !(1..=MAX_IMAGE_DIMENSION).contains(&image.width)
         || !(1..=MAX_IMAGE_DIMENSION).contains(&image.height)
         || u64::from(image.width) * u64::from(image.height) > MAX_IMAGE_PIXELS

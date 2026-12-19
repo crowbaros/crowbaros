@@ -75,7 +75,7 @@ fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailab
             "offered",
             "Provider Studio Images (studio) · Model coast-1 · https://example.org",
         ),
-        (harness(), "offered", "Harness Work (work)"),
+        (harness(), "offered", "Harness Work (work) · Model gemini-4-neon"),
     ] {
         let replies = std::slice::from_ref(&status);
         let result = success(&invoke(&home, None, replies, &["theme", "artwork", "--json"]));
@@ -122,9 +122,9 @@ fn direct_generation_pins_the_disclosed_target_and_keeps_the_artwork_private_unt
     let width = dimension(16);
     let height = dimension(20);
     let prompt = "Sea glass at dusk";
-    for (status, backend, model, editing) in [
-        (provider(), "studio", Some("coast-1"), true),
-        (harness(), "work", None, false),
+    for (status, backend, id, model, editing) in [
+        (provider(), "provider", "studio", "coast-1", true),
+        (harness(), "harness", "work", "gemini-4-neon", false),
     ] {
         let offer = direct_offer(&home, &status);
         let socket = home.root.join("generation");
@@ -151,9 +151,8 @@ fn direct_generation_pins_the_disclosed_target_and_keeps_the_artwork_private_unt
                 let until = Instant::now() + Duration::from_secs(5);
                 let request = peer.read_frame_before::<Value>(until).unwrap();
                 let mut expected = json!({"op":"generate-image","request_id":request["request_id"],"prompt":prompt,
-                    "aspect_ratio":"16:9","provider":backend,"output_path":request["output_path"]});
-                if let Some(model) = model {
-                    expected["model"] = json!(model);
+                    "aspect_ratio":"16:9","backend":backend,"provider":id,"model":model,"output_path":request["output_path"]});
+                if backend == "provider" {
                     expected["expected_provider"] = status["image_generation"]["providers"][0].clone();
                 }
                 if editing {

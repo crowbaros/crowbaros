@@ -54,6 +54,9 @@ impl Session {
         let request = peer.read_frame_before::<Value>(until).unwrap();
         assert_eq!(request["op"], "generate-image");
         assert_eq!(request["aspect_ratio"], "16:9");
+        let resolved = &status["image_generation"]["resolved"];
+        assert_eq!(request["backend"], resolved["kind"]);
+        assert_eq!(request["model"], resolved["model"]);
         assert_eq!(request["expected_provider"], status["image_generation"]["providers"][0]);
         assert_eq!(request["prompt"], "Moonlight");
         assert!(request.get("reference_images").is_none());
@@ -113,7 +116,18 @@ fn availability_requires_an_unambiguous_resolved_target_and_usable_settings() {
     let mut duplicate = fixture::harness();
     duplicate["image_generation"]["providers"] = fixture::provider()["image_generation"]["providers"].take();
     duplicate["image_generation"]["providers"][0]["id"] = json!("work");
-    assert_eq!(session.status(&duplicate), ArtworkResult::Ambiguous);
+    assert_eq!(
+        session.offer(&duplicate).disclosure(),
+        "Harness Work (work) · Model gemini-4-neon"
+    );
+    for model in [json!(null), json!("another-model"), json!("bad\u{202e}model")] {
+        let mut mismatch = fixture::harness();
+        mismatch["image_generation"]["resolved"]["model"] = model;
+        assert_eq!(session.status(&mismatch), ArtworkResult::Unavailable);
+    }
+    let mut missing = fixture::harness();
+    missing["image_generation"]["harnesses"][0]["model"] = Value::Null;
+    assert_eq!(session.status(&missing), ArtworkResult::Unavailable);
     assert!(!session.paths.config_dir().exists());
 }
 

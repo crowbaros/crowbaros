@@ -11,8 +11,9 @@ use crate::{
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
-    CapabilityAvailability, CapabilityResolvedTarget, CapabilityStatus, ClientRequest, ProviderKeyStatus,
-    ProviderStatusWire, Reply, UpdateProject, check_base_url, is_valid_instance_id, is_valid_model_id, read_reply,
+    CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityStatus, ClientRequest,
+    ProviderKeyStatus, ProviderStatusWire, Reply, UpdateProject, check_base_url, is_valid_instance_id,
+    is_valid_model_id, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -181,16 +182,26 @@ impl ArtworkOffer {
                 let endpoint = self.endpoint.as_deref().unwrap_or_default();
                 format!("Provider {provider_name} ({provider}) · Model {model} · {endpoint}")
             }
-            CapabilityResolvedTarget::Harness { instance, name } => {
-                format!("Harness {name} ({instance}) · Model chosen by the Harness")
+            CapabilityResolvedTarget::Harness {
+                instance,
+                name,
+                model: Some(model),
+                ..
+            } => {
+                format!("Harness {name} ({instance}) · Model {model}")
             }
+            CapabilityResolvedTarget::Harness { model: None, .. } => "Image generation is unavailable.".into(),
         }
     }
 
-    fn route(&self) -> (&str, Option<&str>) {
+    fn route(&self) -> Option<(CapabilityBackend, &str, &str)> {
         match &self.target {
-            CapabilityResolvedTarget::Provider { provider, model, .. } => (provider, Some(model)),
-            CapabilityResolvedTarget::Harness { instance, .. } => (instance, None),
+            CapabilityResolvedTarget::Provider { provider, model, .. } => {
+                Some((CapabilityBackend::Provider, provider, model))
+            }
+            CapabilityResolvedTarget::Harness { instance, model, .. } => {
+                Some((CapabilityBackend::Harness, instance, model.as_deref()?))
+            }
         }
     }
 }
@@ -275,14 +286,24 @@ impl ArtworkResult {
                 }
                 (provider, provider_name, Some(destination))
             }
-            CapabilityResolvedTarget::Harness { instance, name } => {
-                if image.providers.iter().any(|p| &p.id == instance) {
-                    return Ok(Self::Ambiguous);
-                }
-                if !image
-                    .harnesses
-                    .iter()
-                    .any(|h| &h.instance == instance && &h.name == name && h.ready)
+            CapabilityResolvedTarget::Harness {
+                instance,
+                name,
+                model,
+                capability_label,
+            } => {
+                let Some(model) = model else {
+                    return Ok(Self::Unavailable);
+                };
+                if !is_valid_model_id(model)
+                    || model.contains(UpdateProject::unsafe_character)
+                    || !image.harnesses.iter().any(|h| {
+                        &h.instance == instance
+                            && &h.name == name
+                            && h.ready
+                            && h.model.as_ref() == Some(model)
+                            && &h.capability_label == capability_label
+                    })
                 {
                     return Ok(Self::Unavailable);
                 }

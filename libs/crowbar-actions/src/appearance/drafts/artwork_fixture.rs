@@ -28,8 +28,8 @@ pub fn provider() -> Value {
 pub fn harness() -> Value {
     json!({"reply":"capability-status","image_generation":{
         "state":"ready","configured":{"mode":"harness","instance":"work"},
-        "resolved":{"kind":"harness","instance":"work","name":"Work"},
-        "harnesses":[{"instance":"work","name":"Work","ready":true}]
+        "resolved":{"kind":"harness","instance":"work","name":"Work","model":"gemini-4-neon","capability_label":"image-generator"},
+        "harnesses":[{"instance":"work","name":"Work","model":"gemini-4-neon","capability_label":"image-generator","ready":true}]
     }})
 }
 
@@ -65,6 +65,6 @@ pub fn generated(request: &Value, bytes: &[u8], width: u32, height: u32) -> io::
         "reply":"generated-image","request_id":request["request_id"],"path":output,
         "mime_type":"image/png","width":width,"height":height,
         "bytes":bytes.len(),"sha256":format!("{:x}", Sha256::digest(bytes)),
-        "provider":request["provider"],"model":request["model"].as_str().unwrap_or("native")
+        "provider":request["provider"],"model":request["model"]
     }))
 }

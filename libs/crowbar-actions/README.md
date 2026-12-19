@@ -1566,8 +1566,9 @@ imported pictures. Check permission before sharing the palette.
 #### Agent artwork
 
 Check Lever's image generation capability before sending anything.
-`crowbar theme artwork` shows the destination. Add `--json` for the
-following statuses. The check takes no arguments or `{}`.
+`crowbar theme artwork` shows the Provider or Harness, the exact Model
+and, for a Provider, the endpoint. The offer binds the request to those
+choices. Add `--json` for the following statuses. The check takes no arguments or `{}`.
 
 | `status` | Next step |
 | --- | --- |

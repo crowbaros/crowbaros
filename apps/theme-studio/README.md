@@ -301,8 +301,8 @@ is off or unavailable, open Lever Settings. If **Automatic** finds several
 choices, choose a default there.
 
 Describe the wallpaper, for example “A sunset over a quiet bay.”
-**Choose reference…** lets you include one picture. Check the destination
-and the selected file before choosing **Generate**. Only the prompt and
+**Choose reference…** lets you include one picture. Check the Provider or
+Harness, the Model and the selected file before choosing **Generate**. Only the prompt and
 that reference go to the displayed Provider or Harness. The current draft
 and desktop stay private. Choose **Cancel** or press Escape while the
 picture is being made to stop the request and leave no new draft.
