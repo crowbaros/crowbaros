@@ -121,6 +121,27 @@ fn area_selection_can_be_adjusted_from_the_keyboard_and_empty_gestures_do_nothin
     win.run_until_parked();
     win.simulate_keystrokes("ctrl-shift-l");
     win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    for decorations in [
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+        gpui::Decorations::Server,
+    ] {
+        win.simulate_window_decorations_change(handle, decorations);
+        win.run_until_parked();
+        let (expected, scale) = win.update(|w, _| (canvas(w).center, w.scale_factor()));
+        let center = crowbar_ui::assert_window_tree(win)
+            .find(gpui::Role::Image, "Markup preview")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        assert!(
+            (f32::from(center.y) - expected.y).abs() < 1.,
+            "{center:?} does not match {expected:?}"
+        );
+        assert!((f32::from(center.x) - expected.x).abs() < 1.);
+    }
     let center = win.update(|w, _| {
         let c = canvas(w).center;
         point(px(c.x), px(c.y))

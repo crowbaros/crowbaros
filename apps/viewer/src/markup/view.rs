@@ -23,13 +23,11 @@ fn icon(tool: Tool) -> Icon {
     }
 }
 
-const TOP: f32 = crowbar_ui::TITLEBAR_HEIGHT + TOOLS_HEIGHT;
-
 fn rect(at: Pt, size: Pt) -> Div {
     div()
         .absolute()
         .left(px(at.x))
-        .top(px(at.y - TOP))
+        .top(px(at.y))
         .w(px(size.x))
         .h(px(size.y))
 }
@@ -274,8 +272,12 @@ impl Viewer {
 
     pub(crate) fn render_markup(&self, m: &Markup, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let viewport = m.editor.viewport(canvas(w));
+        let mut viewport = m.editor.viewport(canvas(w));
+        viewport.origin.y -= canvas_top(w);
         let picture = rect(viewport.origin, viewport.size())
+            .id("markup-picture")
+            .role(Role::Image)
+            .aria_label("Markup preview")
             .child(img(m.preview.clone()).size_full().object_fit(ObjectFit::Contain));
         let surface = div()
             .relative()
