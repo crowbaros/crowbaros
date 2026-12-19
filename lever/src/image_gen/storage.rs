@@ -74,7 +74,7 @@ impl OutputDestination {
                 Err(Errno::NOENT) => break,
                 Err(err) => {
                     return Err(ImageGenError::invalid(format!(
-                        "Could not open the output folder without following symbolic links: {err}"
+                        "Could not open the output folder: {err}"
                     )));
                 }
             }

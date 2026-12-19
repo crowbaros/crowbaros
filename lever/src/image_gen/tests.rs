@@ -715,6 +715,10 @@ fn strict_input_reference_and_output_validation_rejects_symlinks_and_unexpected_
     let err = storage::OutputDestination::prepare(&dir, Some(&existing)).unwrap_err();
     assert_eq!(err.kind, ImageGenErrorKind::AlreadyExists);
 
+    let invalid_parent = real_png.join("new.png");
+    let err = storage::OutputDestination::prepare(&dir, Some(&invalid_parent)).unwrap_err();
+    assert!(err.message.starts_with("Could not open the output folder:"));
+
     let out_via_symlink_dir = symlink_dir.join("new.png");
     assert!(storage::OutputDestination::prepare(&dir, Some(&out_via_symlink_dir)).is_err());
 
