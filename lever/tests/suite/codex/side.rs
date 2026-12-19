@@ -254,10 +254,16 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
 #[test]
 fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() {
     let dir = TempDir::new();
-    let (_lever, mut drawer, parent) = setup(&dir.0);
+    let (mut lever, _, parent) = setup(&dir.0);
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
     drawer
         .set_read_timeout(Some(std::time::Duration::from_secs(8)))
         .unwrap();
+    call(&mut drawer, json!({"op":"instances"}));
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+
     std::fs::write(dir.0.join("changed-during-check"), "").unwrap();
     std::fs::write(dir.0.join("archive-hang"), "").unwrap();
     let child = ask(&mut drawer, &parent, 1, "Withheld question");
@@ -267,8 +273,19 @@ fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() 
         "{events:?}"
     );
     assert!(!dir.0.join("reviews").exists());
+    assert_eq!(resume(&mut drawer, &child)["side"]["context"], "checking");
     assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
     assert!(archived(&dir.0).is_empty());
+
+    std::fs::remove_file(dir.0.join("archive-hang")).unwrap();
+    let (_, turn) = send(&mut drawer, Some(&parent), "Continue");
+    assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+    crate::common::wait_until("the resumed parent to archive the unused Side fork", || {
+        !archived(&dir.0).is_empty()
+    });
+    assert_eq!(archived(&dir.0), vec![format!("native-{child}")]);
+    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}"); 2]);
+    assert!(!dir.0.join("reviews").exists());
 }
 
 #[test]
