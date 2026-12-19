@@ -227,7 +227,7 @@ impl State {
 
     /// After a commit on a layer surface: the placement becomes current,
     /// the output is arranged again, and the first commit is configured.
-    pub(crate) fn layer_committed(&mut self, surface: SurfaceId) -> Result<(), ProtocolError> {
+    pub(crate) fn layer_committed(&mut self, surface: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
         let has_buffer = self
             .surface(surface)
             .is_some_and(|surface| surface.current.content.is_some());
@@ -250,7 +250,7 @@ impl State {
         let focus_changed = layer.mapped != has_buffer
             || (has_buffer && (layer.current.keyboard != placement.keyboard || layer.current.layer != placement.layer));
         layer.current = placement;
-        if !layer.initial_commit {
+        if !layer.initial_commit && !detached {
             if has_buffer {
                 return Err(ProtocolError {
                     object,
@@ -274,7 +274,7 @@ impl State {
         let was_mapped = layer.mapped;
         let newly_mapped = has_buffer && !was_mapped;
         layer.mapped = has_buffer;
-        if was_mapped && !has_buffer {
+        if (was_mapped || detached) && !has_buffer {
             layer.initial_commit = false;
             layer.configured = false;
             layer.sent.clear();

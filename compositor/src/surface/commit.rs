@@ -209,11 +209,7 @@ impl State {
             wl_surface::Request::Offset { x, y } => {
                 self.surface_mut(id).pending.offset = Some((x, y));
             }
-            wl_surface::Request::Commit => {
-                if self.commit(id)? {
-                    self.finish_commit(id)?;
-                }
-            }
+            wl_surface::Request::Commit => self.commit(id)?,
             wl_surface::Request::GetRelease { .. } => {
                 return Err(fail(wl_display::error::IMPLEMENTATION, "get_release is not offered"));
             }
@@ -242,8 +238,8 @@ impl State {
 
     /// A commit: held for the parent of a synchronized subsurface, or for
     /// an acquire point not yet signalled (see `explicit_sync.rs`), or else
-    /// applied. False if it was held for its acquire point.
-    fn commit(&mut self, id: SurfaceId) -> Result<bool, ProtocolError> {
+    /// applied.
+    fn commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
         let pending = std::mem::take(&mut self.surface_mut(id).pending);
         self.check_points(id, &pending)?;
         let held = self.surface_mut(id).cached.take();
@@ -256,11 +252,13 @@ impl State {
         {
             self.discard_feedback(client_id, discarded);
         }
+        let detached = state.attached() == Some(None);
         if self.is_synchronized(id) {
             self.surface_mut(id).cached = Some(state);
-            return Ok(true);
+        } else if !self.apply_or_hold(id, state)? {
+            return Ok(());
         }
-        self.apply_or_hold(id, state)
+        self.finish_commit(id, detached)
     }
 
     /// Holds a commit whose acquire point or implicit dma-buf fence is not
@@ -280,10 +278,10 @@ impl State {
     }
 
     /// After a commit: its role takes it, and what shows it is drawn again.
-    pub(crate) fn finish_commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
+    fn finish_commit(&mut self, id: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
-        self.layer_committed(root)?;
+        self.layer_committed(root, id == root && detached)?;
         // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);
         self.queue_redraw_for(id);
@@ -292,8 +290,9 @@ impl State {
 
     /// Applies a commit that was held for its acquire point.
     pub(crate) fn apply_commit(&mut self, id: SurfaceId, state: Pending) -> Result<(), ProtocolError> {
+        let detached = state.attached() == Some(None);
         self.apply(id, state)?;
-        self.finish_commit(id)
+        self.finish_commit(id, detached)
     }
 
     /// Makes committed state current, then the held state of each
