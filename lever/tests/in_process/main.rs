@@ -10,6 +10,7 @@ mod common;
 mod providers;
 
 mod capabilities;
+mod harness_image_gen;
 mod os_actions;
 mod root_asks;
 mod sensitive_env;

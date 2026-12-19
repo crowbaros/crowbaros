@@ -1,0 +1,1076 @@
+use super::super::own_act::{ImageAct, ImageRecord};
+use super::super::wire::{PeerReply, error_reply, mcp_result};
+use super::super::{HarnessKey, HarnessPollFd, Service};
+use crate::factory;
+use crate::harness::{
+    EphemeralImagePrompt, EphemeralImageSession, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
+    PromptAttachments, TurnOutcome,
+};
+use crate::image_gen::deferral::{ImageToolPolicy, evaluate_in_thread_policy};
+use crate::image_gen::staging::{PrivateStagingDir, is_expected_native_image_act};
+use crate::image_gen::storage::{OutputDestination, publish_verified_image};
+use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images, verify_output_image};
+use crate::image_gen::{CancelHandle, ImageCompletion, ImageGenError, ImageGenErrorKind, image_preview};
+use crate::log::{Event, Log};
+use crate::sys;
+use crowbar_protocol::lever::{GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+pub(crate) const DEFAULT_IMAGE_GEN_TIMEOUT: Duration = Duration::from_secs(180);
+const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_IMAGE_GEN_RUNS: usize = 2;
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
+
+enum Phase {
+    Preparing,
+    Starting,
+    Session,
+    Model,
+    Generating,
+    Deleting,
+    Finalizing,
+}
+
+struct PreparedStaging {
+    destination: OutputDestination,
+    staging: PrivateStagingDir,
+    prompt: String,
+}
+
+enum ImageWorkerEvent {
+    Prepared {
+        run_id: u64,
+        result: Result<PreparedStaging, ImageGenError>,
+    },
+    Finalized {
+        run_id: u64,
+        result: Result<ImageCompletion, ImageGenError>,
+    },
+}
+
+struct HarnessImageRun {
+    peer_id: u64,
+    act: Option<ImageAct>,
+    request_id: String,
+    instance_id: String,
+    native_tool: &'static str,
+    target_model: String,
+    config: HarnessConfig,
+    free_hosted_models: bool,
+    prompt: String,
+    destination: Option<OutputDestination>,
+    staging: Option<PrivateStagingDir>,
+    cancel: Arc<CancelHandle>,
+    harness: Option<Box<dyn Harness>>,
+    name: String,
+    phase: Phase,
+    session: Option<String>,
+    brain_session: Option<String>,
+    allowed_act_call_id: Option<String>,
+    answer_text: String,
+    deadline: Instant,
+    ready_to_finalize: bool,
+    outcome: Option<Result<ImageCompletion, ImageGenError>>,
+    reply_sent: bool,
+    record_emitted: bool,
+    opening: bool,
+}
+
+impl HarnessImageRun {
+    fn matches_thread(&self, thread_id: &str, turn: Option<u64>) -> bool {
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.thread == thread_id && turn.is_none_or(|t| act.turn == t))
+    }
+
+    fn record_for_outcome(
+        &mut self,
+        status: &'static str,
+        output: Option<GeneratedImageResult>,
+    ) -> Option<ImageRecord> {
+        if self.record_emitted {
+            return None;
+        }
+        let act = self.act.clone()?;
+        self.record_emitted = true;
+        Some(ImageRecord { act, status, output })
+    }
+}
+
+pub(in crate::service) struct HarnessImageCoordinator {
+    runs: BTreeMap<u64, HarnessImageRun>,
+    records: Vec<ImageRecord>,
+    wake_rx: Option<UnixStream>,
+    wake_tx: Option<UnixStream>,
+    worker_tx: mpsc::Sender<ImageWorkerEvent>,
+    worker_rx: mpsc::Receiver<ImageWorkerEvent>,
+    next_id: u64,
+    timeout: Duration,
+}
+
+impl Default for HarnessImageCoordinator {
+    fn default() -> Self {
+        let (wake_rx, wake_tx) = match UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
+        let (worker_tx, worker_rx) = mpsc::channel();
+        Self {
+            runs: BTreeMap::new(),
+            records: Vec::new(),
+            wake_rx,
+            wake_tx,
+            worker_tx,
+            worker_rx,
+            next_id: 1,
+            timeout: DEFAULT_IMAGE_GEN_TIMEOUT,
+        }
+    }
+}
+
+impl HarnessImageCoordinator {
+    pub(super) fn wake_fd(&self) -> Option<RawFd> {
+        self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    fn wake_sender(&self) -> Option<UnixStream> {
+        self.wake_tx.as_ref().and_then(|s| s.try_clone().ok())
+    }
+
+    fn drain_wake(&mut self) {
+        if let Some(rx) = self.wake_rx.as_mut() {
+            let mut buf = [0u8; 64];
+            while rx.read(&mut buf).is_ok_and(|n| n > 0) {}
+        }
+    }
+    pub(super) fn next_timeout(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.runs
+            .values()
+            .map(|run| run.deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    pub(super) fn has_pending_events(&self) -> bool {
+        self.runs
+            .values()
+            .any(|run| run.harness.as_ref().is_some_and(|h| h.has_pending_events()))
+    }
+
+    pub(super) fn run_pids(&self) -> Vec<u32> {
+        self.runs
+            .values()
+            .filter_map(|run| run.harness.as_ref().and_then(|h| h.pid()))
+            .collect()
+    }
+
+    pub(in crate::service) fn has_work_for_thread(&self, thread_id: &str) -> bool {
+        self.runs.values().any(|run| run.matches_thread(thread_id, None))
+    }
+
+    pub(in crate::service) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.runs.values().any(|run| run.matches_thread(thread_id, Some(turn)))
+    }
+
+    pub(super) fn active_thread_ids(&self) -> Vec<String> {
+        self.runs
+            .values()
+            .filter_map(|run| run.act.as_ref().map(|act| act.thread.clone()))
+            .collect()
+    }
+
+    pub(in crate::service) fn take_image_records(&mut self) -> Vec<ImageRecord> {
+        std::mem::take(&mut self.records)
+    }
+}
+
+fn wake_loop(wake: &mut Option<UnixStream>) {
+    if let Some(stream) = wake.as_mut() {
+        let _ = stream.write_all(&[1]);
+    }
+}
+
+fn drop_staging_off_loop(staging: Option<PrivateStagingDir>) {
+    let Some(staging) = staging else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("image-gen-cleanup".into())
+        .spawn(move || drop(staging));
+}
+
+fn size_label(size: crate::image_gen::validate::SizeSpec) -> String {
+    use crate::image_gen::validate::SizeSpec;
+    match size {
+        SizeSpec::Auto => "auto".to_string(),
+        SizeSpec::Tier1K => "1K".to_string(),
+        SizeSpec::Tier2K => "2K".to_string(),
+        SizeSpec::Tier4K => "4K".to_string(),
+        SizeSpec::Square => "square".to_string(),
+        SizeSpec::Landscape => "landscape".to_string(),
+        SizeSpec::Portrait => "portrait".to_string(),
+        SizeSpec::Dimensions { width, height } => format!("{width}x{height}"),
+    }
+}
+
+fn reply_for_caller(peer_id: u64, is_mcp: bool, outcome: Result<ImageCompletion, ImageGenError>) -> PeerReply {
+    let message = if is_mcp {
+        match outcome {
+            Ok(completion) => {
+                let text = serde_json::to_string(&completion.metadata)
+                    .unwrap_or_else(|_| format!("Generated image saved to {}", completion.metadata.path));
+                mcp_result(true, text, completion.preview)
+            }
+            Err(err) => mcp_result(false, err.message, None),
+        }
+    } else {
+        match outcome {
+            Ok(completion) => WireReply::GeneratedImage(completion.metadata).into(),
+            Err(err) => error_reply(err.kind.to_wire_code(), &err.message),
+        }
+    };
+    PeerReply {
+        peer_id,
+        message,
+        subscribe: None,
+    }
+}
+
+impl Service {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_image_gen_timeout_for_test(&mut self, timeout: Duration) {
+        self.titles.image_gen.timeout = timeout;
+    }
+
+    pub(in crate::service) fn image_tool_policy_for_thread(&mut self, thread_id: &str) -> ImageToolPolicy {
+        let instance_id = self
+            .slot_instance_id(&HarnessKey::Thread(thread_id.to_owned()))
+            .or_else(|| {
+                self.recorded()
+                    .meta(thread_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|meta| self.resolve_thread_instance(&meta))
+            })
+            .unwrap_or_default();
+        let capability_label = self
+            .instance_config(&instance_id)
+            .and_then(|inst| factory::native_image_generator(inst.kind))
+            .map(|spec| spec.capability_label);
+        let status = self.capabilities().capability_status_snapshot();
+        evaluate_in_thread_policy(&instance_id, capability_label, &status.image_generation)
+    }
+
+    pub(in crate::service) fn start_harness_image_generation(
+        &mut self,
+        peer_id: u64,
+        act: Option<ImageAct>,
+        inst: HarnessInstanceConfig,
+        validated: ValidatedImageRequest,
+        log: &mut Log,
+    ) -> Result<String, ImageGenError> {
+        if self.titles.image_gen.runs.len() >= MAX_IMAGE_GEN_RUNS {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "Too many image-generation runs are already in flight.",
+            ));
+        }
+
+        let target_id = inst.id.clone();
+        let version = self.instances.probe_of(&target_id).and_then(|p| p.version.as_deref());
+        let Some(spec) = factory::native_image_generator(inst.kind) else {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Unsupported,
+                format!("Harness '{}' does not support native image generation.", inst.name),
+            ));
+        };
+        if !factory::supports_ephemeral_image_generation(&inst, version) {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Unsupported,
+                format!(
+                    "Harness '{}' cannot run an isolated ephemeral image-generation session with its current version or configuration.",
+                    inst.name
+                ),
+            ));
+        }
+        if let Some(requested_model) = validated.model.as_deref()
+            && requested_model != spec.model
+        {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Unsupported,
+                format!(
+                    "Harness '{}' supports only verified image-generation model '{}'.",
+                    inst.name, spec.model
+                ),
+            ));
+        }
+
+        let request_id = validated
+            .request_id
+            .clone()
+            .unwrap_or_else(|| format!("cap-{}", sys::random_hex(6)));
+        if self
+            .titles
+            .image_gen
+            .runs
+            .values()
+            .any(|run| run.request_id == request_id)
+        {
+            return Err(ImageGenError::already_exists(format!(
+                "A capability request with id '{request_id}' is already running."
+            )));
+        }
+
+        let store_dir = self
+            .store_dir()
+            .ok_or_else(|| ImageGenError::storage("Lever store directory is unavailable."))?;
+        let config = self.resolve_harness_config(&target_id).map_err(|err| match err {
+            crate::keyring::KeyringError::Locked(msg) => ImageGenError::new(ImageGenErrorKind::Locked, msg),
+            crate::keyring::KeyringError::Failed(msg) => ImageGenError::new(ImageGenErrorKind::Refused, msg),
+        })?;
+        let free_hosted_models = self.free_hosted_models_for(&target_id);
+        let run_id = self.titles.image_gen.next_id;
+        self.titles.image_gen.next_id += 1;
+        let name = format!("image-gen-{run_id}");
+        let cancel = Arc::new(CancelHandle::new());
+        let worker_cancel = Arc::clone(&cancel);
+        let tx = self.titles.image_gen.worker_tx.clone();
+        let mut wake = self.titles.image_gen.wake_sender();
+        let build_prompt = spec.build_prompt;
+
+        std::thread::Builder::new()
+            .name("image-gen-prep".into())
+            .spawn(move || {
+                let result = (|| -> Result<PreparedStaging, ImageGenError> {
+                    if worker_cancel.is_cancelled() {
+                        return Err(ImageGenError::cancelled());
+                    }
+                    let destination = OutputDestination::prepare(&store_dir, validated.output_path.as_deref())?;
+                    let references = load_reference_images(&validated.reference_images)?;
+                    if worker_cancel.is_cancelled() {
+                        return Err(ImageGenError::cancelled());
+                    }
+                    let staging = PrivateStagingDir::create(&store_dir, run_id, &references)?;
+                    if worker_cancel.is_cancelled() {
+                        drop(staging);
+                        return Err(ImageGenError::cancelled());
+                    }
+                    let size_text = validated.sizing.size.map(size_label);
+                    let prompt = (build_prompt)(&EphemeralImagePrompt {
+                        prompt: &validated.prompt,
+                        reference_paths: staging.reference_paths(),
+                        aspect_ratio: validated
+                            .sizing
+                            .aspect_ratio
+                            .map(crate::image_gen::validate::AspectRatio::as_str),
+                        size: size_text.as_deref(),
+                    });
+                    Ok(PreparedStaging {
+                        destination,
+                        staging,
+                        prompt,
+                    })
+                })();
+                let _ = tx.send(ImageWorkerEvent::Prepared { run_id, result });
+                wake_loop(&mut wake);
+            })
+            .map_err(|_| ImageGenError::storage("Could not spawn image staging worker."))?;
+
+        let _ = log.write(
+            Event::Harness,
+            &format!("queued ephemeral {} image-generation run {request_id}", config.name),
+        );
+
+        let run = HarnessImageRun {
+            peer_id,
+            act,
+            request_id: request_id.clone(),
+            instance_id: target_id,
+            native_tool: spec.native_tool,
+            target_model: spec.model.to_string(),
+            config,
+            free_hosted_models,
+            prompt: String::new(),
+            destination: None,
+            staging: None,
+            cancel,
+            harness: None,
+            name,
+            phase: Phase::Preparing,
+            session: None,
+            brain_session: None,
+            allowed_act_call_id: None,
+            answer_text: String::new(),
+            deadline: Instant::now() + self.titles.image_gen.timeout,
+            ready_to_finalize: false,
+            outcome: None,
+            reply_sent: false,
+            record_emitted: false,
+            opening: false,
+        };
+        self.titles.image_gen.runs.insert(run_id, run);
+        Ok(request_id)
+    }
+
+    fn spawn_prepared_image_run(&mut self, id: u64, prepared: PreparedStaging, log: &mut Log) -> Option<PeerReply> {
+        let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+            drop_staging_off_loop(Some(prepared.staging));
+            return None;
+        };
+        if !matches!(run.phase, Phase::Preparing) || run.cancel.is_cancelled() || run.outcome.is_some() {
+            drop_staging_off_loop(Some(prepared.staging));
+            return self.settle_image_gen_run(id, Some(log));
+        }
+
+        let options = HarnessLaunchOptions {
+            free_hosted_models: run.free_hosted_models,
+            background_compaction: None,
+            prompt_suggestions: false,
+            mcp_server: None,
+            thread_id: Some(run.name.clone()),
+            cgroup_dir: None,
+            wayland_display: None,
+            unsaved: true,
+            image_generation: Some(EphemeralImageSession {
+                staging_dir: prepared.staging.root().to_path_buf(),
+                output_dir: prepared.staging.output_dir().to_path_buf(),
+                reference_paths: prepared.staging.reference_paths().to_vec(),
+            }),
+            ..HarnessLaunchOptions::default()
+        };
+
+        let config = run.config.clone();
+        let request_id = run.request_id.clone();
+        match self.harness_factory.spawn(&config, options) {
+            Ok(harness) => {
+                let _ = log.write(
+                    Event::Harness,
+                    &format!("started ephemeral {} image-generation run {request_id}", config.name),
+                );
+                let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+                    drop_staging_off_loop(Some(prepared.staging));
+                    let keep = self.active_harness_pids(None);
+                    harness.kill_tree(&keep);
+                    return None;
+                };
+                run.destination = Some(prepared.destination);
+                run.staging = Some(prepared.staging);
+                run.prompt = prepared.prompt;
+                run.phase = Phase::Starting;
+                let ready = harness.is_initialized();
+                run.harness = Some(harness);
+                if ready {
+                    Self::open_image_gen_session(run);
+                }
+                None
+            }
+            Err(_) => {
+                drop_staging_off_loop(Some(prepared.staging));
+                if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
+                    run.outcome = Some(Err(ImageGenError::provider(
+                        "Could not start isolated image-generation harness.",
+                    )));
+                }
+                self.settle_image_gen_run(id, Some(log))
+            }
+        }
+    }
+
+    fn open_image_gen_session(run: &mut HarnessImageRun) {
+        let Some(staging) = run.staging.as_ref() else {
+            run.outcome = Some(Err(ImageGenError::storage("Image staging folder is missing.")));
+            return;
+        };
+        let Some(harness) = run.harness.as_mut() else {
+            run.outcome = Some(Err(ImageGenError::provider("The harness did not start.")));
+            return;
+        };
+        run.phase = Phase::Session;
+        run.opening = true;
+        let cwd = staging.root().to_string_lossy().into_owned();
+        harness.ensure_session(&run.name, 1, &cwd, None, &[]);
+    }
+
+    fn send_image_gen_prompt(run: &mut HarnessImageRun) {
+        let Some(session) = run.session.clone() else {
+            run.outcome = Some(Err(ImageGenError::provider("The harness opened no session.")));
+            return;
+        };
+        let Some(harness) = run.harness.as_mut() else {
+            run.outcome = Some(Err(ImageGenError::provider("The harness ended before prompting.")));
+            return;
+        };
+        run.phase = Phase::Generating;
+        harness.send_prompt(&run.name, 1, &session, None, PromptAttachments::default(), &run.prompt);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn image_gen_run_ids(&self) -> Vec<u64> {
+        self.titles.image_gen.runs.keys().copied().collect()
+    }
+
+    pub(in crate::service) fn image_gen_poll_fds(&self) -> Vec<HarnessPollFd> {
+        self.titles
+            .image_gen
+            .runs
+            .iter()
+            .filter_map(|(&id, run)| {
+                let harness = run.harness.as_ref()?;
+                let stdout_fd = harness.stdout_fd()?;
+                let stdin_fd = harness.wants_write().then(|| harness.stdin_fd()).flatten();
+                Some(HarnessPollFd {
+                    key: HarnessKey::ImageGen(id),
+                    stdout_fd: Some(stdout_fd),
+                    stdin_fd,
+                })
+            })
+            .collect()
+    }
+
+    pub(in crate::service) fn on_image_gen_writable(&mut self, id: u64) {
+        if let Some(harness) = self
+            .titles
+            .image_gen
+            .runs
+            .get_mut(&id)
+            .and_then(|run| run.harness.as_mut())
+        {
+            let _ = harness.on_writable();
+        }
+    }
+
+    pub(in crate::service) fn on_image_gen_readable(&mut self, id: u64, log: &mut Log) -> Vec<PeerReply> {
+        let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+            return Vec::new();
+        };
+        let Some((events, own_sessions)) = run
+            .harness
+            .as_mut()
+            .map(|harness| (harness.on_readable(), harness.own_session_ids()))
+        else {
+            return Vec::new();
+        };
+        let mut sessions_to_ignore = Vec::new();
+        for event in events {
+            match event {
+                HarnessEvent::Initialized => {
+                    if matches!(run.phase, Phase::Starting) && run.outcome.is_none() {
+                        Self::open_image_gen_session(run);
+                    }
+                }
+                HarnessEvent::InitializeFailed { .. } => {
+                    if run.outcome.is_none() {
+                        run.outcome = Some(Err(ImageGenError::provider(
+                            "The image-generation harness failed to initialize.",
+                        )));
+                    }
+                }
+                HarnessEvent::SessionReady { session_id, .. } if matches!(run.phase, Phase::Session) => {
+                    run.opening = false;
+                    run.session = Some(session_id.clone());
+                    run.brain_session = Some(session_id.clone());
+                    sessions_to_ignore.push(session_id.clone());
+                    if run.outcome.is_some() {
+                        continue;
+                    }
+                    run.phase = Phase::Model;
+                    if let Some(harness) = run.harness.as_mut() {
+                        harness.set_session_model(&run.name, None, &session_id, &run.target_model);
+                    }
+                }
+                HarnessEvent::SessionFailed { .. } => {
+                    run.opening = false;
+                    if run.outcome.is_none() {
+                        run.outcome = Some(Err(ImageGenError::provider(
+                            "The image-generation harness could not open an isolated session.",
+                        )));
+                    }
+                }
+                HarnessEvent::ModelSetFailed { .. } => {
+                    if run.outcome.is_none() {
+                        run.outcome = Some(Err(ImageGenError::provider(
+                            "The image-generation harness could not select the verified model.",
+                        )));
+                    }
+                }
+                HarnessEvent::ModelSet { .. } if matches!(run.phase, Phase::Model) => {
+                    if run.outcome.is_none() {
+                        Self::send_image_gen_prompt(run);
+                    }
+                }
+                HarnessEvent::TextChunk { text, .. } if matches!(run.phase, Phase::Generating) => {
+                    let remaining = MAX_ANSWER_BYTES.saturating_sub(run.answer_text.len());
+                    if remaining > 0 {
+                        let mut take = text.len().min(remaining);
+                        while take > 0 && !text.is_char_boundary(take) {
+                            take -= 1;
+                        }
+                        run.answer_text.push_str(&text[..take]);
+                    }
+                }
+                HarnessEvent::PermissionRequested { handle, .. } => {
+                    if let Some(harness) = run.harness.as_mut() {
+                        harness.answer_permission(handle, None);
+                    }
+                    if run.outcome.is_none() {
+                        run.cancel.cancel();
+                        if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                            harness.cancel_session(session);
+                        }
+                        run.outcome = Some(Err(ImageGenError::new(
+                            ImageGenErrorKind::Refused,
+                            "Denied an unexpected permission request during ephemeral image generation.",
+                        )));
+                    }
+                }
+                HarnessEvent::Act {
+                    harness_call_id,
+                    kind,
+                    title,
+                    ..
+                } => {
+                    let allowed = match run.allowed_act_call_id.as_deref() {
+                        None => {
+                            if is_expected_native_image_act(run.native_tool, kind.as_deref(), title.as_deref(), true) {
+                                run.allowed_act_call_id = Some(harness_call_id);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Some(existing) if existing == harness_call_id => {
+                            is_expected_native_image_act(run.native_tool, kind.as_deref(), title.as_deref(), false)
+                        }
+                        Some(_) => false,
+                    };
+                    if !allowed && run.outcome.is_none() {
+                        run.cancel.cancel();
+                        if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                            harness.cancel_session(session);
+                        }
+                        run.outcome = Some(Err(ImageGenError::new(
+                            ImageGenErrorKind::Refused,
+                            "Aborted ephemeral image generation after an unexpected tool activity.",
+                        )));
+                    }
+                }
+                HarnessEvent::SubagentUpdated { .. }
+                | HarnessEvent::SubagentAct { .. }
+                | HarnessEvent::SubagentMessage { .. } => {
+                    if run.outcome.is_none() {
+                        run.cancel.cancel();
+                        if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                            harness.cancel_session(session);
+                        }
+                        run.outcome = Some(Err(ImageGenError::new(
+                            ImageGenErrorKind::Refused,
+                            "Aborted ephemeral image generation after an unexpected subagent activity.",
+                        )));
+                    }
+                }
+                HarnessEvent::PromptFinished { outcome, .. } if matches!(run.phase, Phase::Generating) => {
+                    if run.outcome.is_some() {
+                        continue;
+                    }
+                    if run.cancel.is_cancelled() {
+                        run.outcome = Some(Err(ImageGenError::cancelled()));
+                    } else {
+                        match outcome {
+                            TurnOutcome::Done => run.ready_to_finalize = true,
+                            TurnOutcome::Stopped => run.outcome = Some(Err(ImageGenError::cancelled())),
+                            TurnOutcome::Failed(_) => {
+                                run.outcome = Some(Err(ImageGenError::provider(
+                                    "The image-generation harness failed to generate an image.",
+                                )));
+                            }
+                        }
+                    }
+                }
+                HarnessEvent::SessionDeleted { .. } if matches!(run.phase, Phase::Deleting) => {
+                    run.session = None;
+                }
+                HarnessEvent::Exited => {
+                    run.session = None;
+                    run.opening = false;
+                    if !run.ready_to_finalize && run.outcome.is_none() {
+                        run.outcome = Some(Err(ImageGenError::provider(
+                            "The harness ended before image generation finished.",
+                        )));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let instance_id = run.instance_id.clone();
+        for session in sessions_to_ignore {
+            self.ignore_session(&instance_id, &session, "image-generation", log);
+        }
+        for session in own_sessions {
+            self.ignore_session(&instance_id, &session, "image-generation", log);
+        }
+        self.settle_image_gen_run(id, Some(log)).into_iter().collect()
+    }
+
+    fn spawn_finalize_worker(&mut self, id: u64, log: Option<&mut Log>) -> Option<PeerReply> {
+        let keep = self.active_harness_pids(None);
+        let tx = self.titles.image_gen.worker_tx.clone();
+        let mut wake = self.titles.image_gen.wake_sender();
+        let run = self.titles.image_gen.runs.get_mut(&id)?;
+        if let Some(mut harness) = run.harness.take() {
+            if harness.wants_write() {
+                let _ = harness.on_writable();
+            }
+            harness.prepare_stop();
+            harness.kill_tree(&keep);
+        }
+        let (Some(staging), Some(destination)) = (run.staging.take(), run.destination.take()) else {
+            run.ready_to_finalize = false;
+            run.outcome = Some(Err(ImageGenError::storage(
+                "Image staging state was unavailable for verification.",
+            )));
+            return self.settle_image_gen_run(id, log);
+        };
+        run.phase = Phase::Finalizing;
+        run.ready_to_finalize = false;
+        let cancel = Arc::clone(&run.cancel);
+        let answer_text = std::mem::take(&mut run.answer_text);
+        let brain_session = run.brain_session.clone();
+        let request_id = run.request_id.clone();
+        let instance_id = run.instance_id.clone();
+        let model = run.target_model.clone();
+
+        let spawned = std::thread::Builder::new()
+            .name("image-gen-finalize".into())
+            .spawn(move || {
+                let result = (|| -> Result<ImageCompletion, ImageGenError> {
+                    if cancel.is_cancelled() {
+                        return Err(ImageGenError::cancelled());
+                    }
+                    let raw_bytes = staging.extract_generated_image_bytes(&answer_text, brain_session.as_deref())?;
+                    if cancel.is_cancelled() {
+                        return Err(ImageGenError::cancelled());
+                    }
+                    let verified = verify_output_image(&raw_bytes)?;
+                    let written_path = publish_verified_image(&destination, &verified, &cancel)?;
+                    let preview = image_preview(&verified);
+                    Ok(ImageCompletion {
+                        metadata: GeneratedImageResult {
+                            request_id: Some(request_id),
+                            path: written_path.to_string_lossy().into_owned(),
+                            mime_type: verified.format.mime_type().to_string(),
+                            width: verified.width,
+                            height: verified.height,
+                            sha256: verified.sha256,
+                            bytes: verified.bytes.len() as u64,
+                            provider: instance_id,
+                            model,
+                        },
+                        preview,
+                    })
+                })();
+                drop(staging);
+                let _ = tx.send(ImageWorkerEvent::Finalized { run_id: id, result });
+                wake_loop(&mut wake);
+            });
+        if spawned.is_err() {
+            if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
+                run.outcome = Some(Err(ImageGenError::storage(
+                    "Could not spawn image finalization worker.",
+                )));
+            }
+            return self.settle_image_gen_run(id, log);
+        }
+        None
+    }
+
+    fn settle_image_gen_run(&mut self, id: u64, log: Option<&mut Log>) -> Option<PeerReply> {
+        let should_finalize = {
+            let run = self.titles.image_gen.runs.get_mut(&id)?;
+            if matches!(run.phase, Phase::Finalizing) && run.outcome.is_none() {
+                return None;
+            }
+            if run.outcome.is_none() && !run.ready_to_finalize {
+                return None;
+            }
+            if run.opening && Instant::now() < run.deadline {
+                return None;
+            }
+            if !matches!(run.phase, Phase::Deleting | Phase::Finalizing)
+                && let Some(session) = run.session.clone()
+                && let Some(harness) = run.harness.as_mut()
+                && harness.capabilities().supports_delete_session
+                && harness.delete_session(&run.name, &session)
+            {
+                run.phase = Phase::Deleting;
+                run.deadline = Instant::now() + DELETE_TIMEOUT;
+                return None;
+            }
+            if matches!(run.phase, Phase::Deleting) && run.session.is_some() && Instant::now() < run.deadline {
+                return None;
+            }
+            run.ready_to_finalize && run.outcome.is_none() && !run.cancel.is_cancelled()
+        };
+
+        if should_finalize {
+            return self.spawn_finalize_worker(id, log);
+        }
+
+        let mut run = self.titles.image_gen.runs.remove(&id)?;
+        let keep = self.active_harness_pids(None);
+        if let Some(mut harness) = run.harness.take() {
+            if harness.wants_write() {
+                let _ = harness.on_writable();
+            }
+            harness.prepare_stop();
+            harness.kill_tree(&keep);
+        }
+        drop_staging_off_loop(run.staging.take());
+        let outcome = run
+            .outcome
+            .take()
+            .unwrap_or_else(|| Err(ImageGenError::provider("Image generation ended without a result.")));
+        let record = match &outcome {
+            Ok(completion) => run.record_for_outcome("done", Some(completion.metadata.clone())),
+            Err(err) if err.kind == ImageGenErrorKind::Cancelled => run.record_for_outcome("cancelled", None),
+            Err(_) => run.record_for_outcome("failed", None),
+        };
+        let is_mcp = run.act.is_some();
+        let peer_id = run.peer_id;
+        let reply_sent = run.reply_sent;
+        let instance_id = run.instance_id.clone();
+        let request_id = run.request_id.clone();
+        if let Some(log) = log {
+            match &outcome {
+                Ok(completion) => {
+                    let _ = log.write(
+                        Event::Harness,
+                        &format!(
+                            "finished ephemeral {} image-generation run {} ({}x{}, {})",
+                            instance_id,
+                            request_id,
+                            completion.metadata.width,
+                            completion.metadata.height,
+                            completion.metadata.mime_type
+                        ),
+                    );
+                }
+                Err(err) => {
+                    let _ = log.write(
+                        Event::Harness,
+                        &format!(
+                            "ephemeral {} image-generation run {} failed: {}",
+                            instance_id, request_id, err.message
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(record) = record {
+            self.titles.image_gen.records.push(record);
+        }
+        (!reply_sent).then(|| reply_for_caller(peer_id, is_mcp, outcome))
+    }
+
+    fn abort_image_gen_runs(
+        &mut self,
+        predicate: impl Fn(&HarnessImageRun) -> bool,
+        reason: &str,
+        suppress_reply: bool,
+        mut log: Option<&mut Log>,
+    ) -> Vec<PeerReply> {
+        let ids: Vec<u64> = self
+            .titles
+            .image_gen
+            .runs
+            .iter()
+            .filter(|(_, run)| predicate(run))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut replies = Vec::new();
+        for id in ids {
+            let mut record = None;
+            if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
+                run.cancel.cancel();
+                run.ready_to_finalize = false;
+                if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                    harness.cancel_session(session);
+                }
+                if run.outcome.is_none() {
+                    run.outcome = Some(Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)));
+                }
+                record = run.record_for_outcome("cancelled", None);
+                if suppress_reply {
+                    run.reply_sent = true;
+                } else if !run.reply_sent {
+                    run.reply_sent = true;
+                    replies.push(reply_for_caller(
+                        run.peer_id,
+                        run.act.is_some(),
+                        Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)),
+                    ));
+                }
+                run.deadline = run.deadline.min(Instant::now() + DELETE_TIMEOUT);
+            }
+            if let Some(record) = record {
+                self.titles.image_gen.records.push(record);
+            }
+            if let Some(reply) = self.settle_image_gen_run(id, log.as_deref_mut()) {
+                replies.push(reply);
+            }
+        }
+        replies
+    }
+
+    pub(in crate::service) fn cancel_image_gen_by_request_id(
+        &mut self,
+        request_id: &str,
+        reason: &str,
+        log: &mut Log,
+    ) -> bool {
+        let exists = self
+            .titles
+            .image_gen
+            .runs
+            .values()
+            .any(|run| run.request_id == request_id);
+        if !exists {
+            return false;
+        }
+        let replies = self.abort_image_gen_runs(|run| run.request_id == request_id, reason, false, Some(log));
+        self.reply_later_all(replies);
+        true
+    }
+
+    pub(in crate::service) fn cancel_image_gen_for_peer(&mut self, peer_id: u64) {
+        let _ = self.abort_image_gen_runs(
+            |run| run.peer_id == peer_id,
+            "Image generation caller disconnected.",
+            true,
+            None,
+        );
+    }
+
+    pub(in crate::service) fn cancel_image_gen_for_thread(
+        &mut self,
+        thread_id: &str,
+        turn: Option<u64>,
+        log: &mut Log,
+    ) {
+        self.cancel_image_gen_for_thread_with_reason(thread_id, turn, "Image generation was stopped.", log);
+    }
+
+    pub(in crate::service) fn cancel_image_gen_for_thread_with_reason(
+        &mut self,
+        thread_id: &str,
+        turn: Option<u64>,
+        reason: &str,
+        log: &mut Log,
+    ) {
+        let replies = self.abort_image_gen_runs(|run| run.matches_thread(thread_id, turn), reason, false, Some(log));
+        self.reply_later_all(replies);
+    }
+
+    pub(in crate::service) fn cancel_all_image_gen(&mut self, log: &mut Log) {
+        let replies = self.abort_image_gen_runs(|_| true, "Image generation was stopped.", false, Some(log));
+        self.reply_later_all(replies);
+    }
+
+    pub(in crate::service) fn process_image_gen_runs(&mut self, log: &mut Log) -> Vec<PeerReply> {
+        self.titles.image_gen.drain_wake();
+        let mut replies = Vec::new();
+        while let Ok(event) = self.titles.image_gen.worker_rx.try_recv() {
+            match event {
+                ImageWorkerEvent::Prepared { run_id, result } => match result {
+                    Ok(prepared) => {
+                        if let Some(reply) = self.spawn_prepared_image_run(run_id, prepared, log) {
+                            replies.push(reply);
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(run) = self.titles.image_gen.runs.get_mut(&run_id)
+                            && run.outcome.is_none()
+                        {
+                            run.outcome = Some(Err(err));
+                        }
+                        if let Some(reply) = self.settle_image_gen_run(run_id, Some(log)) {
+                            replies.push(reply);
+                        }
+                    }
+                },
+                ImageWorkerEvent::Finalized { run_id, result } => {
+                    if let Some(run) = self.titles.image_gen.runs.get_mut(&run_id)
+                        && run.outcome.is_none()
+                    {
+                        run.outcome = Some(result);
+                    }
+                    if let Some(reply) = self.settle_image_gen_run(run_id, Some(log)) {
+                        replies.push(reply);
+                    }
+                }
+            }
+        }
+
+        let ids: Vec<u64> = self.titles.image_gen.runs.keys().copied().collect();
+        for id in ids {
+            let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+                continue;
+            };
+            let (gone, pending) = run.harness.as_mut().map_or((false, false), |h| {
+                (h.has_exited() || h.fault().is_some(), h.has_pending_events())
+            });
+            if gone || pending {
+                replies.extend(self.on_image_gen_readable(id, log));
+            }
+            let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+                continue;
+            };
+            let now = Instant::now();
+            if gone {
+                run.session = None;
+                run.opening = false;
+                if !run.ready_to_finalize && run.outcome.is_none() {
+                    run.outcome = Some(Err(ImageGenError::provider(
+                        "The harness ended before image generation finished.",
+                    )));
+                }
+            } else if run.outcome.is_none()
+                && !run.ready_to_finalize
+                && !matches!(run.phase, Phase::Finalizing)
+                && now >= run.deadline
+            {
+                run.cancel.cancel();
+                if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                    harness.cancel_session(session);
+                }
+                run.outcome = Some(Err(ImageGenError::provider("Image generation timed out.")));
+                run.deadline = now + DELETE_TIMEOUT;
+            } else if matches!(run.phase, Phase::Deleting) && now >= run.deadline {
+                run.session = None;
+            }
+            if let Some(reply) = self.settle_image_gen_run(id, Some(log)) {
+                replies.push(reply);
+            }
+        }
+        replies
+    }
+
+    pub(in crate::service) fn stop_image_gen_runs(&mut self) {
+        while let Some((_, mut run)) = self.titles.image_gen.runs.pop_first() {
+            run.cancel.cancel();
+            let keep = self.active_harness_pids(None);
+            if let Some(harness) = run.harness.take() {
+                harness.kill_tree(&keep);
+            }
+            drop(run.staging.take());
+        }
+    }
+}

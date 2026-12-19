@@ -1,3 +1,4 @@
+pub(crate) mod image_gen;
 mod questions;
 pub(crate) mod review;
 mod workers;
@@ -68,6 +69,9 @@ fn spawn_antigravity(
     config: &HarnessConfig,
     mut options: HarnessLaunchOptions,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    if let Some(session) = options.image_generation.take() {
+        return image_gen::spawn(config, options, session);
+    }
     if let Some(target) = options.review.take() {
         return review::spawn(config, options, target);
     }
@@ -92,6 +96,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key,
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
     native_image_generation: true,
+    native_image_generator: Some(image_gen::SPEC),
     ..acp::HARNESS_SPEC
 };
 

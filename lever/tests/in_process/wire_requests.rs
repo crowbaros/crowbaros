@@ -552,6 +552,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             aspect_ratio: Some("1:1".into()),
             size: None,
             output_path: None,
+            backend: None,
             provider: None,
             expected_provider: None,
             model: None,

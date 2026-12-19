@@ -1,14 +1,17 @@
 use super::super::capabilities::PreparedImageGeneration;
+use super::super::instances::ResolvedImageTarget;
 use super::super::own_act::{ImageAct, ImageRecord};
 use super::super::{requests, thread_access, turns::RequestTarget};
 use super::{Broadcast, Confirmation, Log, McpCall, RequestOutcome, Service, mcp, mcp_result};
+use crate::image_gen::deferral::deferral_refusal_for_call;
 use crate::image_gen::{ValidatedImageRequest, validate_request};
 use crate::store::NewRequest;
 use crowbar_protocol::lever::{
-    AccessMode, GENERATED_IMAGES_DIR_NAME, GenerateImageRequest, MAX_IMAGE_PROMPT_BYTES, WriteScope,
+    AccessMode, GENERATED_IMAGES_DIR_NAME, GenerateImageRequest, GeneratedImageSource, MAX_IMAGE_PROMPT_BYTES, WriteScope,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::PathBuf;
 
 const RESTRICTED: &str = "Image generation requires a live, writable turn outside plan, review and Side threads.";
 const CHANGED: &str = "The session, access, Provider or Model changed. Request image generation again.";
@@ -19,7 +22,9 @@ pub(super) struct PendingImage {
     token: String,
     session: String,
     mode: String,
-    prepared: PreparedImageGeneration,
+    store_dir: PathBuf,
+    target: ResolvedImageTarget,
+    request: ValidatedImageRequest,
 }
 
 fn refused(message: &str) -> RequestOutcome {
@@ -79,36 +84,53 @@ fn parse_image(arguments: &Value) -> Option<ValidatedImageRequest> {
 
 impl PendingImage {
     fn detail(&self) -> Option<String> {
-        let PreparedImageGeneration {
-            store_dir,
-            spec,
-            request,
-        } = &self.prepared;
-        let managed = store_dir.join(GENERATED_IMAGES_DIR_NAME);
-        let output = request.output_path.as_deref().unwrap_or(&managed).to_str()?;
-        if !safe_field(&spec.provider_name)
-            || !safe_field(&spec.base_url)
-            || !safe_field(&spec.model)
-            || !safe_field(output)
-        {
-            return None;
-        }
-        let mut lines = vec![
-            format!("Provider    {} ({})", spec.provider_name, spec.provider_id),
-            format!("Endpoint    {} ({})", spec.base_url, spec.kind.label()),
-            format!("Model    {}", spec.model),
-            format!("Prompt\n    {}", request.prompt.replace('\n', "\n    ")),
-        ];
-        if let Some(ratio) = request.sizing.aspect_ratio {
+        let managed = self.store_dir.join(GENERATED_IMAGES_DIR_NAME);
+        let output = self.request.output_path.as_deref().unwrap_or(&managed).to_str()?;
+        let mut lines = match &self.target {
+            ResolvedImageTarget::Provider(spec) => {
+                if !safe_field(&spec.provider_name)
+                    || !safe_field(&spec.base_url)
+                    || !safe_field(&spec.model)
+                    || !safe_field(output)
+                {
+                    return None;
+                }
+                vec![
+                    format!("Provider    {} ({})", spec.provider_name, spec.provider_id),
+                    format!("Endpoint    {} ({})", spec.base_url, spec.kind.label()),
+                    format!("Model    {}", spec.model),
+                ]
+            }
+            ResolvedImageTarget::Harness {
+                instance,
+                model,
+                capability_label,
+            } => {
+                if !safe_field(&instance.name)
+                    || !safe_field(capability_label)
+                    || !safe_field(model)
+                    || !safe_field(output)
+                {
+                    return None;
+                }
+                vec![
+                    format!("Harness    {} ({})", instance.name, instance.id),
+                    format!("Capability    {capability_label}"),
+                    format!("Model    {model}"),
+                ]
+            }
+        };
+        lines.push(format!("Prompt\n    {}", self.request.prompt.replace('\n', "\n    ")));
+        if let Some(ratio) = self.request.sizing.aspect_ratio {
             lines.push(format!("Aspect ratio    {}", ratio.as_str()));
         }
-        if let Some(size) = request.sizing.size {
+        if let Some(size) = self.request.sizing.size {
             lines.push(format!("Size    {size}"));
         }
-        for path in &request.reference_images {
+        for path in &self.request.reference_images {
             lines.push(format!("Reference image    {}", path.display()));
         }
-        lines.push(if request.output_path.is_some() {
+        lines.push(if self.request.output_path.is_some() {
             format!("Output path    {output}")
         } else {
             format!("Output folder    {output}/")
@@ -202,40 +224,55 @@ impl Service {
         if !self.settings_file_unchanged() {
             return refused(CHANGED);
         }
+        let policy = self.image_tool_policy_for_thread(&thread);
+        if let Some(message) = deferral_refusal_for_call(&policy, request.backend, request.provider.as_deref()) {
+            return refused(&message);
+        }
         let Some(store_dir) = self.store_dir() else {
             return refused("Lever's image folder is unavailable.");
         };
-        let spec = match self
-            .capabilities()
-            .resolve_direct_image_target(request.provider.as_deref(), request.model.as_deref())
-        {
-            Ok(spec) => spec,
-            Err(error) => return refused(error.kind.image_tool_message()),
+        let target = match self.capabilities().resolve_image_target(
+            request.backend,
+            request.provider.as_deref(),
+            request.model.as_deref(),
+        ) {
+            Ok(target) => target,
+            Err(err) => return refused(err.kind.image_tool_message()),
+        };
+        let (provider, source, model) = match &target {
+            ResolvedImageTarget::Provider(spec) => (
+                spec.provider_id.clone(),
+                GeneratedImageSource::Provider(spec.provider_name.clone()),
+                spec.model.clone(),
+            ),
+            ResolvedImageTarget::Harness { instance, model, .. } => (
+                instance.id.clone(),
+                GeneratedImageSource::Harness(instance.name.clone()),
+                model.clone(),
+            ),
         };
         let image = PendingImage {
             act: ImageAct {
                 thread,
                 turn,
                 subagent,
-                provider: spec.provider_id.clone(),
-                provider_name: spec.provider_name.clone(),
-                model: spec.model.clone(),
+                provider,
+                source,
+                model,
             },
             auth: call.auth.into(),
             token: call.session.into(),
             session: session.into(),
             mode,
-            prepared: PreparedImageGeneration {
-                store_dir,
-                spec,
-                request,
-            },
+            store_dir,
+            target,
+            request,
         };
         let Some(detail) = image.detail() else {
             return refused("Unsafe image generation detail.");
         };
         if needs_approval(&image.mode) == Some(false) {
-            return self.run_image(peer, image);
+            return self.run_image(peer, image, log);
         }
         if detail.len() > 16 * 1024 {
             return refused("The complete image request must fit in 16 KiB for confirmation.");
@@ -269,7 +306,13 @@ impl Service {
         }
     }
 
-    pub(super) fn approve_image(&mut self, peer: u64, request_id: &str, image: PendingImage) -> RequestOutcome {
+    pub(super) fn approve_image(
+        &mut self,
+        peer: u64,
+        request_id: &str,
+        image: PendingImage,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let act = &image.act;
         if self.history_caller(
             &act.thread,
@@ -280,7 +323,7 @@ impl Service {
         ) != Some((act.turn, act.subagent.clone()))
             || self.image_mode(&act.thread, act.turn).as_ref() != Some(&image.mode)
             || !self.settings_file_unchanged()
-            || self.store_dir().as_ref() != Some(&image.prepared.store_dir)
+            || self.store_dir().as_ref() != Some(&image.store_dir)
         {
             return refused(CHANGED);
         }
@@ -295,31 +338,42 @@ impl Service {
         {
             return refused(CHANGED);
         }
-        let request = &image.prepared.request;
-        let Ok(spec) = self
-            .capabilities()
-            .resolve_direct_image_target(request.provider.as_deref(), request.model.as_deref())
-        else {
+        let policy = self.image_tool_policy_for_thread(&act.thread);
+        if let Some(message) =
+            deferral_refusal_for_call(&policy, image.request.backend, image.request.provider.as_deref())
+        {
+            return refused(&message);
+        }
+        let Ok(current) = self.capabilities().resolve_image_target(
+            image.request.backend,
+            image.request.provider.as_deref(),
+            image.request.model.as_deref(),
+        ) else {
             return refused(CHANGED);
         };
-        let approved = &image.prepared.spec;
-        if spec.provider_id != approved.provider_id
-            || spec.provider_name != approved.provider_name
-            || spec.kind != approved.kind
-            || spec.base_url != approved.base_url
-            || spec.model != approved.model
-            || spec.provider_key != approved.provider_key
-            || spec.allow_insecure_http != approved.allow_insecure_http
-        {
+        if !current.same_approved(&image.target) {
             return refused(CHANGED);
         }
-        self.run_image(peer, image)
+        self.run_image(peer, image, log)
     }
 
-    fn run_image(&mut self, peer: u64, image: PendingImage) -> RequestOutcome {
-        let result = self.submit_direct_image_generation(peer, Some(image.act.clone()), image.prepared);
+    fn run_image(&mut self, peer: u64, image: PendingImage, log: &mut Log) -> RequestOutcome {
+        let result = match image.target {
+            ResolvedImageTarget::Provider(spec) => self.submit_direct_image_generation(
+                peer,
+                Some(image.act.clone()),
+                PreparedImageGeneration {
+                    store_dir: image.store_dir,
+                    spec: *spec,
+                    request: image.request,
+                },
+            ),
+            ResolvedImageTarget::Harness { instance, .. } => {
+                self.start_harness_image_generation(peer, Some(image.act.clone()), *instance, image.request, log)
+            }
+        };
         if result.is_err() {
-            let mut outcome = refused("Could not start image generation. Check the Provider and keyring.");
+            let mut outcome = refused("Could not start image generation. Check the Provider, Harness and keyring.");
             outcome.broadcasts = self.record().image_act(ImageRecord {
                 act: image.act,
                 status: "failed",
@@ -381,6 +435,7 @@ mod tests {
             }}),
             json!({"prompt":"ok","reference_images":["/a","/b","/c","/d","/e"]}),
             json!({"prompt":"\u{202e}"}),
+            json!({"prompt":"ok","backend":"harness"}),
         ] {
             assert!(parse_image(&input).is_none());
         }

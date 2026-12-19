@@ -288,6 +288,7 @@ pub(crate) struct ValidatedImageRequest {
     pub(crate) reference_images: Vec<PathBuf>,
     pub(crate) sizing: ImageSizing,
     pub(crate) output_path: Option<PathBuf>,
+    pub(crate) backend: Option<crowbar_protocol::lever::CapabilityBackend>,
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
 }
@@ -385,6 +386,12 @@ pub(crate) fn validate_request(req: &GenerateImageRequest) -> Result<ValidatedIm
         None => None,
     };
 
+    if req.backend.is_some() && provider.is_none() {
+        return Err(ImageGenError::invalid(
+            "Specify provider when selecting an explicit backend kind.",
+        ));
+    }
+
     let model = req.model.as_deref().map(validate_model_id).transpose()?;
 
     Ok(ValidatedImageRequest {
@@ -393,6 +400,7 @@ pub(crate) fn validate_request(req: &GenerateImageRequest) -> Result<ValidatedIm
         reference_images,
         sizing,
         output_path,
+        backend: req.backend,
         provider,
         model,
     })

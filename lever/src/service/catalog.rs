@@ -256,7 +256,7 @@ impl CatalogState {
             HarnessKey::Probe(instance_id) => self
                 .instance(instance_id)
                 .is_some_and(|cat| cat.probes.iter().any(|p| !p.readers.is_empty())),
-            HarnessKey::Title(_) => false,
+            HarnessKey::Title(_) | HarnessKey::ImageGen(_) => false,
         }
     }
 

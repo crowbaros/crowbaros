@@ -5,6 +5,8 @@
 //! a session that are no thread's, given one prompt and no tools, and ended
 //! when the answer is in. What that run says never reaches a thread's record.
 
+mod image_gen;
+
 use super::wire::{
     Broadcast, ReplyFrame, RequestOutcome, ThreadChange, error_outcome, ok_reply, store_failed, thread_updated,
 };
@@ -94,6 +96,7 @@ pub(super) struct TitleCoordinator {
     /// writes none.
     auto: bool,
     timeout: Duration,
+    image_gen: image_gen::HarnessImageCoordinator,
 }
 
 impl Default for TitleCoordinator {
@@ -104,6 +107,7 @@ impl Default for TitleCoordinator {
             next_id: 1,
             auto: false,
             timeout: DEFAULT_TITLE_TIMEOUT,
+            image_gen: image_gen::HarnessImageCoordinator::default(),
         }
     }
 }
@@ -119,20 +123,47 @@ impl TitleCoordinator {
 
     pub(super) fn next_timeout(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.runs
+        let title_wait = self
+            .runs
             .values()
             .map(|run| run.deadline.saturating_duration_since(now))
-            .min()
+            .min();
+        match (title_wait, self.image_gen.next_timeout()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(super) fn has_pending_events(&self) -> bool {
-        self.runs.values().any(|run| run.harness.has_pending_events())
+        self.runs.values().any(|run| run.harness.has_pending_events()) || self.image_gen.has_pending_events()
     }
 
     /// The harness process of each title's run. Lever's reaper of orphans
     /// leaves them alone, so that a run's own check sees its harness exit.
     pub(super) fn run_pids(&self) -> Vec<u32> {
-        self.runs.values().filter_map(|run| run.harness.pid()).collect()
+        let mut pids: Vec<u32> = self.runs.values().filter_map(|run| run.harness.pid()).collect();
+        pids.extend(self.image_gen.run_pids());
+        pids
+    }
+
+    pub(super) fn has_image_work_for_thread(&self, thread_id: &str) -> bool {
+        self.image_gen.has_work_for_thread(thread_id)
+    }
+
+    pub(super) fn has_image_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.image_gen.has_work_for_turn(thread_id, turn)
+    }
+
+    pub(super) fn active_image_thread_ids(&self) -> Vec<String> {
+        self.image_gen.active_thread_ids()
+    }
+
+    pub(super) fn take_image_records(&mut self) -> Vec<super::own_act::ImageRecord> {
+        self.image_gen.take_image_records()
+    }
+
+    pub(super) fn image_wake_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.image_gen.wake_fd()
     }
 }
 
@@ -1007,6 +1038,7 @@ impl Service {
 
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
+        self.stop_image_gen_runs();
         self.titles.waiting.clear();
         // Pop one run at a time so active_harness_pids spares the remaining runs during kill_tree.
         while let Some((_, run)) = self.titles.runs.pop_first() {

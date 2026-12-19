@@ -7,7 +7,7 @@ use crate::image_gen::{
 use crate::service::own_act::{ImageAct, ImageRecord};
 use crate::service::wire::{PeerReply, error_reply, mcp_result};
 use crate::sys;
-use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, GeneratedImageSource, Reply};
+use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, Reply};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -393,7 +393,7 @@ impl PendingActions {
                     let text = serde_json::json!(metadata).to_string();
                     let image = GeneratedImage {
                         metadata,
-                        source: GeneratedImageSource::Provider(act.provider_name.clone()),
+                        source: act.source.clone(),
                         thumbnail,
                     };
                     self.capabilities.records.push(ImageRecord {

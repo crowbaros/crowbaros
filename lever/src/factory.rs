@@ -11,6 +11,7 @@ use crate::codex;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
     Harness, HarnessConfig, HarnessFactory, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    NativeImageGeneratorSpec,
 };
 use crate::keyring::Keyring;
 use crate::opencode;
@@ -70,6 +71,20 @@ fn registration(kind: HarnessKind) -> &'static KindRegistration {
 /// Static description of `kind`, owned by its adapter module.
 pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
+}
+
+/// Native image-generation contract declared by `kind`, if any.
+pub(crate) fn native_image_generator(kind: HarnessKind) -> Option<NativeImageGeneratorSpec> {
+    describe(kind).native_image_generator
+}
+
+/// Whether `instance` and its detected CLI `version` satisfy the adapter's
+/// safety preconditions for ephemeral headless image generation.
+pub(crate) fn supports_ephemeral_image_generation(instance: &HarnessInstanceConfig, version: Option<&str>) -> bool {
+    let Some(image_spec) = native_image_generator(instance.kind) else {
+        return false;
+    };
+    (image_spec.supports_ephemeral)(instance, version)
 }
 
 pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
@@ -190,6 +205,23 @@ impl HarnessFactory for ProductionHarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let spec = describe(config.kind);
+        if options.image_generation.is_some() {
+            if spec.native_image_generator.is_none() {
+                return Err(HarnessSpawnError::Harness(
+                    "This harness does not support ephemeral native image generation.".into(),
+                ));
+            }
+            if options.review.is_some()
+                || options.mcp_server.is_some()
+                || options.wayland_display.is_some()
+                || !options.unsaved
+            {
+                return Err(HarnessSpawnError::Harness(
+                    "Ephemeral image generation requires an unsaved session with no MCP bridge or desktop socket."
+                        .into(),
+                ));
+            }
+        }
         if options
             .review
             .as_ref()

@@ -27,7 +27,7 @@ impl InstanceProber for ReadyProber {
             } else {
                 InstanceState::Off
             },
-            version: Some("1.5.3".into()),
+            version: Some("1.6.1".into()),
             signed_in_as: None,
             state_detail: None,
             sensitive_env_set: Vec::new(),

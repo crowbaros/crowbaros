@@ -724,6 +724,7 @@ fn failing_selected_provider_returns_error_with_zero_fallback_to_second_provider
             aspect_ratio: None,
             size: None,
             output_path: None,
+            backend: None,
             provider: None,
             expected_provider: None,
             model: None,
@@ -1132,7 +1133,7 @@ fn no_key_custom_provider_runs_under_locked_keyring_and_harness_pin_never_substi
             .reply
             .unwrap();
         assert_eq!(reply["reply"], "error");
-        assert_eq!(reply["code"], "unsupported");
+        assert_eq!(reply["code"], "refused");
     }
 }
 

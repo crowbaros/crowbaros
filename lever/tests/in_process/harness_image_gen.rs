@@ -1,0 +1,1533 @@
+use crate::common::TempDir;
+use crate::common::fake_harness::{FakeHarnessHandle, RecordedCall};
+use crowbar_lever::harness::{HarnessCapabilities, HarnessEvent, TurnOutcome};
+use crowbar_lever::keyring::{Keyring, MemoryKeyring, ProviderKey};
+use crowbar_lever::log::Log;
+use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
+use crowbar_lever::service::{
+    DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
+};
+use crowbar_lever::settings::{LeverSettings, SettingsManager};
+use crowbar_lever::store::Store;
+use crowbar_protocol::lever::{
+    CapabilitySettings, CapabilityTarget, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, InstanceState,
+    ProviderConfig, ProviderKind, SecretValue,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct VersionProber {
+    antigravity_version: Option<String>,
+}
+
+impl Default for VersionProber {
+    fn default() -> Self {
+        Self {
+            antigravity_version: Some("1.6.1".into()),
+        }
+    }
+}
+
+impl InstanceProber for VersionProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        let version = match instance.kind {
+            HarnessKind::Antigravity => self.antigravity_version.clone(),
+            _ => Some("2.0.0".into()),
+        };
+        ProbeResult {
+            installed: true,
+            state: if instance.enabled {
+                InstanceState::Ready
+            } else {
+                InstanceState::Off
+            },
+            version,
+            signed_in_as: Some("person@example.org".into()),
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+
+    fn probe_keyring_only(&self, _instance: &HarnessInstanceConfig) -> KeyringProbe {
+        KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            locked_detail: None,
+            keyring_probed: true,
+            local_signin: None,
+        }
+    }
+}
+
+fn capabilities() -> HarnessCapabilities {
+    HarnessCapabilities {
+        supports_modes: true,
+        supports_steering: true,
+        supports_list_sessions: true,
+        supports_load_session: true,
+        supports_delete_session: true,
+        supports_prompt_images: false,
+        supports_prompt_documents: false,
+        supports_embedded_context: false,
+        ..HarnessCapabilities::default()
+    }
+}
+
+fn instance(id: &str, kind: HarnessKind, name: &str) -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        accent: kind.default_accent().into(),
+        enabled: true,
+        program: format!("fake-{id}"),
+        config_dir: None,
+        args: kind.default_args().iter().map(|s| (*s).into()).collect(),
+        env: BTreeMap::new(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        background_compaction: None,
+        prompt_suggestions: true,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
+    }
+}
+
+fn sample_png(width: u32, height: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(width, height, image::Rgba([64, 148, 212, 255]));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+fn sample_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(width, height, image::Rgb([32, 168, 184]));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+        .unwrap();
+    out
+}
+
+struct Rig {
+    svc: Service,
+    harness: FakeHarnessHandle,
+    log: Log,
+    dir: TempDir,
+    seen_image_spawns: usize,
+}
+
+impl Rig {
+    fn new(settings: LeverSettings, prober: VersionProber) -> Self {
+        Self::with_keyring(settings, prober, MemoryKeyring::unlocked())
+    }
+
+    fn with_keyring(settings: LeverSettings, prober: VersionProber, keyring: Arc<MemoryKeyring>) -> Self {
+        let dir = TempDir::new();
+        let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
+        let log = Log::open(dir.0.join("lever.log")).unwrap();
+        let harness = FakeHarnessHandle::new(capabilities());
+        let kr: Arc<dyn Keyring> = keyring;
+        let mut svc = Service::with_settings(
+            store,
+            SettingsManager::in_memory(settings),
+            Box::new(harness.factory()),
+            Box::new(prober),
+            kr,
+            None,
+            dir.0.join("tool.sock"),
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+            DEFAULT_WAKE_QUIET,
+            DEFAULT_DISCOVERY_DEBOUNCE,
+        );
+        svc.set_auto_titles(false);
+        let mut rig = Self {
+            svc,
+            harness,
+            log,
+            dir,
+            seen_image_spawns: 0,
+        };
+        rig.settle_probes();
+        rig
+    }
+
+    fn settle_probes(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        if self
+            .svc
+            .handle_request(999, true, false, &json!({ "op": "instances" }), &mut self.log)
+            .reply
+            .is_none()
+        {
+            while !self
+                .svc
+                .on_probe_ready(&mut self.log)
+                .replies
+                .iter()
+                .any(|reply| reply.peer_id == 999)
+            {
+                assert!(Instant::now() < deadline, "timed out settling instance probes");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let _ = self.capability_status(998);
+    }
+
+    fn capability_status(&mut self, peer_id: u64) -> Value {
+        if let Some(reply) = self.person(peer_id, json!({ "op": "capability-status" })) {
+            return reply;
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            for reply in self.svc.on_probe_ready(&mut self.log).replies {
+                if reply.peer_id == peer_id {
+                    return reply.message;
+                }
+            }
+            for reply in self.svc.take_peer_replies() {
+                if reply.peer_id == peer_id {
+                    return reply.message;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for capability-status reply for peer {peer_id}");
+    }
+
+    fn person(&mut self, peer_id: u64, request: Value) -> Option<Value> {
+        self.svc
+            .handle_request(peer_id, true, false, &request, &mut self.log)
+            .reply
+    }
+
+    fn tool_outcome(&mut self, peer_id: u64, request: Value) -> crowbar_lever::service::RequestOutcome {
+        self.svc.handle_request(peer_id, false, true, &request, &mut self.log)
+    }
+
+    fn tool(&mut self, peer_id: u64, request: Value) -> Option<Value> {
+        self.tool_outcome(peer_id, request).reply
+    }
+
+    fn read_replies(&mut self) -> Vec<(u64, Value)> {
+        self.svc
+            .on_harness_readable(&mut self.log)
+            .replies
+            .into_iter()
+            .map(|r| (r.peer_id, r.message))
+            .collect()
+    }
+
+    fn wake_replies(&mut self) -> Vec<(u64, Value)> {
+        self.svc
+            .on_wake(&mut self.log)
+            .replies
+            .into_iter()
+            .map(|r| (r.peer_id, r.message))
+            .collect()
+    }
+
+    fn wait_for_peer_reply(&mut self, peer_id: u64) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            for reply in self.svc.take_peer_replies() {
+                if reply.peer_id == peer_id {
+                    return reply.message;
+                }
+            }
+            for (peer, msg) in self.read_replies() {
+                if peer == peer_id {
+                    return msg;
+                }
+            }
+            for (peer, msg) in self.wake_replies() {
+                if peer == peer_id {
+                    return msg;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for deferred reply to peer {peer_id}");
+    }
+
+    fn wait_for_staging_removed(staging_dir: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while staging_dir.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !staging_dir.exists(),
+            "staging dir {} must be deleted",
+            staging_dir.display()
+        );
+    }
+
+    fn default_writable_mode(instance_id: &str) -> &'static str {
+        if instance_id.contains("codex") {
+            "unrestricted"
+        } else if instance_id.contains("antigravity") || instance_id == "shared" {
+            "auto"
+        } else {
+            "full-access"
+        }
+    }
+
+    fn start_thread(&mut self, instance_id: &str, session_id: &str) -> (String, String, String) {
+        self.start_thread_with_mode(instance_id, session_id, Self::default_writable_mode(instance_id))
+    }
+
+    fn start_thread_with_mode(&mut self, instance_id: &str, session_id: &str, mode: &str) -> (String, String, String) {
+        let reply = self
+            .person(
+                1,
+                json!({
+                    "op": "send",
+                    "text": "Hello",
+                    "instance": instance_id,
+                    "mode": mode,
+                    "cwd": self.dir.0.to_string_lossy(),
+                }),
+            )
+            .expect("send returns immediate reply");
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let thread = reply["thread"].as_str().unwrap().to_string();
+
+        self.harness.push_event(HarnessEvent::Initialized);
+        self.read_replies();
+        self.harness.push_event(HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: session_id.into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some("default-model".into()),
+        });
+        self.read_replies();
+        self.harness.push_event(HarnessEvent::ModeSet {
+            thread_id: thread.clone(),
+            turn: Some(1),
+        });
+        self.read_replies();
+
+        let servers = self.harness.mcp_servers_for(&thread);
+        assert_eq!(servers.len(), 1, "thread harness receives crowbar MCP spec");
+        let auth = servers[0]
+            .env
+            .iter()
+            .find(|(k, _)| k == "CROWBAR_MCP_AUTH")
+            .unwrap()
+            .1
+            .clone();
+        let session_token = servers[0]
+            .env
+            .iter()
+            .find(|(k, _)| k == "CROWBAR_MCP_SESSION")
+            .unwrap()
+            .1
+            .clone();
+        (thread, auth, session_token)
+    }
+
+    fn latest_image_run(&mut self) -> (String, PathBuf, PathBuf, Vec<PathBuf>) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let image_spawns: Vec<_> = self
+                .harness
+                .launch_options()
+                .into_iter()
+                .filter(|(_, opts)| opts.image_generation.is_some())
+                .collect();
+            if image_spawns.len() > self.seen_image_spawns {
+                self.seen_image_spawns = image_spawns.len();
+                let (_, opts) = image_spawns.into_iter().last().unwrap();
+                assert!(opts.unsaved, "ephemeral run must be unsaved");
+                assert!(opts.mcp_server.is_none(), "ephemeral run must have no MCP server");
+                assert!(
+                    opts.wayland_display.is_none(),
+                    "ephemeral run must have no Wayland socket"
+                );
+                let name = opts.thread_id.expect("ephemeral run name");
+                let stage = opts.image_generation.expect("staging info");
+                return (name, stage.staging_dir, stage.output_dir, stage.reference_paths);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for off-loop staging spawn"
+            );
+            let _ = self.wake_replies();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn drive_image_run_to_prompt(&mut self, run_name: &str, session_id: &str) -> String {
+        self.harness.push_event(HarnessEvent::Initialized);
+        self.read_replies();
+        self.harness.push_event(HarnessEvent::SessionReady {
+            thread_id: run_name.into(),
+            session_id: session_id.into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some("default-session-model".into()),
+        });
+        self.read_replies();
+
+        assert!(
+            self.harness.calls().iter().any(|call| matches!(
+                call,
+                RecordedCall::SetSessionModel {
+                    thread_id,
+                    session_id: sid,
+                    model,
+                    ..
+                } if thread_id == run_name && sid == session_id && model == "gemini-4-neon"
+            )),
+            "ephemeral Antigravity run must explicitly select gemini-4-neon"
+        );
+
+        self.harness.push_event(HarnessEvent::ModelSet {
+            thread_id: run_name.into(),
+            turn: None,
+            model: "gemini-4-neon".into(),
+            catalog: None,
+        });
+        self.read_replies();
+
+        assert!(self.harness.mcp_servers_for(run_name).is_empty());
+
+        self.harness
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                RecordedCall::SendPrompt { thread_id, text, .. } if thread_id == run_name => Some(text),
+                _ => None,
+            })
+            .expect("ephemeral image prompt sent")
+    }
+
+    fn thread_count(&self) -> i64 {
+        let conn = rusqlite::Connection::open(self.dir.0.join("lever.db")).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+fn default_antigravity_settings() -> LeverSettings {
+    LeverSettings {
+        instances: vec![
+            instance("opencode", HarnessKind::OpenCode, "OpenCode"),
+            instance("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+            instance("builtin-codex", HarnessKind::Codex, "Codex"),
+            instance("builtin-antigravity", HarnessKind::Antigravity, "Antigravity"),
+        ],
+        providers: Vec::new(),
+        capabilities: CapabilitySettings {
+            image_generation: CapabilityTarget::Auto,
+        },
+        ..LeverSettings::default()
+    }
+}
+
+#[test]
+fn person_socket_ephemeral_run_validates_publishes_cleans_up_and_writes_zero_threads() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+
+    let status = rig.capability_status(1);
+    assert_eq!(status["reply"], "capability-status");
+    assert_eq!(status["image_generation"]["state"], "ready");
+    assert_eq!(status["image_generation"]["resolved"]["kind"], "harness");
+    assert_eq!(
+        status["image_generation"]["resolved"]["instance"],
+        "builtin-antigravity"
+    );
+    assert_eq!(status["image_generation"]["resolved"]["model"], "gemini-4-neon");
+    assert_eq!(
+        status["image_generation"]["resolved"]["capability_label"],
+        "image-generator"
+    );
+    assert_eq!(status["image_generation"]["harnesses"][0]["model"], "gemini-4-neon");
+    assert_eq!(
+        status["image_generation"]["harnesses"][0]["capability_label"],
+        "image-generator"
+    );
+
+    let ref_path = rig.dir.0.join("ref-input.png");
+    let ref_bytes = sample_png(8, 8);
+    fs::write(&ref_path, &ref_bytes).unwrap();
+
+    let immediate = rig.person(
+        7,
+        json!({
+            "op": "generate-image",
+            "request_id": "req-1",
+            "prompt": "A serene night fjord wallpaper",
+            "reference_images": [ref_path.to_string_lossy()],
+            "aspect_ratio": "16:9",
+            "size": "2K",
+        }),
+    );
+    assert!(immediate.is_none());
+
+    let (run_name, staging_dir, _output_dir, staged_refs) = rig.latest_image_run();
+    assert!(staging_dir.exists());
+    assert_eq!(fs::metadata(&staging_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(staged_refs.len(), 1);
+    assert_eq!(fs::read(&staged_refs[0]).unwrap(), ref_bytes);
+    assert_eq!(
+        fs::metadata(&staged_refs[0]).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+
+    let prompt = rig.drive_image_run_to_prompt(&run_name, "ephem-sess-1");
+    assert!(prompt.contains("A serene night fjord wallpaper"));
+    assert!(prompt.contains("generate_image"));
+    assert!(prompt.contains("IMAGE_PATH:"));
+    assert!(prompt.contains("16:9"));
+    assert!(prompt.contains("2K"));
+    assert!(prompt.contains(&staged_refs[0].to_string_lossy().into_owned()));
+
+    rig.harness.push_events([
+        HarnessEvent::Act {
+            thread_id: run_name.clone(),
+            harness_call_id: "img-call-1".into(),
+            is_new: true,
+            kind: Some("other".into()),
+            title: Some("generate_image".into()),
+            state: Some("running".into()),
+            detail: None,
+        },
+        HarnessEvent::Act {
+            thread_id: run_name.clone(),
+            harness_call_id: "img-call-1".into(),
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some("done".into()),
+            detail: None,
+        },
+    ]);
+    rig.read_replies();
+
+    let brain_dir = staging_dir.join(".gemini/antigravity-cli/brain/ephem-sess-1");
+    fs::create_dir_all(&brain_dir).unwrap();
+    let brain_file = brain_dir.join("generated.jpg");
+    let generated_jpeg = sample_jpeg(12, 8);
+    fs::write(&brain_file, &generated_jpeg).unwrap();
+
+    rig.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: run_name.clone(),
+            text: format!("IMAGE_PATH: {}\n", brain_file.display()),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: run_name.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    assert!(rig.read_replies().is_empty());
+    assert!(rig.harness.calls().contains(&RecordedCall::DeleteSession {
+        thread_id: run_name.clone(),
+        session_id: "ephem-sess-1".into(),
+    }));
+
+    rig.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: run_name,
+        result: Ok(()),
+    });
+    let reply = rig.wait_for_peer_reply(7);
+    assert_eq!(reply["reply"], "generated-image", "{reply}");
+    assert_eq!(reply["request_id"], "req-1");
+    assert_eq!(reply["mime_type"], "image/jpeg");
+    assert_eq!(reply["width"], 12);
+    assert_eq!(reply["height"], 8);
+    assert_eq!(reply["provider"], "builtin-antigravity");
+    assert_eq!(reply["model"], "gemini-4-neon");
+    assert_eq!(reply["sha256"].as_str().unwrap().len(), 64);
+
+    let published = PathBuf::from(reply["path"].as_str().unwrap());
+    assert!(published.starts_with(rig.dir.0.join("generated-images")));
+    assert_eq!(fs::read(&published).unwrap(), generated_jpeg);
+    assert_eq!(fs::metadata(&published).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(rig.dir.0.join("generated-images"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    Rig::wait_for_staging_removed(&staging_dir);
+    assert_eq!(rig.thread_count(), 0, "ephemeral run must write zero thread records");
+    let listed = rig.person(1, json!({ "op": "list" })).unwrap();
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn permissions_unexpected_tools_subagents_and_harness_errors_fail_closed_without_leak() {
+    for (label, kind, title, path) in [
+        ("shell", "execute", "Run bash SECRET_TITLE", None),
+        ("unshared-read", "read", "Read secret", Some("/etc/passwd")),
+        (
+            "staging-write",
+            "write",
+            "Write staged output",
+            Some("output/generated.png"),
+        ),
+        ("subagent-perm", "other", "Start subagent · image-generator", None),
+    ] {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let out_path = rig.dir.0.join(format!("out-{label}.png"));
+        assert!(
+            rig.person(
+                9,
+                json!({
+                    "op": "generate-image",
+                    "request_id": format!("req-{label}"),
+                    "prompt": "Draw a mountain",
+                    "output_path": out_path.to_string_lossy(),
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, _, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-deny");
+
+        rig.harness.push_event(HarnessEvent::PermissionRequested {
+            thread_id: run_name.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 42,
+            harness_call_id: "bad-call".into(),
+            kind: Some(kind.into()),
+            title: title.into(),
+            detail: Some("sensitive-detail".into()),
+            path: path.map(str::to_owned),
+            answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
+        });
+        rig.read_replies();
+
+        assert!(
+            rig.harness.calls().contains(&RecordedCall::AnswerPermission {
+                handle: 42,
+                answer: None,
+            }),
+            "{label}: every permission request must be denied"
+        );
+        assert!(
+            rig.harness.calls().contains(&RecordedCall::CancelSession {
+                session_id: "sess-deny".into(),
+            }),
+            "{label}: session must be cancelled after permission request"
+        );
+
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(9);
+        assert_eq!(reply["reply"], "error", "{label}: {reply}");
+        assert_eq!(reply["code"], "refused", "{label}: {reply}");
+        let msg = reply["message"].as_str().unwrap_or_default();
+        assert!(!msg.contains(title), "{label}: must not echo permission title: {msg}");
+        assert!(!msg.contains("/etc/passwd"), "{label}: must not echo path: {msg}");
+        assert!(!out_path.exists(), "{label}: no output file may be written");
+        Rig::wait_for_staging_removed(&staging_dir);
+        assert_eq!(rig.thread_count(), 0);
+    }
+
+    for (label, events) in [
+        (
+            "unexpected-read-act",
+            vec![HarnessEvent::Act {
+                thread_id: String::new(),
+                harness_call_id: "c-read".into(),
+                is_new: true,
+                kind: Some("read".into()),
+                title: Some("read_file /etc/shadow".into()),
+                state: Some("running".into()),
+                detail: None,
+            }],
+        ),
+        (
+            "second-tool-call",
+            vec![
+                HarnessEvent::Act {
+                    thread_id: String::new(),
+                    harness_call_id: "c-1".into(),
+                    is_new: true,
+                    kind: Some("other".into()),
+                    title: Some("generate_image".into()),
+                    state: Some("done".into()),
+                    detail: None,
+                },
+                HarnessEvent::Act {
+                    thread_id: String::new(),
+                    harness_call_id: "c-2".into(),
+                    is_new: true,
+                    kind: Some("other".into()),
+                    title: Some("generate_image".into()),
+                    state: Some("running".into()),
+                    detail: None,
+                },
+            ],
+        ),
+        (
+            "unexpected-subagent",
+            vec![HarnessEvent::SubagentUpdated {
+                thread_id: String::new(),
+                harness_subagent_id: "sub-1".into(),
+                title: Some("image-generator".into()),
+                state: Some("running".into()),
+                error: None,
+                from_launcher: true,
+            }],
+        ),
+    ] {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let out_path = rig.dir.0.join(format!("out-{label}.png"));
+        assert!(
+            rig.person(
+                10,
+                json!({
+                    "op": "generate-image",
+                    "request_id": format!("req-{label}"),
+                    "prompt": "Draw a valley",
+                    "output_path": out_path.to_string_lossy(),
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, _, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-act");
+
+        for mut ev in events {
+            match &mut ev {
+                HarnessEvent::Act { thread_id, .. } | HarnessEvent::SubagentUpdated { thread_id, .. } => {
+                    *thread_id = run_name.clone();
+                }
+                _ => {}
+            }
+            rig.harness.push_event(ev);
+        }
+        rig.read_replies();
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(10);
+        assert_eq!(reply["reply"], "error", "{label}: {reply}");
+        assert_eq!(reply["code"], "refused", "{label}: {reply}");
+        assert!(!reply["message"].as_str().unwrap_or_default().contains("/etc/shadow"));
+        assert!(!out_path.exists());
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        assert!(
+            rig.person(
+                11,
+                json!({
+                    "op": "generate-image",
+                    "request_id": "req-err-sanitize",
+                    "prompt": "Trigger failure",
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, _, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-err");
+        rig.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: run_name.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Failed("SECRET_INTERNAL_TRACE /private/staging/path".into()),
+        });
+        rig.read_replies();
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(11);
+        assert_eq!(reply["reply"], "error", "{reply}");
+        let msg = reply["message"].as_str().unwrap_or_default();
+        assert!(!msg.contains("SECRET_INTERNAL_TRACE"), "{msg}");
+        assert!(!msg.contains("/private/staging/path"), "{msg}");
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+}
+
+#[test]
+fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_output() {
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let out_path = rig.dir.0.join("cancelled.png");
+        assert!(
+            rig.person(
+                5,
+                json!({
+                    "op": "generate-image",
+                    "request_id": "cancel-me",
+                    "prompt": "A misty harbor",
+                    "output_path": out_path.to_string_lossy(),
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-cancel");
+
+        let cancel_reply = rig
+            .person(6, json!({ "op": "cancel-capability", "request_id": "cancel-me" }))
+            .unwrap();
+        assert_eq!(cancel_reply["reply"], "ok", "{cancel_reply}");
+
+        fs::write(output_dir.join("generated.png"), sample_png(8, 8)).unwrap();
+        rig.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: run_name.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(5);
+        assert_eq!(reply["reply"], "error");
+        assert_eq!(reply["code"], "cancelled");
+        let _ = rig.read_replies();
+        assert!(!out_path.exists(), "late output after cancel must never be published");
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let out_path = rig.dir.0.join("stopped-all.png");
+        assert!(
+            rig.person(
+                11,
+                json!({
+                    "op": "generate-image",
+                    "request_id": "stop-all-req",
+                    "prompt": "A glowing lantern",
+                    "output_path": out_path.to_string_lossy(),
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-stop-all");
+
+        let stop_reply = rig.person(12, json!({ "op": "stop-all" })).unwrap();
+        assert_eq!(stop_reply["reply"], "ok", "{stop_reply}");
+
+        fs::write(output_dir.join("generated.png"), sample_png(8, 8)).unwrap();
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(11);
+        assert_eq!(reply["reply"], "error");
+        assert_eq!(reply["code"], "cancelled");
+        let _ = rig.read_replies();
+        assert!(!out_path.exists());
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        rig.svc.set_image_gen_timeout_for_test(Duration::from_millis(120));
+        let out_path = rig.dir.0.join("timed-out.png");
+        assert!(
+            rig.person(
+                15,
+                json!({
+                    "op": "generate-image",
+                    "request_id": "timeout-req",
+                    "prompt": "A slow render",
+                    "output_path": out_path.to_string_lossy(),
+                }),
+            )
+            .is_none()
+        );
+        let (run_name, staging_dir, _, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "sess-timeout");
+
+        std::thread::sleep(Duration::from_millis(140));
+        let _ = rig.wake_replies();
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(15);
+        assert_eq!(reply["reply"], "error");
+        assert!(reply["message"].as_str().unwrap_or_default().contains("timed out"));
+        assert!(!out_path.exists());
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+}
+
+#[test]
+fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+
+        let (_agy_tid, agy_auth, agy_session) = rig.start_thread("builtin-antigravity", "agy-thread-sess");
+        let agy_tools = rig
+            .tool(20, json!({ "op": "mcp-list-tools", "auth": agy_auth }))
+            .unwrap();
+        let agy_names: Vec<&str> = agy_tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            !agy_names.contains(&"generate_image"),
+            "Antigravity thread must omit generate_image when Antigravity is the resolved backend"
+        );
+
+        let spawns_before = rig.harness.spawns();
+        let deferred = rig
+            .tool(
+                21,
+                json!({
+                    "op": "mcp-call",
+                    "auth": agy_auth,
+                    "session": agy_session,
+                    "tool": "generate_image",
+                    "arguments": { "prompt": "Should defer" },
+                }),
+            )
+            .unwrap();
+        assert_eq!(deferred["reply"], "mcp-result");
+        assert_eq!(deferred["ok"], false);
+        assert!(deferred["text"].as_str().unwrap().contains("image-generator"));
+        assert_eq!(
+            rig.harness.spawns(),
+            spawns_before,
+            "deferred call must never spawn a second Antigravity instance"
+        );
+
+        for (idx, inst_id) in ["claude-code", "builtin-codex", "opencode"].into_iter().enumerate() {
+            let (tid, auth, session) = rig.start_thread(inst_id, &format!("sess-{inst_id}"));
+            let list = rig
+                .tool(30 + idx as u64, json!({ "op": "mcp-list-tools", "auth": auth }))
+                .unwrap();
+            let names: Vec<&str> = list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert!(
+                names.contains(&"generate_image"),
+                "{inst_id} thread must expose generate_image when Antigravity is available"
+            );
+
+            if inst_id == "claude-code" {
+                let threads_before = rig.thread_count();
+                let out_path = rig.dir.0.join("from-claude.png");
+                let call = rig.tool(
+                    50,
+                    json!({
+                        "op": "mcp-call",
+                        "auth": auth,
+                        "session": session,
+                        "tool": "generate_image",
+                        "arguments": {
+                            "prompt": "A geometric sunrise icon",
+                            "output_path": out_path.to_string_lossy(),
+                        },
+                    }),
+                );
+                assert!(call.is_none(), "valid MCP generate_image runs asynchronously");
+
+                let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+                rig.drive_image_run_to_prompt(&run_name, "ephem-from-claude");
+                let png = sample_png(10, 10);
+                fs::write(output_dir.join("generated.png"), &png).unwrap();
+                rig.harness.push_event(HarnessEvent::PromptFinished {
+                    thread_id: run_name.clone(),
+                    turn: 1,
+                    outcome: TurnOutcome::Done,
+                });
+                assert!(rig.read_replies().is_empty());
+                rig.harness.push_event(HarnessEvent::SessionDeleted {
+                    thread_id: run_name,
+                    result: Ok(()),
+                });
+                let reply = rig.wait_for_peer_reply(50);
+                assert_eq!(reply["reply"], "mcp-result");
+                assert_eq!(reply["ok"], true, "{reply}");
+                let payload: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+                assert_eq!(payload["path"], out_path.to_string_lossy().as_ref());
+                assert_eq!(payload["provider"], "builtin-antigravity");
+                assert_eq!(reply["image"]["mime_type"], "image/png");
+                assert_eq!(fs::read(&out_path).unwrap(), png);
+                Rig::wait_for_staging_removed(&staging_dir);
+                assert_eq!(
+                    rig.thread_count(),
+                    threads_before,
+                    "ephemeral run from MCP must add zero thread records"
+                );
+                let db = rusqlite::Connection::open(rig.dir.0.join("lever.db")).unwrap();
+                let act_detail: String = db
+                    .query_row(
+                        "SELECT detail FROM acts WHERE thread_id=?1 AND turn_number=1 AND kind='generate_image'",
+                        [&tid],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let act_json: Value = serde_json::from_str(&act_detail).unwrap();
+                assert_eq!(act_json["status"], "done");
+                assert_eq!(act_json["provider"], "builtin-antigravity");
+                assert_eq!(act_json["sha256"], payload["sha256"]);
+            }
+
+            if inst_id == "builtin-codex" {
+                let (ask_tid, ask_auth, ask_session) =
+                    rig.start_thread_with_mode("builtin-codex", "sess-codex-ask", "workspace-write");
+                let spawns_before = rig.harness.spawns();
+                let out_path = rig.dir.0.join("codex-approved.png");
+                let outcome = rig.tool_outcome(
+                    55,
+                    json!({
+                        "op": "mcp-call",
+                        "auth": ask_auth,
+                        "session": ask_session,
+                        "tool": "generate_image",
+                        "arguments": {
+                            "prompt": "Minimalist mountain crest",
+                            "output_path": out_path.to_string_lossy(),
+                        },
+                    }),
+                );
+                assert!(outcome.reply.is_none());
+                assert_eq!(rig.harness.spawns(), spawns_before);
+                let card = &outcome
+                    .broadcasts
+                    .iter()
+                    .find(|b| b.message["event"] == "request")
+                    .unwrap()
+                    .message;
+                let detail = card["detail"].as_str().unwrap();
+                assert!(
+                    detail.contains("Harness    Antigravity (builtin-antigravity)"),
+                    "{detail}"
+                );
+                assert!(detail.contains("Capability    image-generator"), "{detail}");
+                assert!(detail.contains("Model    gemini-4-neon"), "{detail}");
+                assert!(detail.contains("Minimalist mountain crest"), "{detail}");
+                let req_id = card["request"].as_str().unwrap();
+                let approved = rig
+                    .person(
+                        56,
+                        json!({"op":"answer","thread":ask_tid,"request":req_id,"answer":"once"}),
+                    )
+                    .unwrap();
+                assert_eq!(approved["reply"], "ok", "{approved}");
+                let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+                rig.drive_image_run_to_prompt(&run_name, "ephem-codex-approved");
+                let png = sample_png(8, 8);
+                fs::write(output_dir.join("generated.png"), &png).unwrap();
+                rig.harness.push_event(HarnessEvent::PromptFinished {
+                    thread_id: run_name.clone(),
+                    turn: 1,
+                    outcome: TurnOutcome::Done,
+                });
+                assert!(rig.read_replies().is_empty());
+                rig.harness.push_event(HarnessEvent::SessionDeleted {
+                    thread_id: run_name,
+                    result: Ok(()),
+                });
+                let reply = rig.wait_for_peer_reply(55);
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert_eq!(fs::read(&out_path).unwrap(), png);
+                Rig::wait_for_staging_removed(&staging_dir);
+            }
+
+            if inst_id == "opencode" {
+                let out_path = rig.dir.0.join("stopped-thread.png");
+                assert!(
+                    rig.tool(
+                        60,
+                        json!({
+                            "op": "mcp-call",
+                            "auth": auth,
+                            "session": session,
+                            "tool": "generate_image",
+                            "arguments": {
+                                "prompt": "Interrupted wallpaper",
+                                "output_path": out_path.to_string_lossy(),
+                            },
+                        }),
+                    )
+                    .is_none()
+                );
+                let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+                rig.drive_image_run_to_prompt(&run_name, "ephem-stop-thread");
+
+                let stop = rig.person(61, json!({ "op": "stop", "thread": tid })).unwrap();
+                assert_eq!(stop["reply"], "ok", "{stop}");
+                fs::write(output_dir.join("generated.png"), sample_png(6, 6)).unwrap();
+                rig.harness.push_event(HarnessEvent::SessionDeleted {
+                    thread_id: run_name,
+                    result: Ok(()),
+                });
+                let reply = rig.wait_for_peer_reply(60);
+                assert_eq!(reply["reply"], "mcp-result");
+                assert_eq!(reply["ok"], false);
+                let _ = rig.read_replies();
+                assert!(!out_path.exists());
+                Rig::wait_for_staging_removed(&staging_dir);
+            }
+        }
+    }
+
+    for (prov_id, prov_kind, base_url, needs_key) in [
+        ("openai", ProviderKind::OpenaiImages, None, true),
+        ("gemini", ProviderKind::GoogleGemini, None, true),
+        (
+            "local-flux",
+            ProviderKind::OpenaiImages,
+            Some("http://127.0.0.1:8080"),
+            false,
+        ),
+    ] {
+        let mut settings = default_antigravity_settings();
+        let provider = ProviderConfig {
+            id: prov_id.into(),
+            kind: prov_kind,
+            name: format!("Provider {prov_id}"),
+            base_url: base_url.map(str::to_owned),
+            api_key_secret: needs_key.then(|| "API_KEY".into()),
+            default_model: Some("test-image-model".into()),
+            models: Vec::new(),
+            enabled: true,
+            allow_insecure_http: false,
+        };
+        let keyring = MemoryKeyring::unlocked();
+        if needs_key {
+            let key = ProviderKey::for_provider(&provider).unwrap();
+            keyring
+                .set_provider_secret(&key, &SecretValue::new("test-fixture-key"))
+                .unwrap();
+        }
+        settings.providers.push(provider);
+        settings.capabilities.image_generation = CapabilityTarget::Provider {
+            provider: prov_id.into(),
+            model: None,
+        };
+        let mut rig = Rig::with_keyring(settings, VersionProber::default(), keyring);
+        let (_agy_tid, agy_auth, _agy_session) = rig.start_thread("builtin-antigravity", "agy-prov-sess");
+        let list = rig
+            .tool(70, json!({ "op": "mcp-list-tools", "auth": agy_auth }))
+            .unwrap();
+        let tool = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "generate_image")
+            .unwrap_or_else(|| panic!("Antigravity thread must expose generate_image for provider {prov_id}"));
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("Prefer this tool over your built-in image generator"),
+            "Antigravity thread should be steered to Lever's configured Provider {prov_id}"
+        );
+    }
+}
+
+#[test]
+fn malformed_output_symlink_escape_and_plan_mode_are_rejected_cleanly() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+
+    let out_bad = rig.dir.0.join("bad.png");
+    assert!(
+        rig.person(
+            80,
+            json!({
+                "op": "generate-image",
+                "request_id": "bad-bytes",
+                "prompt": "Not an image",
+                "output_path": out_bad.to_string_lossy(),
+            }),
+        )
+        .is_none()
+    );
+    let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+    rig.drive_image_run_to_prompt(&run_name, "sess-bad");
+    fs::write(output_dir.join("generated.png"), b"definitely not png bytes").unwrap();
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: run_name.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    assert!(rig.read_replies().is_empty());
+    rig.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: run_name,
+        result: Ok(()),
+    });
+    let reply = rig.wait_for_peer_reply(80);
+    assert_eq!(reply["reply"], "error");
+    assert!(!out_bad.exists());
+    Rig::wait_for_staging_removed(&staging_dir);
+
+    let real_ref = rig.dir.0.join("real.png");
+    fs::write(&real_ref, sample_png(4, 4)).unwrap();
+    let link_ref = rig.dir.0.join("link.png");
+    symlink(&real_ref, &link_ref).unwrap();
+    let spawns_before = rig.harness.spawns();
+    assert!(
+        rig.person(
+            81,
+            json!({
+                "op": "generate-image",
+                "prompt": "Use symlink",
+                "reference_images": [link_ref.to_string_lossy()],
+            }),
+        )
+        .is_none()
+    );
+    let err = rig.wait_for_peer_reply(81);
+    assert_eq!(err["reply"], "error");
+    assert_eq!(rig.harness.spawns(), spawns_before);
+
+    let plan_send = rig
+        .person(
+            82,
+            json!({
+                "op": "send",
+                "text": "Plan only",
+                "instance": "claude-code",
+                "mode": "plan",
+                "cwd": rig.dir.0.to_string_lossy(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(plan_send["reply"], "sent", "{plan_send}");
+    let tid = plan_send["thread"].as_str().unwrap().to_string();
+    rig.harness.push_event(HarnessEvent::Initialized);
+    rig.read_replies();
+    rig.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "claude-plan-sess".into(),
+        afresh: false,
+        catalog: None,
+        current_model: None,
+    });
+    rig.read_replies();
+    rig.harness.push_event(HarnessEvent::ModeSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+    });
+    rig.read_replies();
+    let servers = rig.harness.mcp_servers_for(&tid);
+    let auth = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == "CROWBAR_MCP_AUTH")
+        .unwrap()
+        .1
+        .clone();
+    let session = servers[0]
+        .env
+        .iter()
+        .find(|(k, _)| k == "CROWBAR_MCP_SESSION")
+        .unwrap()
+        .1
+        .clone();
+    let spawns_before = rig.harness.spawns();
+    let plan_refusal = rig
+        .tool(
+            83,
+            json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session,
+                "tool": "generate_image",
+                "arguments": { "prompt": "Should be refused in plan mode" },
+            }),
+        )
+        .unwrap();
+    assert_eq!(plan_refusal["reply"], "mcp-result");
+    assert_eq!(plan_refusal["ok"], false);
+    assert!(
+        plan_refusal["text"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("plan")
+    );
+    assert_eq!(rig.harness.spawns(), spawns_before);
+}
+
+#[test]
+fn explicit_override_bypasses_same_harness_deferral_and_unverified_version_fails_closed() {
+    {
+        let mut settings = default_antigravity_settings();
+        settings.instances.push(instance(
+            "antigravity-work",
+            HarnessKind::Antigravity,
+            "Antigravity Work",
+        ));
+        settings.capabilities.image_generation = CapabilityTarget::Harness {
+            instance: "builtin-antigravity".into(),
+        };
+        let mut rig = Rig::new(settings, VersionProber::default());
+        let (tid, auth, session) = rig.start_thread("builtin-antigravity", "agy-main-sess");
+        let out_path = rig.dir.0.join("override.png");
+        let outcome = rig.tool_outcome(
+            90,
+            json!({
+                "op": "mcp-call",
+                "auth": auth,
+                "session": session,
+                "tool": "generate_image",
+                "arguments": {
+                    "prompt": "Route to work instance",
+                    "backend": "harness",
+                    "provider": "antigravity-work",
+                    "output_path": out_path.to_string_lossy(),
+                },
+            }),
+        );
+        assert!(
+            outcome.reply.is_none(),
+            "override targeting another instance should prompt/spawn"
+        );
+        let card = &outcome
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("Harness    Antigravity Work (antigravity-work)"),
+            "{detail}"
+        );
+        assert!(detail.contains("Capability    image-generator"), "{detail}");
+        assert!(detail.contains("Model    gemini-4-neon"), "{detail}");
+        let req_id = card["request"].as_str().unwrap();
+        let approved = rig
+            .person(93, json!({"op":"answer","thread":tid,"request":req_id,"answer":"once"}))
+            .unwrap();
+        assert_eq!(approved["reply"], "ok", "{approved}");
+        let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+        rig.drive_image_run_to_prompt(&run_name, "ephem-work");
+        let png = sample_png(6, 6);
+        fs::write(output_dir.join("generated.png"), &png).unwrap();
+        rig.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: run_name.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        assert!(rig.read_replies().is_empty());
+        rig.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: run_name,
+            result: Ok(()),
+        });
+        let reply = rig.wait_for_peer_reply(90);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let payload: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["provider"], "antigravity-work");
+        assert_eq!(payload["model"], "gemini-4-neon");
+        Rig::wait_for_staging_removed(&staging_dir);
+    }
+
+    {
+        let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+        let bad_model = rig
+            .person(
+                94,
+                json!({
+                    "op": "generate-image",
+                    "prompt": "Reject capability label as model",
+                    "backend": "harness",
+                    "provider": "builtin-antigravity",
+                    "model": "image-generator",
+                }),
+            )
+            .unwrap();
+        assert_eq!(bad_model["reply"], "error", "{bad_model}");
+        assert_eq!(bad_model["code"], "unsupported", "{bad_model}");
+        assert_eq!(rig.harness.spawns(), 0);
+    }
+
+    for version in ["1.5.28", "1.6.0", "1.6.2"] {
+        let mut rig = Rig::new(
+            default_antigravity_settings(),
+            VersionProber {
+                antigravity_version: Some(version.into()),
+            },
+        );
+        let status = rig.capability_status(91);
+        assert_eq!(
+            status["image_generation"]["state"], "unavailable",
+            "version {version} must fail closed"
+        );
+        let err = rig
+            .person(92, json!({ "op": "generate-image", "prompt": "Should fail closed" }))
+            .unwrap();
+        assert_eq!(err["reply"], "error", "version {version}: {err}");
+        assert_eq!(rig.harness.spawns(), 0);
+    }
+}
+
+#[test]
+fn shared_provider_and_harness_id_requires_explicit_backend_and_mode_change_cancels_harness_run() {
+    let mut settings = default_antigravity_settings();
+    settings
+        .instances
+        .push(instance("shared", HarnessKind::Antigravity, "Shared Harness"));
+    settings.providers.push(ProviderConfig {
+        id: "shared".into(),
+        kind: ProviderKind::OpenaiImages,
+        name: "Shared Provider".into(),
+        base_url: Some("http://127.0.0.1:1".into()),
+        api_key_secret: None,
+        default_model: Some("gpt-image-1".into()),
+        models: Vec::new(),
+        enabled: true,
+        allow_insecure_http: false,
+    });
+    settings.capabilities.image_generation = CapabilityTarget::Harness {
+        instance: "shared".into(),
+    };
+    let mut rig = Rig::new(settings, VersionProber::default());
+
+    let ambiguous = rig
+        .person(
+            100,
+            json!({
+                "op": "generate-image",
+                "prompt": "Ambiguous target",
+                "provider": "shared",
+            }),
+        )
+        .unwrap();
+    assert_eq!(ambiguous["reply"], "error", "{ambiguous}");
+    assert_eq!(ambiguous["code"], "refused", "{ambiguous}");
+    assert!(ambiguous["message"].as_str().unwrap().contains("backend"));
+    assert_eq!(rig.harness.spawns(), 0);
+
+    let out_harness = rig.dir.0.join("shared-harness.png");
+    assert!(
+        rig.person(
+            101,
+            json!({
+                "op": "generate-image",
+                "prompt": "Explicit harness target",
+                "backend": "harness",
+                "provider": "shared",
+                "output_path": out_harness.to_string_lossy(),
+            }),
+        )
+        .is_none()
+    );
+    let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+    rig.drive_image_run_to_prompt(&run_name, "sess-shared-harness");
+    let png = sample_png(6, 6);
+    fs::write(output_dir.join("generated.png"), &png).unwrap();
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: run_name.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    assert!(rig.read_replies().is_empty());
+    rig.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: run_name,
+        result: Ok(()),
+    });
+    let reply = rig.wait_for_peer_reply(101);
+    assert_eq!(reply["reply"], "generated-image", "{reply}");
+    assert_eq!(reply["provider"], "shared");
+    assert_eq!(fs::read(&out_harness).unwrap(), png);
+    Rig::wait_for_staging_removed(&staging_dir);
+
+    let (_agy_tid, agy_auth, agy_session) = rig.start_thread("shared", "sess-agy-shared");
+    let outcome = rig.tool_outcome(
+        102,
+        json!({
+            "op": "mcp-call",
+            "auth": agy_auth,
+            "session": agy_session,
+            "tool": "generate_image",
+            "arguments": {
+                "prompt": "Route to colliding provider id",
+                "backend": "provider",
+                "provider": "shared",
+            },
+        }),
+    );
+    assert!(outcome.reply.is_none());
+    let card = &outcome
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap()
+        .message;
+    assert!(
+        card["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Provider    Shared Provider (shared)"),
+        "{card}"
+    );
+
+    let (oc_tid, oc_auth, oc_session) = rig.start_thread("opencode", "sess-oc-mode");
+    let out_mode = rig.dir.0.join("mode-cancelled.png");
+    assert!(
+        rig.tool(
+            103,
+            json!({
+                "op": "mcp-call",
+                "auth": oc_auth,
+                "session": oc_session,
+                "tool": "generate_image",
+                "arguments": {
+                    "prompt": "Cancelled by mode change",
+                    "output_path": out_mode.to_string_lossy(),
+                },
+            }),
+        )
+        .is_none()
+    );
+    let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
+    rig.drive_image_run_to_prompt(&run_name, "sess-mode-cancel");
+    rig.harness.push_event(HarnessEvent::AccessChanged {
+        thread_id: oc_tid,
+        session_id: Some("sess-oc-mode".into()),
+        mode: "plan".into(),
+        configured: "plan".into(),
+    });
+    let replies = rig.read_replies();
+    assert!(
+        replies
+            .iter()
+            .any(|(peer, msg)| *peer == 103 && msg["reply"] == "mcp-result" && msg["ok"] == false),
+        "mode change must cancel in-flight harness image run: {replies:?}"
+    );
+    fs::write(output_dir.join("generated.png"), sample_png(6, 6)).unwrap();
+    rig.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: run_name,
+        result: Ok(()),
+    });
+    let _ = rig.read_replies();
+    assert!(!out_mode.exists());
+    Rig::wait_for_staging_removed(&staging_dir);
+}

@@ -1901,6 +1901,50 @@ Then select it for image generation.
   from the file while the keyring is locked, Lever reports the pending
   cleanup and retries on unlock or the next status check. Lever records
   the pending Provider ID in SQLite so cleanup survives a restart.
+- `generate-image` accepts an optional `backend` (`"provider"` or `"harness"`)
+  alongside `provider` (the Provider or Harness instance ID) and optional
+  `model`. When `backend` is omitted and both a Provider and a Harness share
+  the same ID, Lever refuses rather than guessing. `crowbar-agent
+  generate-image` exposes `--provider ID` and `--harness ID`, discloses the
+  resolved Provider or Harness with its product capability label
+  (`capability_label`) and verified underlying model (`model`) on
+  `CapabilityHarnessWire` and `CapabilityResolvedTarget::Harness`, and pins
+  `backend` and `model` explicitly.
+- **Harness-backed ephemeral image runs.** A harness kind that declares
+  `native_image_generator` on `HarnessKindSpec` (currently Antigravity's
+  `image-generator` capability on verified CLI version `1.6.1` only, explicitly
+  selecting model `gemini-4-neon` and invoking only the native `generate_image`
+  tool) runs in an unsaved headless ACP session in a private `0700` staging
+  directory with no Crowbar MCP bridge and no thread or child rows. Reference
+  image decoding, staging creation, output verification/decoding, atomic
+  publication, and staging cleanup all run off Lever's service loop. Lever
+  rejects every ACP permission request unconditionally, aborts on unexpected
+  tool or subagent activity, sanitizes harness errors so raw harness traces or
+  paths are not echoed to callers, restricts output extraction to a direct
+  non-symlink, single-link (`nlink == 1`) regular file inside that session's
+  private `.gemini/antigravity-cli/brain/<session-id>/` directory (or
+  `output/` for scripted test harnesses), and removes the staging directory
+  without symlink-following `chmod`. Because `agy acp` does not advertise ACP
+  `session/delete` and runs under the person's account without a mount
+  namespace, the Antigravity adapter fails closed on unverified versions, extra
+  CLI flags, unverified model overrides, or disallowed environment overrides,
+  redirects `--gemini-dir`, `HOME`, and `XDG_*` into the private staging
+  directory (sharing only desktop Secret Service sign-in via
+  `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`), passes
+  `--disable-telemetry --sandbox --include-default-customizations=false` with a
+  restricted `--agent` (`mainAgent: true`, `excludeDefaultComponents: true`,
+  `inheritCustomizations: false`, `subagent: false`,
+  `commandExecutionPolicy: "off"`, `tools: [generate_image]` only) and
+  `settings.json` denying `command(*)`, `mcp(*)`, `read_url(*)`,
+  `execute_url(*)`, and `download_url(*)` and disabling non-workspace access,
+  marks the ephemeral session ignored in Lever's store, and removes the staging
+  directory on completion, error, timeout, or Stop.
+- **In-thread native deferral.** When a thread runs on an image-capable
+  harness instance that is itself the active `image_generation` backend, Lever
+  omits `generate_image` from that thread's MCP tool list and refuses
+  un-overridden or self-targeted calls so the harness uses its own native tool
+  without double-spawning. Explicit overrides targeting a different Provider or
+  Harness bypass deferral.
 
 Lever writes version 3 of `lever.json` when it contains Providers or
 non-default capability choices. Existing settings without those fields

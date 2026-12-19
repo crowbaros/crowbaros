@@ -71,6 +71,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     known_modes: &["read-only", "workspace-write", "unrestricted"],
     models_follow_cwd: true,
     native_image_generation: false,
+    native_image_generator: None,
 };
 
 fn store_key(instance: &str, path: &Path) -> String {

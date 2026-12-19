@@ -1501,7 +1501,9 @@ impl Service {
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
         match key {
             HarnessKey::Thread(_) => self.idle_timeout,
-            HarnessKey::Probe(_) | HarnessKey::Title(_) => self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT),
+            HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {
+                self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT)
+            }
         }
     }
 
@@ -1685,6 +1687,7 @@ impl Service {
             cgroup_dir: cgroup_dir.clone(),
             wayland_display: wayland_display.clone(),
             unsaved: false,
+            image_generation: None,
         };
         let (harness, in_cgroup) = match self.harness_factory.spawn(&cfg, spawn_opts) {
             Ok(harness) => (harness, cgroup_dir.is_some()),
@@ -1706,6 +1709,7 @@ impl Service {
                         cgroup_dir: None,
                         wayland_display,
                         unsaved: false,
+                        image_generation: None,
                     },
                 ) {
                     Ok(harness) => (harness, false),
@@ -2091,7 +2095,7 @@ impl Service {
             HarnessKey::Probe(inst_id) => {
                 self.catalog.probe_harness_gone(inst_id);
             }
-            HarnessKey::Title(_) => {}
+            HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {}
         }
         if let Some(inst_id) = instance_id
             && !self.harnesses.slots.values().any(|s| s.instance_id == inst_id)
@@ -2155,7 +2159,7 @@ impl Service {
             HarnessKey::Probe(inst_id) => {
                 self.catalog.fail_pending_probe(inst_id, message, &mut replies);
             }
-            HarnessKey::Title(_) => {}
+            HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {}
         }
         replies
     }

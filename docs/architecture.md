@@ -1327,10 +1327,16 @@ proposed work from what Lever supports today.
     using workspace `ureq` + `rustls`, with strict input and output image
     validation and atomic private writes (`0700`/`0600`).
   - Image-capable Harnesses (declared on `HarnessKindSpec`, starting with
-    verified Antigravity `image-generator`) run in an ephemeral, unsaved
-    headless session in a private staging directory (modeled on
-    [`titles.rs`](../lever/src/service/titles.rs)), writing no thread record
-    and tearing down on completion, timeout or Stop.
+    verified Antigravity `1.6.1` native `generate_image` on `gemini-4-neon`,
+    retaining the `image-generator` capability label) run in an ephemeral,
+    unsaved headless session in a private `0700` staging directory (modeled on
+    [`titles.rs`](../lever/src/service/titles.rs)), with reference decoding,
+    staging setup, output verification, atomic publication, and staging cleanup
+    off Lever's event loop, writing no thread record and tearing down on
+    completion, timeout or Stop. `capability-status` discloses each harness's
+    product capability label and verified underlying model, and
+    `generate-image` accepts an explicit `backend` (`provider` or `harness`) so
+    colliding IDs fail closed instead of guessing.
 - **In-thread native deferral.** When a thread's calling Harness instance is
   the resolved `image_generation` target, Lever omits/defers `generate_image`
   from that thread's MCP tool list so the harness uses its native generator

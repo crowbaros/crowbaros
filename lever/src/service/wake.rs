@@ -12,7 +12,7 @@ impl Service {
         effects.extend(self.capabilities().collect(log));
         if !self.capabilities().provider_keys_busy() {
             for (peer_id, request) in self.take_deferred_capability_requests() {
-                let outcome = self.handle_generate_image(peer_id, request);
+                let outcome = self.handle_generate_image(peer_id, request, log);
                 effects.push_outcome(Some(peer_id), outcome);
             }
         }
@@ -76,6 +76,9 @@ impl Service {
             fds.extend(self.catalog_key_fds());
         }
         fds.extend(self.change_fds());
+        if let Some(fd) = self.image_gen_wake_fd() {
+            fds.push(fd);
+        }
         fds
     }
 
@@ -150,6 +153,7 @@ impl Service {
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));
         effects.broadcasts.extend(self.process_titles(log));
+        effects.replies.extend(self.process_image_gen_runs(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
         self.take_fulcrum_input_on_wake();

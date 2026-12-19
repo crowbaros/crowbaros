@@ -18,6 +18,44 @@ pub(super) use keys::ProviderKeys;
 use keys::{Change, Edit, Stage};
 use std::collections::HashMap;
 
+pub(in super::super) enum ResolvedImageTarget {
+    Provider(Box<crate::image_gen::DirectProviderSpec>),
+    Harness {
+        instance: Box<HarnessInstanceConfig>,
+        model: String,
+        capability_label: String,
+    },
+}
+
+impl ResolvedImageTarget {
+    pub(in super::super) fn same_approved(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Provider(a), Self::Provider(b)) => {
+                a.provider_id == b.provider_id
+                    && a.provider_name == b.provider_name
+                    && a.kind == b.kind
+                    && a.base_url == b.base_url
+                    && a.model == b.model
+                    && a.provider_key == b.provider_key
+                    && a.allow_insecure_http == b.allow_insecure_http
+            }
+            (
+                Self::Harness {
+                    instance: a_inst,
+                    model: a_model,
+                    capability_label: a_cap,
+                },
+                Self::Harness {
+                    instance: b_inst,
+                    model: b_model,
+                    capability_label: b_cap,
+                },
+            ) => a_inst == b_inst && a_model == b_model && a_cap == b_cap,
+            _ => false,
+        }
+    }
+}
+
 fn keyring_refusal(err: KeyringError) -> RequestOutcome {
     match err {
         KeyringError::Locked(msg) => error_outcome(ErrorCode::Locked, &msg),
@@ -214,8 +252,13 @@ impl<'a> Capabilities<'a> {
         } else if !Self::image_capable(inst) {
             BackendReadiness::NotCapable
         } else {
+            let version = self.instances.probe_of(&inst.id).and_then(|p| p.version.as_deref());
             match self.states.get(&inst.id) {
-                Some(InstanceState::Ready | InstanceState::SignedIn) => BackendReadiness::Ready,
+                Some(InstanceState::Ready | InstanceState::SignedIn)
+                    if factory::supports_ephemeral_image_generation(inst, version) =>
+                {
+                    BackendReadiness::Ready
+                }
                 Some(InstanceState::Locked) => BackendReadiness::KeyringLocked,
                 _ => BackendReadiness::NotRunnable,
             }
@@ -247,13 +290,15 @@ impl<'a> Capabilities<'a> {
             .is_some_and(|p| self.provider_status(p) == *expected)
     }
 
-    fn image_candidates(&self) -> Vec<RouteCandidate<&str>> {
+    fn image_candidates(&self, explicit: Option<(CapabilityBackend, &str)>) -> Vec<RouteCandidate<&str>> {
         let settings = self.instances.settings();
         let mut candidates: Vec<RouteCandidate<&str>> = settings
             .instances
             .iter()
             .filter(|inst| {
-                Self::image_capable(inst) || settings.capabilities.image_generation.instance() == Some(&inst.id)
+                Self::image_capable(inst)
+                    || settings.capabilities.image_generation.instance() == Some(&inst.id)
+                    || explicit == Some((CapabilityBackend::Harness, inst.id.as_str()))
             })
             .map(|inst| RouteCandidate {
                 backend: CapabilityBackend::Harness,
@@ -274,15 +319,20 @@ impl<'a> Capabilities<'a> {
     fn capability_status(&self) -> CapabilityStatus {
         let settings = self.instances.settings();
         let providers = settings.providers.iter().map(|p| self.provider_status(p)).collect();
-        let candidates = self.image_candidates();
+        let candidates = self.image_candidates(None);
         let harnesses = settings
             .instances
             .iter()
             .filter(|inst| inst.enabled && Self::image_capable(inst))
-            .map(|inst| CapabilityHarnessWire {
-                instance: inst.id.clone(),
-                name: inst.name.clone(),
-                ready: self.harness_readiness(inst) == BackendReadiness::Ready,
+            .map(|inst| {
+                let spec = factory::native_image_generator(inst.kind);
+                CapabilityHarnessWire {
+                    instance: inst.id.clone(),
+                    name: inst.name.clone(),
+                    model: spec.map(|s| s.model.to_string()),
+                    capability_label: spec.map(|s| s.capability_label.to_string()),
+                    ready: self.harness_readiness(inst) == BackendReadiness::Ready,
+                }
             })
             .collect();
         let configured = settings.capabilities.image_generation.clone();
@@ -299,12 +349,15 @@ impl<'a> Capabilities<'a> {
                     model,
                 }
             }),
-            Route::Resolved(CapabilityBackend::Harness, id) => {
-                settings.instance(id).map(|inst| CapabilityResolvedTarget::Harness {
+            Route::Resolved(CapabilityBackend::Harness, id) => settings.instance(id).map(|inst| {
+                let spec = factory::native_image_generator(inst.kind);
+                CapabilityResolvedTarget::Harness {
                     instance: inst.id.clone(),
                     name: inst.name.clone(),
-                })
-            }
+                    model: spec.map(|s| s.model.to_string()),
+                    capability_label: spec.map(|s| s.capability_label.to_string()),
+                }
+            }),
             _ => None,
         };
         CapabilityStatus {
@@ -398,11 +451,16 @@ impl<'a> Capabilities<'a> {
         self.instances.provider_keys.busy()
     }
 
-    pub(in super::super) fn resolve_direct_image_target(
+    pub(in super::super) fn capability_status_snapshot(&self) -> CapabilityStatus {
+        self.capability_status()
+    }
+
+    pub(in super::super) fn resolve_image_target(
         &self,
+        backend_override: Option<CapabilityBackend>,
         provider_override: Option<&str>,
         model_override: Option<&str>,
-    ) -> Result<crate::image_gen::DirectProviderSpec, crate::image_gen::ImageGenError> {
+    ) -> Result<ResolvedImageTarget, crate::image_gen::ImageGenError> {
         use crate::image_gen::{DirectProviderSpec, ImageGenError, ImageGenErrorKind, validate};
         use crate::keyring::ProviderKey;
 
@@ -414,20 +472,69 @@ impl<'a> Capabilities<'a> {
         }
 
         let settings = self.instances.settings();
-        let candidates = self.image_candidates();
+        let explicit_request = match (backend_override, provider_override) {
+            (Some(_), None) => {
+                return Err(ImageGenError::invalid(
+                    "Specify provider when selecting an explicit backend kind.",
+                ));
+            }
+            (Some(backend), Some(id)) => Some((backend, id)),
+            (None, Some(id)) => {
+                let has_provider = settings.provider(id).is_some();
+                let has_harness = settings.instance(id).is_some();
+                if has_provider && has_harness {
+                    return Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!(
+                            "Both a Provider and a Harness use id '{id}'. Specify backend ('provider' or 'harness') to choose one."
+                        ),
+                    ));
+                }
+                if has_harness {
+                    Some((CapabilityBackend::Harness, id))
+                } else {
+                    Some((CapabilityBackend::Provider, id))
+                }
+            }
+            (None, None) => None,
+        };
+
+        let candidates = self.image_candidates(explicit_request);
         let configured = &settings.capabilities.image_generation;
-        let explicit_request = provider_override.map(|id| (CapabilityBackend::Provider, id));
         let route = resolve_route(RouteChoice::of(configured), explicit_request, &candidates);
 
         let provider_id = match route {
             Route::Resolved(CapabilityBackend::Provider, id) => id,
             Route::Resolved(CapabilityBackend::Harness, id) => {
-                return Err(ImageGenError::new(
-                    ImageGenErrorKind::Unsupported,
-                    format!(
-                        "Harness '{id}' cannot run this request. Choose a direct image Provider in Lever Settings."
-                    ),
-                ));
+                let Some(inst) = settings.instance(id) else {
+                    return Err(ImageGenError::new(
+                        ImageGenErrorKind::NoInstance,
+                        format!("There is no configured harness '{id}'."),
+                    ));
+                };
+                let Some(spec) = factory::native_image_generator(inst.kind) else {
+                    return Err(ImageGenError::new(
+                        ImageGenErrorKind::Unsupported,
+                        format!("Harness '{}' cannot generate images.", inst.name),
+                    ));
+                };
+                if let Some(m) = model_override {
+                    let validated_model = validate::validate_model_id(m)?;
+                    if validated_model != spec.model {
+                        return Err(ImageGenError::new(
+                            ImageGenErrorKind::Unsupported,
+                            format!(
+                                "Harness '{}' supports only verified image-generation model '{}'.",
+                                inst.name, spec.model
+                            ),
+                        ));
+                    }
+                }
+                return Ok(ResolvedImageTarget::Harness {
+                    instance: Box::new(inst.clone()),
+                    model: spec.model.to_string(),
+                    capability_label: spec.capability_label.to_string(),
+                });
             }
             Route::Off => {
                 return Err(ImageGenError::new(
@@ -435,13 +542,42 @@ impl<'a> Capabilities<'a> {
                     describe_route(&route, settings).unwrap_or_else(|| "Image generation is off.".to_string()),
                 ));
             }
-            Route::Missing(CapabilityBackend::Provider, id) if provider_override.is_some() => {
+            Route::Missing(CapabilityBackend::Harness, id) if explicit_request.is_some() => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::NoInstance,
+                    format!("There is no configured harness '{id}'."),
+                ));
+            }
+            Route::Missing(CapabilityBackend::Provider, id) if explicit_request.is_some() => {
                 return Err(ImageGenError::new(
                     ImageGenErrorKind::NoInstance,
                     format!("There is no configured Provider '{id}'."),
                 ));
             }
-            Route::NotReady(CapabilityBackend::Provider, id, readiness) if provider_override.is_some() => {
+            Route::NotReady(CapabilityBackend::Harness, id, readiness) if explicit_request.is_some() => {
+                let target = settings
+                    .instance(id)
+                    .map_or_else(|| format!("harness '{id}'"), |i| format!("harness {}", i.name));
+                return match readiness {
+                    BackendReadiness::KeyringLocked => Err(ImageGenError::new(
+                        ImageGenErrorKind::Locked,
+                        format!("The keyring is locked. Unlock the desktop to use {target} for image generation."),
+                    )),
+                    BackendReadiness::Disabled => Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!("{target} is switched off."),
+                    )),
+                    BackendReadiness::NotCapable => Err(ImageGenError::new(
+                        ImageGenErrorKind::Unsupported,
+                        format!("{target} cannot generate images."),
+                    )),
+                    _ => Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!("{target} is not installed, signed in or able to run."),
+                    )),
+                };
+            }
+            Route::NotReady(CapabilityBackend::Provider, id, readiness) if explicit_request.is_some() => {
                 let target = settings
                     .provider(id)
                     .map_or_else(|| format!("Provider '{id}'"), |p| format!("Provider {}", p.name));
@@ -499,7 +635,7 @@ impl<'a> Capabilities<'a> {
         let base_url =
             validate::validate_base_url(provider_cfg.effective_base_url(), provider_cfg.allow_insecure_http)?;
 
-        Ok(DirectProviderSpec {
+        Ok(ResolvedImageTarget::Provider(Box::new(DirectProviderSpec {
             provider_id: provider_cfg.id.clone(),
             provider_name: provider_cfg.name.clone(),
             kind: provider_cfg.kind,
@@ -509,7 +645,7 @@ impl<'a> Capabilities<'a> {
             provider_key: ProviderKey::for_provider(provider_cfg),
             settings_current: std::sync::Arc::new(self.instances.settings.check_on_worker()),
             allow_insecure_http: provider_cfg.allow_insecure_http,
-        })
+        })))
     }
 
     fn save(&mut self, next: LeverSettings) -> Result<(), RequestOutcome> {

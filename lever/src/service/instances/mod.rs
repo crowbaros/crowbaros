@@ -13,6 +13,7 @@ pub(super) use projects::{
     LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
     ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
+pub(super) use providers::ResolvedImageTarget;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};

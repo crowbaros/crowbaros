@@ -623,20 +623,22 @@ pub enum HarnessKey {
     Probe(String),
     /// A process that writes one thread's title and is no thread's. It is never among the service's harness slots.
     Title(u64),
+    /// An ephemeral headless harness process generating one image. It is never among the service's harness slots.
+    ImageGen(u64),
 }
 
 impl HarnessKey {
     pub fn thread_id(&self) -> Option<&str> {
         match self {
             Self::Thread(tid) => Some(tid.as_str()),
-            Self::Probe(_) | Self::Title(_) => None,
+            Self::Probe(_) | Self::Title(_) | Self::ImageGen(_) => None,
         }
     }
 
     pub fn probe_instance_id(&self) -> Option<&str> {
         match self {
             Self::Probe(id) => Some(id.as_str()),
-            Self::Thread(_) | Self::Title(_) => None,
+            Self::Thread(_) | Self::Title(_) | Self::ImageGen(_) => None,
         }
     }
 }
@@ -963,6 +965,14 @@ impl Service {
         self.discovery.is_loading_history(thread_id)
     }
 
+    fn has_harness_image_work_for_thread(&self, thread_id: &str) -> bool {
+        self.titles.has_image_work_for_thread(thread_id)
+    }
+
+    fn active_harness_image_thread_ids(&self) -> Vec<String> {
+        self.titles.active_image_thread_ids()
+    }
+
     /// Whether anything of a thread, or of an instance's probe, still needs
     /// the harness process in this slot.
     fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
@@ -972,6 +982,7 @@ impl Service {
                     || self.captures.has_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
                     || self.pending_actions.has_work_for_thread(tid)
+                    || self.titles.has_image_work_for_thread(tid)
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
@@ -1292,6 +1303,9 @@ impl Service {
         for record in self.pending_actions.take_image_records() {
             broadcasts.extend(self.record().image_act(record));
         }
+        for record in self.titles.take_image_records() {
+            broadcasts.extend(self.record().image_act(record));
+        }
         broadcasts
     }
 
@@ -1369,6 +1383,7 @@ impl Service {
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)
             || self.pending_actions.has_work_for_turn(tid, active.turn)
+            || self.titles.has_image_work_for_turn(tid, active.turn)
         {
             return None;
         }
@@ -1406,6 +1421,7 @@ impl Service {
                     && !self.captures.has_work_for_turn(tid, t.turn)
                     && !self.waits.has_work_for_turn(tid, t.turn)
                     && !self.pending_actions.has_work_for_turn(tid, t.turn)
+                    && !self.titles.has_image_work_for_turn(tid, t.turn)
                     && !self
                         .turns
                         .working_subagents()
@@ -1532,6 +1548,10 @@ impl Service {
 
     fn store_dir(&self) -> Option<PathBuf> {
         self.store.path().parent().map(Path::to_path_buf)
+    }
+
+    fn image_gen_wake_fd(&self) -> Option<RawFd> {
+        self.titles.image_wake_fd()
     }
 
     fn defer_capability_request(

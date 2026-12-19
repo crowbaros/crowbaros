@@ -210,6 +210,7 @@ fn make_request(prompt: &str) -> GenerateImageRequest {
         aspect_ratio: None,
         size: None,
         output_path: None,
+        backend: None,
         provider: None,
         expected_provider: None,
         model: None,

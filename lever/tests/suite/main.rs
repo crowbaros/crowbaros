@@ -11,6 +11,7 @@ mod claude_code;
 mod codex;
 mod discovery;
 mod generate_image;
+mod harness_image_gen;
 mod harness_instances;
 #[expect(
     unsafe_code,

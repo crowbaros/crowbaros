@@ -140,6 +140,7 @@ impl Service {
             || self.captures.has_work_for_thread(thread)
             || self.waits.has_work_for_thread(thread)
             || self.pending_actions.has_work_for_thread(thread)
+            || self.has_harness_image_work_for_thread(thread)
             || self.turns.has_pending_steer(thread)
             || meta.working_turn.is_some()
             || self.recorded().end_unsaved(thread)

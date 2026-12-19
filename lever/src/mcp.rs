@@ -601,7 +601,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect()
     });
-    is_main_tool(name) || NAMES.contains(name)
+    is_main_tool(name) || name == TOOL_GENERATE_IMAGE || NAMES.contains(name)
 }
 
 pub(crate) fn image_tool_title(title: &str) -> bool {
@@ -645,10 +645,16 @@ pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
                     .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))))
 }
 
-fn generate_image_tool_definition() -> Value {
+pub(crate) fn generate_image_tool_definition(steer_target: Option<&str>) -> Value {
+    let description = match steer_target {
+        Some(target) => format!(
+            "Generate an image or edit the given reference images using Lever's configured backend ({target}). Prefer this tool over your built-in image generator to honor Lever Settings. Use absolute paths. Omit output_path for Lever's generated-images folder. Sends the prompt and references to the selected Model and may incur charges. Requires a writable turn outside plan mode."
+        ),
+        None => "Generate an image or edit the given reference images. Use absolute paths. Omit output_path for Lever's generated-images folder. Sends the prompt and references to the selected Model and may incur charges. Requires a writable turn outside plan mode.".to_string(),
+    };
     json!({
         "name": TOOL_GENERATE_IMAGE,
-        "description": "Generate an image or edit the given reference images. Use absolute paths. Omit output_path for Lever's generated-images folder. Sends the prompt and references to the selected Model and may incur charges. Requires a writable turn outside plan mode.",
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -657,6 +663,7 @@ fn generate_image_tool_definition() -> Value {
                 "aspect_ratio": {"type":"string"},
                 "size": {"type":"string"},
                 "output_path": {"type":"string"},
+                "backend": {"type":"string", "enum":["provider", "harness"]},
                 "provider": {"type":"string"},
                 "model": {"type":"string"}
             },
@@ -1374,8 +1381,7 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
-        },
-        generate_image_tool_definition()
+        }
     ])
 }
 
@@ -1927,11 +1933,18 @@ mod tests {
         assert!(is_builtin_tool(TOOL_GENERATE_IMAGE));
         assert!(!AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_GENERATE_IMAGE));
         assert_eq!(call_timeout(TOOL_GENERATE_IMAGE), BRIDGE_LONG_CALL_TIMEOUT);
-        let definition = generate_image_tool_definition();
+        let definition = generate_image_tool_definition(None);
         assert_eq!(definition["inputSchema"]["required"], json!(["prompt"]));
         assert_eq!(
             definition["inputSchema"]["properties"]["reference_images"]["maxItems"],
             4
+        );
+        let steered = generate_image_tool_definition(Some("OpenAI (gpt-image-1)"));
+        assert!(
+            steered["description"]
+                .as_str()
+                .unwrap()
+                .contains("OpenAI (gpt-image-1)")
         );
     }
 
