@@ -355,6 +355,10 @@ impl ViewState {
         self.quarter_turns = (self.quarter_turns + 1) % 4;
     }
 
+    pub(crate) fn rotate_counterclockwise(&mut self) {
+        self.quarter_turns = (self.quarter_turns + 3) % 4;
+    }
+
     pub(crate) fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
         let (width, height) = if self.quarter_turns.is_multiple_of(2) {
             image
@@ -556,6 +560,17 @@ mod tests {
             state.rotate_clockwise();
         }
         assert_eq!(state.quarter_turns, 0);
+        for turns in 0..8u8 {
+            let mut both = ViewState {
+                zoom: 1.0,
+                quarter_turns: turns % 4,
+            };
+            both.rotate_clockwise();
+            both.rotate_counterclockwise();
+            assert_eq!(both.quarter_turns, turns % 4);
+            both.rotate_counterclockwise();
+            assert_eq!(both.quarter_turns, (turns + 3) % 4);
+        }
         state.fit((0, 400), (200.0, 200.0));
         assert_eq!(state.zoom, 16.0);
     }

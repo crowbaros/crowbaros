@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 mod app;
+mod handoff;
 mod image_document;
 mod markup;
 mod pdf_document;
 mod pdf_layout;
 mod pdf_outline;
+mod quiet;
 mod render;
+mod shortcuts;
 mod view_model;
 mod wallpaper;
 
@@ -13,9 +16,9 @@ use app::{Viewer, is_pdf};
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
-    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
+    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point,
+    RenderImage, Role, ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -44,6 +47,7 @@ actions!(
         Fit,
         Actual,
         Rotate,
+        RotateBack,
         Inspector,
         Previous,
         Next,
@@ -51,6 +55,8 @@ actions!(
         NextPage,
         PanUp,
         PanDown,
+        First,
+        Last,
         Find,
         GoTo,
         FillSign,
@@ -60,6 +66,7 @@ actions!(
         CopyImage,
         SetWallpaper,
         FollowThemeWallpaper,
+        CreateTheme,
         CopyPageText,
         SelectAll,
         SelectLeft,
@@ -69,57 +76,17 @@ actions!(
         NextMatch,
         PreviousMatch,
         Confirm,
-        Dismiss
+        Dismiss,
+        ToggleChrome,
+        ToggleFullscreen,
+        Shortcuts
     ]
 );
 
 fn init(cx: &mut gpui::App) {
     bootstrap_component_app(cx);
     crowbar_ui::bind_text_input_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("ctrl-e", MarkUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-shift-l", AskArea, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-s", SaveCopy, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-shift-a", AskAgent, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-o", Open, Some("Viewer")),
-        KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
-        KeyBinding::new("ctrl-=", ZoomIn, Some("Viewer")),
-        KeyBinding::new("ctrl-+", ZoomIn, Some("Viewer")),
-        KeyBinding::new("ctrl--", ZoomOut, Some("Viewer")),
-        KeyBinding::new("ctrl-0", Fit, Some("Viewer")),
-        KeyBinding::new("ctrl-1", Actual, Some("Viewer")),
-        KeyBinding::new("ctrl-r", Rotate, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-w", SetWallpaper, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
-        KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-o", Outline, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-s", FillSign, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-t", Text, Some("Viewer && !Signing")),
-        KeyBinding::new("left", Previous, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("right", Next, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("up", PanUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("down", PanDown, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("pageup", PreviousPage, Some("Viewer && !Input")),
-        KeyBinding::new("pagedown", NextPage, Some("Viewer && !Input")),
-        KeyBinding::new("f3", NextMatch, Some("Viewer && !Signing")),
-        KeyBinding::new("shift-f3", PreviousMatch, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-shift-c", CopyPageText, Some("Viewer")),
-        KeyBinding::new("ctrl-f", Find, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-f", Find, Some("Viewer && !Signing > Input")),
-        KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
-        KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-a", SelectAll, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
-        KeyBinding::new("up", PanUp, Some("ViewerOutline")),
-        KeyBinding::new("down", PanDown, Some("ViewerOutline")),
-        KeyBinding::new("enter", Confirm, Some("ViewerOutline")),
-        KeyBinding::new("escape", Dismiss, Some("Viewer")),
-    ]);
+    cx.bind_keys(shortcuts::bindings());
 }
 
 fn main() -> std::process::ExitCode {
@@ -278,6 +245,119 @@ mod tests {
             assert!(s.status.is_empty() && !s.busy);
         });
     }
+    #[gpui::test]
+    fn quiet_layers_unwind_in_order_and_single_keys_stay_out_of_text(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbaImage::new(40, 30).save(dir.path().join(name)).unwrap();
+        }
+        cx.update(init);
+        let first = dir.path().join("a.png");
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        cx.run_until_parked();
+        let layers = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).layers());
+
+        cx.simulate_keystrokes("tab");
+        assert!(layers(cx).chrome_hidden && !layers(cx).chrome_shown());
+        cx.update(|_, cx| assert!(view.read(cx).hud.text().is_some(), "hiding chrome says how to return"));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.path.as_deref(), Some(dir.path().join("c.png").as_path()));
+            assert_eq!(
+                s.hud.text(),
+                Some("3 / 3"),
+                "position shows in the HUD while chrome is hidden"
+            );
+        });
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).path.as_ref(), Some(&first)));
+        cx.simulate_keystrokes("+");
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert!((s.view.zoom - 1.2).abs() < 1e-4);
+            assert_eq!(s.hud.text(), Some("120%"));
+        });
+        cx.simulate_keystrokes("1 shift-r");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 3));
+
+        cx.simulate_keystrokes("f ?");
+        let open = layers(cx);
+        assert!(open.fullscreen && open.sheet && open.chrome_hidden);
+        cx.update(|w, _| assert!(w.is_fullscreen()));
+        cx.simulate_keystrokes("escape");
+        assert!(!layers(cx).sheet && layers(cx).fullscreen);
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, _| assert!(!w.is_fullscreen()));
+        assert!(!layers(cx).fullscreen && layers(cx).chrome_hidden);
+        cx.simulate_keystrokes("escape");
+        assert!(layers(cx).chrome_shown());
+        cx.update(|_, cx| assert_eq!(view.read(cx).hud.text(), None, "showing chrome clears the HUD"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(layers(cx), quiet::Open::default());
+
+        cx.simulate_keystrokes("?");
+        assert!(layers(cx).sheet);
+        cx.simulate_keystrokes("?");
+        assert!(!layers(cx).sheet);
+    }
+
+    #[gpui::test]
+    fn hud_messages_expire_and_wheel_zoom_follows_the_pointer(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Wide.png");
+        image::RgbaImage::new(400, 300).save(&path).unwrap();
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.update(|_, cx| assert!(view.read(cx).hud.text().is_some()));
+        cx.executor().advance_clock(quiet::HUD_DURATION);
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).hud.text(), None));
+        cx.simulate_keystrokes("tab");
+
+        let zoom = cx.update(|_, cx| view.read(cx).view.zoom);
+        let center = cx.update(|_, cx| view.read(cx).image_scroll.bounds().center());
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(
+                (s.view.zoom - zoom * quiet::ZOOM_STEP).abs() < 1e-4,
+                "a wheel notch zooms one step"
+            );
+            assert!(s.scale == app::ImageScale::Manual);
+        });
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                (view.read(cx).view.zoom - zoom * quiet::ZOOM_STEP).abs() < 1e-4,
+                "a trackpad pans instead of zooming"
+            );
+        });
+        cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        cx.simulate_event(gpui::PinchEvent {
+            position: center,
+            delta: 0.5,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!((view.read(cx).view.zoom - zoom * quiet::ZOOM_STEP * 1.5).abs() < 1e-3));
+    }
+
     #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_viewer(cx: &mut gpui::TestAppContext) {
