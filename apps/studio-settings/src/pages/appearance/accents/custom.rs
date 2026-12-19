@@ -11,7 +11,14 @@ use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, d
 struct Session {
     original: Option<Accent>,
     color: Accent,
+    valid: bool,
     before_drag: Option<(Accent, String)>,
+}
+
+impl Session {
+    fn ready(&self) -> bool {
+        self.valid && self.before_drag.is_none()
+    }
 }
 
 pub(super) struct Custom {
@@ -45,7 +52,7 @@ impl Custom {
         let subscription = cx.subscribe_in(&input, window, |this, field, event, w, cx| {
             let page = &mut this.pages.appearance;
             let controls = &mut page.inspector.accents;
-            let Some(session) = &controls.custom.session else {
+            let Some(session) = &mut controls.custom.session else {
                 return;
             };
             if page.state.in_flight() || page.state.load_error || this.close_guard.confirming_close {
@@ -53,7 +60,9 @@ impl Custom {
             }
             match event {
                 TextInputEvent::Changed => {
-                    if let Ok(value) = field.read(cx).text().parse::<Accent>()
+                    let parsed = field.read(cx).text().parse::<Accent>();
+                    session.valid = parsed.is_ok();
+                    if let Ok(value) = parsed
                         && value != session.color
                     {
                         controls.custom.commit(value, &mut page.state);
@@ -100,6 +109,7 @@ impl Custom {
         self.session = Some(Session {
             original: accents.adjustment,
             color,
+            valid: true,
             before_drag: None,
         });
         self.input
@@ -127,12 +137,11 @@ impl Custom {
     fn finish(this: &mut Settings, w: &mut Window, cx: &mut Context<Settings>) {
         let page = &mut this.pages.appearance;
         let controls = &mut page.inspector.accents;
-        let custom = &mut controls.custom;
-        if custom.input.read(cx).text().parse::<Accent>().is_ok() {
-            custom.close(&mut page.state);
+        if controls.can_save() {
+            controls.custom.close(&mut page.state);
             w.focus(&controls.choices[CUSTOM], cx);
         } else {
-            w.focus(&custom.field, cx);
+            w.focus(&controls.custom.field, cx);
         }
         cx.notify();
     }
@@ -193,14 +202,14 @@ impl Custom {
         cx.notify();
     }
 
-    pub(super) fn panel(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Div {
+    pub(super) fn panel(&self, state: &AppearanceState, codes: String, tools: &Tools<'_, '_>) -> Div {
         let Some(session) = &self.session else { return div() };
         let Tools { palette: p, window, cx } = *tools;
         let colors = state
             .chosen_design()
             .map(|d| &d.colors)
             .or_else(|| state.latest_revision().map(|r| r.choice().colors()));
-        let valid = self.input.read(cx).text().parse::<Accent>().is_ok();
+        let valid = session.valid;
         let entry = div()
             .flex()
             .items_center()
@@ -208,7 +217,7 @@ impl Custom {
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(
                 tools
-                    .link("custom-accent-done", &self.done, "Done", valid, Self::finish)
+                    .link("custom-accent-done", &self.done, "Done", session.ready(), Self::finish)
                     .px_1(),
             );
         div()
@@ -218,18 +227,18 @@ impl Custom {
             .min_w_0()
             .gap_1()
             .child(crate::scroll::target(entry, self.field.is_focused(window)))
-            .when(!valid, |d| {
-                let message = "Use six hex digits, like #49d7e8.";
-                d.child(
-                    div()
-                        .id("custom-accent-error")
-                        .role(gpui::Role::Status)
-                        .aria_label(message)
-                        .text_color(rgb(p.danger))
-                        .text_size(p.interface.px(12.))
-                        .child(message),
-                )
-            })
+            .child(
+                div()
+                    .id("custom-accent-feedback")
+                    .text_color(rgb(if valid { p.muted } else { p.danger }))
+                    .text_size(p.interface.px(12.))
+                    .when(valid, |d| d.child(codes))
+                    .when(!valid, |d| {
+                        d.role(gpui::Role::Status)
+                            .aria_label("Use six hex digits, like #49d7e8.")
+                            .child("Use six hex digits.")
+                    }),
+            )
             .when_some(colors.filter(|_| !state.displayed().studio), |d, colors| {
                 d.child(
                     self.picker
@@ -240,6 +249,10 @@ impl Custom {
 }
 
 impl Controls {
+    pub(in crate::pages::appearance) fn can_save(&self) -> bool {
+        self.custom.session.as_ref().is_none_or(Session::ready)
+    }
+
     pub(in crate::pages::appearance) fn clear(&mut self, state: &mut AppearanceState) {
         self.custom.close(state);
         self.custom.observed = None;

@@ -235,18 +235,18 @@ impl Controls {
                     .text_color(rgb(p.text))
                     .child(div().text_size(p.interface.px(15.)).child("Accent"))
                     .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
-                    .when(!expanded, |d| d.child(div().flex_1()))
-                    .child(
-                        div()
-                            .when(expanded, gpui::Styled::w_full)
-                            .text_size(p.interface.px(12.))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(rgb(p.muted))
-                            .child(codes),
-                    ),
+                    .when(!expanded, |d| {
+                        d.child(div().flex_1()).child(
+                            div()
+                                .text_size(p.interface.px(12.))
+                                .font_weight(gpui::FontWeight::NORMAL)
+                                .text_color(rgb(p.muted))
+                                .child(codes.clone()),
+                        )
+                    }),
             )
             .child(choices)
-            .when(expanded, |d| d.child(self.custom.panel(state, &tools)))
+            .when(expanded, |d| d.child(self.custom.panel(state, codes, &tools)))
             .child(
                 div()
                     .flex()

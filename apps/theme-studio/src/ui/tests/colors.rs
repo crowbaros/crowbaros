@@ -895,6 +895,45 @@ async fn dragging_previews_the_measured_role_locally_and_releases_one_desktop_ed
 }
 
 #[gpui::test]
+fn dragging_over_pending_or_invalid_text_keeps_the_plane_under_the_pointer(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (_, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    for text in ["#91cdee", "#abc"] {
+        click(cx, "HEX");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(text);
+        let center = slider(cx, "Lightness and chroma");
+        for cancel in [true, false] {
+            cx.simulate_mouse_down(center, Left, Modifiers::none());
+            let moved = slider(cx, "Lightness and chroma");
+            assert!((moved.y - center.y).abs() <= px(1.), "{center:?} to {moved:?}");
+            let value = assert_window_tree(cx)
+                .find(Role::Slider, "Lightness and chroma")
+                .unwrap()
+                .numeric_value
+                .unwrap();
+            assert!((value - 50.).abs() < 1., "{value}");
+            if cancel {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.simulate_mouse_up(center, Left, Modifiers::none());
+            let after = slider(cx, "Lightness and chroma");
+            assert!((after.y - center.y).abs() <= px(1.), "{center:?} to {after:?}");
+            if cancel {
+                assert_eq!(color_value(cx), text);
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn typed_colors_tones_and_keyboard_picks_share_the_active_format_and_cursor(cx: &mut TestAppContext) {
     use crowbar_theme::editing::{ramp, rgb_to_oklch};
     let dir = tempfile::tempdir().unwrap();

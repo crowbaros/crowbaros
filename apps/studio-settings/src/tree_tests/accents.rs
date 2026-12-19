@@ -585,6 +585,40 @@ fn replace_hex(cx: &mut VisualTestContext, value: &str) {
 }
 
 #[gpui::test]
+fn an_invalid_custom_hex_cannot_save_the_last_valid_prefix(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#123456");
+    cx.simulate_input("7");
+    cx.run_until_parked();
+    assert_eq!(hex_entry(cx), "#1234567");
+    let tree = assert_window_tree(cx);
+    let save = tree.find(Role::Button, "Save changes").unwrap();
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().revision, original.revision);
+    assert!(save.disabled);
+    assert_eq!(hex_entry(cx), "#1234567");
+    replace_hex(cx, "#123457");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Save changes")
+            .unwrap()
+            .disabled
+    );
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, original.revision + 1);
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x123457);
+}
+
+#[gpui::test]
 fn a_custom_hex_choice_shows_its_adjustment_and_escapes_to_the_previous_selection(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
@@ -891,6 +925,52 @@ async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(
         shown.assert_released();
         assert_eq!(palette(cx), saved);
     }
+}
+
+#[gpui::test]
+fn replacing_invalid_hex_with_a_drag_keeps_the_plane_under_the_pointer(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#abcdef");
+    replace_hex(cx, "#ab");
+    let plane = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let scale = cx.update(|w, _| w.scale_factor());
+        let tree = assert_window_tree(cx);
+        let slider = tree.find(Role::Slider, "Lightness and chroma").unwrap();
+        (slider.center_logical(scale).unwrap(), slider.numeric_value.unwrap())
+    };
+    let (center, _) = plane(cx);
+    for cancel in [true, false] {
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        let (moved, value) = plane(cx);
+        assert!((moved.y - center.y).abs() <= px(1.), "{center:?} to {moved:?}");
+        assert!((value - 50.).abs() < 1., "{value}");
+        keypress(cx, "ctrl-s");
+        assert_eq!(appearance::get(&paths).unwrap().revision, original.revision);
+        if cancel {
+            keypress(cx, "escape");
+        }
+        cx.simulate_mouse_up(center, Left, Modifiers::none());
+        assert!((plane(cx).0.y - center.y).abs() <= px(1.));
+        if cancel {
+            assert_eq!(hex_entry(cx), "#ab");
+        }
+    }
+    let chosen = hex_entry(cx);
+    keypress(cx, "ctrl-s");
+    assert_eq!(
+        appearance::get(&paths).unwrap().theme_accent.unwrap().to_string(),
+        chosen
+    );
 }
 
 #[gpui::test]

@@ -1503,7 +1503,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn save(&mut self, cx: &mut Context<Settings>) -> bool {
-        if self.browsing_history() {
+        if !self.can_primary() {
             return false;
         }
         let Some(save) = self.state.begin_save() else {
@@ -1578,7 +1578,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn can_primary(&self) -> bool {
-        !self.browsing_history() && self.state.can_save()
+        !self.browsing_history() && self.state.can_save() && self.inspector.accents.can_save()
     }
 
     fn can_refresh(&self) -> bool {

@@ -408,7 +408,8 @@ Home or End for the limits. Page Up and Page Down move hue by 30°.
 Settings previews a drag locally. Release to send a desktop preview.
 Esc during a drag restores its starting color. **Done** or Enter in the
 hex field keeps the choice in the draft. Esc in the open picker restores
-the previous choice.
+the previous choice. If the hex field shows an error, correct it, pick
+a color or press Esc before saving.
 
 **Lock across themes** keeps the color you chose. If a theme needs a
 different fill for contrast, the inspector shows the adjusted color
