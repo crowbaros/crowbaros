@@ -186,7 +186,11 @@ fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAp
     keypress(cx, "shift-tab");
     focused(cx, Role::RadioButton, "Accent: Default");
     keypress(cx, "end");
+    focused(cx, Role::RadioButton, "Accent: Custom");
+    keypress(cx, "left");
     focused(cx, Role::RadioButton, "Accent: Rose");
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Accent: Custom");
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Accent: Default");
     assert_eq!(
@@ -557,4 +561,255 @@ fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx
     assert_eq!(unlocked.accent.source, Source::Adjustment);
     assert_eq!(unlocked.theme_accent, saved.theme_accent);
     source(cx, &unlocked.accent.explanation());
+}
+
+fn bind_accent_keys(cx: &mut gpui::App) {
+    crowbar_ui::bind_text_input_keys(cx);
+    crate::bind_settings_keys(cx);
+}
+
+fn hex_entry(cx: &mut VisualTestContext) -> String {
+    assert_window_tree(cx)
+        .find(Role::TextInput, "Custom accent hex")
+        .unwrap()
+        .value
+        .clone()
+        .unwrap()
+}
+
+fn replace_hex(cx: &mut VisualTestContext, value: &str) {
+    click_control(cx, Role::TextInput, "Custom accent hex");
+    keypress(cx, "ctrl-a");
+    cx.simulate_input(value);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_custom_hex_choice_shows_its_adjustment_and_escapes_to_the_previous_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let before = appearance::get(&paths).unwrap();
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    assert_eq!(hex_entry(cx), "#49d7e8");
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
+    replace_hex(cx, "#123");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Use six hex digits, like #49d7e8.")
+            .is_some()
+    );
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
+    replace_hex(cx, "112233");
+    let adjusted = cx.read(|cx| view.read(cx).pages.appearance.active_palette().accent);
+    assert_ne!(adjusted, 0x112233);
+    source(
+        cx,
+        &format!("#{adjusted:06x} · Adjusted for contrast (keeps #112233 · This theme)"),
+    );
+    assert_eq!(appearance::get(&paths).unwrap(), before);
+    keypress(cx, "escape");
+    source(cx, "#49d7e8 · Theme default");
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#Bada55");
+    keypress(cx, "enter");
+    source(cx, "#bada55 · This theme");
+    click_control(cx, Role::Switch, "Lock across themes");
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0xbada55);
+    assert_eq!(
+        saved.accent.choice_source,
+        crowbar_theme::personalization::Source::Locked
+    );
+    assert_eq!(saved.accent.choice.rgb(), 0xbada55);
+    keypress(cx, "escape");
+    assert_eq!(appearance::get(&paths).unwrap(), saved);
+}
+
+#[gpui::test]
+fn cli_accents_open_with_their_own_color_and_a_cross_theme_lock_stays_independent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    publish_accent(&paths, "#c0ffee");
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    let check = |cx: &mut VisualTestContext| {
+        let tree = assert_window_tree(cx);
+        let custom = tree.find(Role::RadioButton, "Accent: Custom").unwrap();
+        assert_eq!(custom.toggled, Some(Toggled::True));
+        assert_eq!(custom.expanded, Some(true));
+        assert_eq!(custom.value.as_deref(), Some("#c0ffee"));
+        assert_eq!(hex_entry(cx), "#c0ffee");
+        let hue = tree.find(Role::Slider, "Hue").unwrap().numeric_value.unwrap();
+        assert!((hue - crowbar_theme::editing::rgb_to_oklch(0xc0ffee)[2]).abs() < 1e-6);
+    };
+    check(cx);
+    keypress(cx, "escape");
+    click_control(cx, Role::Switch, "Lock across themes");
+    keypress(cx, "escape");
+    keypress(cx, "escape");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "ctrl-i");
+    check(cx);
+    click_control(cx, Role::Button, "Done");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: Inherited")
+            .is_some()
+    );
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#704090");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: #704090")
+            .is_some()
+    );
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.accent.choice.rgb(), 0xc0ffee);
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x704090);
+    assert_ne!(saved.accent.value, saved.accent.choice);
+    source(cx, &saved.accent.explanation());
+}
+
+#[gpui::test]
+fn custom_hex_entry_works_under_studio_mode_and_high_contrast(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    click_control(cx, Role::Switch, "Studio Mode");
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#ecb099");
+    source(cx, "#e5e5e5 · Studio Mode (keeps #ecb099 · This theme)");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    keypress(cx, "enter");
+    keypress(cx, "escape");
+    click_control(cx, Role::Switch, "Studio Mode");
+    click_control(cx, Role::Switch, "High contrast");
+    keypress(cx, "ctrl-i");
+    assert_eq!(hex_entry(cx), "#ecb099");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_some());
+    replace_hex(cx, "#6098ae");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.appearance.active_palette().contrast),
+        crowbar_theme::accessibility::ContrastMode::High
+    );
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.accent.choice.rgb(), 0x6098ae);
+    assert_ne!(saved.accent.value, saved.accent.choice);
+}
+
+#[gpui::test]
+fn the_custom_accent_tab_order_keeps_the_hex_field_and_both_axes_visible_at_triple_scale(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Default");
+    keypress(cx, "end");
+    cx.simulate_scale_factor_change(3.);
+    super::compact::resize(cx, 213., 133.);
+    super::compact::focused(cx, Role::RadioButton, "Accent: Custom");
+    for (role, label) in [
+        (Role::TextInput, "Custom accent hex"),
+        (Role::Button, "Done"),
+        (Role::Slider, "Lightness and chroma"),
+        (Role::Slider, "Hue"),
+    ] {
+        keypress(cx, "tab");
+        super::compact::focused(cx, role, label);
+    }
+    let original = hex_entry(cx);
+    keypress(cx, "pageup");
+    super::compact::focused(cx, Role::Slider, "Hue");
+    assert_ne!(hex_entry(cx), original);
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    source(cx, "#49d7e8 · Theme default");
+}
+
+#[gpui::test]
+async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point};
+    use std::os::unix::net::UnixListener;
+    cx.executor().allow_parking();
+    cx.update(bind_accent_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let paths = paths.with_launcher_socket(socket);
+    let before = appearance::get(&paths).unwrap();
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    cx.simulate_keystrokes("tab tab tab");
+    cx.run_until_parked();
+    let scale = cx.update(|w, _| w.scale_factor());
+    let center = assert_window_tree(cx)
+        .find(Role::Slider, "Lightness and chroma")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    let next = center + point(px(-39.), px(-25.));
+    let original = hex_entry(cx);
+    let palette = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.active_palette());
+    let saved = palette(cx);
+    for cancel in [true, false] {
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.simulate_mouse_move(next, Left, Modifiers::none());
+        cx.run_until_parked();
+        let chosen = hex_entry(cx);
+        let preview = palette(cx);
+        assert_ne!(chosen, original);
+        assert_ne!(preview.accent, saved.accent);
+        assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        if cancel {
+            keypress(cx, "escape");
+            cx.simulate_mouse_up(next, Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(hex_entry(cx), original);
+            assert_eq!(palette(cx), saved);
+            continue;
+        }
+        listener.set_nonblocking(false).unwrap();
+        let peer = appearance::preview_fixture::receive(&listener);
+        cx.simulate_mouse_up(next, Left, Modifiers::none());
+        cx.condition(&view, |s, _| {
+            matches!(
+                s.pages.appearance.state.preview_scope(),
+                Some(crate::pages::appearance::PreviewScope::Desktop)
+            )
+        })
+        .await;
+        let shown = peer.join().unwrap();
+        assert_eq!(shown.edit.active.colors.accent, preview.accent);
+        assert_eq!(hex_entry(cx), chosen);
+        assert_eq!(appearance::get(&paths).unwrap(), before);
+        keypress(cx, "ctrl-z");
+        shown.assert_released();
+        assert_eq!(palette(cx), saved);
+    }
 }

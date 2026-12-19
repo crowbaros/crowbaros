@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod custom;
+
 use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crowbar_theme::personalization::Accent;
@@ -9,7 +11,8 @@ use crowbar_ui::{
 };
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
 
-const OPTIONS: usize = SWATCHES.len() + 1;
+const CUSTOM: usize = SWATCHES.len() + 1;
+const OPTIONS: usize = CUSTOM + 1;
 
 fn swatches() -> impl Iterator<Item = (&'static str, Option<Accent>)> {
     std::iter::once(("Default", None)).chain(SWATCHES.into_iter().map(|(name, color)| (name, Some(color))))
@@ -30,6 +33,7 @@ fn sample(p: Palette, color: u32, inherited: bool) -> Div {
 
 pub(super) struct Controls {
     choices: [FocusHandle; OPTIONS],
+    custom: custom::Custom,
     lock: FocusHandle,
 }
 
@@ -40,15 +44,16 @@ enum Edit {
 }
 
 impl Controls {
-    pub(super) fn new(cx: &mut Context<Settings>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
             choices: std::array::from_fn(|_| cx.focus_handle()),
+            custom: custom::Custom::new(window, cx),
             lock: tab_focus(cx),
         }
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.choices.iter().chain([&self.lock]).any(|f| f.is_focused(window))
+        self.custom.focused(window) || self.choices.iter().chain([&self.lock]).any(|f| f.is_focused(window))
     }
 
     fn activate(this: &mut Settings, edit: Edit, window: &mut Window, cx: &mut Context<Settings>) {
@@ -57,14 +62,21 @@ impl Controls {
         if state.in_flight() || state.load_error || this.close_guard.confirming_close {
             return;
         }
-        let controls = &page.inspector.accents;
+        let controls = &mut page.inspector.accents;
         match edit {
+            Edit::Choose(CUSTOM) => {
+                window.focus(&controls.choices[CUSTOM], cx);
+                controls.custom.open(state, cx);
+                cx.notify();
+                return;
+            }
             Edit::Choose(index) => {
                 let Some((_, value)) = swatches().nth(index) else {
                     return;
                 };
                 window.focus(&controls.choices[index], cx);
                 state.set_theme_accent(value);
+                controls.custom.close(state);
             }
             Edit::ToggleLock => {
                 window.focus(&controls.lock, cx);
@@ -85,7 +97,7 @@ impl Controls {
 
     pub(super) fn render(&self, state: &AppearanceState, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let Some(accent) = state.accent() else { return div() };
-        let accents = state.accents(state.chosen_design());
+        let accents = state.working_accents(state.chosen_design());
         let editable = !state.in_flight() && !state.load_error;
         let studio = state.displayed().studio;
         let codes = if accent.choice == accent.value {
@@ -93,38 +105,60 @@ impl Controls {
         } else {
             format!("{} → {}", accent.choice, accent.value)
         };
-        let wrap = super::content_width(window) < 324.;
+        let width = super::content_width(window);
+        let wrap = width < 324.;
+        let available = if width < 568. { width - 16. } else { (width - 48.) * 0.5 };
+        let columns = if available >= 448. {
+            7
+        } else if available >= 256. {
+            4
+        } else if available >= 192. {
+            3
+        } else {
+            2
+        };
         let mut choices = div()
             .id("theme-accents")
             .role(Role::RadioGroup)
             .aria_label("Accent for this theme")
-            .flex()
-            .when(wrap, gpui::Styled::flex_wrap)
-            .when(!super::narrow_window(window), gpui::Styled::gap_1);
-        let choice = swatches().position(|(_, color)| color == accents.adjustment);
+            .grid()
+            .grid_cols(columns)
+            .w_full()
+            .gap_1();
+        let custom = self.custom.swatch(accents);
+        let choice = if custom.is_some() {
+            CUSTOM
+        } else {
+            swatches()
+                .position(|(_, color)| color == accents.adjustment)
+                .unwrap_or_default()
+        };
         let default = state
             .chosen_design()
             .map(|design| design.colors.accent)
             .or_else(|| state.latest_revision().map(|r| r.choice().colors().accent))
             .unwrap_or(p.accent);
-        for (index, (name, swatch)) in swatches().enumerate() {
+        let options = swatches().chain([("Custom", Some(custom.unwrap_or(accent.choice)))]);
+        for (index, (name, swatch)) in options.enumerate() {
             let color = swatch.map_or(default, Accent::rgb);
-            let selected = choice == Some(index);
-            let focus = self.choices[index].clone().tab_stop(index == choice.unwrap_or(0));
+            let selected = choice == index;
+            let focus = self.choices[index].clone().tab_stop(selected);
             let focused = focus.is_focused(window);
             let button = div()
                 .id(("accent", index))
                 .role(Role::RadioButton)
                 .aria_label(format!("Accent: {name}"))
                 .aria_description(format!("#{color:06x} for this theme"))
+                .when(index == CUSTOM, |b| {
+                    b.aria_expanded(self.custom.expanded())
+                        .aria_value(format!("#{color:06x}"))
+                })
                 .aria_disabled(!editable)
                 .aria_toggled(toggled(selected))
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(OPTIONS)
                 .track_focus(&focus)
                 .map(|b| crate::scroll::target(b, focused))
-                .flex_1()
-                .when(wrap, |b| b.flex_none().w(gpui::relative(1. / 3.)))
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -209,6 +243,7 @@ impl Controls {
                     ),
             )
             .child(choices)
+            .when(self.custom.expanded(), |d| d.child(self.custom.panel(state, &tools)))
             .child(
                 div()
                     .flex()

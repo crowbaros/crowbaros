@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MIT
+
+use super::{AppearanceState, CUSTOM, Controls, Palette, Settings, Tools, swatches};
+use crowbar_theme::{
+    editing::ContrastTargets,
+    personalization::{Accent, Accents},
+    store::DesignKey,
+};
+use crowbar_ui::{ColorPick, ColorPicker, TextInput, TextInputEvent};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, rgb};
+
+struct Session {
+    original: Option<Accent>,
+    color: Accent,
+    before_drag: Option<(Accent, String)>,
+}
+
+pub(super) struct Custom {
+    picker: ColorPicker,
+    input: Entity<TextInput>,
+    field: FocusHandle,
+    done: FocusHandle,
+    session: Option<Session>,
+    observed: Option<(DesignKey, Accents)>,
+    _subscription: Subscription,
+}
+
+fn nonpreset(accents: Accents) -> Option<Accent> {
+    accents
+        .adjustment
+        .or(accents.locked)
+        .filter(|value| !swatches().any(|(_, swatch)| swatch == Some(*value)))
+}
+
+impl Custom {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let input = cx.new(|cx| {
+            let mut field = TextInput::new("#49d7e8", 32, cx).with_aria_label("Custom accent hex");
+            field.set_monospace(true);
+            field
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, field, event, w, cx| {
+            let page = &mut this.pages.appearance;
+            let controls = &mut page.inspector.accents;
+            let Some(session) = &controls.custom.session else {
+                return;
+            };
+            if page.state.in_flight() || page.state.load_error || this.close_guard.confirming_close {
+                return;
+            }
+            match event {
+                TextInputEvent::Changed => {
+                    if let Ok(value) = field.read(cx).text().parse::<Accent>()
+                        && value != session.color
+                    {
+                        controls.custom.commit(value, &mut page.state);
+                        this.close_guard.keep_editing();
+                    }
+                    cx.notify();
+                }
+                TextInputEvent::Submit => Self::finish(this, w, cx),
+                TextInputEvent::Cancel => {
+                    controls.cancel(&mut page.state, w, cx);
+                }
+            }
+        });
+        Self {
+            picker: ColorPicker::new(cx),
+            field: input.read(cx).focus_handle(cx),
+            input,
+            done: super::tab_focus(cx),
+            session: None,
+            observed: None,
+            _subscription: subscription,
+        }
+    }
+
+    pub(super) fn focused(&self, window: &Window) -> bool {
+        self.field.is_focused(window) || self.done.is_focused(window) || self.picker.focused(window)
+    }
+
+    fn observe(state: &AppearanceState) -> Option<(DesignKey, Accents)> {
+        Some((state.chosen_key()?, state.accents(state.chosen_design())))
+    }
+
+    pub(super) fn open(&mut self, state: &AppearanceState, cx: &mut Context<Settings>) {
+        if self.session.is_some() {
+            return;
+        }
+        let Some(accent) = state.accent() else { return };
+        let accents = state.accents(state.chosen_design());
+        let color = nonpreset(accents).or(accents.adjustment).unwrap_or(accent.choice);
+        self.session = Some(Session {
+            original: accents.adjustment,
+            color,
+            before_drag: None,
+        });
+        self.input
+            .update(cx, |field, cx| field.set_text_selected(color.to_string(), 0..7, cx));
+    }
+
+    pub(super) fn swatch(&self, accents: Accents) -> Option<Accent> {
+        self.session.as_ref().map(|s| s.color).or_else(|| nonpreset(accents))
+    }
+
+    pub(super) fn expanded(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub(super) fn close(&mut self, state: &mut AppearanceState) {
+        self.picker.cancel_drag();
+        self.session = None;
+        state.accent_preview = None;
+        self.observed = Self::observe(state);
+    }
+
+    fn finish(this: &mut Settings, w: &mut Window, cx: &mut Context<Settings>) {
+        let page = &mut this.pages.appearance;
+        let controls = &mut page.inspector.accents;
+        let custom = &mut controls.custom;
+        if custom.input.read(cx).text().parse::<Accent>().is_ok() {
+            custom.close(&mut page.state);
+            w.focus(&controls.choices[CUSTOM], cx);
+        } else {
+            w.focus(&custom.field, cx);
+        }
+        cx.notify();
+    }
+
+    fn commit(&mut self, value: Accent, state: &mut AppearanceState) {
+        let Some(session) = &mut self.session else { return };
+        session.before_drag = None;
+        session.color = value;
+        state.accent_preview = None;
+        if state.accents(state.chosen_design()).adjustment != Some(value) {
+            state.set_theme_accent(Some(value));
+            state.mark_changed();
+            state.log_preview();
+            self.observed = Self::observe(state);
+        }
+    }
+
+    fn pick(this: &mut Settings, event: &ColorPick, _: &mut Window, cx: &mut Context<Settings>) {
+        let page = &mut this.pages.appearance;
+        let state = &mut page.state;
+        let custom = &mut page.inspector.accents.custom;
+        let Some(session) = &mut custom.session else { return };
+        if state.in_flight() || state.load_error || this.close_guard.confirming_close {
+            return;
+        }
+        let value = match *event {
+            ColorPick::Preview(rgb) => {
+                session
+                    .before_drag
+                    .get_or_insert_with(|| (session.color, custom.input.read(cx).text().to_owned()));
+                session.color = Accent::from_color(rgb);
+                state.accent_preview = state.chosen_key().map(|key| (key, session.color));
+                session.color.to_string()
+            }
+            ColorPick::Commit(rgb) => {
+                let color = Accent::from_color(rgb);
+                custom.commit(color, state);
+                this.close_guard.keep_editing();
+                color.to_string()
+            }
+            ColorPick::Cancel => {
+                custom.revert_drag(state, cx);
+                return;
+            }
+        };
+        custom.input.update(cx, |field, cx| field.set_text(value, cx));
+        cx.notify();
+    }
+
+    fn revert_drag(&mut self, state: &mut AppearanceState, cx: &mut Context<Settings>) {
+        state.accent_preview = None;
+        if let Some(session) = &mut self.session
+            && let Some((color, text)) = session.before_drag.take()
+        {
+            session.color = color;
+            self.input.update(cx, |field, cx| field.set_text(text, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn panel(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Div {
+        let Some(session) = &self.session else { return div() };
+        let Tools { palette: p, window, cx } = *tools;
+        let colors = state
+            .chosen_design()
+            .map(|d| &d.colors)
+            .or_else(|| state.latest_revision().map(|r| r.choice().colors()));
+        let valid = self.input.read(cx).text().parse::<Accent>().is_ok();
+        let entry = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(
+                tools
+                    .link("custom-accent-done", &self.done, "Done", valid, Self::finish)
+                    .px_1(),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .child(crate::scroll::target(entry, self.field.is_focused(window)))
+            .when(!valid, |d| {
+                let message = "Use six hex digits, like #49d7e8.";
+                d.child(
+                    div()
+                        .id("custom-accent-error")
+                        .role(gpui::Role::Status)
+                        .aria_label(message)
+                        .text_color(rgb(p.danger))
+                        .text_size(p.interface.px(12.))
+                        .child(message),
+                )
+            })
+            .when_some(colors.filter(|_| !state.displayed().studio), |d, colors| {
+                d.child(self.picker.expanded(
+                    session.color.rgb(),
+                    ContrastTargets::accent(colors),
+                    p,
+                    window,
+                    cx.listener(Self::pick),
+                ))
+            })
+    }
+}
+
+impl Controls {
+    pub(in crate::pages::appearance) fn clear(&mut self, state: &mut AppearanceState) {
+        self.custom.close(state);
+        self.custom.observed = None;
+    }
+
+    pub(in crate::pages::appearance) fn prepare(
+        &mut self,
+        state: &mut AppearanceState,
+        p: Palette,
+        cx: &mut Context<Settings>,
+    ) {
+        if state.in_flight() || state.load_error {
+            self.clear(state);
+            return;
+        }
+        if self.custom.observed != Custom::observe(state) {
+            self.custom.close(state);
+            if nonpreset(state.accents(state.chosen_design())).is_some() {
+                self.custom.open(state, cx);
+            }
+        }
+        if self.custom.expanded() {
+            self.custom.input.update(cx, |field, _| field.set_palette(p));
+        }
+    }
+
+    pub(in crate::pages::appearance) fn cancel(
+        &mut self,
+        state: &mut AppearanceState,
+        w: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> bool {
+        if self.custom.picker.cancel_drag() {
+            self.custom.revert_drag(state, cx);
+            return true;
+        }
+        let Some(session) = self.custom.session.take() else {
+            return false;
+        };
+        if session.original != state.accents(state.chosen_design()).adjustment {
+            state.set_theme_accent(session.original);
+            state.mark_changed();
+            state.log_preview();
+        }
+        self.custom.close(state);
+        w.focus(&self.choices[CUSTOM], cx);
+        cx.notify();
+        true
+    }
+}

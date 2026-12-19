@@ -391,17 +391,29 @@ fonts and global locks alone. Studio Mode and high contrast still apply.
 
 Choose **Customize** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
-even under a lock. Choose Default, Blue, Orange, Green, Violet or Rose. Tab enters
-the group at the selected swatch or at Default if none matches. Use the
-arrow keys to change the color, Home or End to reach the first or last swatch,
-or Enter or Space to select the focused swatch. The selected name is
-bold. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
-accepts any six-digit hex color.
+even under a lock. Choose **Default**, **Blue**, **Orange**, **Green**,
+**Violet**, **Rose** or **Custom**. Tab enters the group at the selected
+swatch. Use the arrow keys to change swatches, Home or End to reach the
+first or last, or Enter or Space to select the focused swatch. The selected
+name is bold.
+
+**Custom** opens a six-digit hex field and an OKLCH picker. A custom
+accent set on the [command line](../../libs/crowbar-actions/README.md#personal-accents)
+opens here too. Drag up for more lightness or right for more chroma.
+The muted area lies beyond sRGB. The line marks the contrast limit
+against the theme's surfaces. Tab to the hue strip to change hue.
+Use arrows for small steps, Shift with arrows for larger steps and
+Home or End for the limits. Page Up and Page Down move hue by 30°.
+
+Settings previews a drag locally. Release to send a desktop preview.
+Esc during a drag restores its starting color. **Done** or Enter in the
+hex field keeps the choice in the draft. Esc in the open picker restores
+the previous choice.
 
 **Lock across themes** keeps the color you chose. If a theme needs a
 different fill for contrast, the inspector shows the adjusted color
-and the one you chose. Studio Mode hides the color dots and shows the
-neutral accent. You can still edit an individual theme under the lock.
+and the one you chose. Studio Mode hides the color dots and picker,
+keeps the hex field and shows the neutral accent. You can still edit an individual theme under the lock.
 Turn the lock off to reveal that theme's choice. **Default**
 removes its local adjustment and leaves any lock alone.
 

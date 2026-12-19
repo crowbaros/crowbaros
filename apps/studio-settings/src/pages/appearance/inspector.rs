@@ -50,6 +50,10 @@ impl Inspector {
         self.view != View::Closed
     }
 
+    pub(super) fn showing_details(&self) -> bool {
+        self.view == View::Details
+    }
+
     fn editing(&self) -> bool {
         matches!(self.view, View::Editing(_))
     }
@@ -110,9 +114,9 @@ impl Inspector {
             .any(|focus| focus.is_focused(window))
     }
 
-    pub(super) fn new(start_app: AppStarter, cx: &mut Context<Settings>) -> Self {
+    pub(super) fn new(start_app: AppStarter, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
-            accents: accents::Controls::new(cx),
+            accents: accents::Controls::new(window, cx),
             styles: super::styles::Controls::new(cx),
             typography: super::typography::Controls::new(cx),
             icons: super::icons::Controls::new(cx),

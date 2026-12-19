@@ -145,6 +145,7 @@ pub(crate) struct AppearanceState {
     refresh_warning: Option<(String, String)>,
     pub(crate) draft: Preferences,
     selection: AppearanceEdits,
+    accent_preview: Option<(DesignKey, Accent)>,
     live_theme: theme::LiveTheme,
     catalog: Vec<crowbar_theme::Theme>,
     shadowed: Vec<Design>,
@@ -288,6 +289,7 @@ impl AppearanceState {
             refresh_warning: None,
             draft: live_theme.fallback.clone(),
             selection: AppearanceEdits::default(),
+            accent_preview: None,
             live_theme,
             catalog: Vec::new(),
             shadowed: Vec::new(),
@@ -510,19 +512,39 @@ impl AppearanceState {
             .map_or_default(|(prefs, key)| prefs.accents(key))
     }
 
+    fn working_accents(&self, theme: Option<&Design>) -> Accents {
+        let mut accents = self.accents(theme);
+        if let Some((key, value)) = &self.accent_preview
+            && Some(key) == self.design_key(theme).as_ref()
+        {
+            accents.adjustment = Some(*value);
+        }
+        accents
+    }
+
     fn display_colors(&self, theme: Option<&Design>) -> Option<crowbar_theme::accessibility::DisplayColors> {
+        self.resolve_colors(theme, self.accents(theme))
+    }
+
+    fn working_colors(&self) -> Option<crowbar_theme::accessibility::DisplayColors> {
+        let theme = self.chosen_design();
+        self.resolve_colors(theme, self.working_accents(theme))
+    }
+
+    fn resolve_colors(
+        &self,
+        theme: Option<&Design>,
+        accents: Accents,
+    ) -> Option<crowbar_theme::accessibility::DisplayColors> {
         let (appearance, colors) = match theme {
             Some(theme) => (theme.appearance, &theme.colors),
             None => (self.live_theme.appearance, self.latest_revision()?.choice().colors()),
         };
-        Some(
-            self.displayed()
-                .display_colors(appearance, colors, self.accents(theme).into()),
-        )
+        Some(self.displayed().display_colors(appearance, colors, accents.into()))
     }
 
     fn accent(&self) -> Option<Resolved<Accent>> {
-        Some(self.display_colors(self.chosen_design())?.accent)
+        Some(self.working_colors()?.accent)
     }
 
     fn change_personalization(&mut self, edit: impl FnOnce(&mut Personalization)) {
@@ -554,9 +576,11 @@ impl AppearanceState {
     }
 
     fn swatch_palette(&self, theme: &Design) -> Palette {
-        let colors = self
-            .displayed()
-            .display_colors(theme.appearance, &theme.colors, self.accents(Some(theme)).into());
+        let colors = self.displayed().display_colors(
+            theme.appearance,
+            &theme.colors,
+            self.working_accents(Some(theme)).into(),
+        );
         Palette::from_display(&colors)
     }
 
@@ -565,8 +589,12 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
-        if self.previewing || self.targets_theme() || self.selection.personalization.is_some() {
-            if let Some(display) = self.display_colors(self.chosen_design()) {
+        if self.previewing
+            || self.targets_theme()
+            || self.selection.personalization.is_some()
+            || self.accent_preview.is_some()
+        {
+            if let Some(display) = self.working_colors() {
                 return Palette::from_display(&display);
             }
             return theme::palette_for_preferences(&self.displayed());
@@ -1094,7 +1122,7 @@ impl AppearancePage {
             gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
             history: None,
-            inspector: inspector::Inspector::new(start_app, cx),
+            inspector: inspector::Inspector::new(start_app, window, cx),
             settings_bridge,
             pictures: pictures::Pictures::default(),
             wallpaper: wallpaper::Controls::new(cx),
@@ -1397,6 +1425,7 @@ impl AppearancePage {
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
         self.pause_preview();
+        self.inspector.accents.clear(&mut self.state);
         self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
@@ -1408,7 +1437,8 @@ impl SettingsPage for AppearancePage {
             self.history_command(history.escape(), window, cx);
             return true;
         }
-        self.close_choices(window, cx)
+        self.inspector.accents.cancel(&mut self.state, window, cx)
+            || self.close_choices(window, cx)
             || self.inspector.styles.collapse(window, cx)
             || self.dismiss_details(window, cx)
             || self.dismiss_search(window, cx)
@@ -1418,7 +1448,12 @@ impl SettingsPage for AppearancePage {
         self.inspector.choices.close(window, cx)
     }
 
-    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        if self.inspector.showing_details() && self.history.is_none() {
+            self.inspector.accents.prepare(&mut self.state, p, cx);
+        } else {
+            self.inspector.accents.clear(&mut self.state);
+        }
         let edit = self.state.live_edit();
         if edit.is_none() {
             self.state.desktop_preview = false;
@@ -1512,6 +1547,7 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.browsing_history() && self.state.undo() {
+            self.inspector.accents.clear(&mut self.state);
             self.live.cancel();
             self.state.desktop_preview = false;
             if !self.state.load_error {
