@@ -119,6 +119,197 @@ impl<T> PageCache<T> {
     }
 }
 
+pub(crate) struct TileRequest<K> {
+    generation: u64,
+    serial: u64,
+    pub(crate) keys: Vec<K>,
+}
+
+impl<K: Clone> Clone for TileRequest<K> {
+    fn clone(&self) -> Self {
+        Self {
+            generation: self.generation,
+            serial: self.serial,
+            keys: self.keys.clone(),
+        }
+    }
+}
+
+impl<K: PartialEq> PartialEq for TileRequest<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.serial == other.serial && self.keys == other.keys
+    }
+}
+
+impl<K: Eq> Eq for TileRequest<K> {}
+
+pub(crate) struct TileCache<K, T> {
+    generation: u64,
+    serial: u64,
+    max_entries: usize,
+    pending: Option<TileRequest<K>>,
+    wanted: Vec<K>,
+    wanted_set: BTreeSet<K>,
+    entries: BTreeMap<K, T>,
+    failed: BTreeSet<K>,
+}
+
+impl<K: Clone + Ord, T> TileCache<K, T> {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            generation: 0,
+            serial: 0,
+            max_entries: max_entries.max(1),
+            pending: None,
+            wanted: Vec::new(),
+            wanted_set: BTreeSet::new(),
+            entries: BTreeMap::new(),
+            failed: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) -> Vec<T> {
+        self.generation = self.generation.wrapping_add(1);
+        self.wanted.clear();
+        self.wanted_set.clear();
+        self.failed.clear();
+        std::mem::take(&mut self.entries).into_values().collect()
+    }
+
+    /// Update the active visible tile set, dropping any off-screen or stale
+    /// tiles immediately so their GPU allocations can be released.
+    pub(crate) fn set_wanted(&mut self, wanted: &[K]) -> Vec<T> {
+        self.wanted.clear();
+        self.wanted_set.clear();
+        for key in wanted {
+            if self.wanted.len() >= self.max_entries {
+                break;
+            }
+            if self.wanted_set.insert(key.clone()) {
+                self.wanted.push(key.clone());
+            }
+        }
+        self.failed.retain(|key| self.wanted_set.contains(key));
+        let removed: Vec<K> = self
+            .entries
+            .keys()
+            .filter(|key| !self.wanted_set.contains(*key))
+            .cloned()
+            .collect();
+        removed
+            .into_iter()
+            .filter_map(|key| self.entries.remove(&key))
+            .collect()
+    }
+
+    pub(crate) fn request(&mut self, batch_size: usize) -> Option<TileRequest<K>> {
+        if self.pending.is_some() || batch_size == 0 {
+            return None;
+        }
+        let keys: Vec<K> = self
+            .wanted
+            .iter()
+            .filter(|key| !self.entries.contains_key(*key) && !self.failed.contains(*key))
+            .take(batch_size)
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return None;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        let request = TileRequest {
+            generation: self.generation,
+            serial: self.serial,
+            keys,
+        };
+        self.pending = Some(request.clone());
+        Some(request)
+    }
+
+    pub(crate) fn finish(&mut self, request: &TileRequest<K>) -> bool {
+        if self.pending.as_ref() != Some(request) {
+            return false;
+        }
+        self.pending = None;
+        request.generation == self.generation
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: T) -> Option<T> {
+        if !self.wanted_set.contains(&key) {
+            return Some(value);
+        }
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
+            return Some(value);
+        }
+        self.entries.insert(key, value)
+    }
+
+    pub(crate) fn fail(&mut self, key: K) {
+        if self.wanted_set.contains(&key) {
+            self.failed.insert(key);
+        }
+    }
+
+    pub(crate) fn entries(&self) -> &BTreeMap<K, T> {
+        &self.entries
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PdfViewport {
+    pub(crate) scroll_offset_y: f32,
+    pub(crate) viewport_width: f32,
+    pub(crate) viewport_height: f32,
+    pub(crate) page_width: f32,
+    pub(crate) row_height: f32,
+    pub(crate) thumbnails: bool,
+    pub(crate) text: bool,
+}
+
+/// Normalized `(x_min, y_min, x_max, y_max)` slice of `page` currently visible
+/// inside the PDF scroll viewport, or `None` when the page is off-screen.
+pub(crate) fn visible_page_norm_rect(
+    page: usize,
+    page_height: f32,
+    viewport: PdfViewport,
+) -> Option<(f32, f32, f32, f32)> {
+    if !viewport.scroll_offset_y.is_finite()
+        || !viewport.viewport_width.is_finite()
+        || !viewport.viewport_height.is_finite()
+        || !viewport.page_width.is_finite()
+        || !viewport.row_height.is_finite()
+        || !page_height.is_finite()
+        || viewport.viewport_height <= 0.0
+        || viewport.page_width <= 0.0
+        || viewport.row_height <= 0.0
+        || page_height <= 0.0
+    {
+        return None;
+    }
+    let view_top = (-viewport.scroll_offset_y).max(0.0);
+    let view_bottom = view_top + viewport.viewport_height;
+    let img_top = page as f32 * viewport.row_height + 16.0;
+    let img_bottom = img_top + page_height;
+    let iy0 = view_top.max(img_top);
+    let iy1 = view_bottom.min(img_bottom);
+    if iy1 <= iy0 {
+        return None;
+    }
+    let y_min = ((iy0 - img_top) / page_height).clamp(0.0, 1.0);
+    let y_max = ((iy1 - img_top) / page_height).clamp(0.0, 1.0);
+    let content_width = (viewport.viewport_width
+        - if viewport.thumbnails { 192.0 } else { 40.0 }
+        - if viewport.text { 320.0 } else { 0.0 })
+    .max(200.0);
+    let (x_min, x_max) = if viewport.page_width <= content_width {
+        (0.0, 1.0)
+    } else {
+        let half = (content_width / viewport.page_width) * 0.5;
+        ((0.5 - half).clamp(0.0, 1.0), (0.5 + half).clamp(0.0, 1.0))
+    };
+    (x_max > x_min && y_max > y_min).then_some((x_min, y_min, x_max, y_max))
+}
+
 /// Thumbnail work follows the rail's viewport independently of the document
 /// page. At most fourteen small rasters survive, even for a huge window.
 pub(crate) fn thumbnail_windows(top: usize, count: usize, viewport_height: f32) -> (Range<usize>, Range<usize>) {
@@ -425,6 +616,81 @@ mod tests {
         }
         let bytes = OsStr::from_bytes(b"/tmp/\xff.png");
         assert_eq!(parse_open_path(bytes).unwrap().as_os_str(), bytes);
+    }
+
+    #[test]
+    fn tile_cache_drops_offscreen_tiles_and_respects_generation_and_capacity() {
+        let mut cache = TileCache::new(3);
+        assert!(cache.set_wanted(&[1, 2, 3, 4]).is_empty());
+        let first = cache.request(2).unwrap();
+        assert_eq!(first.keys, vec![1, 2]);
+        assert!(cache.request(2).is_none());
+        assert!(cache.finish(&first));
+        assert_eq!(cache.insert(1, "t1"), None);
+        assert_eq!(cache.insert(2, "t2"), None);
+        assert_eq!(cache.insert(4, "t4"), Some("t4"));
+        let second = cache.request(2).unwrap();
+        assert_eq!(second.keys, vec![3]);
+        assert!(cache.finish(&second));
+        assert_eq!(cache.insert(3, "t3"), None);
+        assert_eq!(cache.entries().len(), 3);
+
+        let dropped = cache.set_wanted(&[2, 5]);
+        assert_eq!(dropped, vec!["t1", "t3"]);
+        assert_eq!(cache.entries().keys().copied().collect::<Vec<_>>(), vec![2]);
+
+        let in_flight = cache.request(2).unwrap();
+        assert_eq!(in_flight.keys, vec![5]);
+        let reset = cache.reset();
+        assert_eq!(reset, vec!["t2"]);
+        assert!(cache.set_wanted(&[9]).is_empty());
+        assert!(cache.request(2).is_none());
+        assert!(!cache.finish(&in_flight));
+        let next = cache.request(2).unwrap();
+        assert_eq!(next.keys, vec![9]);
+        assert!(cache.finish(&next));
+        cache.fail(9);
+        assert!(cache.request(2).is_none());
+    }
+
+    #[test]
+    fn visible_page_norm_rect_computes_vertical_and_centered_horizontal_slices() {
+        let vp = PdfViewport {
+            scroll_offset_y: 0.0,
+            viewport_width: 1000.0,
+            viewport_height: 700.0,
+            page_width: 800.0,
+            row_height: 1164.0,
+            thumbnails: true,
+            text: false,
+        };
+        let rect = visible_page_norm_rect(0, 1132.0, vp).unwrap();
+        assert_eq!(rect.0, 0.0);
+        assert_eq!(rect.2, 1.0);
+        assert_eq!(rect.1, 0.0);
+        assert!((rect.3 - ((700.0 - 16.0) / 1132.0)).abs() < 1e-4);
+        assert!(visible_page_norm_rect(1, 1132.0, vp).is_none());
+
+        let zoomed = PdfViewport {
+            scroll_offset_y: -400.0,
+            page_width: 2400.0,
+            row_height: 3426.0,
+            ..vp
+        };
+        let zrect = visible_page_norm_rect(0, 3394.0, zoomed).unwrap();
+        assert!(zrect.0 > 0.3 && zrect.2 < 0.7);
+        assert!(zrect.1 > 0.1 && zrect.3 < 0.4);
+        assert!(
+            visible_page_norm_rect(
+                0,
+                100.0,
+                PdfViewport {
+                    scroll_offset_y: f32::NAN,
+                    ..vp
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]

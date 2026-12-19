@@ -45,7 +45,10 @@ pub(crate) struct Viewer {
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
+    pub(crate) page_sizes: BTreeMap<usize, (f32, f32)>,
+    pub(crate) page_render_widths: BTreeMap<usize, u32>,
     pub(crate) page_failures: BTreeMap<usize, String>,
+    pub(crate) tile_cache: view_model::TileCache<pdf_document::PdfTileSpec, Raster>,
     pub(crate) thumbnail_cache: view_model::PageCache<Raster>,
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
@@ -66,6 +69,7 @@ pub(crate) struct Viewer {
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
+    pub(crate) window_scale_factor: f32,
     _bounds: Subscription,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) image_scroll: ScrollHandle,
@@ -95,7 +99,10 @@ impl Viewer {
             markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
+            page_sizes: BTreeMap::new(),
+            page_render_widths: BTreeMap::new(),
             page_failures: BTreeMap::new(),
+            tile_cache: view_model::TileCache::new(pdf_document::MAX_CACHED_TILES),
             thumbnail_cache: view_model::PageCache::new(),
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
@@ -116,8 +123,10 @@ impl Viewer {
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
+            window_scale_factor: w.scale_factor(),
             _bounds: cx.observe_window_bounds(w, |s, w, cx| {
                 s.viewport = w.viewport_size();
+                s.window_scale_factor = w.scale_factor();
                 s.fit_image();
                 s.refresh_pdf_layout(cx);
                 cx.notify();
@@ -153,20 +162,25 @@ impl Viewer {
         self.busy = true;
         self.status = "Opening…".into();
         let opening = path.clone();
+        let (display_width, _) =
+            view_model::pdf_layout(f32::from(self.viewport.width), 1.0, self.thumbnails, self.text);
+        let scale_factor = self.window_scale_factor;
+        let initial_width = pdf_document::base_render_width(display_width, scale_factor);
         let task = cx.background_executor().spawn(async move {
             if is_pdf(&path) {
                 let doc = Arc::new(PdfDocument::open(&path)?);
-                let page = doc.render_page(0, 1000)?;
+                let size = doc.page_size(0)?;
+                let page = doc.render_page_viewport(0, display_width, scale_factor)?;
                 let text = readable_pdf_text(doc.page_text(0));
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text))
+                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width))))
             } else {
                 let loaded = image_document::load_image(&path)?;
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
                     .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
                 let siblings = image_document::sibling_images(&path).unwrap_or_default();
-                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new()))
+                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new(), None))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -174,11 +188,15 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok((doc, raster, text)) => {
+                    Ok((doc, raster, text, pdf_page0)) => {
                         s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
                         if pdf {
                             s.pages.insert(0, raster);
+                            if let Some((size, width)) = pdf_page0 {
+                                s.page_sizes.insert(0, size);
+                                s.page_render_widths.insert(0, width);
+                            }
                         } else {
                             s.raster = Some(raster);
                         }
@@ -190,6 +208,7 @@ impl Viewer {
                         s.status = String::new();
                         eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
                         s.fetch_pages(cx);
+                        s.fetch_tiles(cx);
                         s.fetch_thumbnails(cx);
                     }
                     Err(e) => s.status = format!("Could not open this file. {e}"),
@@ -215,7 +234,12 @@ impl Viewer {
         for raster in self.thumbnail_cache.reset() {
             self.retired.push(raster.image);
         }
+        for raster in self.tile_cache.reset() {
+            self.retired.push(raster.image);
+        }
         self.document = None;
+        self.page_sizes.clear();
+        self.page_render_widths.clear();
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retired.push(raster.image);
@@ -261,21 +285,36 @@ impl Viewer {
         if self.pdf_busy {
             return;
         }
-        let (_, height) = self.pdf_layout();
+        let (width, height) = self.pdf_layout();
+        let target_width = pdf_document::base_render_width(width, self.window_scale_factor);
         let missing: Vec<_> =
             view_model::visible_pdf_pages(self.page, doc.page_count(), f32::from(self.viewport.height), height)
-                .filter(|i| !self.pages.contains_key(i) && !self.page_failures.contains_key(i))
+                .filter(|i| {
+                    !self.page_failures.contains_key(i)
+                        && (!self.pages.contains_key(i)
+                            || self.page_render_widths.get(i).copied().unwrap_or(0) < target_width
+                            || !self.page_sizes.contains_key(i))
+                })
                 .collect();
         if missing.is_empty() && self.text_page == Some(self.page) {
+            self.fetch_tiles(cx);
             return;
         }
         self.pdf_busy = true;
         let doc = doc.clone();
         let generation = self.generation;
         let page = self.page;
+        let scale_factor = self.window_scale_factor;
         let needs_text = self.text_page != Some(page);
         let task = cx.background_executor().spawn(async move {
-            let pages = doc.render_pages(&missing, 1000);
+            let pages: Vec<_> = missing
+                .into_iter()
+                .map(|index| {
+                    let size = doc.page_size(index).ok();
+                    let rendered = doc.render_page_viewport(index, width, scale_factor);
+                    (index, size, rendered)
+                })
+                .collect();
             let text = needs_text.then(|| readable_pdf_text(doc.page_text(page)));
             (pages, text)
         });
@@ -287,10 +326,14 @@ impl Viewer {
                     s.fetch_pages(cx);
                     return;
                 }
-                for (i, result) in pages {
+                for (i, size, result) in pages {
+                    if let Some(size) = size {
+                        s.page_sizes.insert(i, size);
+                    }
                     match result {
                         Ok(raster) => {
                             if let Some(raster) = Raster::new(raster.width, raster.height, raster.rgba) {
+                                s.page_render_widths.insert(i, target_width);
                                 if let Some(old) = s.pages.insert(i, raster) {
                                     cx.drop_image(old.image, None);
                                 }
@@ -315,6 +358,7 @@ impl Viewer {
                     let span = ((f32::from(s.viewport.height) / height).ceil() as usize + 2).clamp(4, 21);
                     let keep = s.page.saturating_sub(2)..s.page.saturating_add(span).min(doc.page_count());
                     s.page_failures.retain(|i, _| keep.contains(i));
+                    s.page_render_widths.retain(|i, _| keep.contains(i));
                     s.pages.retain(|i, r| {
                         if keep.contains(i) {
                             true
@@ -326,6 +370,87 @@ impl Viewer {
                 }
                 eprintln!("VIEWER page={}", page + 1);
                 s.fetch_pages(cx);
+                s.fetch_tiles(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn fetch_tiles(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let (layout_width, row_height) = self.pdf_layout();
+        let scroll_offset_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let max_h = (row_height - 32.0).max(1.0);
+        let visible =
+            view_model::visible_pdf_pages(self.page, doc.page_count(), f32::from(self.viewport.height), row_height);
+        let mut wanted = Vec::new();
+        for index in visible {
+            let Some(&size) = self.page_sizes.get(&index) else {
+                continue;
+            };
+            let aspect = size.0 / size.1.max(1.0);
+            let (page_width, page_height) = if layout_width / aspect <= max_h {
+                (layout_width, layout_width / aspect)
+            } else {
+                (max_h * aspect, max_h)
+            };
+            let dpi = pdf_document::viewport_dpi(size, page_width, self.window_scale_factor);
+            if !pdf_document::needs_tiling(size, dpi) {
+                continue;
+            }
+            let viewport = view_model::PdfViewport {
+                scroll_offset_y,
+                viewport_width: f32::from(self.viewport.width),
+                viewport_height: f32::from(self.viewport.height),
+                page_width,
+                row_height,
+                thumbnails: self.thumbnails,
+                text: self.text,
+            };
+            let Some(rect) = view_model::visible_page_norm_rect(index, page_height, viewport) else {
+                continue;
+            };
+            wanted.extend(pdf_document::visible_pdf_tiles(index, size, dpi, rect));
+        }
+        for raster in self.tile_cache.set_wanted(&wanted) {
+            self.retired.push(raster.image);
+        }
+        let Some(request) = self.tile_cache.request(4) else {
+            return;
+        };
+        let doc = doc.clone();
+        let specs = request.keys.clone();
+        let task = cx.background_executor().spawn(async move {
+            doc.render_tiles(&specs)
+                .into_iter()
+                .map(|(spec, result)| {
+                    let raster = result.and_then(|page| {
+                        Raster::new(page.width, page.height, page.rgba)
+                            .ok_or_else(|| "Invalid PDF tile raster dimensions.".to_string())
+                    });
+                    (spec, raster)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.tile_cache.finish(&request) {
+                    for (spec, result) in results {
+                        match result {
+                            Ok(raster) => {
+                                if let Some(old) = s.tile_cache.insert(spec, raster) {
+                                    s.retired.push(old.image);
+                                }
+                            }
+                            Err(_) => s.tile_cache.fail(spec),
+                        }
+                    }
+                }
+                s.fetch_tiles(cx);
                 cx.notify();
             });
         })
@@ -349,10 +474,10 @@ impl Viewer {
         let doc = doc.clone();
         let pages = request.pages.clone();
         let task = cx.background_executor().spawn(async move {
-            pages
+            doc.render_pages(&pages, 120)
                 .into_iter()
-                .map(|page| {
-                    let raster = doc.render_page(page, 120).and_then(|r| {
+                .map(|(page, result)| {
+                    let raster = result.and_then(|r| {
                         Raster::new(r.width, r.height, r.rgba).ok_or_else(|| "Invalid thumbnail raster.".into())
                     });
                     (page, raster)
@@ -677,6 +802,7 @@ impl Viewer {
         if matches!(self.document, Some(Document::Pdf(_))) {
             self.scroll.scroll_to_item_strict(self.page, ScrollStrategy::Top);
             self.fetch_pages(cx);
+            self.fetch_tiles(cx);
             self.fetch_thumbnails(cx);
         }
     }

@@ -67,6 +67,14 @@ impl Render for Viewer {
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
         }
+        let scale_factor = w.scale_factor();
+        if (scale_factor - self.window_scale_factor).abs() > 0.01 {
+            self.window_scale_factor = scale_factor;
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, Viewer::refresh_pdf_layout);
+            });
+        }
         let p = self.palette;
         let has = self.document.is_some();
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
@@ -88,17 +96,46 @@ impl Render for Viewer {
                 .iter()
                 .map(|(i, r)| (*i, (r.image.clone(), r.width, r.height)))
                 .collect::<BTreeMap<_, _>>();
+            let mut page_tiles: BTreeMap<usize, Vec<(pdf_document::PdfTileSpec, Arc<RenderImage>)>> = BTreeMap::new();
+            for (spec, raster) in self.tile_cache.entries() {
+                page_tiles
+                    .entry(spec.page)
+                    .or_default()
+                    .push((*spec, raster.image.clone()));
+            }
             let failures = self.page_failures.clone();
             let list = uniform_list("pages", count, move |range, _, _| {
                 range
                     .map(|i| {
                         div().h(px(height)).w_full().flex().justify_center().p_4().child(
                             if let Some((image, iw, ih)) = pages.get(&i) {
-                                img(image.clone())
-                                    .w(px(width))
-                                    .h(px((width * (*ih as f32) / (*iw as f32)).min(height - 32.)))
-                                    .object_fit(ObjectFit::Contain)
-                                    .into_any_element()
+                                let max_h = (height - 32.).max(1.);
+                                let aspect = (*iw as f32) / (*ih as f32).max(1.);
+                                let (page_w, page_h) = if width / aspect <= max_h {
+                                    (width, width / aspect)
+                                } else {
+                                    (max_h * aspect, max_h)
+                                };
+                                let mut surface = div()
+                                    .relative()
+                                    .w(px(page_w))
+                                    .h(px(page_h))
+                                    .overflow_hidden()
+                                    .child(img(image.clone()).size_full());
+                                if let Some(tiles) = page_tiles.get(&i) {
+                                    for (spec, tile_image) in tiles {
+                                        let (nx, ny, nw, nh) = spec.normalized_rect();
+                                        surface = surface.child(
+                                            img(tile_image.clone())
+                                                .absolute()
+                                                .left(px(nx * page_w))
+                                                .top(px(ny * page_h))
+                                                .w(px(nw * page_w))
+                                                .h(px(nh * page_h)),
+                                        );
+                                    }
+                                }
+                                surface.into_any_element()
                             } else {
                                 div()
                                     .w(px(width))
@@ -241,6 +278,8 @@ impl Render for Viewer {
                                     s.page_text.clear();
                                     s.fetch_pages(cx);
                                     cx.notify();
+                                } else {
+                                    s.fetch_tiles(cx);
                                 }
                             });
                         });

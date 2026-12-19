@@ -3,11 +3,13 @@
 //! document owns an immutable private snapshot; each invocation owns and reaps
 //! its child, with limits on memory, CPU time, wall time, and output bytes.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tempfile::NamedTempFile;
@@ -20,10 +22,184 @@ const MAX_EDGE: u32 = 4096;
 const MAX_SEARCH_HITS: usize = 1000;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(12);
 
+pub(crate) const MIN_RENDER_DPI: u32 = 36;
+pub(crate) const MAX_RENDER_DPI: u32 = 432;
+pub(crate) const DPI_STEP: u32 = 12;
+pub(crate) const FULL_PAGE_MAX_EDGE: u32 = 2048;
+pub(crate) const TILE_SIZE: u32 = 1024;
+pub(crate) const MAX_VIRTUAL_EDGE: u32 = 16_384;
+pub(crate) const MAX_TILES_PER_VIEWPORT: usize = 16;
+pub(crate) const MAX_CACHED_TILES: usize = 32;
+
 #[derive(Debug)]
 pub(crate) struct PdfDocument {
     snapshot: NamedTempFile,
     pages: usize,
+    page_sizes: Mutex<BTreeMap<usize, (f32, f32)>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PdfTileSpec {
+    pub(crate) page: usize,
+    pub(crate) dpi: u32,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) full_width: u32,
+    pub(crate) full_height: u32,
+}
+
+impl PdfTileSpec {
+    /// Tile position and extent normalized to `[0.0, 1.0]` in page space.
+    pub(crate) fn normalized_rect(&self) -> (f32, f32, f32, f32) {
+        if self.full_width == 0 || self.full_height == 0 {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let fw = self.full_width as f32;
+        let fh = self.full_height as f32;
+        let x = (self.x as f32 / fw).clamp(0.0, 1.0);
+        let y = (self.y as f32 / fh).clamp(0.0, 1.0);
+        let w = (self.width as f32 / fw).clamp(0.0, 1.0 - x);
+        let h = (self.height as f32 / fh).clamp(0.0, 1.0 - y);
+        (x, y, w, h)
+    }
+}
+
+/// Quantized viewport-aware DPI for a page shown at `display_width_px` logical
+/// pixels on a display with `scale_factor`.
+pub(crate) fn viewport_dpi(page_size_pts: (f32, f32), display_width_px: f32, scale_factor: f32) -> u32 {
+    let (pw, ph) = page_size_pts;
+    if !pw.is_finite()
+        || !ph.is_finite()
+        || pw <= 0.0
+        || ph <= 0.0
+        || !display_width_px.is_finite()
+        || display_width_px <= 0.0
+        || !scale_factor.is_finite()
+        || scale_factor <= 0.0
+    {
+        return 72;
+    }
+    let scale = scale_factor.clamp(1.0, 4.0);
+    let target_px = (display_width_px * scale).min(MAX_VIRTUAL_EDGE as f32);
+    let max_edge_dpi = (MAX_VIRTUAL_EDGE as f32 * 72.0 / pw.max(ph)).max(MIN_RENDER_DPI as f32);
+    let raw = (target_px * 72.0 / pw).clamp(MIN_RENDER_DPI as f32, (MAX_RENDER_DPI as f32).min(max_edge_dpi));
+    let mut dpi = ((raw / DPI_STEP as f32).ceil() as u32 * DPI_STEP).clamp(MIN_RENDER_DPI, MAX_RENDER_DPI);
+    while dpi > MIN_RENDER_DPI {
+        let (w, h) = page_pixel_size(page_size_pts, dpi);
+        if w <= MAX_VIRTUAL_EDGE && h <= MAX_VIRTUAL_EDGE {
+            break;
+        }
+        dpi = dpi.saturating_sub(DPI_STEP).max(MIN_RENDER_DPI);
+    }
+    dpi
+}
+
+/// Full-page raster pixel size produced by `pdftoppm -r <dpi>`.
+pub(crate) fn page_pixel_size(page_size_pts: (f32, f32), dpi: u32) -> (u32, u32) {
+    let (pw, ph) = page_size_pts;
+    if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 || dpi == 0 {
+        return (1, 1);
+    }
+    let scale = f64::from(dpi) / 72.0;
+    let w = (f64::from(pw) * scale).round().clamp(1.0, f64::from(MAX_VIRTUAL_EDGE)) as u32;
+    let h = (f64::from(ph) * scale).round().clamp(1.0, f64::from(MAX_VIRTUAL_EDGE)) as u32;
+    (w, h)
+}
+
+/// Whether rendering a page at `dpi` should switch to viewport crop tiles.
+pub(crate) fn needs_tiling(page_size_pts: (f32, f32), dpi: u32) -> bool {
+    let (w, h) = page_pixel_size(page_size_pts, dpi);
+    w > FULL_PAGE_MAX_EDGE
+        || h > FULL_PAGE_MAX_EDGE
+        || u64::from(w) * u64::from(h) > u64::from(FULL_PAGE_MAX_EDGE) * u64::from(FULL_PAGE_MAX_EDGE)
+}
+
+/// Quantized pixel width for the whole-page base raster kept beneath zoom tiles.
+pub(crate) fn base_render_width(display_width_px: f32, scale_factor: f32) -> u32 {
+    if !display_width_px.is_finite() || display_width_px <= 0.0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return 1024;
+    }
+    let raw = (display_width_px * scale_factor.clamp(1.0, 4.0)).ceil() as u32;
+    let quantized = raw.div_ceil(128).saturating_mul(128);
+    quantized.clamp(640, FULL_PAGE_MAX_EDGE)
+}
+
+/// Bounded set of `TILE_SIZE`-cropped tiles intersecting `visible_norm`
+/// (`(x_min, y_min, x_max, y_max)` in `[0.0, 1.0]`).
+pub(crate) fn visible_pdf_tiles(
+    page: usize,
+    page_size_pts: (f32, f32),
+    dpi: u32,
+    visible_norm: (f32, f32, f32, f32),
+) -> Vec<PdfTileSpec> {
+    if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&dpi) || !needs_tiling(page_size_pts, dpi) {
+        return Vec::new();
+    }
+    let (nx0, ny0, nx1, ny1) = visible_norm;
+    if !nx0.is_finite() || !ny0.is_finite() || !nx1.is_finite() || !ny1.is_finite() {
+        return Vec::new();
+    }
+    let x0 = nx0.clamp(0.0, 1.0);
+    let y0 = ny0.clamp(0.0, 1.0);
+    let x1 = nx1.clamp(0.0, 1.0);
+    let y1 = ny1.clamp(0.0, 1.0);
+    if x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let (full_width, full_height) = page_pixel_size(page_size_pts, dpi);
+    let px0 = (x0 * full_width as f32).floor() as u32;
+    let py0 = (y0 * full_height as f32).floor() as u32;
+    let px1 = ((x1 * full_width as f32).ceil() as u32).clamp(px0.saturating_add(1), full_width);
+    let py1 = ((y1 * full_height as f32).ceil() as u32).clamp(py0.saturating_add(1), full_height);
+
+    let col_start = px0 / TILE_SIZE;
+    let col_end = px1.saturating_sub(1) / TILE_SIZE;
+    let row_start = py0 / TILE_SIZE;
+    let row_end = py1.saturating_sub(1) / TILE_SIZE;
+
+    let center_x = f64::midpoint(f64::from(px0), f64::from(px1));
+    let center_y = f64::midpoint(f64::from(py0), f64::from(py1));
+
+    let mut tiles = Vec::new();
+    for row in row_start..=row_end {
+        let y = row.saturating_mul(TILE_SIZE);
+        if y >= full_height {
+            continue;
+        }
+        let height = (full_height - y).min(TILE_SIZE);
+        for col in col_start..=col_end {
+            let x = col.saturating_mul(TILE_SIZE);
+            if x >= full_width {
+                continue;
+            }
+            let width = (full_width - x).min(TILE_SIZE);
+            tiles.push(PdfTileSpec {
+                page,
+                dpi,
+                x,
+                y,
+                width,
+                height,
+                full_width,
+                full_height,
+            });
+        }
+    }
+    if tiles.len() > MAX_TILES_PER_VIEWPORT {
+        tiles.sort_by(|a, b| {
+            let dist = |t: &PdfTileSpec| {
+                let dx = f64::from(t.x) + f64::from(t.width) * 0.5 - center_x;
+                let dy = f64::from(t.y) + f64::from(t.height) * 0.5 - center_y;
+                dx * dx + dy * dy
+            };
+            dist(a).total_cmp(&dist(b))
+        });
+        tiles.truncate(MAX_TILES_PER_VIEWPORT);
+        tiles.sort();
+    }
+    tiles
 }
 
 #[derive(Debug)]
@@ -74,7 +250,11 @@ impl PdfDocument {
         }
         let info = run_poppler("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
         let pages = parse_page_count(&String::from_utf8_lossy(&info))?;
-        Ok(Self { snapshot, pages })
+        Ok(Self {
+            snapshot,
+            pages,
+            page_sizes: Mutex::new(BTreeMap::new()),
+        })
     }
 
     pub(crate) fn page_count(&self) -> usize {
@@ -84,6 +264,14 @@ impl PdfDocument {
     /// Media-box size in PDF points, with the page's rotation applied.
     pub(crate) fn page_size(&self, index: usize) -> Result<(f32, f32), String> {
         let page = page_number(index, self.pages)?;
+        if let Some(&cached) = self
+            .page_sizes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&index)
+        {
+            return Ok(cached);
+        }
         let output = run_poppler(
             "pdfinfo",
             &[
@@ -95,7 +283,12 @@ impl PdfDocument {
             ],
             1024 * 1024,
         )?;
-        parse_page_size(&String::from_utf8_lossy(&output))
+        let size = parse_page_size(&String::from_utf8_lossy(&output))?;
+        self.page_sizes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(index, size);
+        Ok(size)
     }
 
     /// Render only one page. `width` is the desired pixel width; very tall or
@@ -121,32 +314,103 @@ impl PdfDocument {
             ],
             MAX_PIXELS * 4 + 1024 * 1024,
         )?;
-        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
-        let dimensions = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
-            .into_dimensions()
-            .map_err(|error| format!("Cannot read this PDF page: {error}"))?;
-        if dimensions.0 == 0
-            || dimensions.1 == 0
-            || dimensions.0 > MAX_EDGE
-            || dimensions.1 > MAX_EDGE
-            || u64::from(dimensions.0) * u64::from(dimensions.1) > MAX_PIXELS
-        {
-            return Err("This PDF page exceeds the rendering limit.".into());
+        decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
+    }
+
+    /// Render a base page at exact viewport DPI when it fits inside the untiled
+    /// budget, or at `FULL_PAGE_MAX_EDGE` as the fallback raster beneath crop tiles.
+    pub(crate) fn render_page_viewport(
+        &self,
+        index: usize,
+        display_width_px: f32,
+        scale_factor: f32,
+    ) -> Result<RenderedPage, String> {
+        let size = self.page_size(index)?;
+        let dpi = viewport_dpi(size, display_width_px, scale_factor);
+        if needs_tiling(size, dpi) {
+            self.render_page(index, FULL_PAGE_MAX_EDGE)
+        } else {
+            self.render_page_at_dpi(index, dpi)
         }
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_EDGE);
-        limits.max_image_height = Some(MAX_EDGE);
-        limits.max_alloc = Some(MAX_PIXELS * 8);
-        reader.limits(limits);
-        let rgba = reader
-            .decode()
-            .map_err(|error| format!("Cannot render this PDF page: {error}"))?
-            .into_rgba8();
-        Ok(RenderedPage {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        })
+    }
+
+    /// Render a single page at a bounded DPI using `pdftoppm -r`.
+    pub(crate) fn render_page_at_dpi(&self, index: usize, dpi: u32) -> Result<RenderedPage, String> {
+        let page = page_number(index, self.pages)?;
+        if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&dpi) {
+            return Err("Requested PDF render DPI is out of bounds.".into());
+        }
+        let size = self.page_size(index)?;
+        let (w, h) = page_pixel_size(size, dpi);
+        if w > MAX_EDGE || h > MAX_EDGE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+            return Err("This PDF page exceeds the whole-page DPI budget; use crop tiling.".into());
+        }
+        let bytes = run_poppler(
+            "pdftoppm",
+            &[
+                "-f".into(),
+                page.clone().into(),
+                "-l".into(),
+                page.into(),
+                "-singlefile".into(),
+                "-png".into(),
+                "-r".into(),
+                dpi.to_string().into(),
+                self.snapshot.path().as_os_str().into(),
+            ],
+            MAX_PIXELS * 4 + 1024 * 1024,
+        )?;
+        decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
+    }
+
+    /// Render a single bounded crop tile at viewport DPI via `pdftoppm -r -x -y -W -H`.
+    pub(crate) fn render_tile(&self, tile: PdfTileSpec) -> Result<RenderedPage, String> {
+        let page = page_number(tile.page, self.pages)?;
+        if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&tile.dpi) {
+            return Err("Requested PDF tile DPI is out of bounds.".into());
+        }
+        if tile.width == 0 || tile.height == 0 || tile.width > TILE_SIZE || tile.height > TILE_SIZE {
+            return Err("Requested PDF tile dimensions are out of bounds.".into());
+        }
+        let size = self.page_size(tile.page)?;
+        let (full_w, full_h) = page_pixel_size(size, tile.dpi);
+        if tile.full_width != full_w
+            || tile.full_height != full_h
+            || tile.x.saturating_add(tile.width) > full_w
+            || tile.y.saturating_add(tile.height) > full_h
+        {
+            return Err("Requested PDF tile falls outside the page bounds.".into());
+        }
+        let tile_pixels = u64::from(TILE_SIZE) * u64::from(TILE_SIZE);
+        let bytes = run_poppler(
+            "pdftoppm",
+            &[
+                "-f".into(),
+                page.clone().into(),
+                "-l".into(),
+                page.into(),
+                "-singlefile".into(),
+                "-png".into(),
+                "-r".into(),
+                tile.dpi.to_string().into(),
+                "-x".into(),
+                tile.x.to_string().into(),
+                "-y".into(),
+                tile.y.to_string().into(),
+                "-W".into(),
+                tile.width.to_string().into(),
+                "-H".into(),
+                tile.height.to_string().into(),
+                self.snapshot.path().as_os_str().into(),
+            ],
+            tile_pixels * 4 + 1024 * 1024,
+        )?;
+        decode_bounded_png(&bytes, TILE_SIZE, tile_pixels)
+    }
+
+    /// Render a batch of viewport tiles while keeping any per-tile failure isolated.
+    pub(crate) fn render_tiles(&self, tiles: &[PdfTileSpec]) -> Vec<(PdfTileSpec, Result<RenderedPage, String>)> {
+        tiles.iter().map(|&tile| (tile, self.render_tile(tile))).collect()
     }
 
     pub(crate) fn page_text(&self, index: usize) -> Result<String, String> {
@@ -202,6 +466,35 @@ impl PdfDocument {
         let text = String::from_utf8(bytes).map_err(|_| "The PDF text is not valid UTF-8.".to_string())?;
         Ok(search_pages(&text, query, self.pages))
     }
+}
+
+fn decode_bounded_png(bytes: &[u8], max_edge: u32, max_pixels: u64) -> Result<RenderedPage, String> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let dimensions = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
+        .into_dimensions()
+        .map_err(|error| format!("Cannot read this PDF page: {error}"))?;
+    if dimensions.0 == 0
+        || dimensions.1 == 0
+        || dimensions.0 > max_edge
+        || dimensions.1 > max_edge
+        || u64::from(dimensions.0) * u64::from(dimensions.1) > max_pixels
+    {
+        return Err("This PDF page exceeds the rendering limit.".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
+    limits.max_alloc = Some(max_pixels * 8);
+    reader.limits(limits);
+    let rgba = reader
+        .decode()
+        .map_err(|error| format!("Cannot render this PDF page: {error}"))?
+        .into_rgba8();
+    Ok(RenderedPage {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
 }
 
 fn io_error(error: std::io::Error) -> String {
@@ -519,6 +812,109 @@ mod tests {
         assert!(pages[1].1.is_err());
         assert!(pages[2].1.is_ok());
         assert!(doc.page_text(2).unwrap().contains("Hello Viewer"));
+    }
+
+    #[test]
+    fn viewport_dpi_and_tile_grid_stay_bounded_and_cover_visible_region() {
+        let letter = (612.0, 792.0);
+        for width in [200.0, 800.0, 1600.0, 3200.0, 10_000.0, f32::NAN, -5.0] {
+            for scale in [1.0, 1.5, 2.0, 3.0, f32::INFINITY] {
+                let dpi = viewport_dpi(letter, width, scale);
+                assert!((MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&dpi));
+                let (pw, ph) = page_pixel_size(letter, dpi);
+                assert!((1..=MAX_VIRTUAL_EDGE).contains(&pw));
+                assert!((1..=MAX_VIRTUAL_EDGE).contains(&ph));
+            }
+        }
+        assert_eq!(base_render_width(800.0, 1.0), 896);
+        assert_eq!(base_render_width(800.0, 2.0), 1664);
+        assert_eq!(base_render_width(3200.0, 2.0), FULL_PAGE_MAX_EDGE);
+        assert!(!needs_tiling(letter, 96));
+        assert!(needs_tiling(letter, 288));
+
+        let tiles = visible_pdf_tiles(0, letter, 288, (0.25, 0.25, 0.75, 0.75));
+        assert!(!tiles.is_empty());
+        assert!(tiles.len() <= MAX_TILES_PER_VIEWPORT);
+        let (fw, fh) = page_pixel_size(letter, 288);
+        for tile in &tiles {
+            assert_eq!(tile.page, 0);
+            assert_eq!(tile.dpi, 288);
+            assert!(tile.width >= 1 && tile.width <= TILE_SIZE);
+            assert!(tile.height >= 1 && tile.height <= TILE_SIZE);
+            assert!(tile.x + tile.width <= fw);
+            assert!(tile.y + tile.height <= fh);
+            let (nx, ny, nw, nh) = tile.normalized_rect();
+            assert!((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny));
+            assert!(nw > 0.0 && nh > 0.0 && nx + nw <= 1.0001 && ny + nh <= 1.0001);
+        }
+        assert!(visible_pdf_tiles(0, letter, 96, (0.0, 0.0, 1.0, 1.0)).is_empty());
+        assert!(visible_pdf_tiles(0, letter, 288, (0.5, 0.5, 0.5, 0.5)).is_empty());
+        let huge = visible_pdf_tiles(0, (2000.0, 2000.0), 432, (0.0, 0.0, 1.0, 1.0));
+        assert_eq!(huge.len(), MAX_TILES_PER_VIEWPORT);
+    }
+
+    #[test]
+    fn poppler_renders_viewport_dpi_pages_and_cropped_tiles_within_bounds() {
+        let file = fixture_with_sizes(&[612]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let whole = doc.render_page_at_dpi(0, 144).unwrap();
+        assert_eq!((whole.width, whole.height), page_pixel_size((612.0, 612.0), 144));
+        assert!(doc.render_page_at_dpi(0, 10).is_err());
+
+        let dpi = 288;
+        let tiles = visible_pdf_tiles(0, (612.0, 612.0), dpi, (0.0, 0.0, 0.45, 0.45));
+        assert!(!tiles.is_empty());
+        let results = doc.render_tiles(&tiles);
+        assert_eq!(results.len(), tiles.len());
+        for (spec, result) in results {
+            let rendered = result.unwrap();
+            assert_eq!((rendered.width, rendered.height), (spec.width, spec.height));
+            assert_eq!(rendered.rgba.len(), (spec.width * spec.height * 4) as usize);
+        }
+
+        let mut bad = tiles[0];
+        bad.x = bad.full_width;
+        assert!(doc.render_tile(bad).is_err());
+        let mut oversized = tiles[0];
+        oversized.width = TILE_SIZE + 1;
+        assert!(doc.render_tile(oversized).is_err());
+    }
+
+    #[gpui::test]
+    fn zooming_a_pdf_renders_viewport_tiles_and_drops_them_when_zooming_out(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[612, 612]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        for _ in 0..8 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.view.zoom > 3.0);
+            let entries = viewer.tile_cache.entries();
+            assert!(!entries.is_empty());
+            assert!(entries.len() <= MAX_CACHED_TILES);
+            assert!(entries.keys().all(|spec| spec.page == 0 && spec.dpi >= 288));
+        });
+        win.simulate_keystrokes("pagedown");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            let entries = viewer.tile_cache.entries();
+            assert!(!entries.is_empty());
+            assert!(entries.keys().all(|spec| spec.page == 1));
+        });
+        for _ in 0..14 {
+            win.simulate_keystrokes("ctrl--");
+        }
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.tile_cache.entries().is_empty());
+        });
     }
 
     #[gpui::test]
