@@ -267,7 +267,7 @@ in order in the printed run directory.
 | Switch projects, return, hide and summon the drawer, then pop it out and dock it with Ctrl+O. | 03 | The same text and staged items in the Agent window. Each first keystroke appends once. |
 | Turn off OpenCode, then Work. Restart Lever and the shell, edit all three drafts and turn OpenCode back on. | 04 → 05 | The draft stays readable and editable. Enter on the unavailable harness starts nothing. The home draft keeps **No project** and follows the available harness. Both project drafts keep their explicit choices. |
 | Stage a clipboard allowance. Disconnect before delivery, edit the draft, then send again. | 06 | The text remains ready for editing. The clipboard chip is gone. |
-| Lose the saved reply, restart the disconnected shell, reconnect, then disconnect after a fresh message's reply. | 07 → 08 | One first turn and one answer per thread, no repeated question or restored allowance. |
+| Lose the saved reply, restart the disconnected shell, reconnect, then disconnect after a fresh message's reply. | 07 → 08 | Both home threads use OpenCode. Each has one first turn and one answer, with no repeated question or restored allowance. |
 | Return to **Threads** and unfold Manuscript after the restart. | 09 | Both project drafts remain beside the two home threads. |
 
 The guest's [relay](scenarios/draft_relay.py) pauses the shell's surface

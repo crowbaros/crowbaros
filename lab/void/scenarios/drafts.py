@@ -215,13 +215,9 @@ Path({note!r}).write_text({SOURCE!r})
     session.type(SECOND)
     second = on_disk(session, SECOND)['id']
     ids = [first, second, home]
-
-    def saved_choices(home_instance):
-        return intact(archive(session), *ids, project, folder, note, home_instance=home_instance)
-
     listing(stub, project, ids)
     session.check('each Draft has an independent destination, harness, Model and staged material',
-                  saved_choices('opencode'))
+                  intact(archive(session), *ids, project, folder, note, home_instance=primary['id']))
     drawer.frame(session, 'drafts-02-list', min_canvas=0.30)
     stub.click_control('new-thread-in:' + projects[other], click=session.click)
     composer(session, '', other)
@@ -265,7 +261,7 @@ Path({note!r}).write_text({SOURCE!r})
     session.type('z')
     on_disk(session, HOME + 'z')
     session.check('offline edits leave all three drafts intact and have sent nothing',
-                  saved_choices('work')
+                  intact(archive(session), *ids, project, folder, note, home_instance=work['id'])
                   and not stub.stub_requests() and not stub.lever_surface({'op': 'list'})['threads'])
     configure(stub, 'update-instance', primary)
     session.wait('only OpenCode is available', lambda: session.agent_view()['state']['harnesses'] == [primary['name']])
@@ -279,9 +275,7 @@ Path({note!r}).write_text({SOURCE!r})
                   and not stub.lever_surface({'op': 'list'})['threads'])
     listing(stub, project, ids)
     open_row(stub, home, HOME + 'z')
-    session.type('w')
-    on_disk(session, HOME + 'zw')
-    session.check('only the home draft follows the switch back to OpenCode', saved_choices('opencode'))
+    on_disk(session, HOME + 'z')
     drawer.frame(session, 'drafts-05-home')
     return project, ids
 
@@ -353,7 +347,7 @@ def cut(stub, when, text):
 def interruptions(stub, project, ids):
     session = stub.session
     first, second, _ = ids
-    text = HOME + 'zw'
+    text = HOME + 'z'
     with interruptible_surface(session):
         composer(session, text)
         stub.click_control('share-clipboard', click=session.click)
@@ -384,6 +378,8 @@ def interruptions(stub, project, ids):
                       and {t['thread'] for t in threads} == {before['thread'], after['thread']}
                       and all(t['turns'] == 1 and t.get('cwd') == stub.home and not t.get('project') for t in threads)
                       and drawer.separate_starts(stub.stub_requests(), [text, last]))
+        session.check('both home threads use the restored OpenCode harness',
+                      all(t.get('instance') == 'opencode' for t in threads))
         listing(stub, project, [first, second])
         session.check('the two untouched project drafts still have their own work',
                       row(archive(session), FIRST + 'abcd')['id'] == first
