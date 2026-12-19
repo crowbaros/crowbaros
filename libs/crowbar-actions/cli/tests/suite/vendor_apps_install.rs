@@ -590,6 +590,21 @@ fn check_says_a_newer_release_is_available_and_downloads_and_installs_nothing() 
     assert_eq!(out.trim(), "codex is up to date.", "{out}");
 }
 
+/// Starts `program`, just copied, sleeping 30 seconds, while another test's
+/// fork may still hold the copy open for writing.
+fn spawn_copied(program: &Path) -> std::process::Child {
+    const TEXT_FILE_BUSY: i32 = 26;
+    for _ in 0..100 {
+        match Command::new(program).arg("30").spawn() {
+            Err(error) if error.raw_os_error() == Some(TEXT_FILE_BUSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started => return started.unwrap(),
+        }
+    }
+    Command::new(program).arg("30").spawn().unwrap()
+}
+
 #[test]
 fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked() {
     let person = Person::new();
@@ -599,7 +614,7 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
     person.stand_in.publish("0.2.0", None, None);
     let sleeper = person.app().join("bin/sleeper");
     std::fs::copy("/bin/sleep", &sleeper).unwrap();
-    let mut running = Command::new(&sleeper).arg("30").spawn().unwrap();
+    let mut running = spawn_copied(&sleeper);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let answer = loop {
         let out = person.ok(&["vendor-apps", "check", "--json"]);
@@ -618,7 +633,7 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
     std::fs::create_dir_all(&kept).unwrap();
     let server = kept.join("codex-server");
     std::fs::copy("/bin/sleep", &server).unwrap();
-    let mut serving = Command::new(&server).arg("30").spawn().unwrap();
+    let mut serving = spawn_copied(&server);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let answer = loop {
         let out = person.ok(&["vendor-apps", "check", "--json"]);

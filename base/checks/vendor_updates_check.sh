@@ -79,14 +79,15 @@ echo "check $(person "$PROGRAM" vendor-apps check "$NAME" 2>&1)"
 
 sv stop "$SERVICE" >/dev/null
 rm -f "$STATE"
-before=$(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null)
+offers() { n=$(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null); echo "${n:-0}"; }
+before=$(offers)
 sv start "$SERVICE" >/dev/null
 t=$(($(date +%s) + 30))
-until [ "$(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null)" -gt "${before:-0}" ]; do
+until [ "$(offers)" -gt "$before" ]; do
   [ "$(date +%s)" -ge "$t" ] && break
   sleep 0.2
 done
-echo "offered $(($(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null) - ${before:-0}))"
+echo "offered $(($(offers) - before))"
 echo "owner $(stat -c '%u %a' "$STATE" 2>/dev/null)"
 announced() {
   python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1])).get("announced", {}).get(sys.argv[2]) == ["v2.0.0"]))' \
