@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FramedStream, VERSION_1};
+use crowbar_actions::appearance::drafts::artwork_fixture::{self as fixture, harness, inactive, provider};
+use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::lever::LEVER_SOCKET_ENV;
 use serde_json::json;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -29,21 +30,21 @@ fn invoke_with(
             for (i, incoming) in listener.incoming().enumerate() {
                 let mut peer = FramedStream::from_stream(incoming.unwrap(), DEFAULT_MAX_FRAME);
                 let until = Instant::now() + Duration::from_secs(5);
-                let Ok(version) = peer.read_frame_before::<Value>(until) else {
+                let Ok(version) = peer.read_frame_bytes_before(until) else {
                     break;
                 };
-                assert_eq!(version, json!({"version":1}));
+                assert!(states_version(&version, VERSION_1));
                 peer.write_version_before(VERSION_1, until).unwrap();
-                let start = (2 * i).min(replies.len().saturating_sub(2));
-                let replies = &replies[start..];
-                while let Ok(request) = peer.read_frame_before::<Value>(until) {
-                    let answer = match request {
-                        q if q == json!({"op":"status"}) => &replies[0],
-                        q if q == json!({"op":"commands","instance":"work"}) => &replies[1],
-                        other => panic!("Unexpected request {other}"),
-                    };
+                let request = peer.read_frame_before::<Value>(until).unwrap();
+                let answer = replies.get(i).or_else(|| replies.last()).unwrap();
+                if let Some(thread) = thread {
+                    assert_eq!(request, json!({"op":"thread-image-status", "thread":thread}));
+                    peer.write_frame_before(&thread_status(answer), until).unwrap();
+                } else {
+                    assert_eq!(request, json!({"op":"capability-status"}));
                     peer.write_frame_before(answer, until).unwrap();
                 }
+                assert!(peer.read_frame_before::<Value>(until).is_err());
                 after_check(i + 1, &listener);
             }
         });
@@ -56,144 +57,285 @@ fn invoke_with(
     out
 }
 
-fn available() -> [Value; 2] {
-    [
-        json!({"reply":"status","version":"1","models_chosen":true,"harness_started":true,
-            "harnesses":[{"id":"work","kind":"codex","name":"Example","state":"ready"}]}),
-        json!({"reply":"commands","known":true,"instance":"work",
-            "commands":[{"kind":"skill","name":"imagegen","description":"Private example"}]}),
-    ]
+fn thread_status(status: &Value) -> Value {
+    if status["reply"] != "capability-status" {
+        return status.clone();
+    }
+    let image = &status["image_generation"];
+    let mut result = json!({"reply":"thread-image-status","state":image["state"]});
+    if image["state"] == "ready" {
+        result["target"] = image["resolved"].clone();
+        result["revision"] = json!("a".repeat(64));
+        if image["resolved"]["kind"] == "provider" {
+            result["endpoint"] = image["providers"][0]["base_url"].clone();
+        }
+    }
+    result
 }
 
 fn success(out: &Output) -> Value {
     assert!(out.status.success(), "{out:?}");
     let text = std::str::from_utf8(&out.stdout).unwrap();
-    for hidden in ["private-example", "private note", "Private example", "current", "paint"] {
+    for hidden in ["private-example", "private note", "Private example", "current"] {
         assert!(!text.contains(hidden), "{text}");
     }
     serde_json::from_str(text).unwrap()
 }
 
 #[test]
-fn artwork_checks_the_only_enabled_harness_without_requesting_thread_history() {
+fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailable() {
     let home = TempHome::new("art-offer");
-    let query = |thread, replies: &[Value]| success(&invoke(&home, thread, replies, &["theme", "artwork", "--json"]));
-    let thread = Some("current");
-    let mut replies = available();
-    let offer = query(thread, &replies);
-    assert_eq!(offer["status"], "offered");
-    assert_eq!(offer["offer"].as_str().unwrap().len(), 64);
-    let message = |answers: &[Value]| {
-        let out = invoke(&home, thread, answers, &["theme", "artwork"]);
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let schema = &catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "theme" && a.act == "artwork")
+        .unwrap()
+        .output_schema;
+    for (status, expected, message) in [
+        (inactive("off"), "off", "off"),
+        (inactive("unavailable"), "unavailable", "unavailable"),
+        (inactive("ambiguous"), "ambiguous", "Automatic"),
+        (
+            provider(),
+            "offered",
+            "Provider Studio Images (studio) · Model coast-1 · https://example.org",
+        ),
+        (harness(), "offered", "Harness Work (work) · Model gemini-4-neon"),
+    ] {
+        let replies = std::slice::from_ref(&status);
+        let result = success(&invoke(&home, None, replies, &["theme", "artwork", "--json"]));
+        assert_eq!(result["status"], expected);
+        let out = invoke(&home, None, replies, &["theme", "artwork"]);
         assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap()
-    };
-    assert!(message(&replies).contains("An image generator is listed. Check access in this turn."));
-    assert_eq!(query(None, &replies[..1])["status"], "ask-agent");
-    let mut inactive = replies.clone();
-    inactive[0]["harnesses"][0]["state"] = json!("locked");
-    assert_eq!(query(None, &inactive[..1])["status"], "unavailable");
-    assert_eq!(query(thread, &inactive[..1])["status"], "unavailable");
-    let mut lost = replies.clone();
-    lost[0]["harness_started"] = json!(false);
-    assert_eq!(query(thread, &lost[..1])["status"], "ask-agent");
-    lost[0]["harness_started"] = json!(true);
-    lost[1]["instance"] = json!("other");
-    assert_eq!(query(thread, &lost)["status"], "unknown");
-    lost[1]["instance"] = json!("work");
-    lost[1]["thread"] = json!("current");
-    assert_eq!(query(thread, &lost)["status"], "unknown");
-    replies[1]["commands"] = json!([{"name":"view-image","description":"imagegen"},{"name":"capture"}]);
-    assert_eq!(query(thread, &replies)["status"], "unsupported");
-    assert!(message(&replies).contains("No image generator is listed. Use Generate"));
-    replies[1]["known"] = json!(false);
-    assert_eq!(query(thread, &replies)["status"], "unknown");
-    replies[0]["models_chosen"] = json!(false);
-    assert_eq!(query(None, &replies[..1])["status"], "no-model");
-    let disconnected = home.run_with_env(
-        &["theme", "artwork"],
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(message), "{text}");
+        if expected == "offered" {
+            assert_eq!(result["target"], status["image_generation"]["resolved"]);
+            let kind = &result["target"]["kind"];
+            let fields = result.as_object().unwrap();
+            let properties = &schema["properties"];
+            assert!(fields.keys().all(|key| properties.get(key).is_some()), "{result}");
+            assert_eq!(properties["endpoint"]["type"], "string");
+            assert_eq!(result["endpoint"].is_string(), kind == "provider");
+            let target = properties["target"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["properties"]["kind"]["const"] == *kind)
+                .unwrap();
+            let actual = result["target"].as_object().unwrap();
+            assert!(actual.keys().all(|key| target["properties"].get(key).is_some()));
+            assert!(target["required"].as_array().unwrap().contains(&json!("model")));
+            assert!(
+                target["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|key| actual.contains_key(key.as_str().unwrap()))
+            );
+            let variant = schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| {
+                    s["properties"]["status"]["const"] == "offered"
+                        && s["properties"]["target"]["properties"]["kind"]["const"] == *kind
+                })
+                .unwrap();
+            assert_eq!(variant["maxProperties"], fields.len());
+            assert_eq!(
+                variant["required"].as_array().unwrap().contains(&json!("endpoint")),
+                kind == "provider"
+            );
+            assert_eq!(result["offer"].as_str().unwrap().len(), 64);
+            assert!(text.contains(result["offer"].as_str().unwrap()));
+        } else {
+            assert_eq!(result, json!({"status":expected}));
+            assert!(text.contains("Lever Settings") && text.contains("Generate"));
+        }
+    }
+    let out = home.run_with_env(&["theme", "artwork"], None, &[(LEVER_SOCKET_ENV, "")]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().contains("unavailable"));
+    assert!(!home.xdg_config.exists());
+}
+
+fn direct_offer(home: &TempHome, status: &Value) -> String {
+    let result = invoke(
+        home,
         None,
-        &[(LEVER_SOCKET_ENV, home.root.to_str().unwrap())],
+        std::slice::from_ref(status),
+        &["theme", "artwork", "--json"],
     );
-    assert!(disconnected.status.success());
-    let text = String::from_utf8(disconnected.stdout).unwrap();
-    assert!(text.contains("unavailable") && text.contains("Generate"), "{text}");
+    success(&result)["offer"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn direct_generation_pins_the_disclosed_target_and_keeps_the_artwork_private_until_a_decision() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempHome::new("art-direct");
+    let paths = home.appearance_paths();
+    let store = paths.theme_store();
+    let reference = result_image(&home);
+    let bytes = fs::read(&reference).unwrap();
+    let dimension = |at| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    let width = dimension(16);
+    let height = dimension(20);
+    let prompt = "Sea glass at dusk";
+    for (status, backend, id, model, editing) in [
+        (provider(), "provider", "studio", "coast-1", true),
+        (harness(), "harness", "work", "gemini-4-neon", false),
+    ] {
+        let offer = direct_offer(&home, &status);
+        let socket = home.root.join("generation");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let input = json!({"generate":{"offer":offer,"prompt":prompt}}).to_string();
+        let args = if editing {
+            vec![
+                "theme",
+                "artwork",
+                "--offer",
+                &offer,
+                "--prompt",
+                prompt,
+                "--reference",
+                reference.to_str().unwrap(),
+                "--json",
+            ]
+        } else {
+            vec!["theme", "artwork", "--input", &input, "--json"]
+        };
+        let (review, staging) = std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut peer = fixture::status(&listener, &status).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                let request = peer.read_frame_before::<Value>(until).unwrap();
+                let mut expected = json!({"op":"generate-image","request_id":request["request_id"],"prompt":prompt,
+                    "aspect_ratio":"16:9","backend":backend,"provider":id,"model":model,"output_path":request["output_path"]});
+                if backend == "provider" {
+                    expected["expected_provider"] = status["image_generation"]["providers"][0].clone();
+                }
+                if editing {
+                    expected["reference_images"] = json!([reference]);
+                }
+                assert_eq!(request, expected);
+                let output = Path::new(request["output_path"].as_str().unwrap());
+                let dir = output.parent().unwrap();
+                assert!(output.is_absolute() && !output.exists());
+                assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+                assert!(!request["request_id"].as_str().unwrap().is_empty());
+                let reply = fixture::generated(&request, &bytes, width, height).unwrap();
+                peer.write_frame_before(&reply, until).unwrap();
+                dir.to_owned()
+            });
+            let output = home.run_with_env(&args, None, &[(LEVER_SOCKET_ENV, socket.to_str().unwrap())]);
+            (success(&output), server.join().unwrap())
+        });
+        fs::remove_file(socket).unwrap();
+        assert!(!staging.exists() && reference.exists());
+        assert_eq!(review["status"], "review");
+        let id = review["id"].as_str().unwrap();
+        let draft = crowbar_actions::appearance::drafts::open_draft(&paths, id).unwrap();
+        assert!(draft.saved().unwrap().info.artwork);
+        assert_eq!(draft.pictures()[0].name(), "artwork.png");
+        let record = fs::read_to_string(paths.config_dir().join("theme-drafts").join(id).join("draft.json")).unwrap();
+        for private in [prompt, "private-example", &format!("\"{backend}\""), &offer] {
+            assert!(!record.contains(private));
+        }
+        let decision = if editing { "--cancel" } else { "--keep" };
+        let answer = success(&home.run(&["theme", "artwork", decision, id, "--json"], None));
+        assert_eq!(answer["status"], if editing { "discarded" } else { "kept" });
+        assert!(store.saved_appearance().unwrap().is_none());
+        assert!(store.appearance_history().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn interrupting_generation_cancels_its_request_and_removes_the_private_staging_folder() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::os::unix::process::ExitStatusExt;
+
+    let home = TempHome::new("art-interrupt");
+    let offer = direct_offer(&home, &provider());
+    let socket = home.root.join("generate");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .args(["theme", "artwork", "--offer", &offer, "--prompt", "Rain"])
+        .env_clear()
+        .env("HOME", &home.root)
+        .env("XDG_CONFIG_HOME", &home.xdg_config)
+        .env(LEVER_SOCKET_ENV, socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut peer = fixture::status(&listener, &provider()).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let request = peer.read_frame_before::<Value>(until).unwrap();
+    assert_eq!(request["op"], "generate-image");
+    let output = Path::new(request["output_path"].as_str().unwrap());
+    assert!(output.parent().unwrap().exists());
+    kill_process(Pid::from_child(&process), Signal::INT).unwrap();
+    assert_eq!(
+        peer.read_frame_before::<Value>(until).unwrap(),
+        json!({"op":"cancel-capability","request_id":request["request_id"]})
+    );
+    assert_eq!(process.wait().unwrap().signal(), Some(libc::SIGINT));
+    assert!(!output.parent().unwrap().exists());
     assert!(!home.xdg_config.exists());
 }
 
 #[test]
-fn the_agent_can_identify_its_harness_kind_but_never_guess_between_instances() {
-    let home = TempHome::new("art-harness");
-    let image = result_image(&home);
-    let run = |replies: &[Value], args: &[&str]| invoke(&home, Some("current"), replies, args);
-    let mut replies = available();
-    let other = json!({"id":"other","name":"Another","kind":"opencode","state":"ready"});
-    replies[0]["harnesses"].as_array_mut().unwrap().insert(0, other);
-    let plain = ["theme", "artwork", "--json"];
-    let check = ["theme", "artwork", "--harness", "codex", "--json"];
-    assert_eq!(success(&run(&replies[..1], &plain))["status"], "unknown");
-    let hint = run(&replies[..1], &["theme", "artwork"]);
-    assert!(hint.status.success());
-    let text = String::from_utf8(hint.stdout).unwrap();
-    assert!(
-        text.contains("left it out") && text.contains("--harness") && text.contains("Generate"),
-        "{text}"
-    );
-    let result = success(&run(&replies, &check));
-    assert_eq!(result["status"], "offered");
-    let offer = result["offer"].as_str().unwrap();
-    let typed =
-        |args: Value, replies: &[Value]| run(replies, &["theme", "artwork", "--input", &args.to_string(), "--json"]);
-    assert_eq!(success(&typed(json!({"harness":"codex"}), &replies)), result);
-    let returned = json!({"offer":offer,"image":image,"harness":"codex"});
-    for bad in [
-        json!("work"),
-        json!(""),
-        json!(null),
-        json!({"codex":null}),
-        json!(true),
+fn stale_or_unavailable_targets_and_agent_calls_send_no_direct_generation_request() {
+    let home = TempHome::new("art-routing");
+    let offer = direct_offer(&home, &provider());
+    let args = [
+        "theme",
+        "artwork",
+        "--offer",
+        &offer,
+        "--prompt",
+        "private note",
+        "--json",
+    ];
+    let mut changed = provider();
+    changed["image_generation"]["resolved"]["model"] = json!("other");
+    let mut moved = provider();
+    moved["image_generation"]["providers"][0]["base_url"] = json!("https://other.example.org");
+    let mut account = provider();
+    account["image_generation"]["providers"][0]["api_key_secret"] = json!("another-account");
+    for status in [
+        changed,
+        moved,
+        account,
+        harness(),
+        inactive("ambiguous"),
+        inactive("unavailable"),
+        inactive("off"),
     ] {
-        rejected(&typed(json!({"harness":bad}), &[]), ErrorKind::InvalidInput);
-        let mut invalid = returned.clone();
-        invalid["harness"] = bad;
-        rejected(&typed(json!({"returned":invalid}), &[]), ErrorKind::InvalidInput);
+        rejected(&invoke(&home, None, &[status], &args), ErrorKind::Conflict);
     }
-    let send = |replies: &[Value]| typed(json!({"returned":returned}), replies);
-    let mut changed = replies.clone();
-    changed[0]["harnesses"][1]["state"] = json!("locked");
-    assert_eq!(success(&run(&changed[..1], &check))["status"], "unavailable");
-    rejected(&send(&changed[..1]), ErrorKind::Conflict);
-    changed[0]["harnesses"][0]["kind"] = json!("codex");
-    assert_eq!(success(&run(&changed[..1], &check))["status"], "unknown");
-    rejected(&send(&changed[..1]), ErrorKind::Conflict);
-    changed[0]["harnesses"][0]["id"] = json!("work");
-    changed[0]["harnesses"][1]["kind"] = json!("opencode");
-    assert_eq!(success(&run(&changed[..1], &check))["status"], "unknown");
+    let thread_offer = offered(&home);
+    let request = json!({"generate":{"offer":thread_offer,"prompt":"private note"}});
+    let error = invoke(
+        &home,
+        Some("current"),
+        &[],
+        &["theme", "artwork", "--input", &request.to_string(), "--json"],
+    );
+    rejected(&error, ErrorKind::PermissionDenied);
+    assert!(String::from_utf8(error.stderr).unwrap().contains("generate_image"));
     assert!(!home.xdg_config.exists());
-    let review = success(&send(&replies));
-    assert_eq!(review["status"], "review");
-    let by_flag = success(&run(
-        &replies,
-        &[
-            "theme",
-            "artwork",
-            "--offer",
-            offer,
-            "--harness=codex",
-            "--image",
-            image.to_str().unwrap(),
-            "--json",
-        ],
-    ));
-    assert_eq!(by_flag["status"], "review");
-    assert_ne!(by_flag["id"], review["id"]);
 }
 
 fn offered(home: &TempHome) -> String {
     let check = invoke(
         home,
         Some("current"),
-        &available(),
+        &[provider()],
         &["theme", "artwork", "--input", "{}", "--json"],
     );
     success(&check)["offer"].as_str().unwrap().to_owned()
@@ -224,7 +366,7 @@ fn stage(home: &TempHome, image: &Path) -> Value {
     let out = invoke(
         home,
         Some("current"),
-        &available(),
+        &[provider()],
         &["theme", "artwork", "--input", &result.to_string(), "--json"],
     );
     let review = success(&out);
@@ -235,15 +377,38 @@ fn stage(home: &TempHome, image: &Path) -> Value {
 }
 
 #[test]
-fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_context() {
+fn a_return_matches_only_its_calling_thread_and_offer_and_accepts_no_other_context() {
     let home = TempHome::new("art-stale");
     let offer = offered(&home);
     let image = result_image(&home);
+    let person = direct_offer(&home, &provider());
+    let outside_thread = invoke(
+        &home,
+        None,
+        &[provider()],
+        &[
+            "theme",
+            "artwork",
+            "--offer",
+            &person,
+            "--image",
+            image.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    rejected(&outside_thread, ErrorKind::PermissionDenied);
     let result = json!({"offer":offer,"image":image});
     for bad in [
         json!(null),
         json!([]),
         json!({"returned":null}),
+        json!({"generate":null}),
+        json!({"generate":{"offer":offer,"prompt":" "}}),
+        json!({"generate":{"offer":offer,"prompt":"private note","reference":null}}),
+        json!({"generate":{"offer":offer,"prompt":"private note","reference":"relative"}}),
+        json!({"generate":{"offer":offer,"prompt":"private note","context":"private"}}),
+        json!({"generate":{"offer":offer,"prompt":"private note","output_path":image}}),
+        json!({"generate":{"offer":offer,"prompt":"private note"},"returned":result}),
         json!({"returned":[offer,image]}),
         json!({"returned":{"image":image}}),
         json!({"returned":{"offer":offer}}),
@@ -260,12 +425,7 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
         json!({"image":image}),
     ] {
         let args = bad.to_string();
-        let out = invoke(
-            &home,
-            Some("current"),
-            &[],
-            &["theme", "artwork", "--input", &args, "--json"],
-        );
+        let out = invoke(&home, None, &[], &["theme", "artwork", "--input", &args, "--json"]);
         rejected(&out, ErrorKind::InvalidInput);
     }
     let send = |replies: &[Value], token: &str| {
@@ -284,18 +444,25 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
             ],
         )
     };
-    let mut stale = available();
-    stale[1]["commands"][0]["name"] = json!("generate-image");
-    rejected(&send(&stale, &offer), ErrorKind::Conflict);
-    let lost_mid_import = [available(), stale.clone()].concat();
-    rejected(&send(&lost_mid_import, &offer), ErrorKind::Conflict);
-    stale[1]["commands"][0]["name"] = json!("imagegen");
-    stale[0]["harnesses"][0]["kind"] = json!("opencode");
-    rejected(&send(&stale[..1], &offer), ErrorKind::Conflict);
+    for check in 0..3 {
+        let mut statuses = [provider(), provider(), provider()];
+        statuses[check] = harness();
+        rejected(&send(&statuses, &offer), ErrorKind::Conflict);
+    }
+    let mut new_turn = thread_status(&provider());
+    new_turn["revision"] = json!("b".repeat(64));
+    rejected(&send(&[new_turn], &offer), ErrorKind::Conflict);
+    rejected(
+        &send(
+            &[json!({"reply":"error","code":"unauthorized","message":"private note"})],
+            &offer,
+        ),
+        ErrorKind::Conflict,
+    );
     let other = invoke(
         &home,
         Some("other"),
-        &available()[..1],
+        &[provider()],
         &[
             "theme",
             "artwork",
@@ -305,71 +472,13 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
         ],
     );
     rejected(&other, ErrorKind::Conflict);
-    rejected(&send(&available()[..1], &"0".repeat(64)), ErrorKind::Conflict);
-    assert!(!home.xdg_config.exists());
-    assert_eq!(success(&send(&available(), &offer))["status"], "review");
-}
-
-#[test]
-fn a_return_requires_the_offered_generator_in_any_list_position() {
-    let home = TempHome::new("art-order");
-    let image = result_image(&home);
-    let call = |replies: &[Value], args: Value| {
-        invoke(
-            &home,
-            Some("current"),
-            replies,
-            &["theme", "artwork", "--input", &args.to_string(), "--json"],
-        )
-    };
-    let mut initial = available();
-    let second = json!({"kind":"slash","name":"generate-image"});
-    initial[1]["commands"].as_array_mut().unwrap().push(second.clone());
-    let offer = success(&call(&initial, json!({})));
-    let returned = json!({"returned":{"offer":offer["offer"],"image":image}});
-    let mut reordered = initial.clone();
-    reordered[1]["commands"].as_array_mut().unwrap().reverse();
-    let mut withdrawn = available();
-    withdrawn[1]["commands"] = json!([second]);
-    let stale = [initial.clone(), initial.clone(), withdrawn].concat();
-    rejected(&call(&stale, returned.clone()), ErrorKind::Conflict);
-    assert_eq!(
-        success(&home.run(&["theme", "drafts", "--json"], None))["drafts"],
-        json!([])
+    rejected(&send(&[provider()], &"0".repeat(64)), ErrorKind::Conflict);
+    assert!(
+        crowbar_actions::appearance::drafts::summaries(&home.appearance_paths())
+            .unwrap()
+            .is_empty()
     );
-    let checks = [reordered.clone(), initial, reordered].concat();
-    assert_eq!(success(&call(&checks, returned))["status"], "review");
-}
-
-#[test]
-fn a_return_never_asks_a_replacement_harness_for_commands() {
-    let home = TempHome::new("art-replaced");
-    let store = home.appearance_paths().theme_store();
-    let image = result_image(&home);
-    let call = |replies: &[Value], args: &Value| {
-        invoke(
-            &home,
-            Some("current"),
-            replies,
-            &["theme", "artwork", "--input", &args.to_string(), "--json"],
-        )
-    };
-    for mut returned in [json!({}), json!({"harness":"codex"})] {
-        let offer = success(&call(&available(), &returned));
-        assert_eq!(offer["status"], "offered");
-        returned["offer"] = offer["offer"].clone();
-        returned["image"] = json!(image);
-        for check in 0..3 {
-            let mut replies = [available(), available(), available()].concat();
-            replies[2 * check]["harnesses"][0]["id"] = json!("replacement");
-            rejected(&call(&replies, &json!({"returned":returned})), ErrorKind::Conflict);
-        }
-    }
-    let page = success(&home.run(&["theme", "drafts", "--json"], None));
-    assert_eq!(page["drafts"], json!([]));
-    assert!(image.exists());
-    assert!(store.saved_appearance().unwrap().is_none());
-    assert!(store.appearance_history().unwrap().is_empty());
+    assert_eq!(success(&send(&[provider()], &offer))["status"], "review");
 }
 
 #[test]
@@ -380,9 +489,7 @@ fn an_offer_withdrawn_while_another_save_holds_the_writer_never_publishes_a_revi
     let offer = offered(&home);
     let image = result_image(&home);
     let returned = json!({"returned": {"offer": offer, "image": image}});
-    let mut stopped = available();
-    stopped[0]["harness_started"] = json!(false);
-    let replies = [available(), available(), stopped].concat();
+    let replies = [provider(), provider(), inactive("off")];
     let store = home.appearance_paths().theme_store();
     let mut writer = Some(store.lock_appearance().unwrap());
     let mut checked_early = false;
@@ -521,7 +628,7 @@ fn returned_artwork_uses_the_same_bounded_picture_import_as_a_local_draft() {
         let returned = invoke(
             &home,
             Some("current"),
-            &available(),
+            &[provider()],
             &[
                 "theme",
                 "artwork",
@@ -635,33 +742,6 @@ fn discard_cancels_only_this_artworks_active_desktop_preview() {
 }
 
 #[test]
-fn a_free_model_in_the_calling_harness_can_offer_its_generator_without_sign_in() {
-    let home = TempHome::new("art-free");
-    let query = |replies: &[Value]| {
-        success(&invoke(
-            &home,
-            Some("current"),
-            replies,
-            &["theme", "artwork", "--json"],
-        ))
-    };
-    let mut replies = available();
-    replies[0]["harnesses"][0]["state"] = json!("not-signed-in");
-    replies[0]["harnesses"][0]["kind"] = json!("opencode");
-    replies[1]["commands"] = json!([{"name":"generate-image"}]);
-    assert_eq!(query(&replies[..1])["status"], "unavailable");
-    replies[0]["free_hosted_models"] = json!(true);
-    assert_eq!(query(&replies)["status"], "offered");
-    let other = json!({"id":"elsewhere","kind":"opencode","name":"Elsewhere","state":"ready"});
-    replies[0]["harnesses"].as_array_mut().unwrap().push(other);
-    assert_eq!(query(&replies[..1])["status"], "unknown");
-    replies[0]["harnesses"].as_array_mut().unwrap().pop();
-    replies[0]["harnesses"][0]["kind"] = json!("codex");
-    assert_eq!(query(&replies[..1])["status"], "unavailable");
-    assert!(!home.xdg_config.exists());
-}
-
-#[test]
 fn the_catalog_distinguishes_reviewing_artwork_from_keeping_and_applying_it() {
     let home = TempHome::new("art-actions");
     let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
@@ -678,11 +758,15 @@ fn the_catalog_distinguishes_reviewing_artwork_from_keeping_and_applying_it() {
     assert_eq!(artwork.input_schema["additionalProperties"], false);
     let args = &artwork.input_schema["properties"];
     assert_eq!(args.as_object().unwrap().len(), 4);
-    assert_eq!(args["harness"], args["returned"]["properties"]["harness"]);
+    assert!(args.get("harness").is_none());
+    assert_eq!(args["generate"]["required"], json!(["offer", "prompt"]));
+    assert_eq!(args["generate"]["additionalProperties"], false);
+    assert_eq!(args["generate"]["properties"]["reference"]["pattern"], "^/");
     assert_eq!(
-        args["harness"]["enum"],
-        json!(crowbar_protocol::lever::HarnessKind::ALL)
+        args["generate"]["properties"]["offer"],
+        args["returned"]["properties"]["offer"]
     );
+    assert!(artwork.description.contains("generate_image"));
     assert_eq!(args["returned"]["required"], json!(["image", "offer"]));
     assert_eq!(args["returned"]["additionalProperties"], false);
     for name in ["keep", "cancel"] {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Draft, DraftSummary, storage};
+mod generation;
+pub use generation::{ArtworkGeneration, generate_artwork};
+
+use super::{Draft, DraftInfo, DraftSummary, storage};
 use crate::{
     ActionError,
     appearance::{self, AppearancePaths, ThemeCancelArgs},
@@ -8,7 +11,9 @@ use crate::{
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
-    ClientRequest, CommandKind, HarnessInfo, HarnessKind, InstanceState, Reply, is_valid_instance_id, read_reply,
+    CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityStatus, ClientRequest,
+    ProviderKeyStatus, ProviderStatusWire, Reply, ThreadImageStatus, UpdateProject, check_base_url,
+    is_valid_instance_id, is_valid_model_id, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,21 +23,12 @@ use std::time::{Duration, Instant};
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
 
-type Generator = (CommandKind, &'static str);
-
-const GENERATORS: [Generator; 4] = [
-    (CommandKind::Skill, "imagegen"),
-    (CommandKind::Slash, "imagegen"),
-    (CommandKind::Skill, "generate-image"),
-    (CommandKind::Slash, "generate-image"),
-];
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeArtworkArgs {
-    #[serde(default, deserialize_with = "harness", skip_serializing_if = "Option::is_none")]
-    harness: Option<HarnessKind>,
-    #[serde(default, deserialize_with = "returned", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "object", skip_serializing_if = "Option::is_none")]
+    generate: Option<ArtworkGeneration>,
+    #[serde(default, deserialize_with = "object", skip_serializing_if = "Option::is_none")]
     returned: Option<Returned>,
     #[serde(
         default,
@@ -51,30 +47,26 @@ pub struct ThemeArtworkArgs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Returned {
-    #[serde(default, deserialize_with = "harness", skip_serializing_if = "Option::is_none")]
-    harness: Option<HarnessKind>,
     offer: String,
     image: PathBuf,
 }
 
-fn harness<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<HarnessKind>, D::Error> {
-    HarnessKind::from_word(&String::deserialize(decoder)?)
-        .map(Some)
-        .ok_or_else(|| serde::de::Error::custom("Unknown harness kind."))
-}
-
-fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Returned>, D::Error> {
+fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(decoder: D) -> Result<Option<T>, D::Error> {
     let fields = serde_json::Map::<String, serde_json::Value>::deserialize(decoder)?;
-    Returned::deserialize(serde_json::Value::Object(fields))
+    T::deserialize(serde_json::Value::Object(fields))
         .map(Some)
         .map_err(serde::de::Error::custom)
 }
 
 impl ThemeArtworkArgs {
-    pub fn run(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
-        match (self.harness, self.returned, self.keep, self.cancel) {
-            (kind, None, None, None) => Ok(offer_within(paths, kind, None, CHECK_TIMEOUT)),
-            (None, Some(result), None, None) => result.stage(paths),
+    pub fn run(self, paths: &AppearancePaths, cancelled: &dyn Fn() -> bool) -> Result<ArtworkResult, ActionError> {
+        match (self.generate, self.returned, self.keep, self.cancel) {
+            (None, None, None, None) => Ok(check_offer(paths, thread_id_from_env().as_deref())),
+            (Some(_), None, None, None) if thread_id_from_env().is_some() => Err(ActionError::permission_denied(
+                "Use generate_image in the Agent thread and return the picture for review.",
+            )),
+            (Some(request), None, None, None) => generate_artwork(paths, &request, cancelled).map(review),
+            (None, Some(result), None, None) => result.stage(paths, cancelled).map(review),
             (None, None, Some(id), None) if super::artwork_id(&id) => {
                 let draft = super::open_draft(paths, &id)?;
                 let kept = keep_artwork(paths, &draft)?;
@@ -88,39 +80,52 @@ impl ThemeArtworkArgs {
                 Ok(ArtworkResult::Discarded { id })
             }
             _ => Err(ActionError::invalid_input(
-                "Return one image with its offer or choose one artwork ID to keep or discard.",
+                "Generate or return one image with its offer, or choose one artwork ID to keep or discard.",
             )),
         }
     }
 }
 
-impl Returned {
-    fn check(&self, paths: &AppearancePaths, timeout: Duration) -> Result<(), ActionError> {
-        let current = offer_within(paths, self.harness, Some(&self.offer), timeout);
-        if matches!(current, ArtworkResult::Offered { offer } if offer == self.offer) {
-            Ok(())
-        } else {
-            Err(ActionError::conflict(
-                "This artwork offer could not be confirmed. Check again in the Agent thread.",
-            ))
-        }
+fn review(info: DraftInfo) -> ArtworkResult {
+    ArtworkResult::Review {
+        id: info.id,
+        name: info.name,
+        revision: info.revision,
     }
+}
 
-    fn stage(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
+fn changed() -> ActionError {
+    ActionError::conflict("This artwork offer could not be confirmed. Check image generation again.")
+}
+
+fn stopped() -> ActionError {
+    ActionError::conflict("Image generation cancelled. No draft created.")
+}
+
+impl Returned {
+    fn stage(self, paths: &AppearancePaths, cancelled: &dyn Fn() -> bool) -> Result<DraftInfo, ActionError> {
         if !self.image.is_absolute() || !super::hex(&self.offer, 64) {
             return Err(ActionError::invalid_input(
                 "Use the current offer and the absolute path of the returned picture.",
             ));
         }
-        self.check(paths, CHECK_TIMEOUT)?;
+        let Some(thread) = thread_id_from_env() else {
+            return Err(ActionError::permission_denied(
+                "Return the picture in the Agent thread that requested it.",
+            ));
+        };
+        let check = |timeout| {
+            if cancelled() {
+                return Err(stopped());
+            }
+            let status = thread_offer(paths, &thread, Instant::now() + timeout).map_err(|_| changed())?;
+            status.confirm(&self.offer)?;
+            if cancelled() { Err(stopped()) } else { Ok(()) }
+        };
+        check(CHECK_TIMEOUT)?;
         let draft = Draft::returned_artwork(&self.image)?;
-        self.check(paths, CHECK_TIMEOUT)?;
-        let info = storage::stage_artwork(paths, &draft, || self.check(paths, PUBLISH_TIMEOUT))?;
-        Ok(ArtworkResult::Review {
-            id: info.id,
-            name: info.name,
-            revision: info.revision,
-        })
+        check(CHECK_TIMEOUT)?;
+        storage::stage_artwork(paths, &draft, || check(PUBLISH_TIMEOUT))
     }
 }
 
@@ -162,14 +167,55 @@ pub fn discard_artwork(paths: &AppearancePaths, expected: &DraftSummary) -> Resu
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkOffer {
+    pub offer: String,
+    pub target: CapabilityResolvedTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+impl ArtworkOffer {
+    pub fn disclosure(&self) -> String {
+        match &self.target {
+            CapabilityResolvedTarget::Provider {
+                provider,
+                provider_name,
+                model,
+            } => {
+                let endpoint = self.endpoint.as_deref().unwrap_or_default();
+                format!("Provider {provider_name} ({provider}) · Model {model} · {endpoint}")
+            }
+            CapabilityResolvedTarget::Harness {
+                instance,
+                name,
+                model: Some(model),
+                ..
+            } => {
+                format!("Harness {name} ({instance}) · Model {model}")
+            }
+            CapabilityResolvedTarget::Harness { model: None, .. } => "Image generation is unavailable.".into(),
+        }
+    }
+
+    fn route(&self) -> Option<(CapabilityBackend, &str, &str)> {
+        match &self.target {
+            CapabilityResolvedTarget::Provider { provider, model, .. } => {
+                Some((CapabilityBackend::Provider, provider, model))
+            }
+            CapabilityResolvedTarget::Harness { instance, model, .. } => {
+                Some((CapabilityBackend::Harness, instance, model.as_deref()?))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum ArtworkResult {
     Unavailable,
-    NoModel,
-    AskAgent,
-    Unknown,
-    Unsupported,
-    Offered { offer: String },
+    Ambiguous,
+    Off,
+    Offered(ArtworkOffer),
     Review { id: String, name: String, revision: u64 },
     Kept { id: String, revision: u64 },
     Discarded { id: String },
@@ -178,15 +224,15 @@ pub enum ArtworkResult {
 impl ArtworkResult {
     pub fn message(&self) -> String {
         let reason = match self {
-            Self::Unavailable => "The Agent is unavailable.",
-            Self::NoModel => "No Model is available for this request.",
-            Self::AskAgent => "Ask the Agent in a thread to check for image generation.",
-            Self::Unknown => {
-                "The harness is ambiguous or its commands are unconfirmed. If you know your harness kind and left it out, pass it with --harness."
-            }
-            Self::Unsupported => "No image generator is listed.",
-            Self::Offered { offer } => {
-                return format!("An image generator is listed. Check access in this turn. Offer {offer}");
+            Self::Unavailable => "Image generation is unavailable. Check Lever Settings",
+            Self::Ambiguous => "Automatic found several choices. Choose a default in Lever Settings",
+            Self::Off => "Image generation is off. Turn it on in Lever Settings",
+            Self::Offered(offer) => {
+                return format!(
+                    "{} will receive your prompt and any reference image.\nOffer {}",
+                    offer.disclosure(),
+                    offer.offer
+                );
             }
             Self::Review { id, name, revision } => {
                 return format!(
@@ -196,121 +242,180 @@ impl ArtworkResult {
             Self::Kept { id, revision } => return format!("Kept draft {id} · revision {revision}. Desktop unchanged."),
             Self::Discarded { id } => return format!("Discarded artwork {id}. Desktop unchanged."),
         };
-        format!("{reason} Use Generate for local wallpapers.")
+        format!("{reason} or use Generate for local wallpapers.")
     }
-}
 
-/// Check the enabled harness's commands without sending a prompt or opening a picture.
-pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
-    offer_within(paths, None, None, CHECK_TIMEOUT)
-}
-
-fn offer_id(thread: &str, instance: &HarnessInfo, kind: CommandKind, name: &str) -> Result<String, FrameError> {
-    let identity = serde_json::to_vec(&(thread, &instance.id, instance.kind, kind, name))?;
-    Ok(format!("{:x}", Sha256::digest(identity)))
-}
-
-fn generators_for_offer(
-    expected: Option<&str>,
-    thread: &str,
-    instance: &HarnessInfo,
-) -> Result<&'static [Generator], FrameError> {
-    let Some(offer) = expected else {
-        return Ok(&GENERATORS);
-    };
-    for generator in &GENERATORS {
-        let (kind, name) = *generator;
-        if offer_id(thread, instance, kind, name)? == offer {
-            return Ok(std::slice::from_ref(generator));
+    fn confirm(self, expected: &str) -> Result<ArtworkOffer, ActionError> {
+        match self {
+            Self::Offered(offer) if offer.offer == expected => Ok(offer),
+            _ => Err(changed()),
         }
     }
-    Ok(&[])
+
+    fn status(status: &CapabilityStatus) -> Result<Self, FrameError> {
+        let image = &status.image_generation;
+        if status.settings_error.is_some() {
+            return Ok(Self::Unavailable);
+        }
+        match image.state {
+            CapabilityAvailability::Off => return Ok(Self::Off),
+            CapabilityAvailability::Ambiguous => return Ok(Self::Ambiguous),
+            CapabilityAvailability::Unavailable => return Ok(Self::Unavailable),
+            CapabilityAvailability::Ready => (),
+        }
+        let Some(target) = &image.resolved else {
+            return Ok(Self::Unavailable);
+        };
+        let (id, name, destination) = match target {
+            CapabilityResolvedTarget::Provider {
+                provider,
+                provider_name,
+                model,
+            } => {
+                let Some(destination) = resolved_provider(status) else {
+                    return Ok(Self::Unavailable);
+                };
+                if !is_valid_model_id(model)
+                    || model.contains(UpdateProject::unsafe_character)
+                    || &destination.name != provider_name
+                    || !destination.enabled
+                    || !matches!(
+                        destination.key_status,
+                        ProviderKeyStatus::Set | ProviderKeyStatus::NotRequired
+                    )
+                    || check_base_url(&destination.base_url).is_err()
+                {
+                    return Ok(Self::Unavailable);
+                }
+                (provider, provider_name, Some(destination))
+            }
+            CapabilityResolvedTarget::Harness {
+                instance,
+                name,
+                model,
+                capability_label,
+            } => {
+                let Some(model) = model else {
+                    return Ok(Self::Unavailable);
+                };
+                if !is_valid_model_id(model)
+                    || model.contains(UpdateProject::unsafe_character)
+                    || !image.harnesses.iter().any(|h| {
+                        &h.instance == instance
+                            && &h.name == name
+                            && h.ready
+                            && h.model.as_ref() == Some(model)
+                            && &h.capability_label == capability_label
+                    })
+                {
+                    return Ok(Self::Unavailable);
+                }
+                (instance, name, None)
+            }
+        };
+        if !is_valid_instance_id(id) || name.trim().is_empty() || name.contains(UpdateProject::unsafe_character) {
+            return Ok(Self::Unavailable);
+        }
+        let identity = serde_json::to_vec(&(target, destination))?;
+        let offer = format!("{:x}", Sha256::digest(identity));
+        Ok(Self::Offered(ArtworkOffer {
+            offer,
+            target: target.clone(),
+            endpoint: destination.map(|p| p.base_url.clone()),
+        }))
+    }
 }
 
-fn offer_within(
-    paths: &AppearancePaths,
-    kind: Option<HarnessKind>,
-    expected: Option<&str>,
-    timeout: Duration,
-) -> ArtworkResult {
-    let Some(socket) = &paths.agent_socket else {
-        return ArtworkResult::Unavailable;
+fn resolved_provider(status: &CapabilityStatus) -> Option<&ProviderStatusWire> {
+    let image = &status.image_generation;
+    let CapabilityResolvedTarget::Provider { provider, .. } = image.resolved.as_ref()? else {
+        return None;
     };
-    let thread = thread_id_from_env();
-    check(socket, thread.as_deref(), kind, expected, Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
+    image.providers.iter().find(|p| &p.id == provider)
 }
 
-fn check(
-    socket: &std::path::Path,
-    thread: Option<&str>,
-    kind: Option<HarnessKind>,
-    expected: Option<&str>,
-    until: Instant,
-) -> Result<ArtworkResult, FrameError> {
-    use ArtworkResult as Status;
+pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
+    check_offer(paths, None)
+}
+
+fn check_offer(paths: &AppearancePaths, thread: Option<&str>) -> ArtworkResult {
+    let until = Instant::now() + CHECK_TIMEOUT;
+    match thread {
+        Some(thread) => thread_offer(paths, thread, until),
+        None => query(paths, until).and_then(|(status, _)| ArtworkResult::status(&status)),
+    }
+    .unwrap_or(ArtworkResult::Unavailable)
+}
+
+fn thread_offer(paths: &AppearancePaths, thread: &str, until: Instant) -> Result<ArtworkResult, FrameError> {
+    let mut stream = connect(paths, until)?;
+    stream.write_frame_before(
+        &ClientRequest::ThreadImageStatus {
+            thread: thread.to_owned(),
+        },
+        until,
+    )?;
+    let Reply::ThreadImageStatus(status) = read_reply(&mut stream, |s| s.read_frame_before(until), |_, _| Ok(()))?
+    else {
+        return Err(FrameError::Closed);
+    };
+    let (target, endpoint, revision) = match status {
+        ThreadImageStatus::Unavailable => return Ok(ArtworkResult::Unavailable),
+        ThreadImageStatus::Off => return Ok(ArtworkResult::Off),
+        ThreadImageStatus::Ambiguous => return Ok(ArtworkResult::Ambiguous),
+        ThreadImageStatus::Ready {
+            target,
+            endpoint,
+            revision,
+        } => (target, endpoint, revision),
+    };
+    let (id, name, model) = match &target {
+        CapabilityResolvedTarget::Provider {
+            provider,
+            provider_name,
+            model,
+        } if endpoint.as_deref().is_some_and(|url| check_base_url(url).is_ok()) => (provider, provider_name, model),
+        CapabilityResolvedTarget::Harness {
+            instance,
+            name,
+            model: Some(model),
+            ..
+        } if endpoint.is_none() => (instance, name, model),
+        _ => return Ok(ArtworkResult::Unavailable),
+    };
+    if !super::hex(&revision, 64)
+        || !is_valid_instance_id(id)
+        || name.trim().is_empty()
+        || name.contains(UpdateProject::unsafe_character)
+        || !is_valid_model_id(model)
+        || model.contains(UpdateProject::unsafe_character)
+    {
+        return Ok(ArtworkResult::Unavailable);
+    }
+    let identity = serde_json::to_vec(&(thread, &target, &endpoint, revision))?;
+    Ok(ArtworkResult::Offered(ArtworkOffer {
+        offer: format!("{:x}", Sha256::digest(identity)),
+        target,
+        endpoint,
+    }))
+}
+
+fn connect(paths: &AppearancePaths, until: Instant) -> Result<FramedStream, FrameError> {
+    let socket = paths.agent_socket.as_deref().ok_or(FrameError::Closed)?;
     let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
-        return Ok(Status::Unavailable);
+        return Err(FrameError::Closed);
     }
     stream.handshake_before(VERSION_1, until)?;
-    let mut ask = |request: ClientRequest| {
-        stream.write_frame_before(&request, until)?;
-        read_reply(&mut stream, |s| s.read_frame_before(until), |_, _| Ok(()))
-    };
-    let Reply::Status(status) = ask(ClientRequest::Status)? else {
-        return Ok(Status::Unavailable);
-    };
-    if !status.models_chosen || status.harnesses.is_empty() {
-        return Ok(Status::NoModel);
-    }
-    let supports_free = |h: &HarnessInfo| h.kind.is_some_and(HarnessKind::supports_free_hosted_models);
-    let free = status.free_hosted_models && status.harnesses.iter().filter(|h| supports_free(h)).count() == 1;
-    let ready = |h: &HarnessInfo| {
-        matches!(h.state, Some(InstanceState::Ready | InstanceState::SignedIn))
-            || (h.state == Some(InstanceState::NotSignedIn) && free && supports_free(h))
-    };
-    if !status.harnesses.iter().any(ready) {
-        return Ok(Status::Unavailable);
-    }
-    let Some(thread) = thread.filter(|_| status.harness_started) else {
-        return Ok(Status::AskAgent);
-    };
-    let mut candidates = status.harnesses.iter().filter(|h| kind.is_none() || h.kind == kind);
-    let (Some(active), None) = (candidates.next(), candidates.next()) else {
-        return Ok(Status::Unknown);
-    };
-    if !is_valid_instance_id(&active.id) || status.harnesses.iter().filter(|h| h.id == active.id).count() != 1 {
-        return Ok(Status::Unknown);
-    }
-    if !ready(active) {
-        return Ok(Status::Unavailable);
-    }
-    let generators = generators_for_offer(expected, thread, active)?;
-    if generators.is_empty() {
-        return Ok(Status::Unknown);
-    }
-    let Reply::Commands {
-        thread: None,
-        instance: Some(source),
-        known: true,
-        commands,
-    } = ask(ClientRequest::Commands {
-        thread: None,
-        instance: Some(active.id.clone()),
-    })?
+    Ok(stream)
+}
+
+fn query(paths: &AppearancePaths, until: Instant) -> Result<(CapabilityStatus, FramedStream), FrameError> {
+    let mut stream = connect(paths, until)?;
+    stream.write_frame_before(&ClientRequest::CapabilityStatus, until)?;
+    let Reply::CapabilityStatus(status) = read_reply(&mut stream, |s| s.read_frame_before(until), |_, _| Ok(()))?
     else {
-        return Ok(Status::Unknown);
+        return Err(FrameError::Closed);
     };
-    if source != active.id {
-        return Ok(Status::Unknown);
-    }
-    let Some(generator) = commands
-        .iter()
-        .find(|cmd| generators.contains(&(cmd.kind, cmd.name.as_str())))
-    else {
-        return Ok(Status::Unsupported);
-    };
-    Ok(Status::Offered {
-        offer: offer_id(thread, active, generator.kind, &generator.name)?,
-    })
+    Ok((status, stream))
 }

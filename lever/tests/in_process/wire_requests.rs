@@ -106,6 +106,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::CapabilityStatus
+        | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::AddProvider { .. }
         | ClientRequest::UpdateProvider { .. }
         | ClientRequest::RemoveProvider { .. }
@@ -501,6 +502,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             titles: TitleModel::default(),
         },
         ClientRequest::CapabilityStatus,
+        ClientRequest::ThreadImageStatus { thread: "t1".into() },
         ClientRequest::AddProvider {
             provider: ProviderConfig {
                 id: "images".into(),

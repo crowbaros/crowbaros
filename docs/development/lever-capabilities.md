@@ -32,14 +32,12 @@ differ sharply:
 | OpenCode | None built in; requires an external skill, tool or MCP server |
 | Generic ACP | Depends on the server |
 
-Meanwhile, [`crowbar theme artwork`](../appearance/architecture.md#agent-artwork)
-checks whether an enabled harness lists a skill or slash command named
-`imagegen` or `generate-image`. That probe misses Antigravity's native
-subagent, leaves Claude Code, Codex and OpenCode with nothing out of the box,
-and prevents Theme Studio from generating artwork directly.
+[Theme Studio and `crowbar theme artwork`](../appearance/architecture.md#agent-artwork)
+ask Lever which Provider or Harness and Model will receive a wallpaper
+request. They share a private review draft. Keeping the image and applying
+it to the desktop are separate choices.
 
-At the same time, Lever already owns the seams needed for a uniform solution:
-a Secret Service keyring integration ([`lever/src/keyring.rs`](../../lever/src/keyring.rs)),
+Lever provides a Secret Service keyring integration ([`lever/src/keyring.rs`](../../lever/src/keyring.rs)),
 a cross-harness `crowbar` MCP bridge ([`lever/src/mcp.rs`](../../lever/src/mcp.rs)),
 an ephemeral non-thread harness runner ([`lever/src/service/titles.rs`](../../lever/src/service/titles.rs)),
 bounded image validation and thumbnails ([`lever/src/attachments.rs`](../../lever/src/attachments.rs))
@@ -258,20 +256,23 @@ covers the card and its keyboard controls.
 
 ## Theme Studio integration
 
-- **C20. Replace the `imagegen` command probe.** Migrate
+- **C20. Use Lever for wallpaper requests.** For the person,
   [`crowbar theme artwork`](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
-  and [`docs/appearance/architecture.md#agent-artwork`](../appearance/architecture.md#agent-artwork)
-  off the `imagegen` / `generate-image` slash-command check onto Lever's
-  `capability-status` and `generate-image` person-socket operations.
+  and Theme Studio use `capability-status` and `generate-image` on
+  Lever's person socket. An Agent can check `thread-image-status` for
+  its own writable turn. The artwork action uses the destination and
+  revision in the reply to prepare a same-turn offer for
+  [returning the image](../appearance/architecture.md#agent-artwork).
+  The Agent generates through the MCP bridge or the native tool under C09.
 - **C21. Direct generation in Theme Studio with draft-review safety.** When
   Lever reports an available image-generation target, Theme Studio offers
   prompt-driven artwork generation directly (showing the target Provider or
   Harness and Model, supporting Cancel mid-generation, and staging results
   into the existing private `artwork` draft for review, Keep or Discard).
   Unreviewed artwork stays inside Theme Studio, stays out of portable export
-  and never modifies the active desktop until kept and applied. Update
-  [`base/desktop/skills/crowbaros/system.md`](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
-  so Agent wallpaper requests use the same capability cleanly.
+  and never modifies the active desktop until kept and applied. The
+  [wallpaper guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+  describes the same review steps for an Agent request.
 
 ## Lever Settings and future scope
 

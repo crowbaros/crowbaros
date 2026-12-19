@@ -5,7 +5,11 @@ use super::own_act::ImageAct;
 use super::wire::{RequestOutcome, error_outcome, ok_reply};
 use crate::image_gen::{self, DirectProviderSpec, HttpTimeouts, ImageGenError, ValidatedImageRequest};
 use crate::log::Log;
-use crowbar_protocol::lever::{CancelCapabilityRequest, ErrorCode, GenerateImageRequest};
+use crowbar_protocol::lever::{
+    CancelCapabilityRequest, CapabilityAvailability, CapabilityResolvedTarget, ErrorCode, GenerateImageRequest,
+    ImageGenerationStatusWire, Reply, ThreadImageStatus,
+};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 pub(super) struct PreparedImageGeneration {
@@ -14,7 +18,63 @@ pub(super) struct PreparedImageGeneration {
     pub(super) request: ValidatedImageRequest,
 }
 
+fn thread_destination(image: ImageGenerationStatusWire, turn: u64, revision: u64) -> ThreadImageStatus {
+    match image.state {
+        CapabilityAvailability::Off => return ThreadImageStatus::Off,
+        CapabilityAvailability::Ambiguous => return ThreadImageStatus::Ambiguous,
+        CapabilityAvailability::Unavailable => return ThreadImageStatus::Unavailable,
+        CapabilityAvailability::Ready => (),
+    }
+    let Some(target) = image.resolved else {
+        return ThreadImageStatus::Unavailable;
+    };
+    let provider = match &target {
+        CapabilityResolvedTarget::Provider { provider, .. } => {
+            let Some(selected) = image.providers.iter().find(|p| &p.id == provider) else {
+                return ThreadImageStatus::Unavailable;
+            };
+            Some(selected)
+        }
+        CapabilityResolvedTarget::Harness { .. } => None,
+    };
+    let Ok(identity) = serde_json::to_vec(&(turn, revision, &target, provider)) else {
+        return ThreadImageStatus::Unavailable;
+    };
+    ThreadImageStatus::Ready {
+        target,
+        endpoint: provider.map(|p| p.base_url.clone()),
+        revision: format!("{:x}", Sha256::digest(identity)),
+    }
+}
+
 impl Service {
+    pub(super) fn handle_thread_image_status(&mut self, thread: &str) -> RequestOutcome {
+        let Some(turn) = self
+            .recorded()
+            .working_turn_number(thread)
+            .filter(|&turn| self.image_mode(thread, turn).is_some())
+        else {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Check image generation in a writable Agent turn.",
+            );
+        };
+        let status = if self.capabilities().provider_keys_busy() || !self.settings_file_unchanged() {
+            ThreadImageStatus::Unavailable
+        } else {
+            let status = self.capabilities().capability_status_snapshot();
+            if status.settings_error.is_some() {
+                ThreadImageStatus::Unavailable
+            } else {
+                thread_destination(status.image_generation, turn, self.project_revision())
+            }
+        };
+        RequestOutcome {
+            reply: Some(Reply::ThreadImageStatus(status).into()),
+            ..RequestOutcome::default()
+        }
+    }
+
     pub(super) fn submit_direct_image_generation(
         &mut self,
         peer_id: u64,

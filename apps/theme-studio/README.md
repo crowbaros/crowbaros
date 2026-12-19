@@ -296,19 +296,25 @@ and refresh with Ctrl+R.
 ## Agent artwork
 
 Choose **Agent artwork…** (Ctrl+Shift+I) at the start or below
-**Wallpapers**. The check sends no prompt or picture. When you open
-Studio from the launcher, it tells you if the Agent is unavailable or
-there is [no Model](docs/assets/agent-artwork-no-model.webp). With a
-Model ready, it directs you to [ask the Agent in a thread](docs/assets/agent-artwork-desktop.webp).
+**Wallpapers**. The check sends no prompt or picture. If image generation
+is off or unavailable, open Lever Settings. If **Automatic** finds several
+choices, choose a default there.
 
-Try “Draw a sunset over a bay for my desktop.” If the Agent opens
-Studio in its own workspace and just one harness is enabled, Studio
-can show whether [an image generator is listed](docs/assets/agent-artwork-offered.webp)
-or [none is listed](docs/assets/agent-artwork-unsupported.webp). With
-several harnesses, ask in the thread. The Agent
-[checks access](../../libs/crowbar-actions/README.md#agent-artwork)
-before drawing. Share only the words and pictures you want it to use.
-Opening a local picture in Studio keeps it on this computer.
+Describe the wallpaper, for example “A sunset over a quiet bay.”
+**Choose reference…** lets you include one picture. Check the Provider or
+Harness, the Model and the selected file before choosing **Generate**. Only the prompt and
+that reference go to the displayed Provider or Harness. The current draft
+and desktop stay private. Choose **Cancel** or press Escape while the
+picture is being made to stop the request and leave no new draft.
+After an error, **Check again** refreshes the destination without
+sending your prompt or reference. If the destination changes, review
+the new one before choosing **Generate** again. If generation is
+unavailable, **Generate locally…** opens the pattern editor without
+using your prompt or reference.
+
+Studio requests a 16:9 wallpaper and opens the result for review. It asks
+before leaving unsaved edits. You can also [ask the Agent](../../libs/crowbar-actions/README.md#agent-artwork)
+for a picture and open the resulting draft here.
 
 You can always use [**Generate**](#generate-a-wallpaper) to draw a
 wallpaper locally and [save your design](docs/assets/agent-artwork-local.webp)
@@ -316,8 +322,8 @@ offline without checking first.
 
 ![A sample sunset in Drafts with Review artwork selected, four color studies and the choices Discard and Keep draft.](docs/assets/agent-artwork-review.webp)
 
-1. Open **Drafts** (Ctrl+B). Press Ctrl+R if Studio was already open.
-   Choose the name the Agent gave you, marked **Review artwork**.
+1. To return to a result, open **Drafts** (Ctrl+B). Press Ctrl+R to
+   refresh and choose the design marked **Review artwork**.
 2. Inspect the picture, try the color studies or [preview the wallpaper](docs/assets/agent-artwork-preview.webp).
    **Keep draft** (Ctrl+S) saves this private draft with your edits.
    [**Discard…**](docs/assets/agent-artwork-discard.webp) asks before

@@ -284,7 +284,7 @@ fn checking_agent_artwork_offers_local_generation_without_a_picture_or_a_model(c
         assert_window_tree(cx)
             .find(
                 Role::Status,
-                "The Agent is unavailable. Use Generate for local wallpapers."
+                "Image generation is unavailable. Check Lever Settings or use Generate for local wallpapers."
             )
             .is_some()
     );

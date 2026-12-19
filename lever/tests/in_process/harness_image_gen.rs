@@ -1436,6 +1436,49 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
 }
 
 #[test]
+fn a_harness_wallpaper_offer_expires_on_the_next_turn_even_with_the_same_destination() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+    let (thread, _, _) = rig.start_thread_with_mode("opencode", "artwork", "ask-first");
+    let status = |rig: &mut Rig| {
+        rig.svc
+            .handle_thread_request(
+                81,
+                true,
+                &thread,
+                &json!({"op":"thread-image-status","thread":thread}),
+                &mut rig.log,
+            )
+            .reply
+            .unwrap()
+    };
+    let first = status(&mut rig);
+    assert_eq!(first["state"], "ready", "{first}");
+    assert_eq!(first["target"]["instance"], "builtin-antigravity");
+    assert_eq!(first["target"]["model"], "gemini-4-neon");
+    assert_eq!(first["target"]["capability_label"], "image-generator");
+    assert!(first.get("endpoint").is_none());
+    assert_eq!(first["revision"].as_str().unwrap().len(), 64);
+    assert_eq!(status(&mut rig), first);
+
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    rig.read_replies();
+    assert_eq!(status(&mut rig)["code"], "unauthorized");
+    let sent = rig
+        .person(1, json!({"op":"send","text":"An edit","thread":thread}))
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let second = status(&mut rig);
+    assert_eq!(second["state"], "ready", "{second}");
+    assert_eq!(second["target"], first["target"]);
+    assert_eq!(second["revision"].as_str().unwrap().len(), 64);
+    assert_ne!(second["revision"], first["revision"]);
+}
+
+#[test]
 fn antigravity_uses_the_pinned_gemini_provider_for_an_image_and_its_edit_and_restores_both_previews() {
     use crate::capabilities::{read_http_request, write_json_response};
     use base64::Engine as _;

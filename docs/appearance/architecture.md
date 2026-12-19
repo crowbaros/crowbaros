@@ -742,49 +742,58 @@ The source path and unconverted settings stay out of both.
 
 ### Agent artwork
 
-The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
-checks on demand. It gives the same-user Lever connection two seconds
-for the handshake and requests. `status` reports whether a Model is set
-up, whether a harness has started and which instances are enabled. The
-action accepts a ready or signed-in instance. A signed-out instance
-qualifies only if the free hosted Model flag is on and just one enabled
-harness can use it.
+For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+asks Lever for `capability-status` on the person's socket. It checks
+the peer UID and gives the handshake and check two seconds in total.
+Lever resolves the image generation capability. If it is off, unavailable
+or ambiguous, Theme Studio points to Lever Settings and offers the local
+procedural generator. Checking sends no thread history, prompt or image.
 
-The launcher supplies no thread, so Studio directs the person to ask
-the Agent. In a thread the action uses `CROWBAR_THREAD_ID` locally.
-It sends neither a thread ID nor a history request to Lever. It needs
-one enabled instance, or exactly one of the kind the Agent identifies
-as its own with `harness`. It never chooses a default or a recent Model.
-The [instance commands](../../lever/README.md#commands) reply must
-identify that instance, omit the thread and report a known list
-containing the skill or slash command `imagegen` or `generate-image`.
-Lever may start its usual discovery when commands are unknown.
+A ready response names the Model and either the Provider and its
+endpoint or the Harness instance. For a personal request, the action
+returns an offer digest covering the resolved target and, for a Provider,
+its full status, including the endpoint and credential name. The digest
+identifies the destination the person saw. It grants no access. Theme
+Studio checks the destination directly even when an Agent opened the app.
+It shows the recipient, prompt and optional reference before the
+person chooses **Generate**. The terminal takes the same offer.
+A fresh check on the generation connection must match before the action
+sends `generate-image`. It names the backend and the resolved Model and
+requests 16:9. Only the explicit prompt and one optional
+chosen image supply context. No Agent thread starts.
 
-Only the harness knows which tools work in the current turn. The
-[shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
-requires the Agent to confirm a working native generator and limit its
-input to the chosen brief and expressly shared images. The harness
-owns generation, stopping it and ignoring late results. The action
-sends no prompt or picture.
+The action supplies a unique request ID and a new output path in a
+private temporary directory. Lever checks the reference and generates
+the image. The action checks the reply against the request ID, destination,
+backend, Model and image limits. It verifies the regular file, size,
+format, dimensions and digest and uses the local draft picture decoder.
+The temporary output goes away on success or failure. Cancel, Escape,
+window close and terminal interruption signal cancellation. The worker
+checks for cancellation while waiting, sends `cancel-capability` for
+this request and ignores late results. Studio keeps the window open until
+the worker removes its temporary files. Cancellation and publication
+compete for a single decision immediately before the draft store's
+atomic rename. A cancelled request cannot publish a draft.
 
-The offer is a digest of the calling thread hint, instance ID, harness
-kind and advertised generator. It grants no access and cannot identify
-a turn or a Model change. Before each command lookup on return, the
-action computes the possible digests locally for the thread hint and
-the instance reported by Lever. Two generator names and two command
-types give four possibilities. If none matches, the action stops, since
-a lookup could start discovery on a different harness. If one matches,
-the action checks that the same command name and type still appear
-in the listing, in any order.
+In an Agent thread the [shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+uses Lever's permission-checked `generate_image` tool or the native
+generator when Lever defers to the same Harness. The action asks for
+`thread-image-status` on the person's socket. Lever checks the caller
+against the thread and its active writable turn. The reply gives only
+the availability or the resolved destination and a revision tied to
+that turn and its settings. Provider lists, key names, project folders
+and other settings stay private. The Agent's offer digest covers the
+thread ID, resolved target, any Provider endpoint and Lever's opaque
+revision. A returned file requires an offer from the same thread and
+turn. The action checks the offer before and after bounded import and
+once more under the appearance writer lock before publication. The last
+check has 250 ms. A lost offer or timeout discards the staged copy.
 
-A return checks the offer before and after the same bounded picture
-import as a local study. The draft store copies the bytes under a generic
-name, checks the digest and prepares revision 1 under a random ID. After
-acquiring the writer lock and staging the manifest, it checks the offer
-again immediately before publication. This last check has a 250 ms
-deadline. A lost offer or timeout discards the staged copy.
-The `artwork` marker distinguishes this trial from a saved draft. Like
-other imported pictures it stays out of [portable export](#portable-export).
+Both paths use a generic picture name, verify the staged copy and
+publish revision 1 under a random ID. The `artwork` marker keeps the
+picture in private draft review. It cannot reach a desktop preview,
+catalog save or Apply. Like other imported pictures it stays out of
+[portable export](#portable-export) even after Keep.
 
 Keep and Discard work without a harness. Both check the saved record,
 picture digest and file list under the appearance writer lock. Keep
@@ -1058,7 +1067,7 @@ Update the command, generated catalog and readers together.
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
-| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | Optional harness kind for the check and return, offer and picture on return, or trial ID to keep or cancel | Availability, a private draft for review, or the result of the decision |
+| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | No arguments to check, offer plus prompt and optional reference to generate, offer plus picture to return, or draft ID to keep or discard | Availability, a private draft for review, or the result of the decision |
 | [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
 | `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |

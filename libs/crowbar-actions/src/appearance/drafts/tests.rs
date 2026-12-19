@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod artwork;
 mod imports;
 
 use super::super::{AppearancePaths, tests::ONE_BLUE_PIXEL_PNG};

@@ -79,13 +79,15 @@ to dismiss the temporary choices. After choosing one, end any preview and
 use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../README.md#apply-a-draft)
 to add and select it in one reversible desktop change.
 
-[`crowbar theme artwork --json`](../README.md#agent-artwork) checks the
-enabled harness for a listed image generator. When the Agent knows its
-own harness kind, it passes `--harness KIND` on both the check and the
-return. It confirms access in this turn and returns a picture for
-review in Theme Studio. Use `theme artwork --keep ID` to
-save the trial as a private draft or `theme artwork --cancel ID` to
-discard it. Both work offline and leave the saved desktop alone.
+[`crowbar theme artwork --json`](../README.md#agent-artwork) checks Lever's
+image generation capability. Review the Provider or Harness and Model, then use
+`crowbar theme artwork --offer "$offer" --prompt "$prompt"` with an optional
+`--reference "$picture"` for one 16:9 wallpaper. Ctrl+C stops the request.
+In an Agent thread, use `generate_image` and return its result with
+`--offer "$offer" --image "$picture"`. Review the private draft in Theme
+Studio. Use `theme artwork --keep ID` to save the design or
+`theme artwork --cancel ID` to discard it. Both work offline and leave
+the desktop alone.
 
 ## Build and test
 

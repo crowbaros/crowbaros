@@ -282,6 +282,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
         | ClientRequest::CapabilityStatus
+        | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::GenerateImage(_)
@@ -527,6 +528,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
         "capability-status" => ClientRequest::CapabilityStatus,
+        "thread-image-status" => ClientRequest::ThreadImageStatus { thread: thread(value)? },
         "add-provider" | "update-provider" => {
             let provider = match value.get("provider").map(|raw| serde_json::from_value(raw.clone())) {
                 Some(Ok(provider)) => provider,
@@ -2009,6 +2011,7 @@ mod tests {
                 titles: TitleModel::default(),
             },
             ClientRequest::CapabilityStatus,
+            ClientRequest::ThreadImageStatus { thread: "t1".into() },
             ClientRequest::AddProvider {
                 provider: a_provider(),
                 api_key: Some(SecretValue::new("not-a-secret")),

@@ -288,6 +288,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ReviewTargets { .. }
         | WireReply::TitleModel { .. }
         | WireReply::CapabilityStatus(_)
+        | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)
         | WireReply::GeneratedImageLaunch { .. }
         | WireReply::ProjectList(_)

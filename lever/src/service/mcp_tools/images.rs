@@ -176,7 +176,7 @@ impl Service {
         broadcasts
     }
 
-    fn image_mode(&self, thread: &str, turn: u64) -> Option<String> {
+    pub(in crate::service) fn image_mode(&self, thread: &str, turn: u64) -> Option<String> {
         let recorded = self.recorded();
         let meta = recorded.meta(thread).ok()??;
         if recorded.read_only_thread(thread).ok()?.is_some()

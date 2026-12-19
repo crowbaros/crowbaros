@@ -35,7 +35,7 @@ conventions:
      - [`theme suggest`](#warmer-suggestions) (`mutates: true`, `needs_root: false`)
        prepares three private drafts or dismisses a set.
      - [`theme artwork`](#agent-artwork) (`mutates: true`, `needs_root: false`)
-       checks for a listed image generator and handles a returned picture.
+       checks Lever, generates or imports a picture for review and handles Keep or Discard.
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) apply a catalog design,
        [add and apply a chosen draft](#apply-a-draft) or choose a background.
@@ -1565,57 +1565,54 @@ imported pictures. Check permission before sharing the palette.
 
 #### Agent artwork
 
-For a request like “Draw a sunset over a bay for my desktop”, start in
-the asking Agent thread. Pass your own harness kind whenever you know
-it. Use the spelling in `crowbar describe`. For example, an Agent running
-in Codex can use `{"harness":"codex"}` or the following command.
-
-```sh
-crowbar theme artwork --harness codex --json
-```
-
-If you don't know your kind, omit `--harness` on both calls. The check
-then takes no arguments or just `{}` and needs one enabled harness.
-Never guess a harness or try another.
+Check Lever's image generation capability before sending anything.
+`crowbar theme artwork` shows the Provider or Harness, the exact Model
+and, for a Provider, the endpoint. The offer binds the request to those
+choices. Add `--json` for the following statuses. The check takes no arguments or `{}`.
 
 | `status` | Next step |
 | --- | --- |
-| `no-model` | No Model is available for the request. Offer local **Generate**. |
-| `unavailable` | The Agent or harness is unavailable. Offer **Generate**. |
-| `ask-agent` | Ask in a working Agent thread. A desktop app has no thread to pick on the person's behalf. |
-| `unknown` | The harness is ambiguous or the list is unconfirmed. If you omitted a known kind, pass it with `--harness`. Otherwise offer **Generate**. |
-| `unsupported` | No recognized generator is listed for this harness. Use **Generate**. |
-| `offered` | Check that the advertised generator is actually available to the Agent in this turn. |
+| `off` | Enable image generation in Lever Settings or use local **Generate**. |
+| `unavailable` | Check the connection and configuration in Lever Settings or use local **Generate**. |
+| `ambiguous` | **Automatic** found several choices. Pick a default in Lever Settings. |
+| `offered` | Inspect `target` and use the returned `offer` for the chosen destination. |
 
-The [Agent guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
-describes the sharing choice. The harness handles the request using only
-the chosen brief and any picture expressly shared for that purpose.
-The action never takes a prompt or gathers context from the desktop.
-If the person cancels, stop generation and ignore late results.
-
-For an `offered` reply, pass back its `offer` and the absolute local path
-to **one result** in the same turn. Repeat the same `--harness` if you
-supplied it, or put `harness` inside `returned` in JSON. The Codex
-example continues with
-`{"returned":{"harness":"codex","offer":"…","image":"/path/to/result.png"}}`
-or these commands.
+From the terminal, use the offer to request a 16:9 wallpaper. The action
+sends only the prompt and, if expressly chosen, one reference image.
+The prompt can take up to 16 KiB of UTF-8. Use an absolute path to a
+PNG, JPEG or WebP for the reference. Omit `--reference` to send only text.
 
 ```sh
-crowbar theme artwork --harness codex --offer "$offer" --image "$picture" --json
-crowbar theme drafts --json
+crowbar theme artwork --offer "$offer" --prompt "Sunset over a bay" --reference "$picture"
 ```
 
-The offer compares the calling thread, harness instance and listed
-generator without reading thread history. A return that no longer
-matches the thread or instance stops before looking up commands.
-A change or a timeout gives a conflict. Only the Agent can confirm
-access in the current turn.
-The [picture limits](../crowbar-theme/src/images.rs)
-are those for a local draft, including 64 MiB of source data, 16,384
-pixels per side and 40 megapixels. A successful return reports `review`,
-a unique `id`, a name and revision 1. The private trial appears in
-`theme drafts` with `artwork: true`. The summary omits the path, pixels
-and harness details. The trial stays available offline across restarts.
+The matching JSON is
+`{"generate":{"offer":"…","prompt":"Sunset over a bay","reference":"/path/to/coast.png"}}`.
+Ctrl+C cancels an active request. A changed destination requires another
+check. Errors, invalid pictures and cancelled requests leave no draft.
+
+In an Agent thread, follow the [wallpaper guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests).
+Use Lever's `generate_image` tool or the Harness's native generator when
+Lever defers to it. Direct generation is for the person. Return one
+picture in the asking thread with the same offer in the same turn.
+
+```sh
+crowbar theme artwork --offer "$offer" --image "$picture" --json
+```
+
+The matching JSON is
+`{"returned":{"offer":"…","image":"/path/to/result.png"}}`.
+Lever checks the calling process and its writable turn with
+`thread-image-status`. The offer binds the thread, turn and resolved
+destination without reading thread history. The action rechecks it
+before publishing the draft.
+
+Both paths use the [local picture limits](../crowbar-theme/src/images.rs).
+Lever also bounds generated images to 20 MiB, 8,192 pixels per side and
+33,554,432 pixels in total. A successful result reports `review`, a unique
+`id`, a name and revision 1. The private draft appears in `theme drafts`
+with `artwork: true`. The summary omits the prompt, paths, pixels and
+backend details. The draft stays available offline across restarts.
 
 Review it in [Theme Studio](../../apps/theme-studio/README.md#agent-artwork).
 Use the ID for **one** of these decisions, even after the thread ends.

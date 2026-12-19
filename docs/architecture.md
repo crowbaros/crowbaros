@@ -243,7 +243,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
-| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID and uses only `status` and `commands` for one instance, with no thread ID. Each check has two seconds, except the final check before publishing a draft, which has 250 ms. |
+| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
 | `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer, the vendor-app update check and Lever | D-Bus |
@@ -615,11 +615,11 @@ acquires the appearance writer. Saving a private draft ends the preview.
 The [suggestion action](appearance/architecture.md#warmer-suggestions)
 prepares three editable drafts from a palette without reading pictures
 or changing the desktop. [Agent artwork](appearance/architecture.md#agent-artwork)
-checks one enabled harness's advertised commands without reading thread
-history. The Agent checks access in the current turn and the harness
-handles generation. The action imports a returned file as a private
-trial through the local picture decoder. The person reviews and keeps
-the draft before trying the artwork on the desktop or applying it.
+checks Lever's image generation capability without reading thread history.
+Theme Studio and the terminal can request a wallpaper directly from the
+displayed destination. The Agent uses its thread's generator and returns
+one result. Both paths use the same bounded import and private review.
+The person keeps the draft before trying it on the desktop or applying it.
 A catalog save leaves activation separate.
 Applying a chosen draft checks its saved design and the reviewed desktop
 revision under the same writer lock, then installs the personal theme and
@@ -1357,6 +1357,9 @@ proposed work from what Lever supports today.
   `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
   Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,
   `capability-status` and `cancel-capability` over Lever's person socket.
+  On that socket an Agent process can ask for `thread-image-status`
+  for its own writable turn. Lever discloses the resolved destination
+  for a wallpaper offer and keeps the full settings private.
   `generate_image` stays out of `AUTO_ALLOWED_BUILTIN_TOOLS` so `ask-first`
   and `accept-edits` show the Provider/Harness, Model, prompt, any
   `reference_images` and output path before running; read-only, review, Side

@@ -254,7 +254,7 @@ pub fn run_json_streaming_in(
         ActionId::ThemeArtwork => {
             let parsed: ThemeArtworkArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Invalid arguments for theme artwork."))?;
-            serde_json::json!(parsed.run(appearance_paths()?)?)
+            serde_json::json!(parsed.run(appearance_paths()?, ctx.cancelled)?)
         }
         ActionId::ThemeSuggest => {
             let parsed: ThemeSuggestArgs = serde_json::from_value(args)

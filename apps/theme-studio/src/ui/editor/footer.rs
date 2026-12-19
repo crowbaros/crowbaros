@@ -133,7 +133,7 @@ impl Studio {
                 cx,
             );
             let title = match self.pending {
-                Some(Start::Blank) => "Discard & start",
+                Some(Start::Blank | Start::LocalWallpaper) => "Discard & start",
                 Some(Start::Import) => "Discard & import",
                 Some(Start::Open(_)) => "Discard & open",
                 Some(Start::Duplicate(_)) => "Discard & duplicate",
