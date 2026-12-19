@@ -976,6 +976,74 @@ fn typed_colors_tones_and_keyboard_picks_share_the_active_format_and_cursor(cx: 
 }
 
 #[gpui::test]
+fn one_undo_reverts_a_held_picker_key_but_separate_presses_stay_distinct(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n");
+    for starting in [true, false] {
+        if starting {
+            click(cx, "Custom…");
+        } else {
+            cx.simulate_keystrokes("ctrl-e tab tab tab");
+        }
+        let current = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let draft = studio.read(cx).design.as_ref().unwrap();
+                if starting {
+                    draft.accent.rgb()
+                } else {
+                    draft.colors().accent
+                }
+            })
+        };
+        let original = current(cx);
+        cx.simulate_keystrokes("down");
+        let single = current(cx);
+        assert_ne!(original, single);
+        let down = gpui::Keystroke::parse("down").unwrap();
+        for is_held in [false, true, true, true] {
+            let before = current(cx);
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: down.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.run_until_parked();
+            assert_ne!(current(cx), before);
+        }
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: down });
+        let end = current(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(current(cx), single);
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(current(cx), end);
+        cx.simulate_keystrokes("ctrl-z ctrl-z");
+        assert_eq!(current(cx), original);
+    }
+    let center = slider(cx, "Lightness and chroma");
+    let before = color_value(cx);
+    cx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Left, Modifiers::none());
+    let clicked = color_value(cx);
+    assert_ne!(before, clicked);
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("down").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert_ne!(color_value(cx), clicked);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(color_value(cx), clicked);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(color_value(cx), before);
+}
+
+#[gpui::test]
 fn dragging_a_sample_keeps_the_guide_still_and_measures_the_theme_accent(cx: &mut TestAppContext) {
     use crowbar_theme::editing::{ContrastTargets, measurements};
     use gpui::MouseButton::Left;

@@ -94,6 +94,7 @@ struct Session {
     history: History,
     starting: Option<StartingAccent>,
     before_pick: Option<String>,
+    held_edit: bool,
     roles: ScrollHandle,
     body: ScrollHandle,
     mapped: bool,
@@ -214,6 +215,7 @@ impl Workspace {
     }
 
     pub(super) fn record(&mut self, before: Snapshot) {
+        self.session.held_edit = false;
         let session = &mut self.session.history;
         if session.undo.len() == 128 {
             session.undo.remove(0);
@@ -356,24 +358,41 @@ impl Editor<'_> {
         true
     }
 
-    pub(super) fn pick(&mut self, event: ColorPick, w: &mut Window, cx: &mut Context<Studio>) {
-        self.colors.session.browsing = false;
-        if let Some(start) = &mut self.colors.session.starting {
-            start.preview = match event {
-                ColorPick::Preview(rgb) => Some(Rgb::from_color(rgb)),
-                ColorPick::Commit(_) | ColorPick::Cancel => None,
-            };
-            if let ColorPick::Commit(rgb) = event
-                && self.draft.accent.rgb() != rgb
-            {
-                self.colors.record(Snapshot::from(&*self.draft));
-                self.draft.accent = Rgb::from_color(rgb);
-                self.changed = true;
+    fn commit_pick(&mut self, rgb: u32, repeated: bool, w: &mut Window, cx: &mut Context<Studio>) {
+        let continuing = repeated && self.colors.session.held_edit;
+        let before = Snapshot::from(&*self.draft);
+        let value = Rgb::from_color(rgb);
+        let pointer = if let Some(start) = &mut self.colors.session.starting {
+            self.draft.accent = value;
+            start.preview.take().is_some()
+        } else {
+            let role = self.colors.role;
+            if role.rgb(&self.draft.colors()) != rgb {
+                let _ = self.draft.change_color(ColorChange::Set { role, value });
             }
-        } else if self.colors.open() && !self.colors.locked(self.draft) {
-            match event {
-                ColorPick::Preview(rgb) => {
-                    let colors = &mut self.colors;
+            self.colors.sync(self.draft, w, cx);
+            self.colors.session.before_pick.take().is_some()
+        };
+        self.changed = before != Snapshot::from(&*self.draft);
+        if self.changed && !continuing {
+            self.colors.record(before);
+        }
+        self.colors.session.held_edit = !pointer && (continuing || self.changed);
+    }
+
+    pub(super) fn pick(&mut self, event: ColorPick, w: &mut Window, cx: &mut Context<Studio>) {
+        let colors = &mut self.colors;
+        if !colors.customizing() && (!colors.open() || colors.locked(self.draft)) {
+            return;
+        }
+        colors.session.browsing = false;
+        match event {
+            ColorPick::Commit { rgb, repeated } => self.commit_pick(rgb, repeated, w, cx),
+            ColorPick::Preview(rgb) => {
+                colors.session.held_edit = false;
+                if let Some(start) = &mut colors.session.starting {
+                    start.preview = Some(Rgb::from_color(rgb));
+                } else {
                     colors
                         .session
                         .before_pick
@@ -381,21 +400,12 @@ impl Editor<'_> {
                     let value = colors.format.format(rgb);
                     colors.field.update(cx, |field, cx| field.set_value(value, w, cx));
                 }
-                ColorPick::Commit(rgb) => {
-                    self.colors.session.before_pick = None;
-                    let role = self.colors.role;
-                    if role.rgb(&self.draft.colors()) != rgb {
-                        self.change_color(ColorChange::Set {
-                            role,
-                            value: Rgb::from_color(rgb),
-                        });
-                    }
-                    self.colors.sync(self.draft, w, cx);
-                }
-                ColorPick::Cancel => {
-                    if let Some(value) = self.colors.session.before_pick.take() {
-                        self.colors.field.update(cx, |field, cx| field.set_value(value, w, cx));
-                    }
+            }
+            ColorPick::Cancel => {
+                if let Some(start) = &mut colors.session.starting {
+                    start.preview = None;
+                } else if let Some(value) = colors.session.before_pick.take() {
+                    colors.field.update(cx, |field, cx| field.set_value(value, w, cx));
                 }
             }
         }
@@ -440,6 +450,7 @@ impl Editor<'_> {
     }
 
     pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        self.colors.session.held_edit = false;
         if !self.colors.open() {
             self.draft_command(command, w, cx);
             return;

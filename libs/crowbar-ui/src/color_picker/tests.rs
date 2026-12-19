@@ -20,7 +20,7 @@ impl Render for Editor {
             UiPalette::default(),
             window,
             cx.listener(|this, event: &ColorPick, _, cx| {
-                if let ColorPick::Commit(rgb) = event {
+                if let ColorPick::Commit { rgb, .. } = event {
                     this.color = *rgb;
                 }
                 this.events.push(*event);
@@ -68,7 +68,10 @@ fn the_window_names_both_sliders_and_reports_live_values_and_focus(cx: &mut Test
     cx.read(|cx| {
         assert!(matches!(
             editor.read(cx).events.as_slice(),
-            [ColorPick::Commit(_), ColorPick::Commit(_)]
+            [
+                ColorPick::Commit { repeated: false, .. },
+                ColorPick::Commit { repeated: false, .. }
+            ]
         ));
     });
 }
@@ -101,7 +104,9 @@ fn drags_preview_until_one_release_even_outside_and_escape_restores_the_cursor(c
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(beyond, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(beyond, MouseButton::Left, Modifiers::default());
-    assert!(matches!(&events(cx)[3..], [ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit(b)] if a == b));
+    assert!(
+        matches!(&events(cx)[3..], [ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit { rgb: b, repeated: false }] if a == b)
+    );
     cx.read(|cx| {
         let selection = editor.read(cx).picker.0.selection.get();
         assert!((selection.chroma - max_srgb_chroma(selection.lightness, selection.hue)).abs() < 1e-8);
@@ -255,7 +260,7 @@ fn the_hue_rail_preserves_lightness_and_cancels_an_interrupted_drag(cx: &mut Tes
         let Editor { color, events, .. } = editor.read(cx);
         assert!(matches!(events.as_slice(), [
             ColorPick::Preview(_), ColorPick::Preview(_), ColorPick::Cancel,
-            ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit(b)
+            ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit { rgb: b, repeated: false }
         ] if a == b && b == color));
     });
 }

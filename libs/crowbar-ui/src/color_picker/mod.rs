@@ -23,7 +23,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorPick {
     Preview(u32),
-    Commit(u32),
+    Commit { rgb: u32, repeated: bool },
     Cancel,
 }
 
@@ -288,7 +288,14 @@ impl ColorPicker {
                 {
                     keyboard.0.selection.set(next);
                     cx.stop_propagation();
-                    listener(&ColorPick::Commit(next.rgb), w, cx);
+                    listener(
+                        &ColorPick::Commit {
+                            rgb: next.rgb,
+                            repeated: event.is_held,
+                        },
+                        w,
+                        cx,
+                    );
                 }
             })
     }
@@ -320,7 +327,14 @@ impl ColorPicker {
                 let next = drag.at(event.position);
                 release.0.selection.set(next);
                 cx.stop_propagation();
-                listener(&ColorPick::Commit(next.rgb), w, cx);
+                listener(
+                    &ColorPick::Commit {
+                        rgb: next.rgb,
+                        repeated: false,
+                    },
+                    w,
+                    cx,
+                );
             }
         });
     }

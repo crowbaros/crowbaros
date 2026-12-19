@@ -176,7 +176,7 @@ impl Custom {
                 state.accent_preview = state.chosen_key().map(|key| (key, session.color));
                 session.color.to_string()
             }
-            ColorPick::Commit(rgb) => {
+            ColorPick::Commit { rgb, .. } => {
                 let color = Accent::from_color(rgb);
                 custom.commit(color, state);
                 this.close_guard.keep_editing();

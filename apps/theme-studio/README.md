@@ -450,6 +450,7 @@ update **Desktop preview** and add one Undo step. Escape cancels a drag.
 Use arrows on either control, or hold Shift for larger steps. Home and
 End choose gray and the gamut edge on the plane, or 0° and 360° on the
 strip. Page Up and Page Down move hue by 30°. Each key sets the color.
+Undo reverses a held key in one step.
 
 | Format | Shortcut | Example |
 | --- | --- | --- |
