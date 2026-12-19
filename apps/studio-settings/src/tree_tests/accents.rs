@@ -620,6 +620,115 @@ fn an_invalid_custom_hex_cannot_save_the_last_valid_prefix(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn editing_custom_hex_during_close_confirmation_keeps_the_displayed_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#123456");
+    keypress(cx, "ctrl-q");
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_some());
+    click_control(cx, Role::TextInput, "Custom accent hex");
+    keypress(cx, "escape");
+    assert_eq!(hex_entry(cx), "#123456");
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_none());
+    keypress(cx, "ctrl-q");
+    replace_hex(cx, "#abc");
+    assert_eq!(hex_entry(cx), "#abc");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), original);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Save changes")
+            .unwrap()
+            .disabled
+    );
+    replace_hex(cx, "#123456");
+    keypress(cx, "ctrl-q");
+    replace_hex(cx, "#abcdef");
+    assert_eq!(hex_entry(cx), "#abcdef");
+    assert!(assert_window_tree(cx).find(Role::Button, "Discard & close").is_none());
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0xabcdef);
+}
+
+#[gpui::test]
+fn close_confirmation_cancels_an_accent_drag_and_restores_the_entry(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    for (axis, text) in [("Hue", "#ab"), ("Lightness and chroma", "#123456")] {
+        replace_hex(cx, text);
+        keypress(cx, "ctrl-q");
+        let scale = cx.update(|w, _| w.scale_factor());
+        let center = assert_window_tree(cx)
+            .find(Role::Slider, axis)
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_ne!(hex_entry(cx), text);
+        assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_none());
+        if axis == "Hue" {
+            keypress(cx, "ctrl-q");
+        } else {
+            assert!(!cx.update(|w, cx| view.update(cx, |this, cx| this.request_window_close(w, cx))));
+        }
+        cx.simulate_mouse_up(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        click_control(cx, Role::Button, "Keep editing");
+        assert_eq!(hex_entry(cx), text);
+        assert_eq!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Save changes")
+                .unwrap()
+                .disabled,
+            text == "#ab"
+        );
+    }
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0x123456);
+}
+
+#[gpui::test]
+fn an_external_accent_during_close_confirmation_does_not_swallow_the_next_paste(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    click_control(cx, Role::Switch, "Studio Mode");
+    keypress(cx, "ctrl-i");
+    keypress(cx, "ctrl-q");
+    publish_accent(&paths, "#c0ffee");
+    super::tests::notify(cx, &view, &paths);
+    click_control(cx, Role::Button, "Keep editing");
+    assert_eq!(hex_entry(cx), "#c0ffee");
+    click_control(cx, Role::TextInput, "Custom accent hex");
+    keypress(cx, "ctrl-a");
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("#112233".into())));
+    keypress(cx, "ctrl-v");
+    assert_eq!(hex_entry(cx), "#112233");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0x112233);
+}
+
+#[gpui::test]
 fn dismissing_invalid_hex_never_carries_the_prefix_into_a_theme_or_lock(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);

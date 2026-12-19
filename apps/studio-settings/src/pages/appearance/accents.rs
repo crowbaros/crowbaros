@@ -63,9 +63,10 @@ impl Controls {
     fn activate(this: &mut Settings, edit: Edit, window: &mut Window, cx: &mut Context<Settings>) {
         let page = &mut this.pages.appearance;
         let state = &mut page.state;
-        if state.in_flight() || state.load_error || this.close_guard.confirming_close {
+        if state.in_flight() || state.load_error {
             return;
         }
+        this.close_guard.keep_editing();
         let controls = &mut page.inspector.accents;
         match edit {
             Edit::Choose(CUSTOM) => {
@@ -96,7 +97,6 @@ impl Controls {
         }
         state.mark_changed();
         state.log_preview();
-        this.close_guard.keep_editing();
         cx.notify();
     }
 

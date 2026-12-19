@@ -314,17 +314,7 @@ impl Settings {
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.any_save_busy() {
-            return;
-        }
-        if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            window.focus(&self.keep_editing_focus, cx);
-            cx.notify();
-        } else if !self.pages.displays.revert_pending_mode_sync() {
-            self.page = PageId::Displays;
-            self.pages.displays.focus_revert(window, cx);
-            cx.notify();
-        } else {
+        if self.request_window_close(window, cx) {
             cx.quit();
         }
     }
@@ -334,6 +324,7 @@ impl Settings {
             return false;
         }
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
+            self.pages.appearance.cancel_accent_drag(cx);
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
             false

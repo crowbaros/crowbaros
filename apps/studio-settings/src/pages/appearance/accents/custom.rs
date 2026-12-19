@@ -71,7 +71,7 @@ impl Custom {
             let Some(session) = &mut controls.custom.session else {
                 return;
             };
-            if page.state.in_flight() || page.state.load_error || this.close_guard.confirming_close {
+            if page.state.in_flight() || page.state.load_error {
                 return;
             }
             match event {
@@ -82,11 +82,9 @@ impl Custom {
                         cx.notify();
                         return;
                     }
+                    this.close_guard.keep_editing();
                     match parsed {
-                        Ok(value) => {
-                            controls.custom.commit(value, &mut page.state);
-                            this.close_guard.keep_editing();
-                        }
+                        Ok(value) => controls.custom.commit(value, &mut page.state),
                         Err(_) => {
                             session.restore(&mut page.state);
                             if let Some(color) = picked_color(&page.state) {
@@ -98,6 +96,7 @@ impl Custom {
                     cx.notify();
                 }
                 TextInputEvent::Submit => Self::finish(this, w, cx),
+                TextInputEvent::Cancel if this.close_guard.confirming_close => this.dismiss_close_confirmation(w, cx),
                 TextInputEvent::Cancel => {
                     controls.cancel(&mut page.state, w, cx);
                 }
@@ -161,6 +160,7 @@ impl Custom {
     }
 
     fn finish(this: &mut Settings, w: &mut Window, cx: &mut Context<Settings>) {
+        this.close_guard.keep_editing();
         let page = &mut this.pages.appearance;
         let controls = &mut page.inspector.accents;
         if controls.can_save() {
@@ -190,9 +190,10 @@ impl Custom {
         let state = &mut page.state;
         let custom = &mut page.inspector.accents.custom;
         let Some(session) = &mut custom.session else { return };
-        if state.in_flight() || state.load_error || this.close_guard.confirming_close {
+        if state.in_flight() || state.load_error {
             return;
         }
+        this.close_guard.keep_editing();
         let value = match *event {
             ColorPick::Preview(rgb) => {
                 session
@@ -205,7 +206,6 @@ impl Custom {
             ColorPick::Commit { rgb, .. } => {
                 let color = Accent::from_color(rgb);
                 custom.commit(color, state);
-                this.close_guard.keep_editing();
                 color.to_string()
             }
             ColorPick::Cancel => {
@@ -314,14 +314,25 @@ impl Controls {
         }
     }
 
+    pub(in crate::pages::appearance) fn cancel_drag(
+        &mut self,
+        state: &mut AppearanceState,
+        cx: &mut Context<Settings>,
+    ) -> bool {
+        if !self.custom.picker.cancel_drag() {
+            return false;
+        }
+        self.custom.revert_drag(state, cx);
+        true
+    }
+
     pub(in crate::pages::appearance) fn cancel(
         &mut self,
         state: &mut AppearanceState,
         w: &mut Window,
         cx: &mut Context<Settings>,
     ) -> bool {
-        if self.custom.picker.cancel_drag() {
-            self.custom.revert_drag(state, cx);
+        if self.cancel_drag(state, cx) {
             return true;
         }
         let Some(session) = self.custom.session.take() else {

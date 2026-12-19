@@ -413,7 +413,9 @@ Esc during a drag restores its starting color. **Done** or Enter in the
 hex field keeps the choice in the draft. Esc in the open picker restores
 the previous choice. An incomplete or invalid hex value puts the
 original choice back in the draft. Correct the value, pick a color
-or press Esc before saving.
+or press Esc before saving. If Settings asks whether to discard changes
+during a drag, it restores the value from before the drag. Editing a
+visible accent control dismisses the question and keeps the draft.
 
 **Lock across themes** keeps the color you chose. If a theme needs a
 different fill for contrast, the inspector shows the adjusted color

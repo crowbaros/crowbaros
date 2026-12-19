@@ -1420,6 +1420,10 @@ impl AppearancePage {
         )
     }
 
+    pub(crate) fn cancel_accent_drag(&mut self, cx: &mut Context<Settings>) {
+        self.inspector.accents.cancel_drag(&mut self.state, cx);
+    }
+
     pub(crate) fn needs_footer(&self) -> bool {
         self.history.is_some() || self.state.needs_footer()
     }
