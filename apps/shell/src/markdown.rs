@@ -129,7 +129,7 @@ fn label_end(source: &str) -> Option<usize> {
     while let Some((index, ch)) = bytes.next() {
         match ch {
             b'\\' if code == 0 => {
-                bytes.next();
+                bytes.next_if(|&(_, ch)| ch.is_ascii_punctuation());
             }
             b'`' => {
                 let mut run = 1;
@@ -346,7 +346,7 @@ fn list_item(line: &str) -> Option<(usize, String, &str)> {
         }
         (format!("{}.", &trimmed[..digits]), &after[2..])
     };
-    Some((indent / 2, marker, rest.trim()))
+    Some((indent, marker, rest.trim()))
 }
 
 fn rule(line: &str) -> bool {
@@ -408,13 +408,12 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
             });
         } else if rule(trimmed) && paragraph.is_empty() {
             out.push(Block::Rule);
-        } else if let Some((depth, marker, text)) = list_item(raw) {
+        } else if let Some((indent, marker, text)) = list_item(raw) {
             end_paragraph(&mut paragraph, &mut out);
             let mut said = text.to_string();
             while let Some(next) = lines.peek() {
                 if next.trim().is_empty()
-                    || !next.starts_with(' ')
-                    || next.len() - next.trim_start().len() < depth * 2
+                    || next.len() - next.trim_start().len() <= indent
                     || list_item(next).is_some()
                     || fence(next).is_some()
                 {
@@ -425,7 +424,7 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
                 lines.next();
             }
             let item = Item {
-                depth,
+                depth: indent / 2,
                 marker,
                 line: line(&said),
             };
@@ -610,17 +609,30 @@ mod tests {
     }
 
     #[test]
-    fn a_dedented_line_is_not_a_continuation_of_a_deep_list_item() {
-        for depth in 1..=32 {
-            let indent = "  ".repeat(depth);
-            let source = format!("{indent}- nested\n{indent}  continued\n back at the margin");
-            let parsed = blocks(&source);
-            let [Block::List(items), Block::Paragraph(end)] = &parsed[..] else {
-                panic!("expected a list and a paragraph at depth {depth}");
-            };
-            assert_eq!(items[0].line.text, "nested\ncontinued");
-            assert_eq!(end.text, "back at the margin");
+    fn a_list_continuation_is_indented_past_its_marker() {
+        for spaces in 0..=32 {
+            let indent = " ".repeat(spaces);
+            for after in [spaces, spaces.saturating_sub(1)] {
+                let less = " ".repeat(after);
+                let source = format!("{indent}- nested\n{indent}  continued\n{less}back at the margin");
+                let parsed = blocks(&source);
+                let [Block::List(items), Block::Paragraph(end)] = &parsed[..] else {
+                    panic!("expected a list and a paragraph with {spaces} and {after} spaces");
+                };
+                assert_eq!(items[0].line.text, "nested\ncontinued");
+                assert_eq!(end.text, "back at the margin");
+            }
         }
+    }
+
+    #[test]
+    fn a_backslash_cannot_extend_a_link_label_over_a_line_break() {
+        let source = "[one\\\ntwo](guide.md)";
+        let [Block::Paragraph(parsed)] = &blocks(source)[..] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(parsed.text, source);
+        assert!(parsed.spans.iter().all(|span| span.look.link.is_none()));
     }
 
     #[test]
