@@ -287,3 +287,36 @@ fn invalid_prompts_and_cancelled_work_stop_before_contacting_lever() {
     );
     assert!(!session.paths.config_dir().exists());
 }
+
+#[test]
+fn generated_jpeg_dimensions_follow_the_displayed_orientation() {
+    use image::ImageEncoder as _;
+    let session = Session::new();
+    let status = fixture::harness();
+    let offer = session.offer(&status);
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+    let exif = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    encoder.set_exif_metadata(exif.to_vec()).unwrap();
+    encoder.encode_image(&image::RgbImage::new(18, 32)).unwrap();
+    for (width, height) in [(18, 32), (32, 18)] {
+        let generation = ArtworkGeneration::new(&offer, "Moonlight".to_owned(), None);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                session.serve(&status, |request, image| {
+                    *image = fixture::generated(request, &bytes, width, height).unwrap();
+                    image["mime_type"] = json!("image/jpeg");
+                })
+            });
+            generate_artwork(&session.paths, &generation, &|| false)
+        });
+        if width == 18 {
+            assert_eq!(result.unwrap_err().kind, ErrorKind::CorruptState);
+        } else {
+            let draft = open_draft(&session.paths, &result.unwrap().id).unwrap();
+            let preview = draft.pictures()[0].preview();
+            assert_eq!((preview.width, preview.height), (32, 18));
+        }
+        session.unchanged();
+    }
+}

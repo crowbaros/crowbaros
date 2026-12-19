@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{
     CancelCapabilityRequest, ClientRequest, ErrorCode, GenerateImageRequest, GeneratedImageResult, MAX_IMAGE_DIMENSION,
     MAX_IMAGE_PIXELS, MAX_IMAGE_PROMPT_BYTES, MAX_OUTPUT_IMAGE_BYTES, Reply, read_reply,
 };
+use image::{ImageDecoder as _, metadata::Orientation};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -231,10 +232,18 @@ fn verified(
     else {
         return Err(invalid());
     };
-    if metadata.len() != image.bytes
-        || format.to_mime_type() != image.mime_type
-        || reader.into_dimensions().map_err(|_| invalid())? != (image.width, image.height)
-    {
+    if metadata.len() != image.bytes || format.to_mime_type() != image.mime_type {
+        return Err(invalid());
+    }
+    let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
+    let (width, height) = decoder.dimensions();
+    let displayed = match decoder.orientation().map_err(|_| invalid())? {
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
+            (height, width)
+        }
+        _ => (width, height),
+    };
+    if displayed != (image.width, image.height) {
         return Err(invalid());
     }
     let draft = Draft::returned_artwork(output).map_err(|_| invalid())?;
