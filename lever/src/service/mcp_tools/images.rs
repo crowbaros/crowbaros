@@ -113,6 +113,12 @@ impl PendingImage {
 }
 
 impl Service {
+    pub(in crate::service) fn stop_thread_images(&mut self, thread: &str, reason: &str) -> Vec<Broadcast> {
+        let cancelled = self.pending_actions.cancel_thread_images(thread, reason);
+        self.reply_later_all(cancelled);
+        self.take_image_broadcasts()
+    }
+
     pub(in crate::service) fn stop_subagent_images(&mut self, thread: &str, subagent: &str) -> Vec<Broadcast> {
         let cancelled = self.pending_actions.cancel_subagent_images(thread, subagent);
         self.reply_later_all(cancelled);
@@ -132,11 +138,9 @@ impl Service {
         if recorded.working_mode(thread, turn) == Some(mode) {
             return Vec::new();
         }
-        let cancelled = self.pending_actions.cancel_thread_images(thread, CHANGED);
-        self.reply_later_all(cancelled);
         let mut broadcasts =
             self.withdraw_requests(|w| w.thread_id == thread && mcp::image_tool_title(&w.record.title), log);
-        broadcasts.extend(self.take_image_broadcasts());
+        broadcasts.extend(self.stop_thread_images(thread, CHANGED));
         broadcasts
     }
 
