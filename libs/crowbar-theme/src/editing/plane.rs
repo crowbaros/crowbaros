@@ -288,8 +288,6 @@ impl ColorPlan {
 pub struct ColorPlane {
     pub rgba: Vec<u8>,
     pub in_gamut: Vec<bool>,
-    /// Nearest pixel for each selectable interval that falls between pixel centers.
-    pub subpixel: Vec<usize>,
     pub passes: Vec<bool>,
     pub boundary: Vec<bool>,
 }
@@ -297,24 +295,30 @@ pub struct ColorPlane {
 impl ColorPlane {
     /// Sample both endpoints of each axis and mark passing pixels next to an in-gamut failure.
     pub fn render(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
+        Self::sample(width, height, hue, targets, false)
+    }
+
+    /// Trace a narrow second gamut interval and its contrast crossings at the nearest pixel in each row.
+    pub fn for_display(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
+        Self::sample(width, height, hue, targets, true)
+    }
+
+    fn sample(width: u16, height: u16, hue: f64, targets: &ContrastTargets, trace: bool) -> Self {
         let width = usize::from(width);
         let height = usize::from(height);
         let len = width * height;
         let mut plane = Self {
             rgba: Vec::with_capacity(len * 4),
             in_gamut: Vec::with_capacity(len),
-            subpixel: Vec::new(),
             passes: Vec::with_capacity(len),
             boundary: vec![false; len],
         };
         let hue = Hue::new(hue);
         let mut tints = HashMap::new();
+        let mut previous = None;
         for y in 0..height {
             let lightness = 1. - y as f64 / height.saturating_sub(1).max(1) as f64;
             let gamut = hue.gamut(lightness);
-            plane
-                .subpixel
-                .extend(gamut.subpixel_columns(width).map(|x| y * width + x));
             let mut edge = None;
             let mut sample = |c| {
                 let rgb = srgb(hue.linear(lightness, c));
@@ -349,6 +353,16 @@ impl ColorPlane {
                         plane.mark_edge(i, i - width);
                     }
                 }
+            }
+            if trace {
+                let current = gamut.thin_interval_column(width).map(|x| y * width + x);
+                if let Some(i) = current {
+                    plane.in_gamut[i] = true;
+                    if let Some(above) = previous {
+                        plane.mark_edge(i, above);
+                    }
+                }
+                previous = current;
             }
         }
         plane

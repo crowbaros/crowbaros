@@ -20,10 +20,7 @@ struct PlaneKey {
 
 impl PlaneKey {
     fn render(&self) -> Option<Arc<RenderImage>> {
-        let mut plane = ColorPlane::render(self.width, self.height, f64::from_bits(self.hue), &self.targets);
-        for i in plane.subpixel {
-            plane.in_gamut[i] = true;
-        }
+        let mut plane = ColorPlane::for_display(self.width, self.height, f64::from_bits(self.hue), &self.targets);
         for (i, pixel) in plane.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let [r, g, b, _] = *pixel;
             let color = from_rgb(r, g, b);
@@ -158,6 +155,28 @@ mod tests {
             assert_eq!(pixels[i][0], b, "row {y}");
             assert!(pixels[i - 1][0] < b && pixels[i + 1][0] < b);
         }
+    }
+
+    #[test]
+    fn the_contrast_line_crosses_the_thin_blue_interval_on_the_passing_side() {
+        use crowbar_theme::editing::rgb_to_oklch;
+        let hue = rgb_to_oklch(0x0000ff)[2];
+        let key = PlaneKey {
+            hue: hue.to_bits(),
+            width: 401,
+            height: 101,
+            canvas: 0,
+            targets: ContrastTargets::against([(0x808080, 4.5)], Vision::Standard),
+        };
+        let plane = ColorPlane::render(key.width, key.height, hue, &key.targets);
+        let image = key.render().unwrap();
+        let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        let failing = 77 * 401 + 159;
+        let passing = 78 * 401 + 152;
+        assert!(!plane.in_gamut[failing] && !plane.in_gamut[passing]);
+        assert!(!plane.passes[failing] && plane.passes[passing]);
+        assert_ne!(pixels[failing], [255; 4]);
+        assert_eq!(pixels[passing], [255; 4]);
     }
 
     #[test]
