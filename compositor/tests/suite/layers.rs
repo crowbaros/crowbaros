@@ -234,12 +234,13 @@ fn the_layer_shell_errors() {
     );
 }
 
-/// A layer surface may commit state, such as its input region, after it
-/// acknowledges its first configure and before its first buffer. Only a
-/// mapped surface that loses its buffer unmaps, so that buffer still maps it.
+/// A layer surface may commit state, such as its input region, before or
+/// after it acknowledges its first configure and before its first buffer.
+/// Only a mapped surface that loses its buffer unmaps, so that buffer still
+/// maps it.
 #[test]
 fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map() {
-    for commits in 1..=3 {
+    for (before_ack, after_ack) in (0..=2).flat_map(|before| (0..=2).map(move |after| (before, after))) {
         let compositor = Compositor::start();
         let mut shell = compositor.shell();
         let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
@@ -271,11 +272,13 @@ fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map
                 },
             )
             .unwrap();
-        shell.request(surface, wl_surface::Request::Commit).unwrap();
+        for _ in 0..=before_ack {
+            shell.request(surface, wl_surface::Request::Commit).unwrap();
+        }
         shell
             .wait_until(|client| client.layer_sizes.contains_key(&layer.0))
             .unwrap();
-        for _ in 0..commits {
+        for _ in 0..after_ack {
             shell.request(surface, wl_surface::Request::Commit).unwrap();
         }
         let size = shell.layer_sizes[&layer.0];
@@ -285,13 +288,13 @@ fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map
         let reply = shell.roundtrip();
         assert!(
             reply.is_ok(),
-            "after {commits} commit(s) without a buffer: {:?}",
+            "after {before_ack} commit(s) without a buffer before the acknowledgement and {after_ack} after: {:?}",
             shell.error
         );
         assert_eq!(
             compositor.screen(0).pixel(OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 - 1),
             Some(0xff20_4060),
-            "after {commits} commit(s) without a buffer the layer is not shown"
+            "after {before_ack} commit(s) without a buffer before the acknowledgement and {after_ack} after, the layer is not shown"
         );
     }
 }
