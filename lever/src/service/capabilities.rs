@@ -50,7 +50,7 @@ fn thread_destination(image: ImageGenerationStatusWire, turn: u64, revision: u64
 impl Service {
     pub(super) fn handle_thread_image_status(&mut self, thread: &str) -> RequestOutcome {
         let Some(turn) = self
-            .turns
+            .recorded()
             .working_turn_number(thread)
             .filter(|&turn| self.image_mode(thread, turn).is_some())
         else {
