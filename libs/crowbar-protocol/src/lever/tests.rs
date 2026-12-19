@@ -267,6 +267,7 @@ fn client_request_and_reply_roundtrip() {
             title: "Run ls".into(),
             state: "done".into(),
             detail: Some("ok".into()),
+            generated_image: None,
             at: Some(12),
             seq: None,
         },
@@ -2169,4 +2170,34 @@ fn thoughts_compactions_act_output_and_task_previews_roundtrip_and_stay_optional
     let mut updated_task = active_task.clone();
     updated_task.activity = Some("Checking diff".into());
     assert!(updated_task.supersedes(&active_task));
+}
+
+#[test]
+fn generated_previews_belong_to_the_act_and_launch_by_id_only() {
+    let mut act = json!({
+        "event":"act", "thread":"t-1", "turn":2, "act":"act-3", "kind":TOOL_GENERATE_IMAGE,
+        "title":"Generate image", "state":"done", "at":7, "order":3
+    });
+    let ordinary: Event = serde_json::from_value(act.clone()).unwrap();
+    assert_eq!(serde_json::to_value(ordinary).unwrap(), act);
+    for source in [json!({"provider":"Example"}), json!({"harness":"Example"})] {
+        act["generated_image"] = json!({
+            "id":"image-4", "width":1200, "height":600, "mime_type":"image/webp",
+            "source":source, "model":"Art", "thumbnail_base64":"cG5n"
+        });
+        let with_image: Event = serde_json::from_value(act.clone()).unwrap();
+        assert_eq!(serde_json::to_value(with_image).unwrap(), act);
+    }
+    for target in ["viewer", "files"] {
+        let mut request = json!({"op":"open-generated-image","thread":"t-1","id":"image-4","target":target});
+        let typed: ClientRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), request);
+        request["path"] = json!("/arbitrary.png");
+        assert!(serde_json::from_value::<ClientRequest>(request).is_err());
+    }
+    for status in ["opened", "missing", "changed", "unavailable"] {
+        let reply = json!({"reply":"generated-image-launch","thread":"t-1","id":"image-4","status":status});
+        let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), reply);
+    }
 }

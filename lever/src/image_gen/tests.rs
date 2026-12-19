@@ -1108,6 +1108,7 @@ fn preview_is_optional_above_the_byte_or_dimension_budget() {
         height: 1,
         sha256: String::new(),
         bytes: vec![0; MAX_PREVIEW_BYTES],
+        thumbnail: Vec::new(),
     };
     for (width, height, preview) in [(1920, 1920, true), (1921, 1, false), (1, 1921, false)] {
         image.width = width;
@@ -1118,4 +1119,27 @@ fn preview_is_optional_above_the_byte_or_dimension_budget() {
     image.height = 1;
     image.bytes.push(0);
     assert!(image_preview(&image).is_none());
+}
+
+#[test]
+fn generated_image_thumbnails_are_png_from_each_verified_format() {
+    use crowbar_protocol::lever::{MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+        for (width, height, expected) in [
+            (720, 360, (THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE / 2)),
+            (18, 50, (18, 50)),
+            (1, 512, (1, THUMBNAIL_MAX_EDGE)),
+        ] {
+            let bytes = encode_sample_image(width, height, format);
+            let image = validate::verify_output_image(&bytes).unwrap();
+            assert_eq!((image.width, image.height), (width, height));
+            assert!(image.thumbnail.len() <= MAX_THUMBNAIL_PNG_BYTES);
+            let preview = image::load_from_memory_with_format(&image.thumbnail, ImageFormat::Png).unwrap();
+            assert_eq!((preview.width(), preview.height()), expected);
+            if expected == (width, height) {
+                let original = image::load_from_memory_with_format(&bytes, format).unwrap();
+                assert_eq!(preview.into_rgba8(), original.into_rgba8());
+            }
+        }
+    }
 }

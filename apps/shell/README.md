@@ -39,7 +39,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -806,6 +806,14 @@ historical behavior evidence, not a current Fedora workflow.
   cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
   A turn's `turn.changes` file link stays visible after the answer without opening a burst.
   While a turn works, a collapsible active-turn footer (`Working for <elapsed>`, `working-footer:<turn>`) sits at the bottom below settled prose, collapsed earlier bursts, and inline agent rows. Inside it, live status rows for in-progress compaction (`Compacting…` / `Compacting for <elapsed>`), live reasoning (`thought:<id>`), and the current edit or tool (`act:<id>`) animate with a muted-to-foreground left-to-right shimmer wave that ticks only while a live row is visible in an open, connected drawer and falls back to steady text under reduced motion. Clicking the live reasoning row expands the streaming trace in real time; clicking a live command row expands an auto-scrolling stdout/stderr tail that stays pinned to the bottom edge until the person scrolls up and offers **Jump to live** (`tail-live:<key>`) to re-pin. Share reads show only `ShareAudit` metadata in live and settled details.
+  A completed `generate_image` act stays visible between work bursts. The
+  preview names the Model and Provider or Harness and gives the original
+  dimensions and format. Choose **Open in Viewer** on the preview or
+  **Reveal in Files**, or focus either button with Tab and use Enter or
+  Space. The shell gets the preview from Lever. It sends only the thread,
+  image ID and choice of app back to Lever. A moved or changed original
+  leaves the preview in place with a notice beside the action.
+  [Check the image gallery](../../lab/void/README.md#review-generated-images).
   Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
   mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
   or completion time. Clicking a native subagent row opens its prompt, acts, messages, and

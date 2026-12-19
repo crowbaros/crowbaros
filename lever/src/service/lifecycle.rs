@@ -335,6 +335,40 @@ impl Service {
         self.thread_files = Some(dir);
     }
 
+    pub(super) fn handle_open_generated_image(
+        &mut self,
+        peer_id: u64,
+        request: crowbar_protocol::lever::OpenGeneratedImage,
+    ) -> RequestOutcome {
+        use crowbar_protocol::lever::GeneratedImageLaunchStatus;
+        let status = match self.recorded().generated_image_file(&request.thread, &request.id) {
+            Ok(Some(file)) => {
+                if self.pending_actions.launch_generated_image(peer_id, &request, file) {
+                    return RequestOutcome::default();
+                }
+                GeneratedImageLaunchStatus::Unavailable
+            }
+            Ok(None) => GeneratedImageLaunchStatus::Missing,
+            Err(_) => GeneratedImageLaunchStatus::Unavailable,
+        };
+        RequestOutcome {
+            reply: Some(
+                WireReply::GeneratedImageLaunch {
+                    thread: request.thread,
+                    id: request.id,
+                    status,
+                }
+                .into(),
+            ),
+            ..RequestOutcome::default()
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_image_launcher_for_test(&mut self, socket: PathBuf) {
+        self.pending_actions.set_image_launcher(socket);
+    }
+
     pub(super) fn handle_read_attachment(&self, thread: &str, id: &str) -> RequestOutcome {
         match self.recorded().meta(thread) {
             Ok(Some(_)) => {}

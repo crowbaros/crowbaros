@@ -115,7 +115,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::GenerateImage(_)
         | ClientRequest::CancelCapability(_)
         | ClientRequest::TerminalText { .. } => PERSON,
-        ClientRequest::ResolveDraft { .. }
+        ClientRequest::OpenGeneratedImage(_)
+        | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
@@ -248,6 +249,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             documents: Vec::new(),
             delegate: None,
         },
+        ClientRequest::OpenGeneratedImage(crowbar_protocol::lever::OpenGeneratedImage {
+            thread: thread(),
+            id: "image-1".into(),
+            target: crowbar_protocol::lever::GeneratedImageTarget::Viewer,
+        }),
         ClientRequest::ReadAttachment {
             thread: thread(),
             id: "img-missing".into(),

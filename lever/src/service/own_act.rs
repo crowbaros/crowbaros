@@ -1,6 +1,7 @@
 //! An act Lever made itself for a thread, as the thread's record takes it.
 
-use crowbar_protocol::lever::{ActState, GeneratedImageResult};
+use crate::attachments::GeneratedImage;
+use crowbar_protocol::lever::ActState;
 
 /// An act Lever made itself for a thread, such as an input or a wait, and
 /// not one its harness reported.
@@ -18,11 +19,12 @@ pub(super) struct ImageAct {
     pub(super) turn: u64,
     pub(super) subagent: Option<String>,
     pub(super) provider: String,
+    pub(super) provider_name: String,
     pub(super) model: String,
 }
 
 pub(super) struct ImageRecord {
     pub(super) act: ImageAct,
     pub(super) status: &'static str,
-    pub(super) output: Option<GeneratedImageResult>,
+    pub(super) output: Option<GeneratedImage>,
 }

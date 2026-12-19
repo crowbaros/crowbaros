@@ -140,19 +140,24 @@ impl AgentSurface {
                         &self.code_view(cx),
                         &sel,
                     ),
-                    agent::WorkPart::Act(act) => self.act_row(
-                        controller,
-                        ActRowScope {
-                            turn: turn.turn,
-                            subagent: Some(&sub.id),
-                            turn_state: &sub_turn_state,
-                            focus_composer: !narrow,
-                        },
-                        act,
-                        p,
-                        &sel,
-                        cx,
-                    ),
+                    agent::WorkPart::Act(act) => match &act.generated_image {
+                        Some(card) => {
+                            self.generated_image(self.connected_thread(&controller.state), card, scroll, p, window, cx)
+                        }
+                        None => self.act_row(
+                            controller,
+                            ActRowScope {
+                                turn: turn.turn,
+                                subagent: Some(&sub.id),
+                                turn_state: &sub_turn_state,
+                                focus_composer: !narrow,
+                            },
+                            act,
+                            p,
+                            &sel,
+                            cx,
+                        ),
+                    },
                     agent::WorkPart::Steered(steer) => message_bubble(
                         &format!("sub-steer-{}-{part_ix}", sub.id),
                         steer.text.clone(),

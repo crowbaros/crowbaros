@@ -1,4 +1,5 @@
 use super::PendingActions;
+use crate::attachments::GeneratedImage;
 use crate::image_gen::{
     CancelHandle, DirectProviderSpec, HttpTimeouts, ImageCompletion, ImageGenError, ImageGenErrorKind,
     ValidatedImageRequest, execute_direct_image_generation,
@@ -6,7 +7,7 @@ use crate::image_gen::{
 use crate::service::own_act::{ImageAct, ImageRecord};
 use crate::service::wire::{PeerReply, error_reply, mcp_result};
 use crate::sys;
-use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, Reply};
+use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, GeneratedImageSource, Reply};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -381,12 +382,24 @@ impl PendingActions {
             let message = match (entry.act, done.result) {
                 (None, Ok(image)) => Reply::GeneratedImage(image.metadata).into(),
                 (None, Err(err)) => error_reply(err.kind.to_wire_code(), &err.message),
-                (Some(act), Ok(ImageCompletion { metadata, preview })) => {
+                (
+                    Some(act),
+                    Ok(ImageCompletion {
+                        metadata,
+                        preview,
+                        thumbnail,
+                    }),
+                ) => {
                     let text = serde_json::json!(metadata).to_string();
+                    let image = GeneratedImage {
+                        metadata,
+                        source: GeneratedImageSource::Provider(act.provider_name.clone()),
+                        thumbnail,
+                    };
                     self.capabilities.records.push(ImageRecord {
                         act,
                         status: "done",
-                        output: Some(metadata),
+                        output: Some(image),
                     });
                     mcp_result(true, text, preview)
                 }

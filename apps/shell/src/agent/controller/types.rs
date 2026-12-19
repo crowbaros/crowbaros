@@ -286,6 +286,7 @@ pub(crate) enum ThreadAction {
         turn: u64,
         thought: String,
     },
+    OpenGeneratedImage(crowbar_protocol::lever::OpenGeneratedImage),
     /// Load the next page of a truncated act detail from Lever.
     ReadAct {
         thread: String,

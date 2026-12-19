@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 from contextlib import contextmanager
 import json
 import os
@@ -89,12 +90,13 @@ def changed_frame(ppm, width, height, theme, previous, *, channels=8000):
     return rows if frames_differ(previous, rows, channels=channels) else None
 
 
-def exercise(binary, theme, place, width, text, env, log, directory, start):
+@contextmanager
+def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start):
     window = place == 'window'
     left, top, height = (128, 100, 760) if window else (1280 - width, 0, 960)
     area = f'{left},{top} {width}x{height}'
     grab = ['grim', '-g', area]
-    command = [binary, '--drawer-gallery', 'project-list', '--theme', theme, '--width', str(width),
+    command = [binary, '--drawer-gallery', scene, '--theme', theme, '--width', str(width),
                '--place', place, '--text', text]
 
     def run(*args):
@@ -119,6 +121,11 @@ def exercise(binary, theme, place, width, text, env, log, directory, start):
             run(*grab, str(path))
             print(path.name, flush=True)
 
+        yield run, capture, left, top
+
+
+def exercise(*args):
+    with gallery_scene('project-list', *args) as (run, capture, left, top):
         capture(0, 'folded')
         run('swaymsg', 'seat', 'seat0', 'cursor', 'set', str(left + 62), str(top + 72))
         run('swaymsg', 'seat', 'seat0', 'cursor', 'press', 'button1')
@@ -147,20 +154,37 @@ def exercise(binary, theme, place, width, text, env, log, directory, start):
         capture(9, 'rename', channels=3500)
 
 
+def generated_images(*args):
+    with gallery_scene('generated-image', *args) as (run, capture, _, _):
+        capture(0, 'inline')
+        run('wtype', '-M', 'shift', '-s', '80', '-k', 'Tab', '-s', '100', '-k', 'Tab', '-m', 'shift')
+        capture(1, 'files', channels=300)
+        run('wtype', '-M', 'shift', '-s', '80', '-k', 'Tab', '-m', 'shift')
+        capture(2, 'viewer', channels=300)
+    with gallery_scene('generated-image-missing', *args) as (_, capture, _, _):
+        capture(3, 'missing')
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
+    options = parser.parse_args()
+    prefix, check, steps = ('generated-images', generated_images, 4) if options.generated_images else (
+        'project', exercise, 10)
+
     for program in ('sway', 'swaymsg', 'wtype', 'grim'):
         if not shutil.which(program):
             raise SystemExit(f'The project gallery needs {program} on PATH')
     binary = build()
-    directory = Path('.lab') / time.strftime('project-gallery-%Y%m%d-%H%M%S')
+    directory = Path('.lab') / time.strftime(f'{prefix}-gallery-%Y%m%d-%H%M%S')
     directory.mkdir(parents=True)
     print(directory.resolve(), flush=True)
     with (directory / 'gallery.log').open('w') as log, display(log) as env:
         start = 1
         for theme in THEMES:
             for place, width, text in LAYOUTS:
-                exercise(binary, theme, place, width, text, env, log, directory, start)
-                start += 10
+                check(binary, theme, place, width, text, env, log, directory, start)
+                start += steps
 
 
 if __name__ == '__main__':

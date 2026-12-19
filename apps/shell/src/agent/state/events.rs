@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
-    AgentEvent, DISCONNECTED, ErrorCode, LastPick, Mark, QueuedState, RequestState, SubagentMessage, SubagentState,
-    Thought, Turn, TurnState, calm_turn_error, unix_now,
+    AgentEvent, DISCONNECTED, ErrorCode, GeneratedImageCard, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
+    SubagentMessage, SubagentState, Thought, Turn, TurnState, calm_turn_error, unix_now,
 };
 use super::AgentState;
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
@@ -10,6 +10,28 @@ use std::sync::Arc;
 const MAX_LIVE_ACT_OUTPUT_BYTES: usize = 64 * 1024;
 
 impl AgentState {
+    fn generated_images_mut(&mut self) -> impl Iterator<Item = &mut GeneratedImageCard> {
+        self.turns
+            .iter_mut()
+            .flat_map(|turn| {
+                turn.acts
+                    .iter_mut()
+                    .chain(turn.subagents.iter_mut().flat_map(|sub| &mut sub.acts))
+            })
+            .filter_map(|act| act.generated_image.as_mut())
+    }
+
+    pub(crate) fn begin_image_launch(&mut self, id: &str, started: std::time::Instant) -> bool {
+        let Some(card) = self.generated_images_mut().find(|card| card.image.id == id) else {
+            return false;
+        };
+        if matches!(card.launch, ImageLaunch::Opening(_)) {
+            return false;
+        }
+        card.launch = ImageLaunch::Opening(started);
+        true
+    }
+
     pub(crate) fn sign_in_launched(&self) -> bool {
         self.sign_in_launched
     }
@@ -273,6 +295,11 @@ impl AgentState {
                 changed
             }
             AgentEvent::Disconnected => {
+                for card in self.generated_images_mut() {
+                    if matches!(card.launch, ImageLaunch::Opening(_)) {
+                        card.launch = ImageLaunch::Unavailable;
+                    }
+                }
                 self.loading = false;
                 let changed = self.connected
                     || self.sending
@@ -581,6 +608,30 @@ impl AgentState {
                     return true;
                 }
                 false
+            }
+            AgentEvent::GeneratedImageLaunch {
+                thread,
+                id,
+                started,
+                status,
+            } => {
+                use crowbar_protocol::lever::GeneratedImageLaunchStatus;
+                if self.thread() != Some(&thread) {
+                    return false;
+                }
+                let Some(card) = self
+                    .generated_images_mut()
+                    .find(|card| card.image.id == id && card.launch == ImageLaunch::Opening(started))
+                else {
+                    return false;
+                };
+                card.launch = match status {
+                    GeneratedImageLaunchStatus::Opened => ImageLaunch::Ready,
+                    GeneratedImageLaunchStatus::Missing => ImageLaunch::Missing,
+                    GeneratedImageLaunchStatus::Changed => ImageLaunch::Changed,
+                    GeneratedImageLaunchStatus::Unavailable => ImageLaunch::Unavailable,
+                };
+                true
             }
             AgentEvent::Act { thread, turn, mut act } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {

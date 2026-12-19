@@ -17,6 +17,7 @@ impl AgentController {
                 | ThreadAction::Thought(_)
                 | ThreadAction::ReadThought { .. }
                 | ThreadAction::ReadAct { .. }
+                | ThreadAction::OpenGeneratedImage(_)
                 | ThreadAction::Context(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
@@ -826,6 +827,26 @@ impl AgentController {
                     turn,
                     thought,
                     offset,
+                }));
+            }
+            ThreadAction::OpenGeneratedImage(request) => {
+                if self.state.list_view() || !self.state.connected() {
+                    return false;
+                }
+                let started = std::time::Instant::now();
+                let accepted = if self.state.thread() == Some(&request.thread) {
+                    self.state.begin_image_launch(&request.id, started)
+                } else {
+                    self.in_hand
+                        .review
+                        .begin_image_launch(&self.state, &request.thread, &request.id, started)
+                };
+                if !accepted {
+                    return false;
+                }
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenGeneratedImage {
+                    request,
+                    started,
                 }));
             }
             ThreadAction::ReadAct {

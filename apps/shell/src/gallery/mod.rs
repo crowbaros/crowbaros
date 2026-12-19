@@ -62,9 +62,11 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 73] = [
+pub(crate) const SCENES: [&str; 75] = [
     "thread",
     "thread-more",
+    "generated-image",
+    "generated-image-missing",
     "timeline",
     "timeline-expanded",
     "live-reasoning",

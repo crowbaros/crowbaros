@@ -879,6 +879,7 @@ mod tests {
             "crowbar: delegate",
         ] {
             turn.acts.push(ActRecord {
+                generated_image: None,
                 id: title.into(),
                 kind: "other".into(),
                 title: title.into(),
@@ -897,6 +898,7 @@ mod tests {
     fn includes_turns_acts_and_steers_in_order() {
         let mut t1 = sample_turn(1, "Let's build a note app", "Sure, let's pick a layout.");
         t1.acts.push(ActRecord {
+            generated_image: None,
             id: "act-1".into(),
             kind: "command".into(),
             title: "ls".into(),
@@ -993,6 +995,7 @@ mod tests {
         let mut t1 = sample_turn(1, "Run tests", "One test failed.");
         let detail = format!("HEAD_NOISE {} error[E0425]: TAIL_EXIT_VERDICT", "é".repeat(3_500));
         t1.acts.push(ActRecord {
+            generated_image: None,
             id: "act-1".into(),
             kind: "command".into(),
             title: "cargo test".into(),
@@ -1022,6 +1025,7 @@ mod tests {
         let mut t2 = sample_turn(2, "LATEST_QUESTION_MARKER", "LATEST_ANSWER_MARKER");
         for i in 0..45 {
             t2.acts.push(ActRecord {
+                generated_image: None,
                 id: format!("act-{i}"),
                 kind: "command".into(),
                 title: format!("step-{i}"),

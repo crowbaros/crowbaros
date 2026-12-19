@@ -38,7 +38,7 @@ impl AgentSurface {
         let body = {
             let controller = controller.clone();
             let parent = parent.clone();
-            reading.rows(self, parent.turns().len(), window, cx, move |surface, range, _, cx| {
+            reading.rows(self, parent.turns().len(), window, cx, move |surface, range, w, cx| {
                 let reading = &surface.scroll.beside;
                 let sel = surface.selection_render_ctx(&controller.state, &reading.handle, p, cx);
 
@@ -158,6 +158,16 @@ impl AgentSurface {
                             }
                             agent::TimelineItem::TaskGroup(group) => {
                                 record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
+                            }
+                            agent::TimelineItem::GeneratedImage(card) => {
+                                record = record.child(surface.generated_image(
+                                    surface.connected_thread(&parent),
+                                    card,
+                                    &reading.handle,
+                                    p,
+                                    w,
+                                    cx,
+                                ));
                             }
                             agent::TimelineItem::Thought(thought) => {
                                 let headline = thought.headline();

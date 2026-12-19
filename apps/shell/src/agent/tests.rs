@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod generated_image;
+
 use super::state::*;
 use super::transport::{
     INIT_DEADLINE, load_saved_thread, save_active_thread, start, start_with_options, start_with_stream_clone,
@@ -292,6 +294,7 @@ fn parses_every_lever_surface_message() {
             thread: "t-1".into(),
             turn: 1,
             act: Act {
+                generated_image: None,
                 id: "act-a".into(),
                 kind: "edit".into(),
                 title: "Edit main.rs".into(),
@@ -409,6 +412,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             thread: "t-abc".into(),
             turn: 1,
             act: Act {
+                generated_image: None,
                 id: "act-1".into(),
                 kind: "command".into(),
                 title: "shell".into(),
@@ -426,6 +430,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             thread: "t-abc".into(),
             turn: 1,
             act: Act {
+                generated_image: None,
                 id: "act-1".into(),
                 kind: "command".into(),
                 title: "id -un".into(),
@@ -1740,6 +1745,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
 #[test]
 fn terminal_turn_never_displays_unfinished_act_as_working() {
     let working_act = Act {
+        generated_image: None,
         id: "a1".into(),
         kind: "command".into(),
         title: "sleep 10".into(),
@@ -1750,6 +1756,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         cut_bytes: None,
     };
     let pending_act = Act {
+        generated_image: None,
         id: "a2".into(),
         kind: "command".into(),
         title: "ls".into(),
@@ -1760,6 +1767,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
         cut_bytes: None,
     };
     let stopped_err_act = Act {
+        generated_image: None,
         id: "a3".into(),
         kind: "command".into(),
         title: "sleep 45".into(),
@@ -8017,6 +8025,7 @@ fn work_burst_summary_orders_clauses_by_first_appearance_and_picks_representativ
     use super::types::{Thought, WorkBurstIcon, WorkEntry, format_work_burst_summary};
 
     let make = |id: &str, kind: &str, title: &str, state: ActState| Act {
+        generated_image: None,
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -8136,6 +8145,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
     let at_p3 = at_p2 + p2.len() + 2;
 
     let act = |id: &str, kind: &str, title: &str, at: Option<usize>| Act {
+        generated_image: None,
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -8365,6 +8375,7 @@ fn wire_and_state_apply_thoughts_act_output_compactions_and_thought_paging() {
 #[test]
 fn share_audit_acts_inside_work_bursts_never_leak_raw_clipboard_or_selection_text() {
     let make = |id: &str, title: &str, detail: &str| Act {
+        generated_image: None,
         id: id.into(),
         kind: "other".into(),
         title: title.into(),
@@ -8473,6 +8484,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         delegate: None,
         acts: vec![
             Act {
+                generated_image: None,
                 id: "a1".into(),
                 kind: "command".into(),
                 title: "first".into(),
@@ -8483,6 +8495,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
                 cut_bytes: None,
             },
             Act {
+                generated_image: None,
                 id: "a2".into(),
                 kind: "command".into(),
                 title: "second".into(),
@@ -8493,6 +8506,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
                 cut_bytes: None,
             },
             Act {
+                generated_image: None,
                 id: "a3".into(),
                 kind: "command".into(),
                 title: "after-sub".into(),
@@ -8584,6 +8598,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
     turn.answer = "Short cut…".into();
     turn.cut_answer = Some(1000);
     turn.acts = vec![Act {
+        generated_image: None,
         id: "a-late".into(),
         kind: "command".into(),
         title: "late".into(),
@@ -8682,6 +8697,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
     let answer = "Alpha.\n\nBeta.\n\nGamma.".to_string();
     let offsets = [None, Some(0usize), Some(8), Some(15)];
+    let image = generated_image::completed_act();
 
     for has_compaction in [false, true] {
         for &act_at in &offsets {
@@ -8697,6 +8713,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             delegate: None,
                             acts: vec![
                                 Act {
+                                    generated_image: None,
                                     id: "a1".into(),
                                     kind: "command".into(),
                                     title: "cmd1".into(),
@@ -8707,6 +8724,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                     cut_bytes: None,
                                 },
                                 Act {
+                                    generated_image: None,
                                     id: "legacy".into(),
                                     kind: "other".into(),
                                     title: "Compact context".into(),
@@ -8717,6 +8735,11 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                     cut_bytes: None,
                                 },
                                 Act {
+                                    at: act_at,
+                                    ..image.clone()
+                                },
+                                Act {
+                                    generated_image: None,
                                     id: "a2".into(),
                                     kind: "read".into(),
                                     title: "f.rs".into(),
@@ -8819,6 +8842,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
                         for item in &items {
                             match item {
+                                TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),
                                 TimelineItem::Compaction(_) => seen_compactions += 1,
                                 TimelineItem::LegacyCompaction(_) => seen_legacy += 1,
                                 TimelineItem::Thought(_) => seen_thoughts += 1,
@@ -8843,7 +8867,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             }
                         }
 
-                        assert_eq!(seen_acts, vec!["a1", "a2"]);
+                        assert_eq!(seen_acts, vec!["a1", "image-sunset", "a2"]);
                         assert_eq!(seen_thoughts, 1);
                         assert_eq!(seen_compactions, usize::from(has_compaction));
                         assert_eq!(seen_legacy, usize::from(!has_compaction));
@@ -9099,6 +9123,7 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
     }
 
     let make_act = |kind: &str, title: &str, state: ActState| Act {
+        generated_image: None,
         id: "a-1".into(),
         kind: kind.into(),
         title: title.into(),

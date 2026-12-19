@@ -1,11 +1,13 @@
 //! Persisted image and document attachments sent by the person with a message or quote.
 
+pub(crate) mod previews;
+
 use crate::fulcrum::{decode_base64, downscale_rgba_bilinear, encode_base64, encode_png_with};
 use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
 use crowbar_protocol::lever::{
-    DocumentAttachmentWire, ImageAttachmentWire, MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument,
-    SendImage,
+    DocumentAttachmentWire, GeneratedImageResult, GeneratedImageSource, ImageAttachmentWire, MAX_DOCUMENT_BYTES,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
@@ -16,7 +18,6 @@ const MIME_SNIFF_BYTES: usize = 8192;
 const STREAM_COPY_BUF_BYTES: usize = 8192;
 
 pub(crate) const MAX_ATTACHMENT_EDGE: u32 = 1920;
-pub(crate) const THUMBNAIL_MAX_EDGE: u32 = 240;
 pub(crate) const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_LABEL_CHARS: usize = 128;
@@ -53,6 +54,15 @@ impl PreparedImage {
     }
 }
 
+pub(crate) fn is_plain_thread_id(thread: &str) -> bool {
+    !thread.is_empty()
+        && thread.len() <= 128
+        && !thread.starts_with('.')
+        && thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub(crate) fn is_plain_attachment_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -71,6 +81,46 @@ fn fit_edge(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     let new_w = ((f64::from(width) * scale).round() as u32).max(1);
     let new_h = ((f64::from(height) * scale).round() as u32).max(1);
     (new_w, new_h)
+}
+
+pub(crate) fn generated_thumbnail_png(image: image::DynamicImage) -> Result<Vec<u8>, String> {
+    let (width, height) = (image.width(), image.height());
+    if let Some(rgba) = image.as_rgba8() {
+        return thumbnail_png(width, height, rgba);
+    }
+    let (thumb_w, thumb_h) = fit_edge(width, height, THUMBNAIL_MAX_EDGE);
+    let small = if (thumb_w, thumb_h) == (width, height) {
+        image
+    } else {
+        image.thumbnail_exact(thumb_w, thumb_h)
+    };
+    encode_thumbnail_png(thumb_w, thumb_h, &small.into_rgba8())
+}
+
+fn thumbnail_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let (thumb_w, thumb_h) = fit_edge(width, height, THUMBNAIL_MAX_EDGE);
+    let scaled;
+    let pixels = if (thumb_w, thumb_h) == (width, height) {
+        rgba
+    } else {
+        scaled = downscale_rgba_bilinear(rgba, width, height, thumb_w, thumb_h);
+        &scaled
+    };
+    encode_thumbnail_png(thumb_w, thumb_h, pixels)
+}
+
+fn encode_thumbnail_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let png = encode_png_with(width, height, rgba, png::ColorType::Rgba, png::Compression::Fast, None)?;
+    if png.len() > MAX_THUMBNAIL_PNG_BYTES {
+        return Err("The image preview is too large.".into());
+    }
+    Ok(png)
+}
+
+pub(crate) struct GeneratedImage {
+    pub(crate) metadata: GeneratedImageResult,
+    pub(crate) source: GeneratedImageSource,
+    pub(crate) thumbnail: Vec<u8>,
 }
 
 fn sanitize_label(label: Option<&str>) -> Option<String> {
@@ -191,20 +241,7 @@ pub(crate) fn prepare_send_images(images: &[SendImage]) -> Result<Vec<PreparedIm
         } else {
             (src_w, src_h, src_rgba, raw_bytes)
         };
-        let (thumb_w, thumb_h) = fit_edge(width, height, THUMBNAIL_MAX_EDGE);
-        let thumb_rgba = if thumb_w == width && thumb_h == height {
-            rgba
-        } else {
-            downscale_rgba_bilinear(&rgba, width, height, thumb_w, thumb_h)
-        };
-        let thumb_png = encode_png_with(
-            thumb_w,
-            thumb_h,
-            &thumb_rgba,
-            png::ColorType::Rgba,
-            png::Compression::Fast,
-            None,
-        )?;
+        let thumb_png = thumbnail_png(width, height, &rgba)?;
         let data_base64 = encode_base64(&png_bytes);
         let thumbnail_base64 = encode_base64(&thumb_png);
         out.push(PreparedImage {
@@ -644,6 +681,36 @@ mod tests {
             }
         }
         encode_png_with(width, height, &rgba, png::ColorType::Rgba, png::Compression::Fast, None).unwrap()
+    }
+
+    #[test]
+    fn previews_fit_without_enlargement_or_losing_a_thin_dimension() {
+        let edge = THUMBNAIL_MAX_EDGE;
+        for long in 1..=crowbar_protocol::lever::MAX_IMAGE_DIMENSION {
+            for short in [1, (long / 3).max(1), long.div_ceil(2), edge.min(long), long] {
+                let (width, height) = fit_edge(long, short, edge);
+                assert_eq!((height, width), fit_edge(short, long, edge));
+                assert_eq!(width, long.min(edge));
+                assert!((1..=short.min(edge)).contains(&height));
+                let error = (height * long).abs_diff(width * short);
+                assert!(error <= long / 2 || (height == 1 && width * short < long));
+            }
+        }
+    }
+
+    #[test]
+    fn even_incompressible_pixels_fit_the_png_budget_with_transparency_intact() {
+        let size = THUMBNAIL_MAX_EDGE;
+        let mut state = 19u64;
+        let rgba = (0..size * size * 4)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 32) as u8
+            })
+            .collect::<Vec<_>>();
+        let png = thumbnail_png(size, size, &rgba).unwrap();
+        assert!(png.len() <= MAX_THUMBNAIL_PNG_BYTES);
+        assert_eq!(decode_png_rgba(&png).unwrap(), (size, size, rgba));
     }
 
     #[test]

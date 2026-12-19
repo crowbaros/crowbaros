@@ -33,6 +33,37 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+fn generated_image(
+    store: &Store,
+    row: &rusqlite::Row<'_>,
+    at: usize,
+) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::GeneratedImageWire>>> {
+    use crowbar_protocol::lever::{GeneratedImageSource, GeneratedImageWire};
+    let Some(id) = row.get::<_, Option<String>>(at)? else {
+        return Ok(None);
+    };
+    let source = match row.get(at + 4)? {
+        Some(name) => GeneratedImageSource::Provider(name),
+        None => GeneratedImageSource::Harness(row.get(at + 5)?),
+    };
+    let thread = row.get_ref(at + 7)?.as_str()?;
+    let digest = row.get_ref(at + 8)?.as_blob()?;
+    let thumbnail_base64 = store
+        .path()
+        .parent()
+        .and_then(|state| crate::attachments::previews::read(state, thread, &id, digest))
+        .unwrap_or_default();
+    Ok(Some(Box::new(GeneratedImageWire {
+        id,
+        mime_type: row.get(at + 1)?,
+        width: row.get(at + 2)?,
+        height: row.get(at + 3)?,
+        source,
+        model: row.get(at + 6)?,
+        thumbnail_base64,
+    })))
+}
+
 /// Minimum base64 characters starting with an image magic signature treated as
 /// an encoded image payload (the smallest valid 1x1 PNG is 67 bytes = 92
 /// base64 chars; 48 chars catches even partial payloads without

@@ -61,6 +61,7 @@ pub(crate) struct VerifiedOutputImage {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) sha256: String,
+    pub(crate) thumbnail: Vec<u8>,
     pub(crate) bytes: Vec<u8>,
 }
 
@@ -413,7 +414,7 @@ fn decode_and_verify_dimensions(
     bytes: &[u8],
     format: VerifiedImageFormat,
     label: &str,
-) -> Result<(u32, u32), ImageGenError> {
+) -> Result<image::DynamicImage, ImageGenError> {
     let complete = match format {
         VerifiedImageFormat::Png => bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"),
         VerifiedImageFormat::Jpeg => bytes.ends_with(b"\xff\xd9"),
@@ -477,7 +478,7 @@ fn decode_and_verify_dimensions(
             format!("{label} decoded dimensions did not match header."),
         ));
     }
-    Ok((width, height))
+    Ok(decoded)
 }
 
 pub(crate) fn load_reference_images(paths: &[PathBuf]) -> Result<Vec<VerifiedReferenceImage>, ImageGenError> {
@@ -576,7 +577,9 @@ pub(crate) fn verify_output_image(bytes: &[u8]) -> Result<VerifiedOutputImage, I
             "Provider returned non-image bytes (expected PNG, JPEG, or WebP).",
         ));
     };
-    let (width, height) = decode_and_verify_dimensions(bytes, format, "Returned image")?;
+    let decoded = decode_and_verify_dimensions(bytes, format, "Returned image")?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let thumbnail = crate::attachments::generated_thumbnail_png(decoded).map_err(ImageGenError::storage)?;
     let digest = Sha256::digest(bytes);
     let mut sha256 = String::with_capacity(64);
     for byte in digest {
@@ -588,6 +591,7 @@ pub(crate) fn verify_output_image(bytes: &[u8]) -> Result<VerifiedOutputImage, I
         width,
         height,
         sha256,
+        thumbnail,
         bytes: bytes.to_vec(),
     })
 }

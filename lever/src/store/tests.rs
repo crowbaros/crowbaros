@@ -1,5 +1,6 @@
 mod catalogs;
 mod forks;
+mod generated_images;
 mod launches;
 mod projects;
 mod promotion;

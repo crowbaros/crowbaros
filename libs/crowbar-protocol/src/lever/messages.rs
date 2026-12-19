@@ -274,6 +274,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegate: Option<SendDelegate>,
     },
+    OpenGeneratedImage(super::OpenGeneratedImage),
     ReadAttachment {
         thread: String,
         id: String,
@@ -772,6 +773,11 @@ pub enum Reply {
     Transcript {
         thread: String,
         markdown: String,
+    },
+    GeneratedImageLaunch {
+        thread: String,
+        id: String,
+        status: super::GeneratedImageLaunchStatus,
     },
     Attachment {
         id: String,

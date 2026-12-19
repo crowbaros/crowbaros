@@ -222,6 +222,36 @@ Providers.
   layouts in both light and dark themes, and provide full keyboard navigation
   and AccessKit labels.
 
+### Recording and opening an inline preview
+
+The worker makes the PNG from the decoded output before publishing the
+original. The preview fits within 240 × 240 pixels and 256 KiB, including
+when the original exceeds the MCP image block limit. An MCP completion
+passes the verified metadata, captured Provider or Harness name and PNG
+to `Recorder::image_act` through the pending image records. It writes the
+act and image metadata together and broadcasts the committed act once. A failed
+or cancelled call has no preview. An app calling `generate-image` outside
+a thread gets its own result without a thread act.
+
+The surface receives `generated_image` on `act` or `subagent-act` and on
+the same act in `resume` and `read-turns`. It contains the image ID, source,
+Model, original dimensions and MIME type, and `thumbnail_base64`. Lever
+keeps the original path and digest private. SQLite holds the preview's
+digest. Lever caches the PNG under
+`<store_dir>/attachments/<thread>/generated/` with the thread's private
+files and removes it on thread deletion. Reloading a thread checks the
+preview's digest and works even if the original has moved. A missing or
+replaced preview leaves the metadata and actions available.
+
+Only the surface socket takes `open-generated-image`. The request names
+the thread, image ID and target (`viewer` or `files`). A worker opens the
+recorded file without following symbolic links, checks the byte count,
+SHA-256 and file identity, then sends its path to the corresponding
+desktop entry through Base's launcher. The `generated-image-launch` reply
+echoes both IDs and reports `opened`, `missing`, `changed` or `unavailable`.
+The [gallery check](../../lab/void/README.md#review-generated-images)
+covers the card and its keyboard controls.
+
 ## Theme Studio integration
 
 - **C20. Replace the `imagegen` command probe.** Migrate

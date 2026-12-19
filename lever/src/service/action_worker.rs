@@ -1,6 +1,7 @@
 //! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
 
 mod capabilities;
+mod images;
 mod scripts;
 
 pub(super) use capabilities::CapabilityJob;
@@ -40,6 +41,7 @@ pub(super) struct PendingActions {
     active: HashMap<u64, PendingActionEntry>,
     scripts: HashMap<u64, scripts::Running>,
     capabilities: capabilities::CapabilityWorkers,
+    image_launches: images::Launches,
 }
 
 impl Default for PendingActions {
@@ -62,6 +64,7 @@ impl Default for PendingActions {
             active: HashMap::new(),
             scripts: HashMap::new(),
             capabilities: capabilities::CapabilityWorkers::default(),
+            image_launches: images::Launches::default(),
         }
     }
 }
@@ -175,9 +178,25 @@ impl PendingActions {
         });
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_image_launcher(&mut self, socket: PathBuf) {
+        self.image_launches.set_socket(socket);
+    }
+
+    pub(super) fn launch_generated_image(
+        &mut self,
+        peer: u64,
+        request: &crowbar_protocol::lever::OpenGeneratedImage,
+        file: crate::store::GeneratedImageFile,
+    ) -> bool {
+        self.wake_tx
+            .as_ref()
+            .is_some_and(|wake| self.image_launches.start(peer, request, file, wake))
+    }
+
     pub(super) fn drain_replies(&mut self) -> Vec<PeerReply> {
         self.drain_wake();
-        let mut replies = Vec::new();
+        let mut replies = self.image_launches.drain_replies();
         while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
             if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
                 self.active.remove(&peer_id);
@@ -193,6 +212,7 @@ impl PendingActions {
 
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {
         self.capabilities.cancel_peer(peer_id);
+        self.image_launches.cancel_peer(peer_id);
         if let Some(entry) = self.scripts.get(&peer_id) {
             entry.cancel();
         }

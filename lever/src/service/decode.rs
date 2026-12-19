@@ -241,6 +241,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
+        | ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::Stop { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -769,6 +770,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "transcript" => ClientRequest::Transcript {
             thread: listed_thread(value)?,
         },
+        "open-generated-image" => {
+            let Ok(ClientRequest::OpenGeneratedImage(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a generated image and an app.");
+            };
+            if request.thread.trim().is_empty()
+                || request.thread.len() > 128
+                || !crate::attachments::is_plain_attachment_id(&request.id)
+            {
+                return refused("Invalid thread or generated image ID.");
+            }
+            ClientRequest::OpenGeneratedImage(request)
+        }
         "read-attachment" => {
             let Some(thread) = non_empty(value, "thread") else {
                 return refused("read-attachment requires a thread ID.");
@@ -1628,6 +1641,11 @@ mod tests {
                 documents: Vec::new(),
                 delegate: None,
             },
+            ClientRequest::OpenGeneratedImage(crowbar_protocol::lever::OpenGeneratedImage {
+                thread: thread(),
+                id: "image-1".into(),
+                target: crowbar_protocol::lever::GeneratedImageTarget::Viewer,
+            }),
             ClientRequest::ReadAttachment {
                 thread: thread(),
                 id: "img-1".into(),

@@ -218,6 +218,7 @@ impl Service {
                 turn,
                 subagent,
                 provider: spec.provider_id.clone(),
+                provider_name: spec.provider_name.clone(),
                 model: spec.model.clone(),
             },
             auth: call.auth.into(),

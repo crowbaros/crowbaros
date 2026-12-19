@@ -46,6 +46,7 @@ mod chrome;
 mod controls;
 mod evidence;
 mod forks;
+mod generated_image;
 mod markdown_view;
 mod picker;
 mod quotes;

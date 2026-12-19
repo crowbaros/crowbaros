@@ -2859,8 +2859,11 @@ impl Store {
         let mut act_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, kind, title, state, detail, at, seq \
-                 FROM acts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
+                "SELECT a.turn_number, a.id, a.kind, a.title, a.state,
+                        CASE WHEN a.kind='generate_image' AND a.state='done' THEN NULL ELSE a.detail END, a.at, a.seq,
+                        g.id, g.mime_type, g.width, g.height, g.provider, g.harness, g.model, g.thread_id, g.thumbnail_sha256
+                 FROM acts a LEFT JOIN generated_images g ON g.act_id = a.id
+                 WHERE a.thread_id = ?1 AND a.turn_number BETWEEN ?2 AND ?3 ORDER BY a.seq ASC",
             )
             .map_err(|e| format!("could not prepare acts query: {e}"))?;
         let act_rows = act_stmt
@@ -2868,6 +2871,7 @@ impl Store {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     ActRecord {
+                        generated_image: super::generated_image(self, r, 8)?,
                         id: r.get(1)?,
                         kind: r.get(2)?,
                         title: r.get(3)?,

@@ -11,6 +11,7 @@ use std::{
 };
 
 use base64::Engine as _;
+use crowbar_protocol::lever::{MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
 use gpui::{prelude::*, *};
 
 use super::{AgentSurface, ControlFrame};
@@ -105,7 +106,6 @@ const MAX_PNG_DECODE_EDGE: u32 = 8192;
 const MAX_PNG_DECODE_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_PNG_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 const LIGHTBOX_MAX_EDGE: u32 = 1920;
-const THUMB_MAX_EDGE: u32 = 240;
 
 /// The part of a picture `width` by `height` that fills a frame of `shape`
 /// (its width over its height) about the picture's centre, as `(left, top,
@@ -131,21 +131,26 @@ fn decode_png_base64_bounded(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.trim())
         .ok()?;
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    decode_png_bounded(&bytes, max_edge, shape, MAX_PNG_DECODE_EDGE)
+}
+
+fn decode_png_bounded(
+    bytes: &[u8],
+    max_edge: u32,
+    shape: Option<f32>,
+    decode_edge: u32,
+) -> Option<(u32, u32, Arc<RenderImage>)> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_PNG_DECODE_EDGE);
-    limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_image_width = Some(decode_edge);
+    limits.max_image_height = Some(decode_edge);
     limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
-    reader.limits(limits);
+    reader.limits(limits.clone());
     let (orig_w, orig_h) = reader.into_dimensions().ok()?;
-    if (orig_w as usize).saturating_mul(orig_h as usize) > MAX_PNG_DECODE_PIXELS {
+    if orig_w.max(orig_h) > decode_edge || (orig_w as usize).saturating_mul(orig_h as usize) > MAX_PNG_DECODE_PIXELS {
         return None;
     }
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_PNG_DECODE_EDGE);
-    limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
-    limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     reader.limits(limits);
     let decoded = reader.decode().ok()?.into_rgba8();
     let decoded = match shape {
@@ -169,6 +174,17 @@ fn decode_png_base64_bounded(
     Some((orig_w, orig_h, render))
 }
 
+pub(super) fn generated_thumbnail(data_base64: &str) -> Option<Arc<RenderImage>> {
+    if data_base64.len() > MAX_THUMBNAIL_BASE64_BYTES {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64).ok()?;
+    if bytes.len() > MAX_THUMBNAIL_PNG_BYTES {
+        return None;
+    }
+    decode_png_bounded(&bytes, THUMBNAIL_MAX_EDGE, None, THUMBNAIL_MAX_EDGE).map(|(_, _, render)| render)
+}
+
 /// Decodes a base64-encoded PNG image with strict bounds for full-size lightbox display.
 pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
     decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE, None)
@@ -176,13 +192,13 @@ pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<Rend
 
 /// Decodes a base64-encoded PNG image with strict bounds, downscaled for compact tray/popover thumbnails.
 pub(crate) fn decode_png_thumbnail_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
-    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE, None)
+    decode_png_base64_bounded(data_base64, THUMBNAIL_MAX_EDGE, None)
 }
 
 /// Decodes a base64-encoded PNG image as a thumbnail cut to fill a frame of
 /// `shape`, so it can be drawn in that frame with rounded corners.
 pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Option<Arc<RenderImage>> {
-    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
+    decode_png_base64_bounded(data_base64, THUMBNAIL_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
 }
 
 /// View-local state for thread text selection, the floating Quote comment popover,
