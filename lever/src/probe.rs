@@ -519,6 +519,10 @@ impl ProbeRunner {
         self.wake.fd()
     }
 
+    pub(crate) fn wake_sender(&self) -> crate::sys::WakeSender {
+        self.wake.sender()
+    }
+
     pub fn in_flight(&self) -> bool {
         self.in_flight_gen.is_some()
     }

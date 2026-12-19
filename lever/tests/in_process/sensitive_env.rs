@@ -244,7 +244,20 @@ fn provider_edits_preserve_a_pending_file_change_and_the_saved_key() {
         &json!({"op":"add-provider","provider":provider,"api_key":"test-value"}),
         &mut log,
     );
-    assert_eq!(added.reply.unwrap()["reply"], "capability-status");
+    let mut reply = added.reply;
+    for _ in 0..400 {
+        if reply.is_some() {
+            break;
+        }
+        reply = svc
+            .on_probe_ready(&mut log)
+            .replies
+            .into_iter()
+            .find(|r| r.peer_id == 1)
+            .map(|r| r.message);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(reply.unwrap()["reply"], "capability-status");
     let pending = br#"{"version":1}"#;
     std::fs::write(&path, pending).unwrap();
     for request in [

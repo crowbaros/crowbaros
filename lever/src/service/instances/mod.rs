@@ -6,7 +6,7 @@ mod ops;
 mod projects;
 mod providers;
 
-use providers::Capabilities;
+use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
@@ -23,8 +23,8 @@ use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
-    CapabilityStatus, ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, ProviderKeyStatus,
-    Reply as WireReply, SecretValue,
+    CapabilityStatus, ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
+    SecretValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -65,10 +65,7 @@ pub(super) struct InstanceCoordinator {
     /// Cached per-instance continuation keys refreshed whenever settings load
     /// or change so hot-path ownership checks avoid filesystem syscalls.
     continuation_keys: HashMap<String, String>,
-    /// What Lever last read of each Provider's keyring entry, until the
-    /// keyring or that Provider changes.
-    provider_keys: HashMap<String, ProviderKeyStatus>,
-    /// The `capability-status` Lever last sent watchers.
+    provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
 }
 
@@ -122,6 +119,12 @@ impl InstanceCoordinator {
             }
         }
         let continuation_keys = compute_continuation_keys(settings.settings());
+        let mut provider_keys = ProviderKeys::default();
+        provider_keys.refresh(
+            probe_runner.as_ref().map(ProbeRunner::wake_sender),
+            Arc::clone(&keyring),
+            &settings.settings().providers,
+        );
         Self {
             settings,
             keyring,
@@ -141,13 +144,22 @@ impl InstanceCoordinator {
             dynamic_discovery,
             skills_sync: None,
             continuation_keys,
-            provider_keys: HashMap::new(),
+            provider_keys,
             last_capabilities: None,
         }
     }
 
+    fn refresh_provider_keys(&mut self) {
+        self.provider_keys.refresh(
+            self.probe_runner.as_ref().map(ProbeRunner::wake_sender),
+            Arc::clone(&self.keyring),
+            &self.settings.settings().providers,
+        );
+    }
+
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
+        self.provider_keys.forget(peer_id);
         for job in &mut self.projects {
             job.forget(peer_id);
         }
@@ -319,21 +331,15 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 
 impl Service {
     pub(super) fn capabilities(&mut self) -> Capabilities<'_> {
-        let runnable = self
+        let states = self
             .instances
             .settings()
             .instances
             .iter()
             .filter(|inst| inst.enabled && factory::describe(inst.kind).native_image_generation)
-            .filter(|inst| {
-                matches!(
-                    self.instance_status(inst).state,
-                    InstanceState::Ready | InstanceState::SignedIn
-                )
-            })
-            .map(|inst| inst.id.clone())
+            .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
             .collect();
-        Capabilities::new(&mut self.instances, runnable)
+        Capabilities::new(&mut self.instances, states)
     }
 
     pub(super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
@@ -341,7 +347,7 @@ impl Service {
     }
 
     pub(super) fn settings_file_unchanged(&self) -> bool {
-        self.instances.settings.backing_file_unchanged()
+        !self.instances.provider_keys.writing() && self.instances.settings.backing_file_unchanged()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -423,7 +429,7 @@ impl Service {
         if let Some(sig) = self.instances.keyring_signal.as_ref() {
             sig.drain();
         }
-        self.instances.provider_keys.clear();
+        self.instances.refresh_provider_keys();
         let mut effects = self.refresh_keyring_instances(log);
         effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects
@@ -434,7 +440,7 @@ impl Service {
     pub(super) fn note_desktop_locked(&mut self, desktop_locked: bool) -> bool {
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
         if self.instances.last_desktop_locked != desktop_locked {
-            self.instances.provider_keys.clear();
+            self.instances.refresh_provider_keys();
         }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
@@ -735,16 +741,18 @@ impl Service {
 
         if clean_removed_secrets {
             for old in prev.providers.iter().filter(|old| old.needs_secret()) {
-                let kept = next
-                    .provider(&old.id)
-                    .is_some_and(|new| new.api_key_secret == old.api_key_secret);
+                let kept = next.provider(&old.id).is_some_and(|new| {
+                    new.api_key_secret == old.api_key_secret
+                        && new.kind == old.kind
+                        && new.effective_base_url() == old.effective_base_url()
+                });
                 if !kept {
-                    let _ = self.instances.keyring.remove_provider_secrets(&old.id);
+                    self.instances.provider_keys.defer_removal(old.id.clone());
                 }
             }
         }
         if prev.providers != next.providers {
-            self.instances.provider_keys.clear();
+            self.instances.refresh_provider_keys();
         }
         for old in &prev.instances {
             match next.instance(&old.id) {

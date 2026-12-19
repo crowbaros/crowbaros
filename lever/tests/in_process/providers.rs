@@ -97,7 +97,28 @@ impl Rig {
 
     fn ask_as(&mut self, is_person: bool, request: Value) -> (Value, Vec<Broadcast>) {
         let out = self.svc.handle_request(1, is_person, false, &request, &mut self.log);
-        (out.reply.expect("a reply"), out.broadcasts)
+        match out.reply {
+            Some(reply) => (reply, out.broadcasts),
+            None => self.finish(out.broadcasts),
+        }
+    }
+
+    fn finish(&mut self, mut broadcasts: Vec<Broadcast>) -> (Value, Vec<Broadcast>) {
+        for _ in 0..400 {
+            let effects = self.svc.on_probe_ready(&mut self.log);
+            broadcasts.extend(effects.broadcasts);
+            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
+                return (reply.message, broadcasts);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no reply after the keyring wake")
+    }
+
+    fn keyring_changed(&mut self) -> Vec<Broadcast> {
+        let mut broadcasts = self.svc.on_keyring_changed(&mut self.log).broadcasts;
+        broadcasts.extend(self.ask(json!({"op":"capability-status"})).1);
+        broadcasts
     }
 
     fn ask(&mut self, request: Value) -> (Value, Vec<Broadcast>) {
@@ -252,6 +273,10 @@ fn a_locked_keyring_refuses_provider_keys_and_removal_and_leaves_settings_as_the
     rig.ask(json!({"op": "add-provider", "provider": openai("openai", "OpenAI"), "api_key": "first-key"}));
     let saved = rig.file();
     keyring.set_locked(true);
+    let updates = rig.keyring_changed();
+    let event = capability_event(&updates).expect("watchers hear the keyring locked");
+    assert_eq!(event["image_generation"]["providers"][0]["key_status"], "locked");
+    assert_eq!(event["image_generation"]["reason_code"], "no-backend");
 
     let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("other", "Other"), "api_key": SENTINEL}));
     assert_eq!(reply["code"], "locked", "{reply}");
@@ -270,10 +295,6 @@ fn a_locked_keyring_refuses_provider_keys_and_removal_and_leaves_settings_as_the
     assert_eq!(rig.file(), saved);
     assert!(!keyring.holds_value(SENTINEL));
 
-    let effects = rig.svc.on_keyring_changed(&mut rig.log);
-    let event = capability_event(&effects.broadcasts).expect("watchers hear the keyring locked");
-    assert_eq!(event["image_generation"]["providers"][0]["key_status"], "locked");
-    assert_eq!(event["image_generation"]["reason_code"], "no-backend");
     rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "provider", "provider": "openai"}}}));
     let status = rig.status();
     assert_eq!(status["state"], "unavailable");
@@ -284,13 +305,11 @@ fn a_locked_keyring_refuses_provider_keys_and_removal_and_leaves_settings_as_the
     );
 
     keyring.set_locked(false);
-    let effects = rig.svc.on_keyring_changed(&mut rig.log);
-    let event = capability_event(&effects.broadcasts).expect("watchers hear the keyring unlocked");
+    let updates = rig.keyring_changed();
+    let event = capability_event(&updates).expect("watchers hear the keyring unlocked");
     assert_eq!(event["image_generation"]["state"], "ready");
     assert!(
-        rig.svc
-            .on_keyring_changed(&mut rig.log)
-            .broadcasts
+        rig.keyring_changed()
             .iter()
             .all(|b| b.message["event"] != "capability-status")
     );
@@ -441,8 +460,9 @@ fn a_hand_edited_file_with_providers_reloads_live_and_a_bad_one_keeps_the_last_g
     let mut edited = rig.svc.settings_snapshot().clone();
     edited.providers[0].name = "OpenAI Images".into();
     write_settings_file(&rig.settings, &edited).unwrap();
-    let effects = rig.svc.on_settings_changed(&mut rig.log);
-    let event = capability_event(&effects.broadcasts).expect("watchers hear the edit");
+    let mut updates = rig.svc.on_settings_changed(&mut rig.log).broadcasts;
+    updates.extend(rig.ask(json!({"op":"capability-status"})).1);
+    let event = capability_event(&updates).expect("watchers hear the edit");
     assert_eq!(event["image_generation"]["providers"][0]["name"], "OpenAI Images");
 
     let good = rig.svc.settings_snapshot().clone();
@@ -460,9 +480,107 @@ fn a_hand_edited_file_with_providers_reloads_live_and_a_bad_one_keeps_the_last_g
 
     write_settings_file(&rig.settings, &LeverSettings::default()).unwrap();
     rig.svc.on_settings_changed(&mut rig.log);
+    rig.status();
     assert!(
         keyring.provider_keys_for("openai").is_empty(),
         "a Provider removed by hand loses its key"
     );
     rig.assert_no_leak(&[]);
+}
+
+#[test]
+fn a_query_that_observes_a_keyring_change_does_not_silence_the_watch() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    keyring.set_locked(true);
+    let (reply, broadcasts) = rig.ask(json!({"op":"capability-status"}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "locked");
+    let effects = rig.svc.on_keyring_changed(&mut rig.log);
+    let event = capability_event(&broadcasts)
+        .or_else(|| capability_event(&effects.broadcasts))
+        .unwrap();
+    assert_eq!(event["image_generation"], reply["image_generation"]);
+    rig.assert_no_leak(&[event, &reply]);
+}
+
+#[test]
+fn a_provider_removed_while_locked_loses_its_key_on_unlock() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    keyring.set_locked(true);
+    write_settings_file(&rig.settings, &LeverSettings::default()).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    let (stalled, _) = rig.ask(json!({"op":"capability-status"}));
+    assert!(stalled["settings_error"].as_str().unwrap().contains("Unlock"));
+    assert!(keyring.holds_value(SENTINEL));
+    assert!(rig.svc.settings_snapshot().providers.is_empty());
+    keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    rig.status();
+    assert!(!keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[]);
+}
+
+#[test]
+fn an_edit_while_the_keyring_worker_runs_prevents_the_commit_and_cleans_up_the_new_key() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    let out = rig.svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}),
+        &mut rig.log,
+    );
+    assert!(out.reply.is_none());
+    let edit = br#"{"version":1,"instances":[]}"#;
+    std::fs::write(&rig.settings, edit).unwrap();
+    let (reply, _) = rig.finish(out.broadcasts);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    rig.status();
+    assert_eq!(std::fs::read(&rig.settings).unwrap(), edit);
+    assert!(!rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn updates_preserve_a_local_servers_key_and_never_forward_it_to_a_different_endpoint() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":local("art","Art"),"api_key":SENTINEL}));
+    let (reply, _) = rig.ask(json!({"op":"update-provider","provider":local("art","New name")}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "set");
+    assert!(rig.keyring.holds_value(SENTINEL));
+    let mut other = local("art", "Other");
+    other["base_url"] = "https://example.org".into();
+    let (reply, _) = rig.ask(json!({"op":"update-provider","provider":other}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "not-set");
+    assert!(!rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn provider_key_reads_do_not_block_the_loop_and_disconnected_peers_receive_no_reply() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    let query = json!({"op":"capability-status"});
+    let first = rig.svc.handle_request(2, true, false, &query, &mut rig.log);
+    assert!(first.reply.is_none());
+    let second = rig.svc.handle_request(1, true, false, &query, &mut rig.log);
+    assert!(second.reply.is_none());
+    rig.svc.on_peer_gone(2);
+    let status = rig
+        .svc
+        .handle_request(3, true, false, &json!({"op":"status"}), &mut rig.log);
+    assert!(status.reply.is_some());
+    for _ in 0..400 {
+        let effects = rig.svc.on_probe_ready(&mut rig.log);
+        assert!(!effects.replies.iter().any(|r| r.peer_id == 2));
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
+            assert_eq!(reply.message["image_generation"]["providers"][0]["key_status"], "set");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no keyring probe reply")
 }

@@ -123,7 +123,9 @@ impl ProviderConfig {
     /// Whether this Provider calls a hosted service that always takes an
     /// API key: Google Gemini, or OpenAI Images at its own endpoint.
     pub fn requires_secret(&self) -> bool {
-        self.kind == ProviderKind::GoogleGemini || self.base_url.is_none()
+        self.kind == ProviderKind::GoogleGemini
+            || check_base_url(self.effective_base_url())
+                .is_ok_and(|url| url.host.eq_ignore_ascii_case("api.openai.com"))
     }
 }
 
@@ -655,8 +657,12 @@ mod proofs {
                             .any(|c| c.backend == b && c.id == i && c.readiness == BackendReadiness::Ready)
                     );
                 }
-                Route::Ambiguous(n) => assert!(n == ready && n >= 2),
-                Route::NoBackend => assert!(ready == 0),
+                Route::Ambiguous(n) => {
+                    assert!(n == ready && n >= 2);
+                }
+                Route::NoBackend => {
+                    assert!(ready == 0);
+                }
                 _ => panic!("Automatic resolves, is ambiguous, or finds no backend"),
             },
         }
@@ -923,6 +929,25 @@ mod tests {
             json!({"id": "img", "kind": "google-gemini", "name": "Gemini", "enabled": true})
         );
         assert!(serde_json::from_value::<ProviderConfig>(json!({"id": "x", "kind": "dall-e", "name": "X"})).is_err());
+    }
+
+    #[test]
+    fn hosted_endpoints_require_a_key_regardless_of_how_the_url_was_spelled() {
+        for (base_url, hosted) in [
+            (None, true),
+            (Some("https://api.openai.com"), true),
+            (Some("https://API.OPENAI.COM:443/v1/"), true),
+            (Some("http://localhost:8080/v1"), false),
+            (Some("https://api.openai.com.example.org"), false),
+        ] {
+            let mut provider: ProviderConfig = serde_json::from_value(json!({
+                "id": "art", "kind": "openai-images", "name": "Art", "base_url": base_url
+            }))
+            .unwrap();
+            assert_eq!(provider.requires_secret(), hosted, "{base_url:?}");
+            provider.kind = ProviderKind::GoogleGemini;
+            assert!(provider.requires_secret(), "{base_url:?}");
+        }
     }
 
     #[test]

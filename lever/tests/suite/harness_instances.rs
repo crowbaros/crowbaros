@@ -894,6 +894,44 @@ fn second_opencode_instance_isolates_config_and_xdg_directories() {
 }
 
 #[test]
+fn capability_watch_reaches_only_the_person_socket() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    write_atomic(&path, br#"{"version":1}"#);
+    let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let mut editor = handshake(&lever.person);
+    for peer in [&mut person, &mut surface] {
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write_frame(peer, &json!({"op":"watch"})).unwrap();
+        assert_eq!(read_reply(peer)["reply"], "activity");
+    }
+    write_frame(
+        &mut editor,
+        &json!({"op":"add-provider","provider":{
+            "id":"art","kind":"openai-images","name":"Private Art","base_url":"http://localhost:8833"
+        }}),
+    )
+    .unwrap();
+    let reply = read_reply(&mut editor);
+    assert_eq!(reply["reply"], "capability-status", "{reply}");
+    let event = read_until(&mut person, |frame| {
+        frame["event"] == "capability-status" && frame["image_generation"]["providers"][0]["name"] == "Private Art"
+    });
+    assert_eq!(event["image_generation"], reply["image_generation"]);
+    write_frame(&mut surface, &json!({"op":"instances"})).unwrap();
+    read_until(&mut surface, |frame| {
+        assert_ne!(frame["event"], "capability-status");
+        assert!(!frame.to_string().contains("Private Art"));
+        frame["reply"] == "instances"
+    });
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("lever.json");

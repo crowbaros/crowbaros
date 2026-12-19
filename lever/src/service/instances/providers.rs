@@ -1,16 +1,21 @@
-use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
+mod keys;
+
+use super::super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_outcome};
 use super::InstanceCoordinator;
 use crate::factory;
-use crate::keyring::{KeyringError, SecretPresence};
+use crate::keyring::KeyringError;
 use crate::log::{Event, Log};
 use crate::settings::{self, LeverSettings};
 use crowbar_protocol::lever::{
     BackendReadiness, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilitySettings,
     CapabilityStatus, CapabilityTarget, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
-    ImageGenerationStatusWire, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus, ProviderStatusWire,
-    Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url, resolve_route,
+    ImageGenerationStatusWire, InstanceState, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus,
+    ProviderStatusWire, Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url,
+    resolve_route,
 };
-use std::collections::{HashMap, HashSet};
+pub(super) use keys::ProviderKeys;
+use keys::{Change, Edit};
+use std::collections::HashMap;
 
 fn keyring_refusal(err: KeyringError) -> RequestOutcome {
     match err {
@@ -175,28 +180,12 @@ fn describe_route(route: &Route<&str>, settings: &LeverSettings) -> Option<Strin
 
 pub(in super::super) struct Capabilities<'a> {
     instances: &'a mut InstanceCoordinator,
-    runnable: HashSet<String>,
+    states: HashMap<String, InstanceState>,
 }
 
 impl<'a> Capabilities<'a> {
-    pub(super) fn new(instances: &'a mut InstanceCoordinator, runnable: HashSet<String>) -> Self {
-        Self { instances, runnable }
-    }
-
-    fn provider_key_status(&mut self, provider: &ProviderConfig) -> ProviderKeyStatus {
-        let Some(name) = provider.api_key_secret.as_deref() else {
-            return ProviderKeyStatus::NotRequired;
-        };
-        if let Some(status) = self.instances.provider_keys.get(&provider.id) {
-            return *status;
-        }
-        let status = match self.instances.keyring.provider_secret_status(&provider.id, name) {
-            SecretPresence::Set => ProviderKeyStatus::Set,
-            SecretPresence::NotSet => ProviderKeyStatus::NotSet,
-            SecretPresence::Locked(_) => ProviderKeyStatus::Locked,
-        };
-        self.instances.provider_keys.insert(provider.id.clone(), status);
-        status
+    pub(super) fn new(instances: &'a mut InstanceCoordinator, states: HashMap<String, InstanceState>) -> Self {
+        Self { instances, states }
     }
 
     fn image_capable(inst: &HarnessInstanceConfig) -> bool {
@@ -208,24 +197,24 @@ impl<'a> Capabilities<'a> {
             BackendReadiness::Disabled
         } else if !Self::image_capable(inst) {
             BackendReadiness::NotCapable
-        } else if self.runnable.contains(&inst.id) {
-            BackendReadiness::Ready
         } else {
-            BackendReadiness::NotRunnable
+            match self.states.get(&inst.id) {
+                Some(InstanceState::Ready | InstanceState::SignedIn) => BackendReadiness::Ready,
+                Some(InstanceState::Locked) => BackendReadiness::KeyringLocked,
+                _ => BackendReadiness::NotRunnable,
+            }
         }
     }
 
     /// The non-secret status of every Capability slot, with the Providers
     /// and image-capable harness instances that could serve it.
-    fn capability_status(&mut self) -> CapabilityStatus {
-        let settings = self.instances.settings().clone();
-        let mut keys = HashMap::new();
+    fn capability_status(&self) -> CapabilityStatus {
+        let settings = self.instances.settings();
         let providers: Vec<ProviderStatusWire> = settings
             .providers
             .iter()
             .map(|p| {
-                let key_status = self.provider_key_status(p);
-                keys.insert(p.id.as_str(), key_status);
+                let key_status = self.instances.provider_keys.status(p);
                 let base_url = p.effective_base_url().to_string();
                 ProviderStatusWire {
                     id: p.id.clone(),
@@ -267,7 +256,7 @@ impl<'a> Capabilities<'a> {
         candidates.extend(settings.providers.iter().map(|p| RouteCandidate {
             backend: CapabilityBackend::Provider,
             id: p.id.as_str(),
-            readiness: provider_readiness(p, keys.get(p.id.as_str()).copied().unwrap_or(ProviderKeyStatus::Locked)),
+            readiness: provider_readiness(p, self.instances.provider_keys.status(p)),
         }));
         let configured = settings.capabilities.image_generation.clone();
         let route = resolve_route(RouteChoice::of(&configured), None, &candidates);
@@ -294,63 +283,144 @@ impl<'a> Capabilities<'a> {
         CapabilityStatus {
             image_generation: ImageGenerationStatusWire {
                 state: route.availability(),
-                reason: describe_route(&route, &settings),
+                reason: describe_route(&route, settings),
                 reason_code: route.reason(),
                 configured,
                 resolved,
                 providers,
                 harnesses,
             },
-            settings_error: self.instances.settings_error().map(str::to_string),
+            settings_error: self.instances.settings_error().map(str::to_string).or_else(|| {
+                self.instances
+                    .provider_keys
+                    .cleanup_pending()
+                    .then(|| "Unlock the keyring to finish removing a Provider key.".into())
+            }),
         }
     }
 
-    fn capability_reply(&mut self) -> RequestOutcome {
-        let status = self.capability_status();
-        self.instances.last_capabilities = Some(status.clone());
-        RequestOutcome {
-            reply: Some(WireReply::CapabilityStatus(status.clone()).into()),
-            subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: ACTIVITY.to_string(),
-                message: crowbar_protocol::lever::Event::CapabilityStatus(status).into(),
-            }],
-        }
-    }
-
-    /// A `capability-status` event for watchers when the status changed
-    /// since Lever last sent one.
-    pub(in super::super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
-        let status = self.capability_status();
-        if self.instances.last_capabilities.as_ref() == Some(&status) {
+    fn broadcast(&mut self, status: &CapabilityStatus) -> Option<Broadcast> {
+        if self.instances.last_capabilities.as_ref() == Some(status) {
             return None;
         }
         self.instances.last_capabilities = Some(status.clone());
         Some(Broadcast {
             thread_id: ACTIVITY.to_string(),
-            message: crowbar_protocol::lever::Event::CapabilityStatus(status).into(),
+            message: crowbar_protocol::lever::Event::CapabilityStatus(status.clone()).into(),
         })
     }
 
-    pub(in super::super) fn handle_capability_status(&mut self) -> RequestOutcome {
-        self.instances.provider_keys.clear();
+    pub(super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
+        if self.instances.provider_keys.busy() {
+            return None;
+        }
+        self.broadcast(&self.capability_status())
+    }
+
+    fn reply(&mut self, peer: u64) -> RequestOutcome {
+        if self.instances.provider_keys.busy() {
+            self.instances.provider_keys.wait(peer);
+            return RequestOutcome::default();
+        }
         let status = self.capability_status();
-        self.instances.last_capabilities = Some(status.clone());
         RequestOutcome {
+            broadcasts: self.broadcast(&status).into_iter().collect(),
             reply: Some(WireReply::CapabilityStatus(status).into()),
             subscribe: None,
-            broadcasts: Vec::new(),
         }
     }
 
-    fn save_capability_settings(&mut self, next: LeverSettings) -> Result<(), RequestOutcome> {
+    pub(in super::super) fn handle_capability_status(&mut self, peer: u64) -> RequestOutcome {
+        if !self.instances.provider_keys.busy() {
+            self.instances.refresh_provider_keys();
+        }
+        self.reply(peer)
+    }
+
+    fn save(&mut self, next: LeverSettings) -> Result<(), RequestOutcome> {
+        if !self.instances.settings.backing_file_unchanged() {
+            return Err(settings_changed());
+        }
         self.instances
             .save_settings(next)
             .map_err(|err| error_outcome(ErrorCode::StorageError, &err))
     }
 
+    fn submit(&mut self, edit: Edit, change: Change) -> RequestOutcome {
+        let Some(runner) = self.instances.probe_runner.as_ref() else {
+            return error_outcome(ErrorCode::KeyringError, "The keyring worker is unavailable.");
+        };
+        let keyring = self.instances.keyring();
+        match self
+            .instances
+            .provider_keys
+            .write(runner.wake_sender(), keyring, edit, change)
+        {
+            Ok(()) => RequestOutcome::default(),
+            Err(err) => keyring_refusal(err),
+        }
+    }
+
+    fn commit(&mut self, edit: Edit, log: &mut Log) -> Result<(), RequestOutcome> {
+        if self.instances.settings() != &edit.before || !self.instances.settings.backing_file_unchanged() {
+            return Err(settings_changed());
+        }
+        if let Some(next) = edit.after {
+            self.save(next)?;
+        }
+        let _ = log.write(Event::Harness, &edit.message);
+        Ok(())
+    }
+
+    pub(in super::super) fn collect(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        let mut refresh = self.instances.provider_keys.collect();
+        if let Some((edit, result)) = self.instances.provider_keys.take_write() {
+            let peer = edit.peer;
+            let rollback = edit.before.provider(&edit.id).is_none_or(|p| !p.needs_secret())
+                && edit
+                    .after
+                    .as_ref()
+                    .is_some_and(|next| next.provider(&edit.id).is_some_and(ProviderConfig::needs_secret));
+            let id = edit.id.clone();
+            let result = result.map_err(keyring_refusal).and_then(|()| {
+                let outcome = self.commit(edit, log);
+                if outcome.is_err() && rollback {
+                    self.instances.provider_keys.defer_removal(id);
+                }
+                outcome
+            });
+            match result {
+                Ok(()) => {
+                    if let Some(peer) = peer {
+                        self.instances.provider_keys.wait(peer);
+                    }
+                }
+                Err(outcome) => effects.push_outcome(peer, outcome),
+            }
+            refresh = true;
+        }
+        if refresh {
+            self.instances.refresh_provider_keys();
+        }
+        if !self.instances.provider_keys.busy() {
+            let waiting = self.instances.provider_keys.take_waiting();
+            if !waiting.is_empty() {
+                let status = self.capability_status();
+                effects.broadcasts.extend(self.broadcast(&status));
+                effects.replies.extend(waiting.into_iter().map(|peer_id| PeerReply {
+                    peer_id,
+                    message: WireReply::CapabilityStatus(status.clone()).into(),
+                    subscribe: None,
+                }));
+            }
+        }
+        effects
+    }
+
     pub(in super::super) fn handle_add_provider(
         &mut self,
+        peer: u64,
         provider: ProviderConfig,
         api_key: Option<SecretValue>,
         log: &mut Log,
@@ -363,14 +433,14 @@ impl<'a> Capabilities<'a> {
             if let Err(outcome) = check_secret(key) {
                 return outcome;
             }
-            if provider.api_key_secret.is_none() {
-                provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.to_string());
-            }
+            provider
+                .api_key_secret
+                .get_or_insert_with(|| DEFAULT_PROVIDER_SECRET_NAME.to_string());
         }
         if let Err(err) = settings::validate_provider(&provider) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
         }
-        let prev = self.instances.settings().clone();
+        let prev = self.instances.settings();
         if prev.provider(&provider.id).is_some() {
             return error_outcome(
                 ErrorCode::AlreadyExists,
@@ -379,174 +449,189 @@ impl<'a> Capabilities<'a> {
         }
         let id = provider.id.clone();
         let secret_name = provider.api_key_secret.clone();
-        let mut next = prev;
+        let mut next = prev.clone();
         next.providers.push(provider);
         if let Err(outcome) = validate_next(&next) {
             return outcome;
         }
-        let stored = match (api_key.as_ref(), secret_name.as_deref()) {
-            (Some(key), Some(name)) => {
-                if let Err(err) = self.instances.keyring.set_provider_secret(&id, name, key) {
-                    return keyring_refusal(err);
-                }
-                true
-            }
-            _ => false,
-        };
-        drop(api_key);
-        if let Err(outcome) = self.save_capability_settings(next) {
-            if stored {
-                let _ = self.instances.keyring.remove_provider_secrets(&id);
-            }
+        let message = format!("added Provider '{id}'");
+        if let (Some(value), Some(name)) = (api_key, secret_name) {
+            return self.submit(
+                Edit {
+                    peer: Some(peer),
+                    id,
+                    before: prev.clone(),
+                    after: Some(next),
+                    message,
+                },
+                Change::Store { name, value },
+            );
+        }
+        if let Err(outcome) = self.save(next) {
             return outcome;
         }
-        self.instances.provider_keys.remove(&id);
-        let _ = log.write(Event::Harness, &format!("added Provider '{id}'"));
-        self.capability_reply()
+        let _ = log.write(Event::Harness, &message);
+        self.instances.refresh_provider_keys();
+        self.reply(peer)
     }
 
     pub(in super::super) fn handle_update_provider(
         &mut self,
-        provider: ProviderConfig,
+        peer: u64,
+        mut provider: ProviderConfig,
         log: &mut Log,
     ) -> RequestOutcome {
         if let Err(outcome) = refuse_control(&provider) {
             return outcome;
         }
-        let provider = normalize_provider(provider);
-        if let Err(err) = settings::validate_provider(&provider) {
-            return error_outcome(ErrorCode::InvalidRequest, &err);
-        }
-        let prev = self.instances.settings().clone();
-        let Some(pos) = prev.providers.iter().position(|p| p.id == provider.id) else {
+        let prev = self.instances.settings();
+        let Some(pos) = prev.providers.iter().position(|p| p.id == provider.id.trim()) else {
             return no_provider(&provider.id);
         };
-        let id = provider.id.clone();
-        let old_secret = prev.providers[pos].api_key_secret.clone();
-        let secret_renamed = old_secret.is_some() && old_secret != provider.api_key_secret;
-        if secret_renamed
-            && let Some(name) = old_secret.as_deref()
-            && let SecretPresence::Locked(msg) = self.instances.keyring.provider_secret_status(&id, name)
-        {
-            return error_outcome(ErrorCode::Locked, &msg);
+        let old = &prev.providers[pos];
+        if provider.api_key_secret.is_none() {
+            provider.api_key_secret.clone_from(&old.api_key_secret);
         }
+        let provider = normalize_provider(provider);
+        let id = provider.id.clone();
+        let invalidate = old.needs_secret()
+            && (old.api_key_secret != provider.api_key_secret
+                || old.kind != provider.kind
+                || old.effective_base_url() != provider.effective_base_url());
         let mut next = prev.clone();
         next.providers[pos] = provider;
         if let Err(outcome) = validate_next(&next) {
             return outcome;
         }
-        if let Err(outcome) = self.save_capability_settings(next) {
+        let message = format!("updated Provider '{id}'");
+        if invalidate {
+            return self.submit(
+                Edit {
+                    peer: Some(peer),
+                    id,
+                    before: prev.clone(),
+                    after: Some(next),
+                    message,
+                },
+                Change::Remove,
+            );
+        }
+        if let Err(outcome) = self.save(next) {
             return outcome;
         }
-        if secret_renamed && let Err(err) = self.instances.keyring.remove_provider_secrets(&id) {
-            let _ = self.instances.save_settings(prev);
-            return keyring_refusal(err);
-        }
-        self.instances.provider_keys.remove(&id);
-        let _ = log.write(Event::Harness, &format!("updated Provider '{id}'"));
-        self.capability_reply()
+        let _ = log.write(Event::Harness, &message);
+        self.instances.refresh_provider_keys();
+        self.reply(peer)
     }
 
-    pub(in super::super) fn handle_remove_provider(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
-        let prev = self.instances.settings().clone();
+    pub(in super::super) fn handle_remove_provider(&mut self, peer: u64, id: &str, log: &mut Log) -> RequestOutcome {
+        let prev = self.instances.settings();
         let Some(pos) = prev.providers.iter().position(|p| p.id == id) else {
             return no_provider(id);
         };
-        let secret = prev.providers[pos].api_key_secret.clone();
-        if let Some(name) = secret.as_deref()
-            && let SecretPresence::Locked(msg) = self.instances.keyring.provider_secret_status(id, name)
-        {
-            return error_outcome(ErrorCode::Locked, &msg);
-        }
         let mut next = prev.clone();
-        next.providers.remove(pos);
+        let removed = next.providers.remove(pos);
         next.turn_off_missing_targets();
-        if let Err(outcome) = self.save_capability_settings(next) {
+        let message = format!("removed Provider '{id}'");
+        if removed.needs_secret() {
+            return self.submit(
+                Edit {
+                    peer: Some(peer),
+                    id: id.to_owned(),
+                    before: prev.clone(),
+                    after: Some(next),
+                    message,
+                },
+                Change::Remove,
+            );
+        }
+        if let Err(outcome) = self.save(next) {
             return outcome;
         }
-        if secret.is_some()
-            && let Err(err) = self.instances.keyring.remove_provider_secrets(id)
-        {
-            let _ = self.instances.save_settings(prev);
-            return keyring_refusal(err);
-        }
-        self.instances.provider_keys.remove(id);
-        let _ = log.write(Event::Harness, &format!("removed Provider '{id}'"));
-        self.capability_reply()
+        let _ = log.write(Event::Harness, &message);
+        self.reply(peer)
     }
 
     pub(in super::super) fn handle_set_provider_secret(
         &mut self,
+        peer: u64,
         id: &str,
         value: SecretValue,
-        log: &mut Log,
     ) -> RequestOutcome {
         if let Err(outcome) = check_secret(&value) {
             return outcome;
         }
-        let prev = self.instances.settings().clone();
+        let prev = self.instances.settings();
         let Some(pos) = prev.providers.iter().position(|p| p.id == id) else {
             return no_provider(id);
         };
-        let declared = prev.providers[pos].api_key_secret.clone();
+        let declared = prev.providers[pos].api_key_secret.as_ref();
         let name = declared
-            .clone()
+            .cloned()
             .unwrap_or_else(|| DEFAULT_PROVIDER_SECRET_NAME.to_string());
-        if let Err(err) = self.instances.keyring.set_provider_secret(id, &name, &value) {
-            return keyring_refusal(err);
-        }
-        drop(value);
-        if declared.is_none() {
-            let mut next = prev;
-            next.providers[pos].api_key_secret = Some(name);
-            if let Err(outcome) = self.save_capability_settings(next) {
-                let _ = self.instances.keyring.remove_provider_secrets(id);
-                return outcome;
-            }
-        }
-        self.instances
-            .provider_keys
-            .insert(id.to_string(), ProviderKeyStatus::Set);
-        let _ = log.write(Event::Harness, &format!("saved the API key for Provider '{id}'"));
-        self.capability_reply()
+        let after = declared.is_none().then(|| {
+            let mut next = prev.clone();
+            next.providers[pos].api_key_secret = Some(name.clone());
+            next
+        });
+        self.submit(
+            Edit {
+                peer: Some(peer),
+                id: id.to_owned(),
+                before: prev.clone(),
+                after,
+                message: format!("saved the API key for Provider '{id}'"),
+            },
+            Change::Store { name, value },
+        )
     }
 
-    pub(in super::super) fn handle_remove_provider_secret(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
-        let Some(provider) = self.instances.settings().provider(id) else {
+    pub(in super::super) fn handle_remove_provider_secret(&mut self, peer: u64, id: &str) -> RequestOutcome {
+        let prev = self.instances.settings();
+        let Some(provider) = prev.provider(id) else {
             return no_provider(id);
         };
-        let declared = provider.api_key_secret.is_some();
-        if let Err(err) = self.instances.keyring.remove_provider_secrets(id) {
-            return keyring_refusal(err);
-        }
-        if declared {
-            self.instances
-                .provider_keys
-                .insert(id.to_string(), ProviderKeyStatus::NotSet);
-        }
-        let _ = log.write(Event::Harness, &format!("removed the API key for Provider '{id}'"));
-        self.capability_reply()
+        let after = (!provider.requires_secret() && provider.needs_secret()).then(|| {
+            let mut next = prev.clone();
+            if let Some(config) = next.providers.iter_mut().find(|p| p.id == id) {
+                config.api_key_secret = None;
+            }
+            next
+        });
+        self.submit(
+            Edit {
+                peer: Some(peer),
+                id: id.to_owned(),
+                before: prev.clone(),
+                after,
+                message: format!("removed the API key for Provider '{id}'"),
+            },
+            Change::Remove,
+        )
     }
 
     pub(in super::super) fn handle_set_capabilities(
         &mut self,
+        peer: u64,
         capabilities: CapabilitySettings,
         log: &mut Log,
     ) -> RequestOutcome {
         if let Err(outcome) = refuse_control_in_targets(&capabilities) {
             return outcome;
         }
-        let capabilities = normalize_capabilities(capabilities);
-        let prev = self.instances.settings().clone();
-        if let Err(err) = settings::validate_capabilities(&prev.providers, &capabilities, &prev.instances) {
-            return error_outcome(ErrorCode::InvalidRequest, &err);
-        }
-        let mut next = prev;
-        next.capabilities = capabilities;
-        if let Err(outcome) = self.save_capability_settings(next) {
+        let mut next = self.instances.settings().clone();
+        next.capabilities = normalize_capabilities(capabilities);
+        if let Err(outcome) = validate_next(&next).and_then(|()| self.save(next)) {
             return outcome;
         }
         let _ = log.write(Event::Harness, "updated the Capability choices");
-        self.capability_reply()
+        self.reply(peer)
     }
+}
+
+fn settings_changed() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "Lever settings changed. Check the current settings before trying again.",
+    )
 }

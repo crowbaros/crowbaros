@@ -9,6 +9,7 @@ use crate::log::Log;
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
+        effects.extend(self.capabilities().collect(log));
         let mut answered = wire::Effects::default();
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
@@ -33,11 +34,10 @@ impl Service {
     pub(super) fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
         let desktop_unlocked = self.take_fulcrum_input();
         self.pump_tree_bridge();
-        let mut effects = self.process_waits();
+        let effects = self.process_waits();
         if desktop_unlocked && self.any_keyring_locked() {
             self.request_keyring_probe();
         }
-        effects.broadcasts.extend(self.capability_broadcast_if_changed());
         self.settle(effects)
     }
 

@@ -433,7 +433,11 @@ pub fn validate_provider(provider: &ProviderConfig) -> Result<(), String> {
         ));
     }
     let name = provider.name.trim();
-    if name.is_empty() || name.chars().count() > MAX_PROVIDER_NAME_CHARS || has_control(&provider.name) {
+    if name != provider.name
+        || name.is_empty()
+        || name.chars().count() > MAX_PROVIDER_NAME_CHARS
+        || has_control(&provider.name)
+    {
         return Err(format!(
             "Invalid name for Provider '{}': expected 1-{MAX_PROVIDER_NAME_CHARS} printable characters.",
             provider.id
@@ -1392,10 +1396,11 @@ mod tests {
             with(&|v| v["providers"][0]["id"] = "bad id".into()),
             with(&|v| v["providers"][0]["id"] = "".into()),
             with(&|v| v["providers"][0]["id"] = "local".into()),
-            with(&|v| v["providers"][0]["name"] = "local gemini".into()),
+            with(&|v| v["providers"][0]["name"] = "local".into()),
             with(&|v| v["providers"][0]["name"] = "Open\u{7}AI".into()),
             with(&|v| v["providers"][0]["name"] = "Open\nAI".into()),
             with(&|v| v["providers"][0]["name"] = " ".into()),
+            with(&|v| v["providers"][0]["name"] = " OpenAI ".into()),
             with(&|v| v["providers"][0]["kind"] = "dall-e".into()),
             with(&|v| v["providers"][0]["base_url"] = "api.openai.com".into()),
             with(&|v| v["providers"][0]["base_url"] = "https://key@api.openai.com".into()),

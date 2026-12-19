@@ -1,0 +1,195 @@
+use crate::keyring::{Keyring, KeyringError, SecretPresence};
+use crate::settings::LeverSettings;
+use crate::sys::WakeSender;
+use crowbar_protocol::lever::{ProviderConfig, ProviderKeyStatus, SecretValue};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+pub(super) enum Change {
+    Store { name: String, value: SecretValue },
+    Remove,
+}
+
+pub(super) struct Edit {
+    pub(super) peer: Option<u64>,
+    pub(super) id: String,
+    pub(super) before: LeverSettings,
+    pub(super) after: Option<LeverSettings>,
+    pub(super) message: String,
+}
+
+struct Write {
+    edit: Edit,
+    result: Receiver<Result<(), KeyringError>>,
+}
+
+#[derive(Default)]
+struct Probe {
+    statuses: HashMap<String, ProviderKeyStatus>,
+    removed: Vec<String>,
+}
+
+#[derive(Default)]
+pub(in crate::service::instances) struct ProviderKeys {
+    statuses: HashMap<String, ProviderKeyStatus>,
+    cleanup: HashSet<String>,
+    active: Option<Receiver<Probe>>,
+    write: Option<Write>,
+    stale: bool,
+    waiting: Vec<u64>,
+}
+
+fn start<T: Send + 'static>(
+    wake: WakeSender,
+    action: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<Receiver<T>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("lever-provider-keys".into())
+        .spawn(move || {
+            if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+                let _ = tx.send(result);
+            }
+            drop(tx);
+            wake.wake();
+        })?;
+    Ok(rx)
+}
+
+impl ProviderKeys {
+    pub(in crate::service::instances) fn forget(&mut self, peer: u64) {
+        self.waiting.retain(|p| *p != peer);
+        if let Some(write) = &mut self.write
+            && write.edit.peer == Some(peer)
+        {
+            write.edit.peer = None;
+        }
+    }
+
+    pub(in crate::service::instances) fn defer_removal(&mut self, id: String) {
+        self.cleanup.insert(id);
+    }
+
+    pub(super) fn cleanup_pending(&self) -> bool {
+        !self.cleanup.is_empty()
+    }
+
+    pub(in crate::service::instances) fn writing(&self) -> bool {
+        self.write.is_some()
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.active.is_some() || self.writing()
+    }
+
+    pub(super) fn wait(&mut self, peer: u64) {
+        self.waiting.push(peer);
+    }
+
+    pub(super) fn take_waiting(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.waiting)
+    }
+
+    pub(super) fn status(&self, provider: &ProviderConfig) -> ProviderKeyStatus {
+        if !provider.needs_secret() {
+            return ProviderKeyStatus::NotRequired;
+        }
+        if self.cleanup.contains(&provider.id) {
+            return ProviderKeyStatus::Locked;
+        }
+        self.statuses
+            .get(&provider.id)
+            .copied()
+            .unwrap_or(ProviderKeyStatus::Locked)
+    }
+
+    pub(super) fn write(
+        &mut self,
+        wake: WakeSender,
+        keyring: Arc<dyn Keyring>,
+        edit: Edit,
+        change: Change,
+    ) -> Result<(), KeyringError> {
+        if self.cleanup.contains(&edit.id) {
+            return Err(KeyringError::Locked(
+                "Unlock the keyring to finish removing the previous Provider key.".into(),
+            ));
+        }
+        let id = edit.id.clone();
+        let result = start(wake, move || match change {
+            Change::Store { name, value } => keyring.set_provider_secret(&id, &name, &value),
+            Change::Remove => keyring.remove_provider_secrets(&id),
+        })
+        .map_err(|_| KeyringError::Failed("Could not start the Provider keyring worker.".into()))?;
+        self.write = Some(Write { edit, result });
+        Ok(())
+    }
+
+    pub(super) fn take_write(&mut self) -> Option<(Edit, Result<(), KeyringError>)> {
+        let result = match self.write.as_ref()?.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(KeyringError::Failed("The Provider keyring worker stopped.".into())),
+        };
+        Some((self.write.take()?.edit, result))
+    }
+
+    pub(in crate::service::instances) fn refresh(
+        &mut self,
+        wake: Option<WakeSender>,
+        keyring: Arc<dyn Keyring>,
+        providers: &[ProviderConfig],
+    ) {
+        self.statuses.clear();
+        if self.busy() {
+            self.stale = true;
+            return;
+        }
+        self.stale = false;
+        let Some(wake) = wake else { return };
+        let keys: Vec<_> = providers
+            .iter()
+            .filter_map(|p| Some((p.id.clone(), p.api_key_secret.clone()?)))
+            .collect();
+        if keys.is_empty() && self.cleanup.is_empty() {
+            return;
+        }
+        let cleanup = self.cleanup.clone();
+        self.active = start(wake, move || {
+            let mut probe = Probe::default();
+            for id in cleanup {
+                if keyring.remove_provider_secrets(&id).is_ok() {
+                    probe.removed.push(id);
+                }
+            }
+            for (id, name) in keys {
+                let status = match keyring.provider_secret_status(&id, &name) {
+                    SecretPresence::Set => ProviderKeyStatus::Set,
+                    SecretPresence::NotSet => ProviderKeyStatus::NotSet,
+                    SecretPresence::Locked(_) => ProviderKeyStatus::Locked,
+                };
+                probe.statuses.insert(id, status);
+            }
+            probe
+        })
+        .ok();
+    }
+
+    pub(super) fn collect(&mut self) -> bool {
+        let Some(active) = &self.active else { return false };
+        let probe = match active.try_recv() {
+            Ok(probe) => probe,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Probe::default(),
+        };
+        self.active = None;
+        for id in probe.removed {
+            self.cleanup.remove(&id);
+        }
+        if !self.stale {
+            self.statuses = probe.statuses;
+        }
+        self.stale && !self.writing()
+    }
+}
