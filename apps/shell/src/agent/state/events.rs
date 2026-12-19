@@ -1498,9 +1498,9 @@ impl AgentState {
                     || self.new_thread.settings != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
                 let owner = self.offer_instance.as_ref().or(prev_active.as_ref());
-                let mut active_offer_invalidated = owner.is_some_and(|id| {
-                    !enabled_ids.contains(id) && self.instances.iter().any(|i| i.config.enabled && i.config.id == *id)
-                });
+                let unavailable = owner.map_or(no_harness, |id| !enabled_ids.contains(id));
+                let mut active_offer_invalidated =
+                    unavailable && (self.offer_known || self.modes_loading || !self.models.is_empty());
                 let mut catalog_invalidated = active_offer_invalidated;
                 for next in &snapshot.instances {
                     if prev_active.as_deref() == Some(&next.config.id) && !next.config.prompt_suggestions {

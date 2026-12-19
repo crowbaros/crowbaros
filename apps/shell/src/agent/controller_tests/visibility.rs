@@ -135,6 +135,30 @@ fn a_loaded_catalog_tracks_saved_visibility_and_defaults_without_reopening_the_p
 }
 
 #[test]
+fn removing_a_harness_before_the_first_settings_snapshot_discards_prefetched_models() {
+    for received in [false, true] {
+        let mut ctrl = connected_controller();
+        assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::DrawerOpened)), 1);
+        assert!(ctrl.state().instances().is_empty());
+        let stale = ctrl.state().catalog_scope();
+        if received {
+            ctrl.handle_event(offer(stale.clone(), false));
+        }
+        let disabled = AgentEvent::Instances(Default::default());
+        assert_eq!(fetches(&ctrl.handle_event(disabled.clone())), 0);
+        ctrl.handle_event(offer(stale, false));
+        assert!(ctrl.state().offer_models("opencode").is_none());
+        assert!(!ctrl.state().modes_loading());
+        let retired = ctrl.state().catalog_scope();
+        ctrl.handle_event(disabled);
+        assert_eq!(ctrl.state().catalog_scope(), retired);
+        assert_eq!(fetches(&ctrl.handle_event(settings(FLINT, &[]))), 1);
+        ctrl.handle_event(offer(ctrl.state().catalog_scope(), true));
+        shown(&ctrl, FLINT, "Flint 1.1 Free");
+    }
+}
+
+#[test]
 fn re_enabling_the_only_harness_refreshes_the_models_it_offers() {
     for removed in [false, true] {
         let mut ctrl = cold_composer();
@@ -172,6 +196,44 @@ fn re_enabling_the_only_harness_refreshes_the_models_it_offers() {
         ctrl.handle_event(offer(ctrl.state().catalog_scope(), true));
         shown(&ctrl, FLINT, "Flint 1.1 Free");
     }
+}
+
+#[test]
+fn switching_from_a_disabled_harness_restores_the_next_cached_offer() {
+    let mut ctrl = cold_composer();
+    let AgentEvent::Instances(mut snapshot) = settings(PICKLE, &[FLINT]) else {
+        unreachable!()
+    };
+    snapshot
+        .instances
+        .push(crate::agent::tests::harness_instance("other", "opencode", "Other"));
+    ctrl.handle_event(AgentEvent::Instances(snapshot.clone()));
+    ctrl.handle_event(offer(ctrl.state().catalog_scope(), false));
+    ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("other".into()),
+        ..sample_offer()
+    }));
+    shown(&ctrl, PICKLE, "Big Pickle");
+    snapshot.instances[0].config.enabled = false;
+    snapshot.instances[0].state = crowbar_protocol::lever::InstanceState::Off;
+    assert_eq!(fetches(&ctrl.handle_event(AgentEvent::Instances(snapshot))), 0);
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert!(ctrl.state().offer_known());
+    assert!(ctrl.state().offer_models("opencode").is_none());
+    shown(&ctrl, "acme/small", "Small");
+}
+
+#[test]
+fn a_hidden_harness_default_is_named_without_pinning_it_in_the_draft() {
+    let mut ctrl = cold_composer();
+    ctrl.handle_event(settings(PICKLE, &[PICKLE]));
+    let mut fallback = sample_offer();
+    fallback.instance = Some("opencode".into());
+    fallback.default_model = Some(PICKLE.into());
+    ctrl.handle_event(AgentEvent::Offer(fallback));
+    assert!(ctrl.state().new_thread_model().is_none());
+    shown(&ctrl, PICKLE, "Big Pickle");
+    assert!(ctrl.state().models().iter().all(|model| model.id != PICKLE));
 }
 
 #[test]
