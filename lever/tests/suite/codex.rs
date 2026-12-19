@@ -1835,6 +1835,9 @@ fn review_cannot_borrow_access_from_a_failed_move_to_another_codex_instance() {
     assert_eq!(call(&mut peer, query)["targets"][0]["status"], "available");
 }
 
+const NO_HARNESS: &str =
+    "No harness can take this task right now. Check Lever Settings, choose another harness or try again later.";
+
 fn bridge_assignment(key: &str, brief: &str) -> Value {
     json!({"name":"delegate","arguments":{"key":key,"assignments":[{
         "instance":"fixture","model":"fixture","effort":"high","brief":brief

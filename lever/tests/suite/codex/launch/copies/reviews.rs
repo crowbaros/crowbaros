@@ -175,13 +175,7 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
     ]);
     let n = send_calls(&dir.0, &mut peer, &parent, restricted_calls);
     let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
-    for index in [0, 1] {
-        let error = replies[index]["error"].as_str().unwrap_or_else(|| panic!("{replies}"));
-        assert!(
-            error.contains("this project does not allow delegation to this harness"),
-            "{replies}"
-        );
-    }
+    assert_eq!(replies, json!([{"error":NO_HARNESS},{"error":NO_HARNESS}]));
 
     let mut parent_turns = n as usize;
     for (key, is_research) in [("bridge-rev-ok", false), ("bridge-res-ok", true)] {

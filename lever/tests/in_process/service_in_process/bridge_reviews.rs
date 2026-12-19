@@ -228,7 +228,7 @@ fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check
         let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
         assert_eq!(
             choices,
-            json!({"targets":[],"message":"No harness can take this task right now. Choose another harness, Model or effort, or try again later."})
+            json!({"targets":[],"message":"No harness can take this task right now. Check Lever Settings, choose another harness or try again later."})
         );
     }
     assert_eq!(handle.spawns(), spawns);
@@ -248,7 +248,7 @@ fn incompatible_access_explains_how_to_proceed_without_exposing_the_parent_mode(
     let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         choices,
-        json!({"targets":[],"message":"No harness can take this task with the current access. Confirm compatible access in the parent thread or ask there instead."})
+        json!({"targets":[],"message":"No harness can take this task with the current access. Use the parent thread or confirm compatible access there."})
     );
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();

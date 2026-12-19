@@ -103,7 +103,7 @@ impl Service {
                 .iter()
                 .any(|target| target.status == ReviewStatus::IncompatibleAccess)
             {
-                "No harness can take this task with the current access. Confirm compatible access in the parent thread or ask there instead."
+                "No harness can take this task with the current access. Use the parent thread or confirm compatible access there."
             } else {
                 NO_ELIGIBLE_HARNESS
             };

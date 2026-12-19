@@ -2631,7 +2631,9 @@ and report cannot authorize a review.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
-   person. An unknown instance returns the same message as an error.
+   person. If access prevents delegation, the message suggests using
+   the parent thread or confirming compatible access there. An unknown
+   instance returns a general error without echoing the instance.
    Keep folder paths, internal IDs, access details and capacity out of
    the explanation. Ask before choosing another harness, Model or effort.
 
@@ -2685,9 +2687,10 @@ and report cannot authorize a review.
    ```
 
    Lever refuses the whole request for malformed input, a policy
-   violation or insufficient capacity. If every requested choice is
-   unavailable, the bridge suggests another harness, Model or effort,
-   or trying again later. The terminal can show the individual reasons.
+   violation or insufficient capacity. If a delegation rule blocks a
+   choice or every choice is unavailable, the bridge suggests checking
+   Lever Settings, choosing another harness or trying again later.
+   The terminal can show the individual reasons.
    Otherwise Lever records the group and first turns together before
    any launch. A failed launch ends only its own task. Reordering the
    assignments changes the request and needs a new key.

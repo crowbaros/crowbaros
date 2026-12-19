@@ -44,9 +44,6 @@ fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
     serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
 }
 
-const NO_HARNESS: &str =
-    "No harness can take this task right now. Choose another harness, Model or effort, or try again later.";
-
 #[test]
 fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results() {
     let dir = TempDir::new();
@@ -97,6 +94,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
 
     let targets = json!({"name":"review_targets","arguments":{}});
     let filtered = json!({"name":"review_targets","arguments":{"instance":"spare"}});
+    let available = json!({"name":"review_targets","arguments":{"instance":"fixture"}});
     let forged = json!({"name":"review_targets","arguments":{"thread":foreign}});
     let mut research = bridge_assignment("question", "wait");
     research["arguments"]["research"] = json!({});
@@ -107,7 +105,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         &mut peer,
         &parent,
         json!([
-            targets, research, filtered, targets, pair, targets, research, pair, extra, forged
+            targets, research, filtered, available, pair, targets, research, pair, extra, forged
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
@@ -133,6 +131,10 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         &mut peer,
         json!({"op":"review-targets","thread":parent,"instance":"spare"}),
     );
+    let fixture_only = call(
+        &mut peer,
+        json!({"op":"review-targets","thread":parent,"instance":"fixture"}),
+    );
     assert_eq!(one["targets"][0]["status"], "off", "{one}");
     assert!(
         full["targets"]
@@ -143,7 +145,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     );
     assert_eq!(unavailable, &json!({"targets":[],"message": NO_HARNESS}));
     assert!(one.get("capacity").is_none());
-    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &all), (full, 3, &all)] {
+    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &fixture_only), (full, 3, &all)] {
         assert!(legacy.get("capacity").is_none());
         let mut expected = legacy.clone();
         expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
@@ -455,6 +457,27 @@ fn overlapping_retries_share_one_place_and_a_mixed_group_can_take_the_last_place
 }
 
 #[test]
+fn delegation_settings_stay_on_the_person_socket_when_a_harness_is_disabled() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}});
+    assert_eq!(call(&mut peer, settings)["reply"], "ok");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([give("disabled", &["Check"])]));
+    let refused = tool_results(&mut peer, &parent, n);
+    assert_eq!(refused["replies"], json!([{"error":NO_HARNESS}]));
+    let denied = call(&mut peer, review(&parent, "direct", "Check"));
+    assert_eq!(denied["code"], "refused", "{denied}");
+    assert_eq!(denied["message"], "delegation is off for this harness");
+    assert_eq!(
+        store(&lever)
+            .query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(!dir.0.join("review-opened").exists());
+}
+
+#[test]
 fn a_project_exclusion_rejects_the_whole_group_before_launch() {
     let dir = TempDir::new();
     let other = dir.0.join("other");
@@ -477,9 +500,14 @@ fn a_project_exclusion_rejects_the_whole_group_before_launch() {
     request["arguments"]["assignments"][1]["instance"] = json!("other");
     let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
     let refused = tool_results(&mut peer, &parent, n);
-    assert!(
-        refused["replies"][0]["error"].as_str().unwrap().contains("project"),
-        "{refused}"
+    assert_eq!(refused["replies"], json!([{"error":NO_HARNESS}]));
+    let mut direct = review(&parent, "withheld", "Withheld");
+    direct["instance"] = json!("other");
+    let denied = call(&mut peer, direct);
+    assert_eq!(denied["code"], "refused", "{denied}");
+    assert_eq!(
+        denied["message"],
+        "this project does not allow delegation to this harness"
     );
     assert_eq!(
         store(&lever)
