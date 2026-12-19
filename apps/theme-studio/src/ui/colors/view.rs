@@ -2,7 +2,7 @@
 use super::{Action, Command, Control, Draft, Group, Link, Page, Studio, Workspace};
 use crate::ui::toggled;
 use crowbar_theme::{
-    editing::{ColorFormat, ContrastTargets, ramp},
+    editing::{ColorFormat, ramp},
     hex,
 };
 use crowbar_ui::{ButtonLabel, Icon, bind_activate, compact, scroll};
@@ -473,7 +473,7 @@ impl super::Editor<'_> {
         };
         detail
             .when(!locked, |d| {
-                let targets = ContrastTargets::role(&draft.colors(), role, self.colors.session.vision);
+                let targets = draft.contrast_targets(role, self.colors.session.vision);
                 d.child(
                     self.colors
                         .picker

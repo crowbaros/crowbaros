@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     ThemeColors,
-    color::{luminance_ratio, selection_background},
+    color::{Rgb, luminance_ratio, selection_background},
     personalization::{ACCENT_MINIMUM, accent_surfaces},
     relative_luminance, rgb_components,
 };
@@ -18,15 +18,59 @@ enum Sample {
     Candidate,
     TintOver(u32),
     GroundUnder(u32),
+    LinkedInk {
+        original: u32,
+        ink: u32,
+    },
+    LinkedFill {
+        palette: Box<ThemeColors>,
+        input: Role,
+        fill: Role,
+    },
 }
 
 impl Sample {
+    fn partner(colors: &ThemeColors, input: Role, partner: Role, rgb: u32, vision: Vision) -> Self {
+        let automatic = match partner {
+            Role::Hover => colors.details.hover.is_none(),
+            Role::Pressed => colors.details.pressed.is_none(),
+            _ => false,
+        };
+        if automatic {
+            let mut palette = Box::new(colors.clone());
+            input.write(&mut palette, Rgb::from_color(0));
+            Self::LinkedFill {
+                palette,
+                input,
+                fill: partner,
+            }
+        } else {
+            Self::Fixed(relative_luminance(vision.show(rgb)))
+        }
+    }
+
     fn luminance(&self, candidate: u32, luminance: f64, vision: Vision) -> f64 {
         let color = match *self {
             Self::Fixed(value) => return value,
             Self::Candidate => return luminance,
             Self::TintOver(ground) => selection_background(ground, candidate),
             Self::GroundUnder(tint) => selection_background(candidate, tint),
+            Self::LinkedFill {
+                ref palette,
+                input,
+                fill,
+            } => {
+                let mut colors = (**palette).clone();
+                input.write(&mut colors, Rgb::from_color(candidate));
+                fill.rgb(&colors)
+            }
+            Self::LinkedInk { original, ink } => {
+                if candidate == original {
+                    ink
+                } else {
+                    super::plan::on_accent(candidate)
+                }
+            }
         };
         relative_luminance(vision.show(color))
     }
@@ -67,7 +111,15 @@ impl ContrastTargets {
 
     /// Use the selected role's measured pairs, including the tint composited over selected rows.
     pub fn role(colors: &ThemeColors, role: Role, vision: Vision) -> Self {
-        let fixed = |rgb| Sample::Fixed(relative_luminance(vision.show(rgb)));
+        Self::role_pairs(colors, role, vision, false)
+    }
+
+    pub(super) fn linked_accent(colors: &ThemeColors, vision: Vision) -> Self {
+        Self::role_pairs(colors, Role::Accent, vision, true)
+    }
+
+    fn role_pairs(colors: &ThemeColors, role: Role, vision: Vision, linked_ink: bool) -> Self {
+        let partner = |other, rgb| Sample::partner(colors, role, other, rgb, vision);
         let tint = role == Role::Selection || (role == Role::Focus && colors.details.selection.is_none());
         let pairs = measurements(colors)
             .into_iter()
@@ -75,13 +127,18 @@ impl ContrastTargets {
             .map(|pair| {
                 let ink = if pair.ink == role {
                     Sample::Candidate
+                } else if linked_ink && pair.ink == Role::OnAccent {
+                    Sample::LinkedInk {
+                        original: colors.accent,
+                        ink: colors.on_accent,
+                    }
                 } else {
-                    fixed(pair.contrast.foreground)
+                    partner(pair.ink, pair.contrast.foreground)
                 };
                 let ground = if pair.selected && tint {
                     Sample::TintOver(pair.ground.rgb(colors))
                 } else if pair.ground != role {
-                    fixed(pair.contrast.background)
+                    partner(pair.ground, pair.contrast.background)
                 } else if pair.selected {
                     Sample::GroundUnder(colors.selection_tint())
                 } else {

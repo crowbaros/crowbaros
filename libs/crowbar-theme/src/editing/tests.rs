@@ -20,6 +20,26 @@ proptest! {
     }
 
     #[test]
+    fn automatic_fills_use_the_candidate_ink_or_surface(
+        rgb in 0u32..=0xffffff, accent in 0u32..=0xffffff, ink in 0u32..=0xffffff,
+        dark in any::<bool>(), variant in 0..Vision::ALL.len(),
+        role in prop::sample::select(&[Role::OnAccent, Role::Canvas, Role::Surface, Role::Elevated]),
+    ) {
+        let vision = Vision::ALL[variant];
+        let mut colors = if dark { builtin::nullkeel_dark().colors } else { builtin::nullkeel_light().colors };
+        colors.accent = accent;
+        colors.on_accent = ink;
+        colors.details.hover = None;
+        colors.details.pressed = None;
+        let targets = ContrastTargets::role(&colors, role, vision);
+        role.write(&mut colors, Rgb::from_color(rgb));
+        let expected = measurements(&colors).into_iter()
+            .filter(|pair| pair.uses(role))
+            .all(|pair| pair.simulate(vision).passes());
+        prop_assert_eq!(targets.passes(rgb), expected);
+    }
+
+    #[test]
     fn the_edge_bounds_a_continuous_selectable_interval(
         l in 0.0001..0.9999f64, h in prop_oneof![0.0..360.0f64, 264.0..264.25f64], t in 0.0..=1.0f64,
     ) {
@@ -136,4 +156,53 @@ fn accent_targets_include_all_three_surfaces_and_unconstrained_planes_have_no_li
         assert!(!plane.boundary.contains(&true));
         assert!(!plane.passes.contains(&false));
     }
+}
+
+#[test]
+fn linked_ink_tracks_the_candidate_even_after_an_unreadable_dark_accent() {
+    use super::ColorPlan;
+    use crate::Appearance::Dark;
+    let mut plan = ColorPlan::default();
+    let base = builtin::nullkeel_dark().colors;
+    let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
+    plan.set(Dark, Role::Accent, Rgb::from_color(0x003c42)).unwrap();
+    let mut locked = plan.clone();
+    locked.lock(Role::OnAccent, &resolve(&plan));
+    for plan in [plan, locked] {
+        for vision in Vision::ALL {
+            let targets = plan.contrast_targets(Dark, Role::Accent, vision, resolve);
+            for candidate in [base.accent, 0x003c42, 0xf5faff, 0x80ccea, 0x989330, 0xd62885] {
+                let mut trial = plan.clone();
+                trial.set(Dark, Role::Accent, Rgb::from_color(candidate)).unwrap();
+                let colors = resolve(&trial);
+                let passes = measurements(&colors)
+                    .into_iter()
+                    .filter(|pair| pair.uses(Role::Accent))
+                    .all(|pair| pair.simulate(vision).passes());
+                assert_eq!(targets.passes(candidate), passes, "{vision:?} {candidate:06x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_guide_recalculates_automatic_button_fills_for_new_button_text() {
+    let mut colors = builtin::nullkeel_light().colors;
+    colors.accent = 0x74474c;
+    colors.on_accent = 0x350200;
+    colors.details.hover = None;
+    colors.details.pressed = None;
+    let targets = ContrastTargets::role(&colors, Role::OnAccent, Vision::Standard);
+    colors.on_accent = 0x91df85;
+    assert!(
+        measurements(&colors)
+            .into_iter()
+            .filter(|p| p.uses(Role::OnAccent))
+            .all(|p| p.contrast.passes())
+    );
+    assert!(targets.passes(colors.on_accent));
+    assert_eq!(
+        targets,
+        ContrastTargets::role(&colors, Role::OnAccent, Vision::Standard)
+    );
 }

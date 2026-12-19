@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Role, formats::retone};
+use super::{ContrastTargets, Role, Vision, formats::retone};
 use crate::extract::Study;
 use crate::{Appearance, ThemeColors, color::Rgb, contrast_ratio, ensure_contrast, mix};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,10 @@ pub struct ColorPlan {
     custom: BTreeMap<Appearance, BTreeMap<Role, Rgb>>,
     locked: BTreeMap<Role, Rgb>,
     primary: Option<Appearance>,
+}
+
+pub(super) fn on_accent(accent: u32) -> u32 {
+    if contrast_ratio(0, accent) >= 4.5 { 0 } else { 0xffffff }
 }
 
 fn opposite(tone: Appearance) -> Appearance {
@@ -125,15 +129,37 @@ impl ColorPlan {
         }
     }
 
+    fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
+        let (primary, companion) = self.pair()?;
+        (tone == companion && (role == Role::Accent || self.link(primary, role) == Link::Custom)).then_some(primary)
+    }
+
+    /// Measure a pick against the colors the plan will use, including automatically chosen button text.
+    pub fn contrast_targets(
+        &self,
+        tone: Appearance,
+        role: Role,
+        vision: Vision,
+        resolve: impl FnOnce(&Self) -> ThemeColors,
+    ) -> ContrastTargets {
+        if role == Role::Accent
+            && self.link(tone, Role::OnAccent) == Link::Linked
+            && self.companion_source(tone, Role::OnAccent).is_none()
+        {
+            let mut source = self.clone();
+            if source.relink(tone, role).is_ok() {
+                return ContrastTargets::linked_accent(&resolve(&source), vision);
+            }
+        }
+        ContrastTargets::role(&resolve(self), role, vision)
+    }
+
     /// The role or companion source that an automatic color follows.
     pub fn follows(&self, tone: Appearance, role: Role) -> Option<&'static str> {
         if self.link(tone, role) != Link::Linked {
             return None;
         }
-        if let Some((primary, companion)) = self.pair()
-            && tone == companion
-            && (role == Role::Accent || self.link(primary, role) == Link::Custom)
-        {
+        if let Some(primary) = self.companion_source(tone, role) {
             return Some(primary.label());
         }
         let source = match role {
@@ -191,11 +217,7 @@ impl ColorPlan {
         let linked = |role| self.link(tone, role) == Link::Linked;
         if colors.accent != base.accent {
             if linked(Role::OnAccent) {
-                colors.on_accent = if contrast_ratio(0, colors.accent) >= 4.5 {
-                    0
-                } else {
-                    0xffffff
-                };
+                colors.on_accent = on_accent(colors.accent);
             }
             if linked(Role::Focus) {
                 let target = mix(colors.accent, colors.text, 0.2);
