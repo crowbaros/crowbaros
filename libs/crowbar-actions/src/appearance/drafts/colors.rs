@@ -25,8 +25,14 @@ pub enum ColorChange {
 impl Draft {
     /// Contrast constraints for the role being edited in the active tone.
     pub fn contrast_targets(&self, role: Role, vision: Vision) -> ContrastTargets {
-        self.plan
-            .contrast_targets(self.variant, role, vision, |plan| self.colors_with(self.variant, plan))
+        self.plan.contrast_targets(
+            self.variant,
+            role,
+            vision,
+            self.study,
+            self.accent,
+            self.original.as_ref().map(Original::palette),
+        )
     }
 
     pub fn correction(&self) -> Option<ColorPlan> {

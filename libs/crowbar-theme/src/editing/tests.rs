@@ -158,9 +158,13 @@ fn accent_targets_include_all_three_surfaces_and_unconstrained_planes_have_no_li
     }
 }
 
-fn check_accent_targets(plan: &ColorPlan, tone: Appearance, resolve: impl Fn(&ColorPlan) -> crate::ThemeColors) {
+fn check_accent_targets(plan: &ColorPlan, tone: Appearance, original: Option<&crate::ThemeColors>) {
+    use crate::extract::Study;
+    let sample = Rgb::from_color(original.map_or(0x49d7e8, |colors| colors.accent));
+    let original = original.map(|base| (tone, base));
+    let resolve = |plan: &ColorPlan| plan.palette(tone, Study::Natural, sample, original);
     for vision in Vision::ALL {
-        let targets = plan.contrast_targets(tone, Role::Accent, vision, &resolve);
+        let targets = plan.contrast_targets(tone, Role::Accent, vision, Study::Natural, sample, original);
         for candidate in [
             resolve(plan).accent,
             0x003c42,
@@ -178,7 +182,10 @@ fn check_accent_targets(plan: &ColorPlan, tone: Appearance, resolve: impl Fn(&Co
                 .filter(|pair| pair.uses(Role::Accent))
                 .all(|pair| pair.simulate(vision).passes());
             assert_eq!(targets.passes(candidate), passes, "{vision:?} {candidate:06x}");
-            assert_eq!(targets, trial.contrast_targets(tone, Role::Accent, vision, &resolve));
+            assert_eq!(
+                targets,
+                trial.contrast_targets(tone, Role::Accent, vision, Study::Natural, sample, original)
+            );
         }
     }
 }
@@ -190,21 +197,19 @@ fn linked_ink_tracks_the_candidate_even_after_an_unreadable_dark_accent() {
     let base = builtin::nullkeel_dark().colors;
     let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
     plan.set(Dark, Role::Accent, Rgb::from_color(0x003c42)).unwrap();
-    check_accent_targets(&plan, Dark, resolve);
+    check_accent_targets(&plan, Dark, Some(&base));
     plan.lock(Role::OnAccent, &resolve(&plan));
-    check_accent_targets(&plan, Dark, resolve);
+    check_accent_targets(&plan, Dark, Some(&base));
 }
 
 #[test]
 fn a_companion_can_inherit_button_text_or_follow_its_own_accent() {
-    use crate::extract::Study;
     for source in [Appearance::Dark, Appearance::Light] {
         let mut plan = ColorPlan::default();
         let tone = plan.companion(source);
-        let resolve = |plan: &ColorPlan| plan.palette(tone, Study::Natural, Rgb::from_color(0x49d7e8), None);
-        check_accent_targets(&plan, tone, resolve);
+        check_accent_targets(&plan, tone, None);
         plan.set(source, Role::OnAccent, Rgb::from_color(0xed178b)).unwrap();
-        check_accent_targets(&plan, tone, resolve);
+        check_accent_targets(&plan, tone, None);
     }
 }
 
@@ -241,18 +246,80 @@ fn selected_rows_follow_the_focus_tint_derived_from_custom_accent_and_text() {
         let mut trial = plan.clone();
         trial.set(Dark, Role::Text, Rgb::from_color(text)).unwrap();
         for vision in Vision::ALL {
-            let targets = plan.contrast_targets(Dark, Role::Text, vision, resolve);
+            let targets = plan.role_targets(Dark, Role::Text, vision, base.clone());
             let actual = measurements(&resolve(&trial))
                 .into_iter()
                 .filter(|pair| pair.uses(Role::Text))
                 .all(|pair| pair.simulate(vision).passes());
             assert_eq!(targets.passes(text), actual, "{vision:?} {accent:06x} {text:06x}");
-            assert_eq!(targets, trial.contrast_targets(Dark, Role::Text, vision, resolve));
+            assert_eq!(targets, trial.role_targets(Dark, Role::Text, vision, base.clone()));
             let plane = ColorPlane::render(19, 13, 140., &targets);
             for (pixel, &passes) in plane.rgba.as_chunks::<4>().0.iter().zip(&plane.passes) {
                 let [r, g, b, _] = *pixel;
                 assert_eq!(passes, targets.passes(from_rgb(r, g, b)));
             }
         }
+    }
+}
+
+#[test]
+fn the_guide_tracks_linked_focus_and_terminal_colors_through_a_surface_drag() {
+    use Appearance::Dark;
+    use Role::{Canvas, Elevated, Surface};
+    use Vision::{Protanopia, Standard};
+    let base = builtin::nullkeel_dark().colors;
+    let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
+    for (role, vision, accent, text, first, candidate) in [
+        (Canvas, Standard, 0xe8ee07, 0xb09dcb, 0x4fc067, 0x080d12),
+        (Surface, Protanopia, 0xe8ee07, 0xb09dcb, 0x21feef, 0x17212b),
+        (Elevated, Standard, 0xc5af06, 0x71d4fa, 0x57644f, 0x1f2d3a),
+    ] {
+        let mut plan = ColorPlan::default();
+        for (key, rgb) in [(Role::Accent, accent), (Role::Text, text), (role, first)] {
+            plan.set(Dark, key, Rgb::from_color(rgb)).unwrap();
+        }
+        let targets = plan.role_targets(Dark, role, vision, base.clone());
+        plan.set(Dark, role, Rgb::from_color(candidate)).unwrap();
+        assert!(
+            measurements(&resolve(&plan))
+                .into_iter()
+                .filter(|p| p.uses(role))
+                .all(|p| p.simulate(vision).passes())
+        );
+        assert!(targets.passes(candidate), "{role:?} {candidate:06x}");
+        assert_eq!(targets, plan.role_targets(Dark, role, vision, base.clone()));
+    }
+}
+
+proptest! {
+    #[test]
+    fn surface_contrast_changes_only_with_the_render_inputs(
+        first in 0u32..=0xffffff, candidate in 0u32..=0xffffff, accent in 0u32..=0xffffff,
+        ink in 0u32..=0xffffff, variant in 0..Vision::ALL.len(), dark in any::<bool>(), lock in any::<bool>(),
+        role in prop::sample::select(&[Role::Canvas, Role::Surface, Role::Elevated, Role::Selection]),
+        source in prop::sample::select(&[Role::Text, Role::Danger, Role::Muted, Role::Warning, Role::Success]),
+    ) {
+        let (tone, base) = if dark {
+            (Appearance::Dark, builtin::nullkeel_dark().colors)
+        } else {
+            (Appearance::Light, builtin::nullkeel_light().colors)
+        };
+        let vision = Vision::ALL[variant];
+        let resolve = |plan: &ColorPlan| plan.resolve(tone, base.clone());
+        let mut plan = ColorPlan::default();
+        for (key, rgb) in [(Role::Accent, accent), (source, ink), (role, first)] {
+            plan.set(tone, key, Rgb::from_color(rgb)).unwrap();
+        }
+        if lock {
+            plan.lock(Role::Focus, &resolve(&plan));
+            plan.lock(Role::Ansi6, &resolve(&plan));
+        }
+        let targets = plan.role_targets(tone, role, vision, base.clone());
+        plan.set(tone, role, Rgb::from_color(candidate)).unwrap();
+        let expected = measurements(&resolve(&plan)).into_iter()
+            .filter(|pair| pair.uses(role))
+            .all(|pair| pair.simulate(vision).passes());
+        prop_assert_eq!(targets.passes(candidate), expected);
+        prop_assert_eq!(targets, plan.role_targets(tone, role, vision, base.clone()));
     }
 }

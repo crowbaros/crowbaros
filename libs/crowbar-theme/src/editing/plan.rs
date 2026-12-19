@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Role, formats::retone};
+use super::{Group, Role, formats::retone};
 use crate::extract::Study;
 use crate::{Appearance, ThemeColors, color::Rgb, contrast_ratio, ensure_contrast, mix};
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,17 @@ impl ColorPlan {
         sample: Rgb,
         original: Option<(Appearance, &ThemeColors)>,
     ) -> ThemeColors {
+        self.with_base(tone, study, sample, original, |plan, base| plan.resolve(tone, base))
+    }
+
+    pub(super) fn with_base<T>(
+        &self,
+        tone: Appearance,
+        study: Study,
+        sample: Rgb,
+        original: Option<(Appearance, &ThemeColors)>,
+        resolve: impl FnOnce(&Self, ThemeColors) -> T,
+    ) -> T {
         let base = |variant| {
             if let Some((source, colors)) = original
                 && study == Study::Natural
@@ -135,7 +146,7 @@ impl ColorPlan {
             study.palette(sample.rgb(), variant)
         };
         let Some(primary) = self.primary.filter(|&source| tone == opposite(source)) else {
-            return self.resolve(tone, base(tone));
+            return resolve(self, base(tone));
         };
         let source = self.resolve(primary, base(primary));
         let target = study.palette(source.accent, tone);
@@ -146,7 +157,7 @@ impl ColorPlan {
                 effective.custom.entry(tone).or_default().insert(role, paired);
             }
         }
-        effective.resolve(tone, target)
+        resolve(&effective, target)
     }
 
     pub fn link(&self, tone: Appearance, role: Role) -> Link {
@@ -159,7 +170,7 @@ impl ColorPlan {
         }
     }
 
-    pub(super) fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
+    fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
         let (primary, companion) = self.pair()?;
         (tone == companion && (role == Role::Accent || self.link(primary, role) == Link::Custom)).then_some(primary)
     }
@@ -172,7 +183,11 @@ impl ColorPlan {
         if let Some(primary) = self.companion_source(tone, role) {
             return Some(primary.label());
         }
-        let source = match role {
+        Self::source(role).map(Role::label)
+    }
+
+    fn source(role: Role) -> Option<Role> {
+        Some(match role {
             Role::OnAccent | Role::Focus | Role::Hover | Role::Pressed | Role::Ansi6 | Role::Ansi14 => Role::Accent,
             Role::Keyword | Role::Selection => Role::Focus,
             Role::Comment | Role::Punctuation | Role::Ansi8 => Role::Muted,
@@ -181,8 +196,19 @@ impl ColorPlan {
             Role::Ansi1 | Role::Ansi9 => Role::Danger,
             Role::Ansi7 | Role::Ansi15 => Role::Text,
             _ => return None,
-        };
-        Some(source.label())
+        })
+    }
+
+    pub(super) fn terminal_ink(
+        &self,
+        tone: Appearance,
+        colors: &ThemeColors,
+        base: &ThemeColors,
+        slot: Role,
+    ) -> Option<u32> {
+        let source = Self::source(slot)?;
+        let ink = source.rgb(colors);
+        (ink != source.rgb(base) && self.link(tone, slot) == Link::Linked).then_some(ink)
     }
 
     fn editable(&self, role: Role) -> Result<(), &'static str> {
@@ -234,25 +260,11 @@ impl ColorPlan {
                 colors.focus = focus.resolve(focus.initial(colors.text));
             }
         }
-        for (source, first, bright) in [
-            (Role::Danger, Role::Ansi1, Role::Ansi9),
-            (Role::Success, Role::Ansi2, Role::Ansi10),
-            (Role::Warning, Role::Ansi3, Role::Ansi11),
-            (Role::Accent, Role::Ansi6, Role::Ansi14),
-            (Role::Text, Role::Ansi7, Role::Ansi15),
-        ] {
-            let ink = source.rgb(&colors);
-            if ink != source.rgb(&base) {
-                for slot in [first, bright] {
-                    if linked(slot) {
-                        let value = Rgb::from_color(ensure_contrast(ink, colors.canvas, 4.5));
-                        slot.write(&mut colors, value);
-                    }
-                }
+        for slot in Group::Terminal.roles() {
+            if let Some(ink) = self.terminal_ink(tone, &colors, &base, slot) {
+                let value = Rgb::from_color(ensure_contrast(ink, colors.canvas, 4.5));
+                slot.write(&mut colors, value);
             }
-        }
-        if colors.muted != base.muted && linked(Role::Ansi8) {
-            colors.ansi[8] = ensure_contrast(colors.muted, colors.canvas, 4.5);
         }
         colors
     }

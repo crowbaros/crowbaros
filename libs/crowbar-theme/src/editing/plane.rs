@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorPlan, Link, Role, Vision,
+    ColorPlan, Group, Link, Role, Vision,
     formats::{Hue, MAX_CHROMA, srgb},
     measurements,
     plan::LinkedFocus,
@@ -9,15 +9,45 @@ use super::{
 use crate::{
     Appearance, ThemeColors,
     color::{Rgb, luminance_ratio, selection_background},
+    ensure_contrast,
+    extract::Study,
     personalization::{ACCENT_MINIMUM, accent_surfaces},
     relative_luminance, rgb_components,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-enum LinkTarget {
-    None,
-    ButtonText,
-    SelectionTint(LinkedFocus),
+#[derive(Default)]
+struct Links {
+    button_text: Option<(u32, u32)>,
+    focus: Option<FocusSample>,
+    terminal: [Option<u32>; 16],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FocusSample {
+    palette: Arc<ThemeColors>,
+    input: Role,
+    fallback: u32,
+}
+
+impl FocusSample {
+    fn color(&self, candidate: u32, tints: &mut HashMap<u32, u32>) -> u32 {
+        let mut colors = (*self.palette).clone();
+        self.input.write(&mut colors, Rgb::from_color(candidate));
+        let focus = LinkedFocus::new(&colors, self.fallback);
+        let initial = focus.initial(colors.text);
+        let key = if self.input == Role::Text { initial } else { candidate };
+        *tints.entry(key).or_insert_with(|| focus.resolve(initial))
+    }
+
+    fn affects(&self, ink: Role) -> bool {
+        match ink {
+            Role::Focus => true,
+            Role::Keyword => self.palette.details.keyword.is_none(),
+            Role::Selection => self.palette.details.selection.is_none(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,10 +55,12 @@ enum Sample {
     Fixed(f64),
     Candidate,
     TintOver(u32),
+    Focus(FocusSample),
     FocusOver {
-        ground: u32,
-        focus: LinkedFocus,
+        ground: Option<u32>,
+        focus: FocusSample,
     },
+    Terminal(u32),
     GroundUnder(u32),
     LinkedInk {
         original: u32,
@@ -66,11 +98,11 @@ impl Sample {
             Self::Fixed(value) => return value,
             Self::Candidate => return luminance,
             Self::TintOver(ground) => selection_background(ground, candidate),
-            Self::FocusOver { ground, focus } => {
-                let initial = focus.initial(candidate);
-                let tint = tints.entry(initial).or_insert_with(|| focus.resolve(initial));
-                selection_background(ground, *tint)
+            Self::Focus(ref focus) => focus.color(candidate, tints),
+            Self::FocusOver { ground, ref focus } => {
+                selection_background(ground.unwrap_or(candidate), focus.color(candidate, tints))
             }
+            Self::Terminal(ink) => ensure_contrast(ink, candidate, 4.5),
             Self::GroundUnder(tint) => selection_background(candidate, tint),
             Self::LinkedFill {
                 ref palette,
@@ -126,30 +158,36 @@ impl ContrastTargets {
 
     /// Use the selected role's measured pairs, including the tint composited over selected rows.
     pub fn role(colors: &ThemeColors, role: Role, vision: Vision) -> Self {
-        Self::role_pairs(colors, role, vision, LinkTarget::None)
+        Self::role_pairs(colors, role, vision, Links::default())
     }
 
-    fn role_pairs(colors: &ThemeColors, role: Role, vision: Vision, link: LinkTarget) -> Self {
+    fn role_pairs(colors: &ThemeColors, role: Role, vision: Vision, links: Links) -> Self {
         let partner = |other, rgb| Sample::partner(colors, role, other, rgb, vision);
         let tint = role == Role::Selection || (role == Role::Focus && colors.details.selection.is_none());
         let mut targets: Vec<Target> = Vec::new();
         for pair in measurements(colors).into_iter().filter(|pair| pair.uses(role)) {
             let ink = if pair.ink == role {
                 Sample::Candidate
-            } else if matches!(link, LinkTarget::ButtonText) && pair.ink == Role::OnAccent {
-                Sample::LinkedInk {
-                    original: colors.accent,
-                    ink: colors.on_accent,
-                }
+            } else if let Some((original, ink)) = links.button_text
+                && pair.ink == Role::OnAccent
+            {
+                Sample::LinkedInk { original, ink }
+            } else if let Some(focus) = &links.focus
+                && focus.affects(pair.ink)
+            {
+                Sample::Focus(focus.clone())
+            } else if let Some(ink) = pair.ink.ansi_index().and_then(|slot| links.terminal[slot]) {
+                Sample::Terminal(ink)
             } else {
                 partner(pair.ink, pair.contrast.foreground)
             };
-            let ground = if let LinkTarget::SelectionTint(focus) = link
+            let ground = if let Some(focus) = &links.focus
                 && pair.selected
+                && colors.details.selection.is_none()
             {
                 Sample::FocusOver {
-                    ground: pair.ground.rgb(colors),
-                    focus,
+                    ground: (pair.ground != role).then(|| pair.ground.rgb(colors)),
+                    focus: focus.clone(),
                 }
             } else if pair.selected && tint {
                 Sample::TintOver(pair.ground.rgb(colors))
@@ -191,38 +229,57 @@ impl ContrastTargets {
 }
 
 impl ColorPlan {
-    /// Measure a pick against the colors the plan will use, including automatically chosen button text.
+    /// Measure an edit in the same study and companion palette used to resolve the draft.
     pub fn contrast_targets(
         &self,
         tone: Appearance,
         role: Role,
         vision: Vision,
-        resolve: impl Fn(&Self) -> ThemeColors,
+        study: Study,
+        sample: Rgb,
+        original: Option<(Appearance, &ThemeColors)>,
     ) -> ContrastTargets {
-        let follows = |role| self.link(tone, role) == Link::Linked && self.companion_source(tone, role).is_none();
-        if role == Role::Accent && follows(Role::OnAccent) {
-            let mut source = self.clone();
-            if source.relink(tone, role).is_ok() {
-                return ContrastTargets::role_pairs(&resolve(&source), role, vision, LinkTarget::ButtonText);
-            }
+        self.with_base(tone, study, sample, original, |plan, base| {
+            plan.role_targets(tone, role, vision, base)
+        })
+    }
+
+    pub(super) fn role_targets(
+        &self,
+        tone: Appearance,
+        role: Role,
+        vision: Vision,
+        base: ThemeColors,
+    ) -> ContrastTargets {
+        let mut source = self.clone();
+        if source.set(tone, role, Rgb::from_color(0)).is_err() {
+            return ContrastTargets::role(&self.resolve(tone, base), role, vision);
         }
-        let colors = resolve(self);
-        if role == Role::Text
-            && colors.details.selection.is_none()
-            && follows(Role::Focus)
-            && self.link(tone, Role::Accent) != Link::Linked
+        let colors = source.resolve(tone, base.clone());
+        let mut links = Links::default();
+        if role == Role::Accent && self.link(tone, Role::OnAccent) == Link::Linked {
+            links.button_text = Some((base.accent, base.on_accent));
+        }
+        if colors.accent != base.accent
+            && self.link(tone, Role::Focus) == Link::Linked
+            && (role.group() == Group::Surfaces
+                || role == Role::Selection
+                || (role == Role::Text && colors.details.selection.is_none()))
         {
-            let mut source = self.clone();
-            source.unlock(Role::Accent);
-            if source.relink(tone, Role::Accent).is_ok() {
-                let base = resolve(&source);
-                if colors.accent != base.accent {
-                    let focus = LinkedFocus::new(&colors, base.focus);
-                    return ContrastTargets::role_pairs(&colors, role, vision, LinkTarget::SelectionTint(focus));
+            links.focus = Some(FocusSample {
+                palette: Arc::new(colors.clone()),
+                input: role,
+                fallback: base.focus,
+            });
+        }
+        if role == Role::Canvas {
+            for slot in Group::Terminal.roles() {
+                if let Some(index) = slot.ansi_index() {
+                    links.terminal[index] = self.terminal_ink(tone, &colors, &base, slot);
                 }
             }
         }
-        ContrastTargets::role(&colors, role, vision)
+        ContrastTargets::role_pairs(&colors, role, vision, links)
     }
 }
 
