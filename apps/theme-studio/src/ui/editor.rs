@@ -8,7 +8,7 @@ use super::{
     StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
 };
 use crowbar_actions::appearance::drafts::{ImportReport, PICTURE_LIMIT};
-use crowbar_theme::editing::{ColorFormat, Link, Role as Ink};
+use crowbar_theme::editing::{ColorFormat, ContrastTargets, Link, Role as Ink};
 use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
@@ -372,7 +372,8 @@ impl Studio {
         }
         let mut accents = div().flex().flex_wrap().gap(px(3.));
         let mut samples = draft.samples().to_vec();
-        if !samples.contains(&draft.accent) {
+        let custom = self.colors.customizing();
+        if !custom && !samples.contains(&draft.accent) {
             samples.insert(0, draft.accent);
         }
         for (i, accent) in samples.into_iter().enumerate() {
@@ -420,6 +421,31 @@ impl Studio {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Accent(accent), w, cx));
             }));
         }
+        accents = accents.child(
+            self.control(
+                ControlSpec::new(
+                    "custom-accent",
+                    Control::Color(ColorCommand::Custom),
+                    if custom { "Done" } else { "Custom…" },
+                    Action::Color(ColorCommand::Custom),
+                ),
+                w,
+                cx,
+            )
+            .h(px(28.))
+            .px_2()
+            .key_context("ThemeStudioColors")
+            .aria_expanded(custom)
+            .aria_description("Choose a starting accent for this study")
+            .aria_value(crowbar_theme::hex(draft.accent.rgb()))
+            .when(custom, |button| {
+                button.child(
+                    compact::color_sample(p, draft.accent.rgb())
+                        .size(px(14.))
+                        .rounded_full(),
+                )
+            }),
+        );
         let result = draft.colors().accent;
         let linked = draft.plan.link(draft.variant, Ink::Accent) == Link::Linked;
         let edit = self
@@ -475,6 +501,20 @@ impl Studio {
                 ),
             )
             .child(accents)
+            .when(custom && self.interactive(), |d| {
+                d.child(
+                    self.colors
+                        .picker
+                        .expanded(
+                            draft.accent.rgb(),
+                            ContrastTargets::accent(&draft.colors()),
+                            p,
+                            w,
+                            cx.listener(Studio::pick_color),
+                        )
+                        .key_context("ThemeStudioColors"),
+                )
+            })
             .when(!linked, |d| {
                 d.child(
                     div()
@@ -879,7 +919,10 @@ impl Studio {
                 d.child(self.library_view(w, cx))
             })
             .when(!self.library.standalone(), |d| {
-                let content = if let Some(draft) = self.design.clone() {
+                let content = if let Some(mut draft) = self.design.clone() {
+                    if let Some(accent) = self.colors.starting_preview() {
+                        draft.accent = accent;
+                    }
                     self.draft_editor(&draft, w, cx)
                 } else {
                     self.start(w, cx)
@@ -915,8 +958,10 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let edit = self.live_edit(cx);
-        self.desktop.update(&self.paths, edit);
+        if !self.colors.picker.dragging() {
+            let edit = self.live_edit(cx);
+            self.desktop.update(&self.paths, edit);
+        }
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);
@@ -1192,7 +1237,7 @@ impl Render for Studio {
                     s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
                     s.execute(Action::Artwork(ArtCommand::Back), w, cx);
-                } else if s.colors.open() {
+                } else if s.colors.open() || s.colors.customizing() {
                     s.execute(Action::Color(ColorCommand::Back), w, cx);
                 } else if s.comparison.is_some() {
                     s.execute(Action::Compare(CompareCommand::Back), w, cx);

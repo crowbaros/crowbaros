@@ -804,6 +804,7 @@ fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: 
             ("Paper", 48.),
             ("Edit colors", 60.),
             ("Accent #14b0c8", 26.),
+            ("Custom…", 58.),
             ("Natural", 100.),
             ("Muted", 100.),
             ("Vivid", 100.),

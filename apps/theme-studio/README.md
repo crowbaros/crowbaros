@@ -44,9 +44,11 @@ or a GitHub import, desktop preview starts with your first visual edit.
 
 ![A draft with three wallpapers, four color studies and a separate Save draft button.](docs/assets/create.webp)
 
-Choose a starting color from the circles below **Edit colors**. The chip
-and hex value show the resulting accent. If you set or lock the accent,
-the circles still change the study and leave that accent alone.
+Choose a starting color from the circles below **Edit colors** or open
+**Custom…** for the [OKLCH picker](#edit-colors). Choose **Done** to keep
+the picks or press Escape to return to the starting color. The chip and
+hex value show the resulting accent. If you set or lock the accent, the
+starting color still changes the study and leaves that accent alone.
 Try **Natural** for the picture's colors, **Muted** for less
 saturation, **Vivid** for a stronger accent or **Monochrome** for shades
 of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
@@ -429,6 +431,19 @@ lists the label and backgrounds to check.
 Use Ctrl+G to browse the 36 roles. Up and Down move by role, Left and
 Right by group. Home and End go to the first and last roles. Press Enter
 to edit. A narrow window shows the list and editor one at a time.
+
+In the OKLCH plane, move up for more lightness and right for more chroma.
+The muted area lies outside sRGB. The cursor stops at its edge. The strip
+below sets hue, which the picker remembers even when you move to gray.
+The line separates colors that meet all of the role’s contrast targets
+from those that miss one or more. It follows **Vision**. The starting
+accent uses 4.5:1 against the draft’s three surfaces.
+
+Drag to see the color, measurements and example together. Release to
+update **Desktop preview** and add one Undo step. Escape cancels a drag.
+Use arrows on either control, or hold Shift for larger steps. Home and
+End choose gray and the gamut edge on the plane, or 0° and 360° on the
+strip. Page Up and Page Down move hue by 30°. Each key sets the color.
 
 | Format | Shortcut | Example |
 | --- | --- | --- |

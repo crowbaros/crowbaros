@@ -2,7 +2,7 @@
 use super::{Action, Command, Control, Draft, Group, Link, Page, Studio, Workspace};
 use crate::ui::toggled;
 use crowbar_theme::{
-    editing::{ColorFormat, ramp},
+    editing::{ColorFormat, ContrastTargets, ramp},
     hex,
 };
 use crowbar_ui::{ButtonLabel, Icon, bind_activate, compact, scroll};
@@ -316,7 +316,9 @@ impl super::Editor<'_> {
             Ok(swatch) if pending && swatch.gamut_mapped || self.colors.session.mapped => {
                 Some(("Chroma reduced to fit sRGB.", "Chroma reduced for sRGB", p.muted))
             }
-            Ok(_) if pending => Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted)),
+            Ok(_) if pending && !self.colors.picker.dragging() => {
+                Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted))
+            }
             _ => None,
         };
         let entry = div()
@@ -470,6 +472,14 @@ impl super::Editor<'_> {
                 .child(self.color_entry(color, width, w, cx))
         };
         detail
+            .when(!locked, |d| {
+                let targets = ContrastTargets::role(&draft.colors(), role, self.colors.session.vision);
+                d.child(
+                    self.colors
+                        .picker
+                        .inline(color, targets, p, w, cx.listener(Studio::pick_color)),
+                )
+            })
             .when(locked, |d| {
                 d.child(
                     div()

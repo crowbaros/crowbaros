@@ -29,7 +29,7 @@ use crowbar_theme::{
     preferences::AppearancePreferences,
 };
 use crowbar_ui::{
-    ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
+    ButtonLabel, ButtonVariant, ColorPick, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
 };
 use export::Command as ExportCommand;
@@ -443,6 +443,14 @@ impl Studio {
 
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
+        let mut preview;
+        let draft = if let Some(accent) = self.colors.starting_preview() {
+            preview = draft.clone();
+            preview.accent = accent;
+            &preview
+        } else {
+            draft
+        };
         UiPalette {
             interface: self.palette.interface,
             mono: self.palette.mono,
@@ -915,6 +923,13 @@ impl Studio {
         }
     }
 
+    fn pick_color(&mut self, event: &ColorPick, w: &mut Window, cx: &mut Context<Self>) {
+        if self.interactive() || *event == ColorPick::Cancel {
+            self.browsing = false;
+            self.with_colors(|e| e.pick(*event, w, cx));
+        }
+    }
+
     fn with_colors<R>(&mut self, update: impl FnOnce(&mut colors::Editor<'_>) -> R) -> Option<R> {
         let mut editor = colors::Editor {
             draft: self.design.as_mut()?,
@@ -1083,6 +1098,15 @@ impl Studio {
     }
 
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.colors.picker.cancel_drag() {
+            self.pick_color(&ColorPick::Cancel, w, cx);
+            if matches!(action, Action::Color(ColorCommand::Back)) {
+                return;
+            }
+        }
+        if !matches!(action, Action::Color(ColorCommand::Custom | ColorCommand::Back)) {
+            self.colors.finish_starting();
+        }
         if self.busy {
             return;
         }

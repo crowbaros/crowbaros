@@ -10,7 +10,7 @@ use crowbar_theme::{
     color::Rgb,
     editing::{ColorFormat, ColorPlan, Group, Link, Role as Ink, Swatch, Vision},
 };
-use crowbar_ui::{ButtonLabel, FocusPool, UiPalette, scroll};
+use crowbar_ui::{ButtonLabel, ColorPick, ColorPicker, FocusPool, UiPalette, scroll};
 use gpui::{App, AppContext, Context, Entity, KeyDownEvent, ScrollHandle, Subscription, Window, px};
 use gpui::{Div, FocusHandle, RenderImage, Stateful, Styled};
 use gpui_component::input::{InputEvent, InputState};
@@ -19,6 +19,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Command {
     Open,
+    Custom,
     Back,
     Browse,
     Select(Ink),
@@ -47,7 +48,7 @@ enum Page {
     Correction,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Snapshot {
     plan: ColorPlan,
     variant: Appearance,
@@ -75,11 +76,24 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+}
+
+struct StartingAccent {
+    original: Rgb,
+    preview: Option<Rgb>,
+    history: History,
+}
+
 #[derive(Default)]
 struct Session {
     page: Page,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    history: History,
+    starting: Option<StartingAccent>,
+    before_pick: Option<String>,
     roles: ScrollHandle,
     body: ScrollHandle,
     mapped: bool,
@@ -88,6 +102,7 @@ struct Session {
 }
 
 pub(super) struct Workspace {
+    pub(super) picker: ColorPicker,
     session: Session,
     role: Ink,
     format: ColorFormat,
@@ -114,6 +129,7 @@ impl Workspace {
             _ => (),
         });
         Self {
+            picker: ColorPicker::new(cx),
             session: Session::default(),
             role: Ink::Accent,
             format: ColorFormat::Hex,
@@ -127,7 +143,20 @@ impl Workspace {
         self.session.page != Page::Closed
     }
 
+    pub(super) fn customizing(&self) -> bool {
+        self.session.starting.is_some()
+    }
+
+    pub(super) fn starting_preview(&self) -> Option<Rgb> {
+        self.session.starting.as_ref()?.preview
+    }
+
+    pub(super) fn finish_starting(&mut self) {
+        self.session.starting = None;
+    }
+
     pub(super) fn reset(&mut self) {
+        self.picker.cancel_drag();
         self.session = Session::default();
         self.role = Ink::Accent;
         self.format = ColorFormat::Hex;
@@ -172,8 +201,8 @@ impl Workspace {
 
     fn enabled(&self, command: Command, cx: &App) -> bool {
         match command {
-            Command::Undo => !self.session.undo.is_empty() || self.pending(cx),
-            Command::Redo => !self.session.redo.is_empty() && !self.pending(cx),
+            Command::Undo => !self.session.history.undo.is_empty() || self.pending(cx),
+            Command::Redo => !self.session.history.redo.is_empty() && !self.pending(cx),
             Command::Set => self.pending(cx),
             Command::Correct => !self.pending(cx),
             _ => true,
@@ -185,7 +214,7 @@ impl Workspace {
     }
 
     pub(super) fn record(&mut self, before: Snapshot) {
-        let session = &mut self.session;
+        let session = &mut self.session.history;
         if session.undo.len() == 128 {
             session.undo.remove(0);
         }
@@ -194,7 +223,7 @@ impl Workspace {
     }
 
     fn history(&mut self, command: Command, draft: &mut Draft) -> bool {
-        let Session { undo, redo, .. } = &mut self.session;
+        let History { undo, redo } = &mut self.session.history;
         let (from, to) = if command == Command::Undo {
             (undo, redo)
         } else {
@@ -327,16 +356,95 @@ impl Editor<'_> {
         true
     }
 
-    pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
-        let draft = &*self.draft;
-        if !self.colors.open() {
-            if command == Command::Open {
+    pub(super) fn pick(&mut self, event: ColorPick, w: &mut Window, cx: &mut Context<Studio>) {
+        self.colors.session.browsing = false;
+        if let Some(start) = &mut self.colors.session.starting {
+            start.preview = match event {
+                ColorPick::Preview(rgb) => Some(Rgb::from_color(rgb)),
+                ColorPick::Commit(_) | ColorPick::Cancel => None,
+            };
+            if let ColorPick::Commit(rgb) = event
+                && self.draft.accent.rgb() != rgb
+            {
+                self.colors.record(Snapshot::from(&*self.draft));
+                self.draft.accent = Rgb::from_color(rgb);
+                self.changed = true;
+            }
+        } else if self.colors.open() && !self.colors.locked(self.draft) {
+            match event {
+                ColorPick::Preview(rgb) => {
+                    let colors = &mut self.colors;
+                    colors
+                        .session
+                        .before_pick
+                        .get_or_insert_with(|| colors.field.read(cx).value().to_string());
+                    let value = colors.format.format(rgb);
+                    colors.field.update(cx, |field, cx| field.set_value(value, w, cx));
+                }
+                ColorPick::Commit(rgb) => {
+                    self.colors.session.before_pick = None;
+                    let role = self.colors.role;
+                    if role.rgb(&self.draft.colors()) != rgb {
+                        self.change_color(ColorChange::Set {
+                            role,
+                            value: Rgb::from_color(rgb),
+                        });
+                    }
+                    self.colors.sync(self.draft, w, cx);
+                }
+                ColorPick::Cancel => {
+                    if let Some(value) = self.colors.session.before_pick.take() {
+                        self.colors.field.update(cx, |field, cx| field.set_value(value, w, cx));
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn draft_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        match command {
+            Command::Open => {
                 self.colors.session.browsing = false;
                 self.colors.session.page = Page::Edit;
                 self.sync_color(w, cx);
+                return;
             }
+            Command::Custom if !self.colors.customizing() => {
+                self.colors.session.starting = Some(StartingAccent {
+                    original: self.draft.accent,
+                    preview: None,
+                    history: self.colors.session.history.clone(),
+                });
+                self.colors.picker.focus(w, cx);
+                cx.notify();
+                return;
+            }
+            Command::Custom => self.colors.finish_starting(),
+            Command::Back => {
+                let Some(start) = self.colors.session.starting.take() else {
+                    return;
+                };
+                self.colors.session.history = start.history;
+                self.changed = self.draft.accent != start.original;
+                self.draft.accent = start.original;
+            }
+            Command::Undo | Command::Redo => {
+                self.colors.finish_starting();
+                self.changed = self.colors.history(command, self.draft);
+            }
+            _ => return,
+        }
+        self.color_focus(Command::Custom, w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        if !self.colors.open() {
+            self.draft_command(command, w, cx);
             return;
         }
+        let draft = &*self.draft;
         if !self.colors.enabled(command, cx) {
             return;
         }
