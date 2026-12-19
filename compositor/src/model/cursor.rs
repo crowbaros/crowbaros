@@ -64,6 +64,11 @@ impl Cursors {
         true
     }
 
+    pub(crate) fn retain_scales(&mut self, scales: &[u32]) {
+        self.desktop.retain_scales(scales);
+        self.trusted.retain_scales(scales);
+    }
+
     pub(crate) fn replace(&mut self, mut theme: CursorTheme, scales: &[u32], cursor: Option<Cursor>) {
         if theme.style().is_none()
             && scales.iter().any(|&scale| {

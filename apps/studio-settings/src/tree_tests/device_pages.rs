@@ -95,7 +95,7 @@ fn refresh_by_click_or_f5_rereads_the_active_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext) {
+fn immediate_display_scale_keeps_the_refresh_footer(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     cx.update(crate::bind_settings_keys);
@@ -103,16 +103,11 @@ fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext)
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     super::displays::change_scale(cx, "150%");
-    keypress(cx, "f5");
     resize(cx, 213., 133.);
     let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Button, "Refresh").is_none());
-    assert!(!tree.find(Role::Button, "Apply changes").unwrap().disabled);
-    visible(cx, Role::Button, "Undo");
-    visible(cx, Role::Button, "Apply changes");
-    click_control(cx, Role::Button, "Undo");
+    assert!(tree.find(Role::Button, "Apply changes").is_none());
+    assert!(tree.find(Role::Button, "Undo").is_none());
     one_refresh(cx);
-    assert!(assert_window_tree(cx).find(Role::Button, "Apply changes").is_none());
     keypress(cx, "ctrl-l");
     visible(cx, Role::Tab, "Displays");
 }
@@ -161,14 +156,13 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAppContext) {
+fn a_failed_display_scale_apply_surfaces_error_details_with_refresh(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    super::displays::change_scale(cx, "150%");
     let message = "The display did not accept the requested scale.";
     view.update(cx, |this, cx| {
         this.pages
@@ -179,15 +173,16 @@ fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAp
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
+    one_refresh(cx);
     resize(cx, 213., 133.);
     click_control(cx, Role::Button, "Error details");
-    let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Button, "Refresh").is_none());
-    keypress(cx, "f5");
+    visible(
+        cx,
+        Role::Alert,
+        "Display changes not applied.\nThe display did not accept the requested scale.",
+    );
     keypress(cx, "escape");
-    assert!(cx.read(|cx| view.read(cx).pages.displays.state.dirty()));
-    click_control(cx, Role::Button, "Undo");
+    keypress(cx, "f5");
     one_refresh(cx);
 }
 
@@ -223,7 +218,7 @@ fn an_initial_display_error_offers_a_retry_until_a_read_succeeds(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &mut TestAppContext) {
+fn compact_display_errors_explain_an_unverified_partial_apply_until_refresh(cx: &mut TestAppContext) {
     use crate::displays::{DisplayError, PartialApply};
     use crate::fulcrum::FulcrumControl;
     use crowbar_actions::displays::{OutputDraft, OutputInfo};
@@ -246,11 +241,6 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
         }
 
         fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
-            assert!(
-                live.iter()
-                    .zip(drafts)
-                    .all(|(output, draft)| !draft.matches_output(output))
-            );
             self.outputs.lock().unwrap()[0].scale = drafts[0].scale;
             self.unread.store(true, Ordering::SeqCst);
             Err(PartialApply {
@@ -271,10 +261,7 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     super::displays::change_scale(cx, "150%");
-    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
-    super::displays::change_scale(cx, "125%");
     resize(cx, 213., 133.);
-    click_control(cx, Role::Button, "Apply changes");
     let details = |cx: &mut VisualTestContext| {
         let tree = capture_window_tree(cx).unwrap();
         let button = assert_window_tree(cx).find(Role::Button, "Error details").unwrap().id;
@@ -290,28 +277,16 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
         assert_eq!(alert.name, description);
         alert.name.clone()
     };
-    assert_eq!(
-        super::displays::summary_description(cx, "HDMI-A-1, 125%, 1920×1080 · 60 Hz").as_deref(),
-        Some("Pending changes. Unverified · 100%")
-    );
     let applied = details(cx);
-    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
-    keypress(cx, "end");
     keypress(cx, "escape");
-    click_control(cx, Role::Button, "Undo");
-    one_refresh(cx);
-    let undone = details(cx);
     click_control(cx, Role::Button, "Refresh");
-    focused(cx, Role::Button, "Settings pages: Displays");
+    focused(cx, Role::Button, "Refresh");
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
     visible(cx, Role::Status, "Up to date");
     cx.read(|cx| {
-        let state = &view.read(cx).pages.displays.state;
-        let data = state.async_state.value().unwrap();
+        let data = view.read(cx).pages.displays.state.async_state.value().unwrap();
         assert_eq!((data.outputs[0].scale, data.outputs[1].scale), (180, 120));
-        assert!(!state.dirty());
     });
-    assert_eq!(undone, "Could not read display settings.\nMode rejected");
     assert_eq!(
         applied,
         "Applied to DP-1. Could not read the displays again to check the rest.\nMode rejected"
@@ -357,7 +332,7 @@ fn widening_error_details_keeps_focus_on_refresh(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppContext) {
+fn refreshing_after_immediate_scale_apply_shows_the_display_read_in_progress(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     cx.update(crate::bind_settings_keys);
@@ -365,9 +340,8 @@ fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppCont
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     super::displays::change_scale(cx, "150%");
-    click_control(cx, Role::Button, "Undo");
     resize(cx, 213., 133.);
-    visible(cx, Role::Status, "Display changes reset.");
+    visible(cx, Role::Status, "Display scale updated.");
     view.update(cx, |this, cx| {
         assert!(this.pages.displays.state.begin_refresh().is_some());
         cx.notify();
@@ -675,19 +649,20 @@ fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
     let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    for draft in [true, false] {
-        if draft {
-            super::displays::change_scale(cx, "150%");
+    for confirming in [true, false] {
+        if confirming {
+            click_control(cx, Role::Button, "Resolution: 1920×1080 · 60 Hz");
+            click_control(cx, Role::RadioButton, "Resolution: 2560×1440 · 60 Hz");
         } else {
-            keypress(cx, "ctrl-z");
+            click_control(cx, Role::Button, "Revert");
             keypress(cx, "f5");
         }
         for width in [209., 213., 284.] {
             resize(cx, width, 133.);
             compact_status_fits(
                 cx,
-                if draft {
-                    "Pending display changes · not applied"
+                if confirming {
+                    "Keep 2560×1440 · 60 Hz? Reverting in 15s."
                 } else {
                     "Display settings up to date"
                 },
@@ -981,8 +956,7 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     cx.update(bind_text_input_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
-    click_control(cx, Role::Tab, "Displays");
-    super::displays::change_scale(cx, "150%");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     click_control(cx, Role::Tab, page.label());
     click_control(cx, Role::Button, "Refresh");
     let steps = match page {
@@ -1020,10 +994,10 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     keypress(cx, "escape");
     focused(cx, Role::Tab, page.label());
     one_refresh(cx);
-    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::Tab, "Appearance");
     assert!(
         !assert_window_tree(cx)
-            .find(Role::Button, "Apply changes")
+            .find(Role::Button, "Save changes")
             .unwrap()
             .disabled
     );

@@ -7,8 +7,11 @@ use crowbar_actions::displays::{DisplayMode, OutputDraft};
 #[cfg(test)]
 use std::path::Path;
 
-/// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 25% steps).
-pub(crate) const SCALES: [i32; 9] = [120, 150, 180, 210, 240, 270, 300, 330, 360];
+/// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 5% steps).
+pub(crate) const SCALES: [i32; 41] = [
+    120, 126, 132, 138, 144, 150, 156, 162, 168, 174, 180, 186, 192, 198, 204, 210, 216, 222, 228, 234, 240, 246, 252,
+    258, 264, 270, 276, 282, 288, 294, 300, 306, 312, 318, 324, 330, 336, 342, 348, 354, 360,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelativeSide {
@@ -239,8 +242,16 @@ mod tests {
 
     #[test]
     fn scale_and_refresh_formatting_is_human_readable() {
+        assert_eq!(SCALES.len(), 41);
+        assert_eq!(SCALES[0], 120);
+        assert_eq!(SCALES[40], 360);
+        assert!(SCALES.windows(2).all(|pair| pair[1] - pair[0] == 6));
         assert_eq!(format_scale(120), "100%");
+        assert_eq!(format_scale(126), "105%");
+        assert_eq!(format_scale(132), "110%");
         assert_eq!(format_scale(150), "125%");
+        assert_eq!(format_scale(156), "130%");
+        assert_eq!(format_scale(162), "135%");
         assert_eq!(format_scale(180), "150%");
         assert_eq!(format_scale(240), "200%");
         assert_eq!(format_scale(360), "300%");

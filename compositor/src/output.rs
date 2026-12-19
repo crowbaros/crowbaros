@@ -4,12 +4,14 @@
 //! A backend adds an output for each display it lights, and a test adds its
 //! own. Outputs sit side by side, left to right.
 //!
-//! Each has a scale from 1 to 3 in steps of a quarter, kept in
+//! Each has a scale from 1 to 3 in steps of 0.05 (5%), kept in
 //! 120ths as fractional scale counts. The desktop is in logical units: an
 //! output covers its pixels over its scale, and the scene is drawn at its
 //! pixels (see `scene.rs`). A client hears the scale rounded up as
 //! `wl_output.scale`, and the scale itself as its surface's preferred
 //! fractional scale.
+
+use std::time::{Duration, Instant};
 
 use fulcrum_wire::protocol::{
     wayland::{wl_display, wl_output},
@@ -19,13 +21,17 @@ use fulcrum_wire::protocol::{
 use crate::{
     State,
     client::{Client, ObjectKind, ProtocolError},
+    event_loop::TimerKey,
     json::quote,
     model::{
         globals::GlobalKind,
         ids::ClientId,
-        output::{Output, SCALE_ONE},
+        output::{Output, SCALE_ONE, valid_scale_120},
     },
 };
+
+/// Debounce delay before writing interactive display-scale changes to disk.
+pub(crate) const LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
 /// The `wl_output` version Fulcrum offers: name and description included.
 pub(crate) const OUTPUT_VERSION: u32 = 4;
@@ -73,6 +79,31 @@ impl State {
         let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
         };
+        let pending = self.layout.take_pending();
+        let mut flushed_removed = false;
+        for id in pending {
+            if id == number {
+                let output = &self.outputs[index];
+                let identity = output.identity.clone();
+                let placement = crate::layout::Placement {
+                    mode: Some((output.size.0, output.size.1, output.refresh)),
+                    position: Some(output.position),
+                    scale_120: Some(output.scale_120),
+                };
+                self.layout.stage(&identity, placement);
+                flushed_removed = true;
+            } else {
+                self.layout.mark_pending(id);
+            }
+        }
+        if flushed_removed {
+            self.layout.flush();
+        }
+        if !self.layout.has_pending()
+            && let Some(timer) = self.layout.take_timer()
+        {
+            self.cancel_timer(timer);
+        }
         let output = self.outputs.remove(index);
         self.clear_output_redraw(number);
         self.forget_output_first_draws(number);
@@ -144,6 +175,7 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.prune_cursors_to_active_scales();
         self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
@@ -257,7 +289,56 @@ impl State {
 
     /// Keeps the layout of displays in a file, and reads what it holds.
     pub fn keep_layout_in(&mut self, path: &std::path::Path) {
+        if let Some(timer) = self.layout.take_timer() {
+            self.cancel_timer(timer);
+        }
         self.layout = crate::layout::Layout::load(path);
+    }
+
+    /// Schedules debounced persistence of `number`'s current display placement.
+    pub(crate) fn schedule_output_layout_persist(&mut self, number: u64) {
+        self.layout.mark_pending(number);
+        let timer = self.set_timer(Instant::now() + LAYOUT_SAVE_DEBOUNCE, TimerKey::LayoutSave);
+        if let Some(previous) = self.layout.replace_timer(timer) {
+            self.cancel_timer(previous);
+        }
+    }
+
+    /// Handles expiry of the debounced display layout save timer, ignoring a
+    /// stale timer that was replaced earlier in the same turn.
+    pub(crate) fn layout_save_timer_expired(&mut self) {
+        if self.layout.save_timer().is_some_and(|id| self.timer_is_set(id)) {
+            return;
+        }
+        self.flush_pending_layout_persist();
+    }
+
+    /// Flushes any debounced display layout changes to disk immediately.
+    pub(crate) fn flush_pending_layout_persist(&mut self) {
+        if let Some(timer) = self.layout.take_timer() {
+            self.cancel_timer(timer);
+        }
+        let pending = self.layout.take_pending();
+        if pending.is_empty() {
+            return;
+        }
+        let mut staged = false;
+        for number in pending {
+            let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+                continue;
+            };
+            let identity = output.identity.clone();
+            let placement = crate::layout::Placement {
+                mode: Some((output.size.0, output.size.1, output.refresh)),
+                position: Some(output.position),
+                scale_120: Some(output.scale_120),
+            };
+            self.layout.stage(&identity, placement);
+            staged = true;
+        }
+        if staged {
+            self.layout.flush();
+        }
     }
 
     /// Puts an output's top-left corner at a place on the desktop. The
@@ -285,16 +366,17 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.prune_cursors_to_active_scales();
         self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
 
-    /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 30.
+    /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 6 (5%).
     /// The desktop it covers changes as a resize's does.
     pub fn set_output_scale(&mut self, number: u64, scale_120: u32) -> Result<(), String> {
-        if !(SCALE_ONE..=3 * SCALE_ONE).contains(&scale_120) || !scale_120.is_multiple_of(30) {
+        if !valid_scale_120(scale_120) {
             return Err(format!(
-                "a scale is from 1 to 3 in steps of 0.25, not {}",
+                "a scale is from 1 to 3 in steps of 0.05, not {}",
                 f64::from(scale_120) / 120.0
             ));
         }
@@ -303,6 +385,7 @@ impl State {
             output.scale_120 = scale_120;
             output.scale = scale_120.div_ceil(SCALE_ONE) as i32;
         });
+        self.prune_cursors_to_active_scales();
         Ok(())
     }
 
@@ -359,6 +442,7 @@ impl State {
             self.update_outputs_of(surface);
         }
         self.update_fractional_scales();
+        self.prune_cursors_to_active_scales();
         self.ask_on_outputs_changed();
         self.queue_redraw_all();
     }
@@ -486,6 +570,13 @@ impl State {
         let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
         let fields = format!(r#""outputs":[{}]"#, names.join(","));
         self.control_event_with("outputs", &fields);
+    }
+
+    /// Broadcasts an interactive display scale change to every shell control
+    /// connection.
+    pub(crate) fn emit_display_scale(&mut self, output: &str, scale_120: u32) {
+        let fields = format!(r#""output":{},"scale_120":{scale_120}"#, quote(output));
+        self.control_event_with("display_scale", &fields);
     }
 }
 

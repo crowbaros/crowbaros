@@ -3,10 +3,19 @@ use fulcrum_wire::{Fixed, protocol::wayland::wl_pointer};
 use crate::{
     State,
     model::{
-        frame::Part, human_holds::HumanInput, ids::SurfaceId, layer::LayerSurface, modes::Mode, shares::InputSource,
+        frame::Part,
+        human_holds::HumanInput,
+        ids::SurfaceId,
+        layer::LayerSurface,
+        modes::Mode,
+        output::{SCALE_MAX, SCALE_ONE, SCALE_STEP},
+        shares::InputSource,
     },
     seat::{BTN_LEFT, BTN_RIGHT, SUPER, pointer_speed_multiplier},
 };
+
+/// Vertical scroll delta required to step display scale by one 5% increment.
+pub(crate) const SCALE_SCROLL_DETENT: f64 = 15.0;
 
 impl State {
     fn activate_control(&mut self, window: SurfaceId, part: Part) {
@@ -276,6 +285,19 @@ impl State {
             return;
         }
         self.pointer_follows_scene();
+        if source == InputSource::Human
+            && vertical != 0.0
+            && !self.locked()
+            && !self.ask_live()
+            && !self.dragging()
+            && self.grab.is_none()
+            && !self.seat.has_buttons_held()
+            && self.seat.physical_modifier_held(&SUPER)
+            && self.is_bare_desktop(self.pointer_at().0, self.pointer_at().1)
+        {
+            self.scale_output_by_scroll(vertical, time);
+            return;
+        }
         let Some((surface, origin)) = self.seat.pointer_focus() else {
             return;
         };
@@ -298,6 +320,57 @@ impl State {
                 });
             }
         }
+    }
+
+    fn scale_output_by_scroll(&mut self, vertical: f64, time: u32) {
+        self.seat.clear_super_alone();
+        let (px, py) = self.pointer_at();
+        let point = (px.floor() as i32, py.floor() as i32);
+        let Some((number, name, old_pos, old_scale)) = self
+            .outputs()
+            .iter()
+            .find(|output| output.rect().contains(point.0, point.1))
+            .map(|output| (output.number, output.name.clone(), output.position, output.scale_120))
+        else {
+            return;
+        };
+        let sign = if self.seat.input_config().natural_scroll {
+            -1.0
+        } else {
+            1.0
+        };
+        let delta = -(vertical * sign);
+        let steps = self.seat.accumulate_scale_scroll(number, delta, SCALE_SCROLL_DETENT);
+        if steps == 0 {
+            return;
+        }
+        let target = (i64::from(old_scale) + i64::from(steps) * i64::from(SCALE_STEP))
+            .clamp(i64::from(SCALE_ONE), i64::from(SCALE_MAX)) as u32;
+        if target == old_scale {
+            self.seat.reset_scale_scroll();
+            self.emit_display_scale(&name, target);
+            return;
+        }
+        if self.set_output_scale(number, target).is_err() {
+            return;
+        }
+        if let Some(output) = self.outputs().iter().find(|output| output.number == number) {
+            let rect = output.rect();
+            let phys_x = ((px - f64::from(old_pos.0)) * f64::from(old_scale) / f64::from(SCALE_ONE))
+                .clamp(0.0, f64::from((output.size.0 - 1).max(0)));
+            let phys_y = ((py - f64::from(old_pos.1)) * f64::from(old_scale) / f64::from(SCALE_ONE))
+                .clamp(0.0, f64::from((output.size.1 - 1).max(0)));
+            let max_x = (f64::from(rect.x + rect.width) - 1e-6).max(f64::from(rect.x));
+            let max_y = (f64::from(rect.y + rect.height) - 1e-6).max(f64::from(rect.y));
+            let new_x = (f64::from(output.position.0) + phys_x * f64::from(SCALE_ONE) / f64::from(target))
+                .clamp(f64::from(rect.x), max_x);
+            let new_y = (f64::from(output.position.1) + phys_y * f64::from(SCALE_ONE) / f64::from(target))
+                .clamp(f64::from(rect.y), max_y);
+            self.pointer = (new_x, new_y);
+            self.update_pointer_focus(time);
+        }
+        self.schedule_output_layout_persist(number);
+        self.emit_display_scale(&name, target);
     }
 
     /// A click gives the keyboard to what is under the pointer: a window,

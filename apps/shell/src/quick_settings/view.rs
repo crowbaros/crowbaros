@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 mod layout;
 
-use super::{Change, Control, DeviceRead, Drag, Level, OsdKind, QuickSettingsPopover};
+use super::{Change, Control, DeviceRead, Drag, Level, OsdKind, QuickSettingsPopover, input};
 use crate::{
     model::Popover,
-    quick_status::QuickStatus,
+    quick_status::{QuickStatus, scale_120_to_percent},
     theme::Palette,
     ui::{BAR_HEIGHT, Close, hint},
 };
@@ -22,6 +22,7 @@ impl Control {
     fn row(self) -> Control {
         match self {
             Self::Mute => Self::Level(Level::Volume),
+            Self::DisplayScaleUp => Self::DisplayScaleDown,
             Self::Lock => Self::Power,
             _ => self,
         }
@@ -32,6 +33,8 @@ impl Control {
             Self::Level(level) => level.name(),
             Self::Mute if status.audio.muted => "Unmute output",
             Self::Mute => "Mute output",
+            Self::DisplayScaleDown => "Decrease display scale",
+            Self::DisplayScaleUp => "Increase display scale",
             Self::Microphone => "Microphone",
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
@@ -50,6 +53,7 @@ impl Control {
         match self {
             Self::Level(Level::Volume) | Self::Mute => OsdKind::Volume.icon(status.audio.muted),
             Self::Level(Level::Brightness) => Icon::Brightness,
+            Self::DisplayScaleDown | Self::DisplayScaleUp => Icon::Display,
             Self::Microphone => OsdKind::Microphone.icon(status.audio.mic_muted),
             Self::Wifi if !status.wifi.powered => Icon::WifiOff,
             Self::Wifi => Icon::Wifi,
@@ -67,7 +71,7 @@ impl Control {
 }
 
 impl Change {
-    fn progress(self) -> &'static str {
+    fn progress(&self) -> &'static str {
         match self {
             Self::Level(Level::Volume, _) => "Setting volume…",
             Self::Level(Level::Brightness, _) => "Setting brightness…",
@@ -77,19 +81,21 @@ impl Change {
             Self::Wifi(false) | Self::Bluetooth(false) => "Turning off…",
             Self::Transfer(true) => "Making discoverable…",
             Self::Transfer(false) => "Hiding from nearby devices…",
+            Self::DisplayScale { .. } => "Updating scale…",
         }
     }
 
-    fn short_failure(self) -> &'static str {
+    fn short_failure(&self) -> &'static str {
         match self {
             Self::Level(Level::Volume, _) => "Volume unchanged",
             Self::Level(Level::Brightness, _) => "Brightness unchanged",
             Self::Mute => "Mute unchanged",
+            Self::DisplayScale { .. } => "Scale unchanged",
             _ => "No change. Try again.",
         }
     }
 
-    fn failure(self) -> &'static str {
+    fn failure(&self) -> &'static str {
         match self {
             Self::Level(Level::Volume, _) => "Couldn’t set the volume. Try again.",
             Self::Level(Level::Brightness, _) => "Couldn’t set the brightness. Try again.",
@@ -101,6 +107,7 @@ impl Change {
             Self::Bluetooth(false) => "Couldn’t turn off Bluetooth. Try again.",
             Self::Transfer(true) => "Couldn’t make this device discoverable. Try again.",
             Self::Transfer(false) => "Couldn’t hide this device. Try again.",
+            Self::DisplayScale { .. } => "Couldn’t set the display scale. Try again.",
         }
     }
 }
@@ -304,7 +311,7 @@ impl QuickSettingsPopover {
             .when(!icon_only, |d| d.child(div().flex_none().child(name)))
             .when_some(toggle, |d, on| {
                 let pending = self.pending(cx).filter(|change| change.control() == id);
-                let state = if let Some(change) = pending {
+                let state = if let Some(ref change) = pending {
                     change.progress().into()
                 } else if id == Control::Wifi && on {
                     status
@@ -359,6 +366,7 @@ impl QuickSettingsPopover {
             .filter(|change| change.control().row() == Control::Level(level));
         let failed = self
             .error
+            .as_ref()
             .filter(|change| layout.compact && change.control().row() == Control::Level(level));
         let feedback = layout.compact && (pending.is_some() || failed.is_some());
         div()
@@ -437,6 +445,159 @@ impl QuickSettingsPopover {
             )
     }
 
+    fn scale_step_button(
+        &mut self,
+        id: Control,
+        glyph: &'static str,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let handle = self.controls.handle(id, cx);
+        let model = self.model.read(cx);
+        let status = &model.quick_status;
+        let p = model.palette();
+        let disabled = self.disabled(id, cx);
+        let name = id.name(status);
+        let layout = Layout::fit(w.viewport_size());
+        let side = px(layout.action.min(30.));
+        let button = div()
+            .id(SharedString::from(format!("quick-{id:?}")))
+            .track_focus(&handle)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_disabled(disabled)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .size(side)
+            .rounded(px(7.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.line))
+            .font_weight(p.interface.emphasis())
+            .text_size(p.interface.px(14.))
+            .text_color(rgb(p.text))
+            .when(disabled, |d| d.opacity(0.45))
+            .when(!disabled, Styled::cursor_pointer)
+            .when(!disabled && w.is_window_hovered(), |d| {
+                d.hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
+            })
+            .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
+                focus_ring(d, p.ui)
+            })
+            .child(glyph);
+        let weak = cx.weak_entity();
+        bind_activate(button, !disabled, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| this.activate(id, window, cx));
+        })
+    }
+
+    fn display_scale_row(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let model = self.model.read(cx);
+        let status = model.quick_status.clone();
+        let p = model.palette();
+        let Some(target) = self.resolve_target_output(&status, w, cx).cloned() else {
+            return div().id("quick-display-scale-empty");
+        };
+        let scale_120 = self.display_scale_120(&target.name, &status, cx);
+        let percent = scale_120_to_percent(scale_120);
+        let fraction = ((percent.saturating_sub(100)) as f32 / 200.).clamp(0., 1.);
+        let many = status.display_scale.outputs.len() > 1;
+        let layout = Layout::fit(w.viewport_size());
+        let button = px(layout.action.min(30.));
+        let pending = self
+            .pending(cx)
+            .filter(|change| change.control().row() == Control::DisplayScaleDown);
+        let failed = self
+            .error
+            .as_ref()
+            .filter(|change| layout.compact && change.control().row() == Control::DisplayScaleDown);
+        let feedback = layout.compact && (pending.is_some() || failed.is_some());
+        let bar_color = signal(p.ui);
+        div()
+            .id("quick-display-scale")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                let steps = input::accumulate_wheel_step(&mut this.scale_wheel_accum, event.delta);
+                if steps != 0 {
+                    this.step_display_scale(steps, window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(if layout.compact { 2. } else { 7. }))
+                    .gap(px(if layout.compact { 5. } else { 10. }))
+                    .when(!feedback, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_weight(p.interface.emphasis())
+                                .child("Display Scale"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("quick-display-scale-status")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(p.interface.px(12.))
+                            .text_color(rgb(p.muted))
+                            .map(|d| match (&pending, failed) {
+                                (Some(request), _) => d
+                                    .role(Role::Status)
+                                    .aria_label(request.progress())
+                                    .child(request.progress()),
+                                (_, Some(request)) => d
+                                    .role(Role::Alert)
+                                    .aria_label(request.failure())
+                                    .text_color(rgb(p.danger()))
+                                    .child(request.short_failure()),
+                                _ if many => d.child(target.name.replace(['\r', '\n'], " ")),
+                                _ => d,
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "Display Scale readout".into())
+                            .text_color(rgb(p.text))
+                            .whitespace_nowrap()
+                            .child(format!("{percent}%")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(if layout.compact { 4. } else { 8. }))
+                    .child(div().flex().size(button).items_center().justify_center().child(p.icon(
+                        Icon::Display,
+                        p.text,
+                        16.,
+                    )))
+                    .child(self.scale_step_button(Control::DisplayScaleDown, "\u{2212}", w, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(24.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(rgba((p.text << 8) | 0x35))
+                            .child(div().h_full().w(relative(fraction)).rounded_full().bg(rgb(bar_color))),
+                    )
+                    .child(self.scale_step_button(Control::DisplayScaleUp, "+", w, cx)),
+            )
+    }
+
     fn unavailable(status: &QuickStatus, p: Palette, layout: &Layout) -> Option<Div> {
         let mut missing = Vec::new();
         let mut brief = Vec::new();
@@ -504,13 +665,14 @@ impl QuickSettingsPopover {
         };
         for id in order {
             let row = match id {
-                Control::Lock | Control::Mute => continue,
+                Control::Lock | Control::Mute | Control::DisplayScaleUp => continue,
                 Control::Power | Control::Back => {
                     if target == Some(id) {
                         self.scroll.handle.scroll_to_item(0);
                     }
                     continue;
                 }
+                Control::DisplayScaleDown => self.display_scale_row(w, cx).into_any_element(),
                 Control::Settings => {
                     match self.devices {
                         DeviceRead::Ready => rows.extend(Self::unavailable(status, p, &layout)),
@@ -555,8 +717,9 @@ impl QuickSettingsPopover {
             if target == Some(id) {
                 self.scroll.handle.scroll_to_item(rows.len());
             }
-            let error = self.error.filter(|request| {
-                request.control().row() == id && !(layout.compact && matches!(id, Control::Level(_)))
+            let error = self.error.as_ref().filter(|request| {
+                request.control().row() == id
+                    && !(layout.compact && matches!(id, Control::Level(_) | Control::DisplayScaleDown))
             });
             rows.push(
                 div()
@@ -592,6 +755,16 @@ impl Render for QuickSettingsPopover {
         let model = self.model.read(cx);
         let p = model.palette();
         let status = model.quick_status.clone();
+        if status.display_scale.available()
+            && self
+                .target_output
+                .as_deref()
+                .is_none_or(|name| status.display_scale.scale_of(name).is_none())
+        {
+            self.target_output = self
+                .resolve_target_output(&status, window, cx)
+                .map(|output| output.name.clone());
+        }
         let order = self.order(&status);
         self.controls.retain(|id| order.contains(id));
         if let Some(drag) = self.drag

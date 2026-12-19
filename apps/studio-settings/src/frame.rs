@@ -373,9 +373,9 @@ impl Settings {
                 },
                 w,
                 cx,
-                |this, _, cx| {
-                    if this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                        cx.quit();
+                |this, w, cx| {
+                    if this.close_guard.confirming_close {
+                        this.discard_and_close(w, cx);
                     }
                 },
             ),

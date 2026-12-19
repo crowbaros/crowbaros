@@ -244,6 +244,14 @@ fn keys_and_displays(contract: &mut Contract) {
         state.add_output("HDMI-A-1", (1920, 1080), 60_000);
     });
     contract.assert_event("outputs", &event(&mut control, "outputs"));
+
+    desk.compositor.pointer(900, 500);
+    desk.compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, true, 100);
+        state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 101);
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 102);
+    });
+    contract.assert_event("display_scale", &event(&mut control, "display_scale"));
 }
 
 fn clipboard_history(contract: &mut Contract) {

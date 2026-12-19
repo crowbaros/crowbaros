@@ -128,6 +128,29 @@ impl CompositorClient {
         Some(names)
     }
 
+    /// Connected displays with their current geometry and scale from Fulcrum.
+    pub(crate) fn outputs(&self) -> Result<Vec<crowbar_protocol::settings_bridge::OutputInfo>> {
+        let reply = self.adapter()?.outputs()?;
+        let parsed: crowbar_protocol::settings_bridge::Outputs = serde_json::from_value(reply)?;
+        Ok(parsed.outputs)
+    }
+
+    /// Sets an output's fractional scale (in 120ths) in Fulcrum.
+    pub(crate) fn set_output_scale(&self, name: &str, scale_120: u32) -> Result<()> {
+        let request = serde_json::to_value(crowbar_protocol::settings_bridge::Request::ConfigureOutput(
+            crowbar_protocol::settings_bridge::ConfigureOutput {
+                name: name.to_owned(),
+                width: None,
+                height: None,
+                refresh: None,
+                x: None,
+                y: None,
+                scale: Some(i64::from(scale_120)),
+            },
+        ))?;
+        self.adapter()?.configure_output(request)
+    }
+
     pub(crate) fn revoke_share(
         &self,
         thread: &str,

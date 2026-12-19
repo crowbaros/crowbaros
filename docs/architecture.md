@@ -251,6 +251,18 @@ One contract is a file and no socket: Base's service report, which root
 writes at `/run/crowbar-monitor/services` and `crowbar-actions` and Lever
 read. It is `crowbar_protocol::service_report`.
 
+Fulcrum owns display scaling and display layout persistence (`--layout`): it
+accepts fractional scales from `120` to `360` in steps of `6` (100%–300% in
+5% increments) through `configure_output` and human-only `Super` + vertical
+scroll over bare desktop space, pins the pointer to the same physical pixel,
+debounces interactive layout saves (flushing on `Super` release or output
+disconnect), prunes cursor caches to active scales, and sends the shell a
+`display_scale` control event. The shell reflects scale changes in a passive
+click-through OSD and in Quick Settings (reading `outputs` and applying
+`configure_output`), while Studio Settings applies scale and position
+immediately and guards resolution or refresh changes with a 15-second
+Keep/Revert confirmation.
+
 Fulcrum's own channels (the control channel, the unlock authority's, and the
 root helper's ask channel), the root helper's socket, the notification link,
 the quote intake socket,

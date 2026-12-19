@@ -276,14 +276,22 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   which output, and the refresh, so it can pace itself. A page flip's time
   is the kernel's, on the monotonic clock, with the display's vertical blank
   count. Content replaced before it was drawn is discarded.
-- **Output scale** from 1 to 3 in steps of a quarter, for each output. The desktop is in logical units: an output covers its pixels
+- **Output scale** from 1 to 3 in steps of 0.05 (5%, multiples of 6 in 120ths), for each output. The desktop is in logical units: an output covers its pixels
   over its scale, outputs meet at their logical edges, and what an output
   shows, frames included, is drawn at its pixels. A client hears the scale
-  rounded up as `wl_output.scale`.
+  rounded up as `wl_output.scale`. Holding Super and scrolling vertically over
+  bare desktop space (no hit, or a `BACKGROUND` or `BOTTOM` layer, while
+  unlocked and outside asks, grabs, or drags, from human input only) steps the
+  display under the pointer by 5% per detent, keeps the pointer pinned to the
+  same physical screen pixel, prevents Super release from toggling the
+  launcher, debounces layout persistence (flushing on Super release), and sends
+  the shell a `display_scale` event. Cached cursor images and textures stay
+  pruned to active output scales.
 - **The layout of displays**: each monitor's mode, place, and
   scale, kept by its identity from its EDID in the file `--layout` names,
-  and set only through the shell's control channel (`outputs` and
-  `configure_output`). A mode the kernel refuses in a test commit is
+  and updated through the shell's control channel (`outputs` and
+  `configure_output`) or interactively with `Super` + scroll over bare
+  desktop space. A mode the kernel refuses in a test commit is
   an error, and the display keeps the mode it shows. Of monitors
   connected at once that report one identity, the first keeps it and
   each further one is kept by the identity and its connector's name, so
@@ -592,6 +600,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"stop_agent"}` | The person pressed Super+Escape, halting Agent input in Fulcrum across every window and signalling the shell to interrupt active turns in Lever (`stop-all`) without revoking active Shares or Allowances |
 | `{"event":"put_agent_away"}` | Lever Settings is opening on a display where the Agent's drawer shows, and is too wide for the room beside it. Fulcrum centres it on the display, and the shell puts the drawer away so it covers no part of it. Lever Settings that fits beside the drawer opens centred in that room, and the drawer stays |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
+| `{"event":"display_scale","output":"DP-1","scale_120":126}` | The person adjusted a display's scale in real time via Super+scroll on bare desktop space |
 | `{"event":"asks","threads":["t-1"]}` | The threads whose asks wait over the Agent's surface, or show there, changed: the shell shows them in the mark. A connection is first sent it when a thread's ask comes |
 | `{"event":"root","yolo":true,"until":1765310400,"allowances":["t-1"]}` | YOLO mode, its deadline, or the threads that hold a root allowance, changed: the shell shows them in its header and in the mark. `until`, when a timed YOLO mode ends in Unix seconds, is there only while YOLO mode is on for a time. A connection is first sent it when either is on |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |

@@ -964,6 +964,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::Lock(a)), Some(Event::Lock(b))) => a == b,
         (Some(Event::Snapshot(a)), Some(Event::Snapshot(b))) => a == b,
         (Some(Event::Displays(a)), Some(Event::Displays(b))) => a == b,
+        (Some(Event::DisplayScale(a)), Some(Event::DisplayScale(b))) => a == b,
         (Some(Event::SharesChanged(a)), Some(Event::SharesChanged(b))) => a == b,
         (Some(Event::AsksWaiting(a)), Some(Event::AsksWaiting(b))) => a == b,
         (Some(Event::RootState(a)), Some(Event::RootState(b))) => a == b,
@@ -1065,6 +1066,13 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("characters.event.json", Event::Picker(Kind::Characters)),
         ("clipboard.event.json", Event::Picker(Kind::History)),
         ("clipboard_changed.event.json", Event::ClipboardChanged),
+        (
+            "display_scale.event.json",
+            Event::DisplayScale(DisplayScale {
+                output: "DP-1".into(),
+                scale_120: 126,
+            }),
+        ),
         ("launcher.event.json", Event::Toggle),
         ("locked.event.json", Event::Lock(true)),
         ("mic_mute.event.json", Event::MediaKey(MediaKey::MicMute)),

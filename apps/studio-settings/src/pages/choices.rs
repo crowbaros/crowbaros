@@ -34,6 +34,7 @@ pub(super) struct Field {
     name: &'static str,
     caption: &'static str,
     description: Option<&'static str>,
+    reselectable: bool,
     focus: FocusHandle,
 }
 
@@ -43,8 +44,14 @@ impl Field {
             name,
             caption: name,
             description: None,
+            reselectable: false,
             focus: tab_focus(cx),
         }
+    }
+
+    pub(super) fn reselectable(mut self) -> Self {
+        self.reselectable = true;
+        self
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
@@ -300,6 +307,7 @@ impl<'a> Rows<'a> {
             .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
         let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
+        let reselectable = field.reselectable;
         let entries = options.into_iter().enumerate().map(|(index, (label, chosen))| {
             let row = control(&list.items[index], p, w, enabled)
                 .role(gpui::Role::RadioButton)
@@ -318,7 +326,7 @@ impl<'a> Rows<'a> {
             activate(row, enabled, cx, move |this, w, cx| {
                 if owner(this).close(w, cx) {
                     this.navigation.reveal = true;
-                    if !chosen {
+                    if !chosen || reselectable {
                         apply(this, index, cx);
                     }
                 }

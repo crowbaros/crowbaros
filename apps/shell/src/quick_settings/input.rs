@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::{Change, Control, DeviceRead, DeviceRequest, Level, QuickSettingsPopover};
 use crate::{
+    compositor::CompositorClient,
     events::Event,
     launcher_client::LauncherClient,
     model::{Model, Popover, activate_app},
     quick_status::{
-        AudioQuickState, BluetoothQuickState, BrightnessState, OsdKind, QuickStatus, TransferQuickState, WifiQuickState,
+        AudioQuickState, BluetoothQuickState, BrightnessState, DISPLAY_SCALE_MAX_120, DISPLAY_SCALE_MIN_120,
+        DisplayScaleQuickState, OsdKind, QuickStatus, TransferQuickState, WifiQuickState, step_display_scale_120,
     },
 };
 use crowbar_actions::power::PowerAct;
@@ -19,18 +21,30 @@ enum Update {
     Wifi(WifiQuickState),
     Bluetooth(BluetoothQuickState),
     Transfer(TransferQuickState),
+    DisplayScales(DisplayScaleQuickState),
+    DisplayScale { output: String, scale_120: u32 },
 }
 
 impl DeviceRequest {
-    fn apply(self, launcher: &LauncherClient) -> Result<Update, String> {
+    fn apply(self, launcher: &LauncherClient, compositor: &CompositorClient) -> Result<Update, String> {
         match self {
             Self::Read => {
                 let status = launcher.quick_status()?;
                 let transfer = launcher.transfer_status().unwrap_or_default();
-                Ok(Update::All(status.with_transfer(transfer)))
+                let display_scale = compositor
+                    .outputs()
+                    .map_or_default(DisplayScaleQuickState::from_outputs);
+                Ok(Update::All(
+                    status.with_transfer(transfer).with_display_scale(display_scale),
+                ))
             }
             Self::ReadTransfer => Ok(Update::Transfer(launcher.transfer_status().unwrap_or_default())),
-            Self::Set(change) => change.apply(launcher),
+            Self::ReadOutputs => Ok(Update::DisplayScales(
+                compositor
+                    .outputs()
+                    .map_or_default(DisplayScaleQuickState::from_outputs),
+            )),
+            Self::Set(change) => change.apply(launcher, compositor),
             Self::Step(Level::Volume, delta) => launcher
                 .step_volume(delta)
                 .map(|audio| Update::Audio(audio, OsdKind::Volume)),
@@ -38,13 +52,20 @@ impl DeviceRequest {
         }
     }
 
-    fn superseded_by(self, next: Option<Self>) -> bool {
-        matches!((self, next), (Self::Set(Change::Level(a,_)), Some(Self::Set(Change::Level(b,_)))) if a==b)
+    fn superseded_by(&self, next: Option<&Self>) -> bool {
+        match (self, next) {
+            (Self::Set(Change::Level(a, _)), Some(Self::Set(Change::Level(b, _)))) => a == b,
+            (
+                Self::Set(Change::DisplayScale { output: a, .. }),
+                Some(Self::Set(Change::DisplayScale { output: b, .. })),
+            ) => a == b,
+            _ => false,
+        }
     }
 }
 
 impl Change {
-    fn apply(self, launcher: &LauncherClient) -> Result<Update, String> {
+    fn apply(self, launcher: &LauncherClient, compositor: &CompositorClient) -> Result<Update, String> {
         match self {
             Self::Level(Level::Volume, percent) => launcher
                 .set_volume(percent)
@@ -59,17 +80,22 @@ impl Change {
             Self::Wifi(on) => launcher.set_wifi_power(on).map(Update::Wifi),
             Self::Bluetooth(on) => launcher.set_bluetooth_power(on).map(Update::Bluetooth),
             Self::Transfer(on) => launcher.set_transfer_discoverable(on).map(Update::Transfer),
+            Self::DisplayScale { output, scale_120 } => compositor
+                .set_output_scale(&output, scale_120)
+                .map(|()| Update::DisplayScale { output, scale_120 })
+                .map_err(|e| e.to_string()),
         }
     }
 
-    pub(super) fn control(self) -> Control {
+    pub(super) fn control(&self) -> Control {
         match self {
-            Self::Level(level, _) => Control::Level(level),
+            Self::Level(level, _) => Control::Level(*level),
             Self::Mute => Control::Mute,
             Self::Microphone => Control::Microphone,
             Self::Wifi(_) => Control::Wifi,
             Self::Bluetooth(_) => Control::Bluetooth,
             Self::Transfer(_) => Control::Transfer,
+            Self::DisplayScale { .. } => Control::DisplayScaleDown,
         }
     }
 }
@@ -112,6 +138,14 @@ impl Update {
                 status.transfer = transfer;
                 None
             }
+            Self::DisplayScales(scales) => {
+                status.display_scale = scales;
+                None
+            }
+            Self::DisplayScale { output, scale_120 } => {
+                status.display_scale.update_scale(&output, scale_120);
+                None
+            }
         }
     }
 }
@@ -132,17 +166,22 @@ pub(super) fn watch_transfer(cx: &mut Context<QuickSettingsPopover>) {
 }
 
 pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
-    if !model.update(cx, |m, _| m.quick_requests.enqueue(request)) {
+    if !model.update(cx, |m, _| m.quick_requests.enqueue(request.clone())) {
         return;
     }
     let model = model.clone();
-    let launcher = model.read(cx).launcher_client.clone();
+    let (launcher, compositor) = {
+        let m = model.read(cx);
+        (m.launcher_client.clone(), m.compositor.clone())
+    };
     cx.spawn(async move |cx| {
         loop {
             let client = launcher.clone();
+            let comp = compositor.clone();
+            let req = request.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.apply(&client) })
+                .spawn(async move { req.apply(&client, &comp) })
                 .await;
             let next = cx.update(|cx| {
                 let failed = result.is_err();
@@ -151,11 +190,16 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 {
                     return model.update(cx, |m, _| m.quick_requests.advance());
                 }
+                if request == DeviceRequest::ReadOutputs
+                    && matches!(&result, Ok(Update::DisplayScales(value)) if *value == model.read(cx).quick_status.display_scale)
+                {
+                    return model.update(cx, |m, _| m.quick_requests.advance());
+                }
                 let next = model.update(cx, |m, _| {
                     let next = m.quick_requests.advance();
                     if let Ok(update) = result
                         && let Some(event) = update.publish(&mut m.quick_status)
-                        && !request.superseded_by(next)
+                        && !request.superseded_by(next.as_ref())
                     {
                         let _ = m.tx.send(event);
                     }
@@ -173,10 +217,10 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                             panel.error = None;
                         }
                         if failed
-                            && let DeviceRequest::Set(change) = request
-                            && !request.superseded_by(next)
+                            && let DeviceRequest::Set(change) = &request
+                            && !request.superseded_by(next.as_ref())
                         {
-                            panel.error = Some(change);
+                            panel.error = Some(change.clone());
                         }
                         panel.reveal |= request != DeviceRequest::ReadTransfer;
                         cx.notify();
@@ -191,14 +235,95 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
     .detach();
 }
 
+pub(super) fn accumulate_wheel_step(accum: &mut f32, delta: ScrollDelta) -> i32 {
+    match delta {
+        ScrollDelta::Lines(point) => {
+            if point.y == 0.0 {
+                return 0;
+            }
+            if point.y.abs() >= 1.0 {
+                *accum = 0.0;
+                return if point.y > 0.0 { 1 } else { -1 };
+            }
+            *accum += point.y;
+            let steps = accum.trunc() as i32;
+            *accum -= steps as f32;
+            steps
+        }
+        ScrollDelta::Pixels(point) => {
+            let y = f32::from(point.y);
+            if y == 0.0 {
+                return 0;
+            }
+            *accum += y / 45.0;
+            let steps = accum.trunc() as i32;
+            *accum -= steps as f32;
+            steps
+        }
+    }
+}
+
 impl QuickSettingsPopover {
     pub(super) fn change(&mut self, request: Change, cx: &mut Context<Self>) {
-        if self.devices != DeviceRead::Ready || self.disabled(request.control(), cx) {
+        if self.devices != DeviceRead::Ready {
+            return;
+        }
+        let blocked = match &request {
+            Change::DisplayScale { .. } => self
+                .pending(cx)
+                .is_some_and(|pending| !matches!(pending, Change::DisplayScale { .. })),
+            _ => self.disabled(request.control(), cx),
+        };
+        if blocked {
             return;
         }
         self.error = None;
         dispatch(&self.model, DeviceRequest::Set(request), cx);
         cx.notify();
+    }
+
+    pub(super) fn set_display_scale(&mut self, next: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let status = self.model.read(cx).quick_status.clone();
+        let Some(target) = self.resolve_target_output(&status, window, cx).cloned() else {
+            return;
+        };
+        self.target_output = Some(target.name.clone());
+        let current = self.display_scale_120(&target.name, &status, cx);
+        if next == current {
+            return;
+        }
+        self.change(
+            Change::DisplayScale {
+                output: target.name,
+                scale_120: next,
+            },
+            cx,
+        );
+        if next <= DISPLAY_SCALE_MIN_120
+            && self
+                .controls
+                .get(&Control::DisplayScaleDown)
+                .is_some_and(|h| h.is_focused(window))
+        {
+            window.focus(&self.controls.handle(Control::DisplayScaleUp, cx), cx);
+        } else if next >= DISPLAY_SCALE_MAX_120
+            && self
+                .controls
+                .get(&Control::DisplayScaleUp)
+                .is_some_and(|h| h.is_focused(window))
+        {
+            window.focus(&self.controls.handle(Control::DisplayScaleDown, cx), cx);
+        }
+    }
+
+    pub(super) fn step_display_scale(&mut self, steps: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let status = self.model.read(cx).quick_status.clone();
+        let Some(target) = self.resolve_target_output(&status, window, cx).cloned() else {
+            return;
+        };
+        let current = self.display_scale_120(&target.name, &status, cx);
+        let next = step_display_scale_120(current, steps);
+        self.set_display_scale(next, window, cx);
     }
 
     pub(super) fn switch_page(&mut self, power: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +343,8 @@ impl QuickSettingsPopover {
         }
         match control {
             Control::Mute => self.change(Change::Mute, cx),
+            Control::DisplayScaleDown => self.step_display_scale(-1, window, cx),
+            Control::DisplayScaleUp => self.step_display_scale(1, window, cx),
             Control::Microphone => self.change(Change::Microphone, cx),
             Control::Wifi => self.change(Change::Wifi(!status.wifi.powered), cx),
             Control::Bluetooth => self.change(Change::Bluetooth(!status.bluetooth.powered), cx),
@@ -284,6 +411,31 @@ impl QuickSettingsPopover {
                     self.change(Change::Level(level, value), cx);
                 }
                 return;
+            }
+        }
+        if let Some(Control::DisplayScaleDown | Control::DisplayScaleUp) = focused.map(|index| order[index]) {
+            match key.key.as_str() {
+                "left" => {
+                    cx.stop_propagation();
+                    self.step_display_scale(-1, window, cx);
+                    return;
+                }
+                "right" => {
+                    cx.stop_propagation();
+                    self.step_display_scale(1, window, cx);
+                    return;
+                }
+                "home" => {
+                    cx.stop_propagation();
+                    self.set_display_scale(DISPLAY_SCALE_MIN_120, window, cx);
+                    return;
+                }
+                "end" => {
+                    cx.stop_propagation();
+                    self.set_display_scale(DISPLAY_SCALE_MAX_120, window, cx);
+                    return;
+                }
+                _ => {}
             }
         }
         let count = order.len();

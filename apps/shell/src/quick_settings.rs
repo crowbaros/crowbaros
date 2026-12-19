@@ -16,7 +16,10 @@ use std::time::Instant;
 use crate::{
     compositor::MediaKey,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    quick_status::{Change, DeviceRequest, Level, OSD_DURATION, OsdKind, OsdState, QuickStatus},
+    quick_status::{
+        Change, DISPLAY_SCALE_MAX_120, DISPLAY_SCALE_MIN_120, DeviceRequest, Level, OSD_DURATION, OsdKind, OsdState,
+        OutputScale, QuickStatus,
+    },
     ui::{DOCK_HEIGHT, layer, with_margin},
 };
 
@@ -40,6 +43,8 @@ impl Level {
 enum Control {
     Level(Level),
     Mute,
+    DisplayScaleDown,
+    DisplayScaleUp,
     Microphone,
     Wifi,
     Bluetooth,
@@ -78,6 +83,8 @@ pub(crate) struct QuickSettingsPopover {
     scroll: scroll::ControlList,
     reveal: bool,
     viewport: Size<Pixels>,
+    target_output: Option<String>,
+    scale_wheel_accum: f32,
 }
 
 impl Popover for QuickSettingsPopover {
@@ -106,6 +113,9 @@ impl QuickSettingsPopover {
         if status.brightness.available {
             order.push(Control::Level(Level::Brightness));
         }
+        if status.display_scale.available() {
+            order.extend([Control::DisplayScaleDown, Control::DisplayScaleUp]);
+        }
         if status.audio.mic_available {
             order.push(Control::Microphone);
         }
@@ -123,15 +133,44 @@ impl QuickSettingsPopover {
     }
 
     fn pending(&self, cx: &App) -> Option<Change> {
-        self.model.read(cx).quick_requests.pending()
+        self.model.read(cx).quick_requests.pending().cloned()
     }
 
     fn disabled(&self, id: Control, cx: &App) -> bool {
         let busy = self.pending(cx);
         match id {
-            Control::Level(_) => busy.is_some_and(|request| {
+            Control::Level(_) => busy.as_ref().is_some_and(|request| {
                 !matches!(request, Change::Mute | Change::Microphone) && request.control() != id
             }),
+            Control::DisplayScaleDown | Control::DisplayScaleUp => {
+                if busy
+                    .as_ref()
+                    .is_some_and(|request| !matches!(request, Change::DisplayScale { .. }))
+                {
+                    return true;
+                }
+                let model = self.model.read(cx);
+                let Some(scale) = self
+                    .target_output
+                    .as_deref()
+                    .and_then(|name| model.quick_requests.display_scale_120(name, &model.quick_status))
+                    .or_else(|| {
+                        model
+                            .quick_status
+                            .display_scale
+                            .outputs
+                            .first()
+                            .map(|output| output.scale_120)
+                    })
+                else {
+                    return true;
+                };
+                match id {
+                    Control::DisplayScaleDown => scale <= DISPLAY_SCALE_MIN_120,
+                    Control::DisplayScaleUp => scale >= DISPLAY_SCALE_MAX_120,
+                    _ => false,
+                }
+            }
             Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth | Control::Transfer => {
                 busy.is_some()
             }
@@ -144,6 +183,32 @@ impl QuickSettingsPopover {
             return drag.value;
         }
         self.model.read(cx).quick_requests.level(level, status)
+    }
+
+    fn resolve_target_output<'a>(&self, status: &'a QuickStatus, window: &Window, cx: &App) -> Option<&'a OutputScale> {
+        let display = window.display(cx);
+        let origin = display.as_ref().map(|d| {
+            let b = d.bounds();
+            (
+                f32::from(b.origin.x).round() as i32,
+                f32::from(b.origin.y).round() as i32,
+            )
+        });
+        let physical = display
+            .as_ref()
+            .and_then(|d| d.physical_size())
+            .map(|s| (s.width.0, s.height.0));
+        status
+            .display_scale
+            .resolve_target(self.target_output.as_deref(), origin, physical)
+    }
+
+    fn display_scale_120(&self, output: &str, status: &QuickStatus, cx: &App) -> u32 {
+        self.model
+            .read(cx)
+            .quick_requests
+            .display_scale_120(output, status)
+            .unwrap_or(DISPLAY_SCALE_MIN_120)
     }
 }
 
@@ -181,6 +246,8 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                     scroll: scroll::ControlList::default(),
                     reveal: false,
                     viewport: Size::default(),
+                    target_output: None,
+                    scale_wheel_accum: 0.0,
                 }
             })
         },
@@ -203,6 +270,7 @@ impl OsdKind {
             Self::Microphone if muted => Icon::MicrophoneOff,
             Self::Microphone => Icon::Microphone,
             Self::Brightness => Icon::Brightness,
+            Self::DisplayScale => Icon::Display,
             Self::Volume if muted => Icon::Muted,
             Self::Volume => Icon::Volume,
         }
@@ -211,15 +279,25 @@ impl OsdKind {
 
 pub(crate) struct OsdOverlay {
     model: Entity<Model>,
+    input_region_scheduled: bool,
+    input_region_set: bool,
 }
 
 impl Render for OsdOverlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.input_region_scheduled {
+            self.input_region_scheduled = true;
+            cx.on_next_frame(window, |osd, window, _| {
+                osd.input_region_set = true;
+                window.set_input_region(Some(&[]));
+            });
+        }
         let m = self.model.read(cx);
         let p = m.palette();
         let Some(osd) = m.osd_state.clone() else {
             return div().size_full();
         };
+        let compact = window.viewport_size().width < px(280.);
         div()
             .size_full()
             .flex()
@@ -228,44 +306,79 @@ impl Render for OsdOverlay {
             .font(p.interface.font())
             .child(
                 div()
+                    .debug_selector(|| "osd-pill".into())
                     .h(px(38.))
-                    .px(px(12.))
+                    .max_w(window.viewport_size().width.min(px(380.)))
+                    .min_w_0()
+                    .px(px(if compact { 8. } else { 12. }))
                     .rounded(px(12.))
                     .bg(rgb(p.canvas))
                     .border_1()
                     .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if compact { 6. } else { 8. }))
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
-                    .child(p.icon(osd.kind.icon(osd.muted), p.text, 16.))
-                    .child(div().font_weight(p.interface.emphasis()).child(osd.kind.label()))
-                    .when_some(osd.level(), |d, percent| {
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(p.icon(osd.kind.icon(osd.muted), p.text, 16.)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(p.interface.emphasis())
+                            .child(osd.kind.label()),
+                    )
+                    .when_some(osd.detail.clone(), |d, detail| {
                         d.child(
                             div()
-                                .w(px(80.))
-                                .h(px(5.))
-                                .rounded_full()
+                                .min_w_0()
                                 .overflow_hidden()
-                                .bg(rgba((p.text << 8) | 0x35))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(percent as f32 / 100.))
-                                        .rounded_full()
-                                        .bg(rgb(crowbar_ui::compact::signal(p.ui))),
-                                ),
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(p.muted))
+                                .child(detail),
                         )
+                    })
+                    .when(!compact, |d| {
+                        d.when_some(osd.bar_fraction(), |d, fraction| {
+                            d.child(
+                                div()
+                                    .w(px(80.))
+                                    .flex_shrink_0()
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgba((p.text << 8) | 0x35))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(fraction))
+                                            .rounded_full()
+                                            .bg(rgb(crowbar_ui::compact::signal(p.ui))),
+                                    ),
+                            )
+                        })
                     })
                     .child(
                         div()
+                            .debug_selector(|| "osd-value".into())
+                            .flex_shrink_0()
                             .text_color(rgb(p.muted))
-                            .when(osd.level().is_some(), |d| d.w(px(36.)).text_right())
+                            .when(osd.level().is_some(), |d| d.w(px(40.)).text_right())
                             .child(osd.value_text()),
                     ),
             )
     }
+}
+
+pub(crate) fn refresh_display_scales(model: &Entity<Model>, cx: &mut App) {
+    input::dispatch(model, DeviceRequest::ReadOutputs, cx);
 }
 
 pub(crate) fn close_osd(model: &Entity<Model>, cx: &mut App) {
@@ -279,9 +392,20 @@ pub(crate) fn close_osd(model: &Entity<Model>, cx: &mut App) {
 }
 
 pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted: bool, cx: &mut App) {
+    show_osd_with_detail(model, kind, percent, muted, None, cx);
+}
+
+pub(crate) fn show_osd_with_detail(
+    model: &Entity<Model>,
+    kind: OsdKind,
+    percent: u32,
+    muted: bool,
+    detail: Option<String>,
+    cx: &mut App,
+) {
     let seq = model.update(cx, |m, _| {
         m.osd_seq = m.osd_seq.wrapping_add(1);
-        m.osd_state = Some(OsdState::new(kind, percent, muted, Instant::now(), m.osd_seq));
+        m.osd_state = Some(OsdState::new(kind, percent, muted, Instant::now(), m.osd_seq).with_detail(detail));
         m.osd_seq
     });
     log::info!(
@@ -299,15 +423,21 @@ pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted
                 layer(
                     "osd",
                     Layer::Overlay,
-                    Anchor::BOTTOM,
-                    248.,
+                    Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                    0.,
                     44.,
                     Some(-1.),
                     KeyboardInteractivity::None,
                 ),
-                (px(0.), px(0.), px(DOCK_HEIGHT + 20.), px(0.)),
+                (px(0.), px(8.), px(DOCK_HEIGHT + 20.), px(8.)),
             ),
-            move |_, cx| cx.new(|_| OsdOverlay { model: model2 }),
+            move |_, cx| {
+                cx.new(|_| OsdOverlay {
+                    model: model2,
+                    input_region_scheduled: false,
+                    input_region_set: false,
+                })
+            },
         ) {
             Ok(w) => model.update(cx, |m, _| m.osd = Some(w.into())),
             Err(e) => log::error!("Opening OSD overlay: {e}"),

@@ -423,6 +423,15 @@ impl CursorTheme {
         }
     }
 
+    /// Drops cached cursor images and fallback squares for scales not in
+    /// `active_scales`, keeping scale 1 so previously requested shapes stay known.
+    pub(crate) fn retain_scales(&mut self, active_scales: &[u32]) {
+        self.loaded
+            .retain(|(_, scale), _| *scale == SCALE_ONE || active_scales.contains(scale));
+        self.squares
+            .retain(|scale, _| *scale == SCALE_ONE || active_scales.contains(scale));
+    }
+
     fn read_shape(&mut self, shape: u32, scale_120: u32) -> Option<Rc<CursorImage>> {
         if let Some(loaded) = self.loaded.get(&(shape, scale_120)) {
             return loaded.clone();
@@ -757,5 +766,20 @@ mod tests {
             &one_and_half,
             &theme.image_or_square_at_scale(DEFAULT_SHAPE, 180)
         ));
+    }
+
+    #[test]
+    fn retain_scales_drops_stale_entries_and_keeps_active_scales() {
+        let mut theme = CursorTheme::bundled(CursorStyle::default());
+        for scale in (120..=360).step_by(6) {
+            theme.load_scale(scale);
+        }
+        assert!(theme.loaded.keys().any(|(_, s)| *s == 126));
+        assert!(theme.loaded.keys().any(|(_, s)| *s == 240));
+        theme.retain_scales(&[120, 186]);
+        assert!(theme.loaded.keys().all(|(_, s)| *s == 120 || *s == 186));
+        assert!(theme.squares.keys().all(|s| *s == 120 || *s == 186));
+        assert!(theme.image_at_scale(DEFAULT_SHAPE, 186).is_some());
+        assert!(theme.image_at_scale(DEFAULT_SHAPE, 126).is_none());
     }
 }

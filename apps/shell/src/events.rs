@@ -38,6 +38,8 @@ pub(crate) enum Event {
     Snapshot(crate::compositor::Snapshot),
     /// Connected display names reported by the compositor.
     Displays(Vec<String>),
+    /// Interactive display scale change reported by the compositor.
+    DisplayScale(crate::compositor::DisplayScale),
     Launch(Result<(), String>),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
@@ -121,6 +123,7 @@ impl From<crate::compositor::Event> for Event {
             Told::Lock(locked) => Event::Lock(locked),
             Told::Snapshot(snapshot) => Event::Snapshot(snapshot),
             Told::Displays(displays) => Event::Displays(displays),
+            Told::DisplayScale(scale) => Event::DisplayScale(scale),
             Told::SharesChanged(shares) => Event::SharesChanged(shares),
             Told::AsksWaiting(threads) => Event::AsksWaiting(threads),
             Told::RootState(root) => Event::RootState(root),

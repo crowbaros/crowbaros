@@ -127,6 +127,12 @@ impl State {
         }
     }
 
+    /// Drops cached cursor images for scales no active output uses.
+    pub(crate) fn prune_cursors_to_active_scales(&mut self) {
+        let scales = self.output_scales();
+        self.cursor_theme.retain_scales(&scales);
+    }
+
     fn load_cursor_shape(&mut self, shape: u32) {
         self.cursor_theme
             .load_shape(shape, &self.output_scales(), self.cursor_protected());

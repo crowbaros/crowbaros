@@ -144,6 +144,7 @@ word.
 | `stop_agent` | [`stop_agent.event.json`](stop_agent.event.json) | The person pressed Super+Escape |
 | `put_agent_away` | [`put_agent_away.event.json`](put_agent_away.event.json) | Lever Settings opened too wide to fit beside the Agent's surface |
 | `outputs` | [`outputs.event.json`](outputs.event.json) | A second display, `HDMI-A-1`, was connected |
+| `display_scale` | [`display_scale.event.json`](display_scale.event.json) | The person scaled `DP-1` to `126` (105%) with `Super` + scroll on bare desktop |
 | `shares_changed` | [`shares_changed.event.json`](shares_changed.event.json) | The shares both grants above gave, while the thread's pointer has `notes.md` and the thread watches it in a capture stream. Every list is there, empty or not |
 | `share_take` | [`share_take.event.json`](share_take.event.json) | The thread took a frame of `notes.md` |
 | `asks` | [`asks.event.json`](asks.event.json) | The thread's ask began to wait |

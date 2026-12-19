@@ -9,8 +9,9 @@
 //! first takes the place kept under the identity (see `State::layout_key`).
 //!
 //! The layout is machine state. The compositor holds it, in a file of its
-//! own that the binary names with `--layout`, and changes it only when the
-//! shell asks over its control channel (see `control/requests.rs`). The file holds
+//! own that the binary names with `--layout`, and updates it when the
+//! shell asks over its control channel (see `control/requests.rs`) or when
+//! the person adjusts display scale interactively with `Super` + scroll. The file holds
 //! one flat object per monitor, as the control channel speaks, with the
 //! scale in 120ths as fractional scale counts:
 //!
@@ -30,6 +31,7 @@ use std::{
 };
 
 use crate::{
+    event_loop::TimerId,
     json::{Value, parse_object, quote},
     log,
 };
@@ -54,6 +56,8 @@ pub(crate) struct Placement {
 pub(crate) struct Layout {
     path: Option<PathBuf>,
     monitors: BTreeMap<String, Placement>,
+    pending_save: Vec<u64>,
+    save_timer: Option<TimerId>,
 }
 
 impl Layout {
@@ -63,6 +67,8 @@ impl Layout {
         let mut layout = Layout {
             path: Some(path.to_owned()),
             monitors: BTreeMap::new(),
+            pending_save: Vec::new(),
+            save_timer: None,
         };
         let text = match std::fs::metadata(path) {
             Ok(metadata) if metadata.len() > MAX_FILE => {
@@ -88,8 +94,8 @@ impl Layout {
         self.monitors.get(identity)
     }
 
-    /// Keeps what was chosen for a monitor, and writes the file.
-    pub(crate) fn set(&mut self, identity: &str, placement: Placement) {
+    /// Keeps what was chosen for a monitor in memory without writing disk yet.
+    pub(crate) fn stage(&mut self, identity: &str, placement: Placement) {
         if !self.monitors.contains_key(identity) && self.monitors.len() >= MAX_MONITORS {
             // The oldest by name goes: a machine sees few monitors.
             let first = self.monitors.keys().next().cloned();
@@ -98,9 +104,49 @@ impl Layout {
             }
         }
         self.monitors.insert(identity.to_owned(), placement);
+    }
+
+    /// Keeps what was chosen for a monitor, and writes the file.
+    pub(crate) fn set(&mut self, identity: &str, placement: Placement) {
+        self.stage(identity, placement);
+        self.flush();
+    }
+
+    /// Writes the current layout to disk, logging any error.
+    pub(crate) fn flush(&self) {
         if let Err(error) = self.save() {
             log::warning!("could not keep the layout: {error}");
         }
+    }
+
+    pub(crate) fn mark_pending(&mut self, output: u64) {
+        if !self.pending_save.contains(&output) {
+            self.pending_save.push(output);
+        }
+    }
+
+    pub(crate) fn clear_pending(&mut self, output: u64) {
+        self.pending_save.retain(|&id| id != output);
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.pending_save)
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending_save.is_empty()
+    }
+
+    pub(crate) fn save_timer(&self) -> Option<TimerId> {
+        self.save_timer
+    }
+
+    pub(crate) fn replace_timer(&mut self, timer: TimerId) -> Option<TimerId> {
+        self.save_timer.replace(timer)
+    }
+
+    pub(crate) fn take_timer(&mut self) -> Option<TimerId> {
+        self.save_timer.take()
     }
 
     /// Writes the file whole, through a file beside it that takes its place,

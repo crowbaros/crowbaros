@@ -528,8 +528,8 @@ fn audio_read_errors_offer_a_retry_and_keep_loaded_devices_visible(cx: &mut Test
 fn disappearing_audio_controls_during_close_return_to_keep_editing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (devices, view, cx) = open(cx, &dir);
-    click_control(cx, Role::Tab, "Displays");
-    super::displays::change_scale(cx, "150%");
+    click_control(cx, Role::Tab, "Appearance");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     click_control(cx, Role::Tab, "Sound");
     keypress(cx, "ctrl-q");
     focused(cx, Role::Button, "Keep editing");

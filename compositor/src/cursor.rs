@@ -29,12 +29,12 @@ pub(crate) enum PointerImage {
     Composited,
 }
 
-/// Scales a logical coordinate to physical pixels at `scale_120`, clamping
-/// safely into `i32`.
-pub(crate) fn scale_coord(logical: i32, scale_120: u32) -> i32 {
-    (i64::from(logical) * i64::from(scale_120) + 60)
-        .div_euclid(120)
-        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+/// Converts a logical desktop coordinate relative to an output's origin into
+/// physical pixels at `scale_120`, preserving subpixel logical precision.
+pub(crate) fn scale_point(coord: f64, origin: i32, scale_120: u32) -> i32 {
+    ((coord - f64::from(origin)) * f64::from(scale_120) / f64::from(crate::model::output::SCALE_ONE))
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 impl State {
@@ -103,10 +103,8 @@ impl State {
             .image_or_square_at_scale(shape, output.scale_120);
         let (x, y) = self.pointer_at();
         let at = (
-            scale_coord((x as i32).saturating_sub(output.position.0), output.scale_120)
-                .saturating_sub(cursor.hotspot.0),
-            scale_coord((y as i32).saturating_sub(output.position.1), output.scale_120)
-                .saturating_sub(cursor.hotspot.1),
+            scale_point(x, output.position.0, output.scale_120).saturating_sub(cursor.hotspot.0),
+            scale_point(y, output.position.1, output.scale_120).saturating_sub(cursor.hotspot.1),
         );
         let rect = Rect::new(at.0, at.1, cursor.image.width, cursor.image.height);
         let (width, height) = output.size;
@@ -121,6 +119,77 @@ impl State {
     pub(crate) fn reset_cursor(&mut self) {
         if self.take_client_cursor().is_some() {
             self.queue_redraw_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::shares::InputSource, seat::SUPER};
+
+    #[test]
+    fn super_scroll_pins_rendered_cursor_hotspot_across_all_scales_edges_and_offset_outputs() {
+        let mut state = State::new().unwrap();
+        let primary = state.add_output("DP-1", (1920, 1080), 60_000);
+        let secondary = state.add_output("HDMI-A-1", (1920, 1080), 60_000);
+
+        for (target_output, start_phys_x, start_phys_y) in [
+            (primary, 0, 0),
+            (primary, 106, 53),
+            (primary, 960, 540),
+            (primary, 1919, 1079),
+            (secondary, 0, 0),
+            (secondary, 106, 53),
+            (secondary, 960, 540),
+            (secondary, 1919, 1079),
+        ] {
+            state.set_output_scale(primary, 120).unwrap();
+            state.set_output_scale(secondary, 120).unwrap();
+            let origin = state
+                .outputs()
+                .iter()
+                .find(|o| o.number == target_output)
+                .unwrap()
+                .position;
+            state.pointer_moved_at(
+                f64::from(origin.0 + start_phys_x),
+                f64::from(origin.1 + start_phys_y),
+                1,
+            );
+            state.handle_key_from(InputSource::Human, SUPER[0], true, 2);
+
+            for step in 1..=40 {
+                state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 2 + step);
+                let expected_scale = 120 + step * 6;
+                let output = state.outputs().iter().find(|o| o.number == target_output).unwrap();
+                assert_eq!(output.scale_120, expected_scale);
+                let PointerImage::Own { cursor, at } = state.pointer_image(target_output) else {
+                    panic!("expected Own cursor on output {target_output} at scale {expected_scale}");
+                };
+                assert_eq!(
+                    (at.0 + cursor.hotspot.0, at.1 + cursor.hotspot.1),
+                    (start_phys_x, start_phys_y),
+                    "upward drift on output {target_output} from ({start_phys_x},{start_phys_y}) at scale {expected_scale}"
+                );
+            }
+
+            for step in 1..=40 {
+                state.pointer_axis_from(InputSource::Human, 0.0, 15.0, 50 + step);
+                let expected_scale = 360 - step * 6;
+                let output = state.outputs().iter().find(|o| o.number == target_output).unwrap();
+                assert_eq!(output.scale_120, expected_scale);
+                let PointerImage::Own { cursor, at } = state.pointer_image(target_output) else {
+                    panic!("expected Own cursor on output {target_output} at scale {expected_scale}");
+                };
+                assert_eq!(
+                    (at.0 + cursor.hotspot.0, at.1 + cursor.hotspot.1),
+                    (start_phys_x, start_phys_y),
+                    "downward drift on output {target_output} from ({start_phys_x},{start_phys_y}) at scale {expected_scale}"
+                );
+            }
+
+            state.handle_key_from(InputSource::Human, SUPER[0], false, 100);
         }
     }
 }

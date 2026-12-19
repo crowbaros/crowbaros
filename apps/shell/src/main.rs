@@ -156,11 +156,39 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 let effects = model.update(cx, |m, _| {
                     m.displays.clone_from(&displays);
+                    m.quick_status.display_scale.retain_outputs(&displays);
                     m.agent.handle_intent(AgentIntent::DisplaysChanged(displays))
                 });
+                if let Some(handle) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
+                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                    quick_settings::refresh_display_scales(model, cx);
+                }
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
+            }
+            Event::DisplayScale(change) => {
+                let (percent, detail) = model.update(cx, |m, _| {
+                    m.quick_status
+                        .display_scale
+                        .update_scale(&change.output, change.scale_120);
+                    let multi = m.displays.len() > 1 || m.quick_status.display_scale.outputs.len() > 1;
+                    (
+                        quick_status::scale_120_to_percent(change.scale_120),
+                        multi.then(|| change.output.clone()),
+                    )
+                });
+                if let Some(handle) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
+                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                }
+                quick_settings::show_osd_with_detail(
+                    model,
+                    quick_status::OsdKind::DisplayScale,
+                    percent,
+                    false,
+                    detail,
+                    cx,
+                );
             }
             Event::Lock(locked) => {
                 sync_appearance_lock(model, locked, cx);

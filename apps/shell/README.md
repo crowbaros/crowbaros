@@ -236,13 +236,18 @@ historical behavior evidence, not a current Fedora workflow.
   is not installed is kept but not shown. A shell that starts while the
   launcher service does not answer has Base's pins, and a change made while
   it does not answer is not kept.
-- Click Quick Settings at the top right to adjust the volume or display
-  brightness. Click a slider or drag and release it. Escape cancels a drag.
-  Tab and Shift+Tab move between controls. On a slider, arrows move by five
-  percentage points and Home and End reach the limits. The speaker button
-  mutes output without changing the volume. The microphone, Wi-Fi and
-  Bluetooth switches show their current state. Brightness appears on displays
-  with a backlight. Studio Settings opens from the bottom of the panel.
+- Click Quick Settings at the top right to adjust the volume, display
+  brightness, or display scale. Click a slider or drag and release it. Escape
+  cancels a drag. Tab and Shift+Tab move between controls. On a slider, arrows
+  move by five percentage points and Home and End reach the limits. Display
+  Scale adjusts the active display in real time in 5% steps from 100% to 300%
+  using stepped `−` and `+` buttons, Left/Right arrows (and Home/End) when
+  focused, or the mouse wheel over the row; on multi-display setups it targets
+  the display Quick Settings opened on (falling back to the primary display)
+  and shows its name. The speaker button mutes output without changing the
+  volume. The microphone, Wi-Fi and Bluetooth switches show their current
+  state. Brightness appears on displays with a backlight. Studio Settings opens
+  from the bottom of the panel.
   On a small desktop the heading stays in view. Use the wheel or drag the
   scrollbar to reach the other controls. Scrolling moves focus off the
   controls so an arrow cannot change a level out of sight. Tab brings each
@@ -256,8 +261,9 @@ historical behavior evidence, not a current Fedora workflow.
   `power off`. With YOLO mode off, Fulcrum shows the exact act and waits for
   the person's answer.
 - The shell applies panel adjustments and media keys in order. The on-screen
-  display shows a level, mute state or microphone state above the dock and
-  dismisses itself without taking focus.
+  display shows a level, mute state, microphone state, or display scale
+  (including the display name when more than one display is connected) above
+  the dock and dismisses itself without taking focus.
   [Volume in One Light](docs/assets/quick-volume.webp) ·
   [Power in One Dark](docs/assets/quick-power.webp)
 - Click the clock to open the calendar. Left and Right browse months.

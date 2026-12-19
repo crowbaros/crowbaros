@@ -298,12 +298,31 @@ impl Settings {
         }
     }
 
+    pub(crate) fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pages.any_save_busy() {
+            return false;
+        }
+        if !self.pages.displays.revert_pending_mode_sync() {
+            self.close_guard.keep_editing();
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
+            cx.notify();
+            return false;
+        }
+        cx.quit();
+        true
+    }
+
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
         }
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
+            cx.notify();
+        } else if !self.pages.displays.revert_pending_mode_sync() {
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
             cx.notify();
         } else {
             cx.quit();
@@ -316,6 +335,11 @@ impl Settings {
         }
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
+            cx.notify();
+            false
+        } else if !self.pages.displays.revert_pending_mode_sync() {
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
             cx.notify();
             false
         } else {
@@ -710,10 +734,8 @@ impl Render for Settings {
                     },
                     window,
                     cx,
-                    |this, _, cx| {
-                        if !this.pages.any_save_busy() {
-                            cx.quit();
-                        }
+                    |this, w, cx| {
+                        this.discard_and_close(w, cx);
                     },
                 ),
             )
@@ -796,12 +818,7 @@ impl Render for Settings {
                                 PageAction {
                                     id: "footer-save".into(),
                                     focus: &self.save_focus,
-                                    label: if compact && !save_busy {
-                                        if self.page == PageId::Displays { "Apply" } else { "Save" }
-                                    } else {
-                                        primary_label
-                                    }
-                                    .into(),
+                                    label: if compact && !save_busy { "Save" } else { primary_label }.into(),
                                     p,
                                     primary: true,
                                     enabled: can_primary && !save_busy,
