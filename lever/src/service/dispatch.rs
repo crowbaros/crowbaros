@@ -446,7 +446,7 @@ impl Service {
                 if !owner {
                     return error_outcome(ErrorCode::Unauthorized, "Check image generation in the calling thread.");
                 }
-                self.handle_thread_image_status(&thread)
+                self.handle_thread_image_status(peer_id, &thread)
             }
             ClientRequest::ProjectCapabilityStatus(query) => match self.project_capability_folders(query) {
                 Ok(folders) => {

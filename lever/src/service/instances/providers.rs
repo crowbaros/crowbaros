@@ -444,6 +444,22 @@ impl<'a> Capabilities<'a> {
         }
     }
 
+    pub(in super::super) fn thread_image_snapshot(
+        &self,
+        limit: Option<&ProjectCapabilityRule>,
+    ) -> Option<ImageGenerationStatusWire> {
+        if self.instances.settings_error().is_some() || self.instances.provider_keys.cleanup_error().is_some() {
+            return None;
+        }
+        let mut image = self.image_status(limit);
+        if let Some(CapabilityResolvedTarget::Provider { provider, .. }) = &image.resolved {
+            image
+                .providers
+                .push(self.provider_status(self.instances.settings().provider(provider)?));
+        }
+        Some(image)
+    }
+
     pub(in super::super) fn remember_initial_status(&mut self) {
         self.instances.provider_keys.restore(self.store);
         if self.instances.provider_keys.cleanup_error().is_some() {

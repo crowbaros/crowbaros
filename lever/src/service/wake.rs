@@ -377,6 +377,7 @@ impl Service {
                     },
                     Err(outcome) => outcome,
                 },
+                ProjectCheck::ThreadImage { folders, turn } => self.checked_thread_image_offer(&folders, turn, &result),
                 ProjectCheck::Image(check) => {
                     let Some(peer) = peer_id else { continue };
                     let scope = self.checked_image_scope(*check, result);

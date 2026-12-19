@@ -74,6 +74,44 @@ impl Caller {
 }
 
 #[test]
+fn the_agent_artwork_offer_respects_enclosing_rules_and_rechecks_the_turn_after_lookup() {
+    let (local, endpoint) = unused_destination();
+    let (cloud, other) = unused_destination();
+    let mut caller = Caller::in_folder("ask-first", &endpoint, |root| {
+        let nested = root.join("private/work");
+        fs::create_dir_all(&nested).unwrap();
+        symlink("private", root.join("alias")).unwrap();
+        (
+            nested,
+            json!([{"folder":root.join("alias"),"image_generation":{"mode":"provider","provider":"local","model":"ink"}}]),
+        )
+    });
+    caller.make_cloud_default(&other);
+    let op = json!({"op":"thread-image-status","thread":caller.thread});
+    let ask = |c: &mut Caller| c.svc.handle_thread_request(45, true, &c.thread, &op, &mut c.log).reply;
+    let wait = |c: &mut Caller| wait_for_peer_reply(&mut c.svc, &mut c.log, 45);
+    let offered = ask(&mut caller).unwrap_or_else(|| wait(&mut caller));
+    assert_eq!(offered["target"]["provider"], "local", "{offered}");
+    assert_eq!(offered["target"]["model"], "ink");
+    assert_eq!(offered["endpoint"], endpoint);
+    assert!(!offered.to_string().contains(&other));
+    assert!(!offered.to_string().contains(caller.dir.0.to_str().unwrap()));
+    caller.set_limits(json!([{"folder":caller.dir.0.join("alias"),"image_generation":{"mode":"off"}}]));
+    let off = ask(&mut caller).unwrap_or_else(|| wait(&mut caller));
+    assert_eq!(off, json!({"reply":"thread-image-status","state":"off"}));
+    assert!(ask(&mut caller).is_none());
+    caller.change_mode(true);
+    let denied = wait(&mut caller);
+    assert!(denied["target"].is_null());
+    assert!(
+        denied["state"] == "unavailable" || denied["code"] == "unauthorized",
+        "{denied}"
+    );
+    assert_eq!(caller.keyring.read_count(), 0);
+    assert!(local.accept().is_err() && cloud.accept().is_err());
+}
+
+#[test]
 fn mcp_checks_enclosing_alias_before_approval_and_routes_the_verified_model_to_the_worker() {
     let (cloud, other) = unused_destination();
     let (url, gate, server) = slow_fixture_server(sample_png(16, 16));

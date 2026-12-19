@@ -311,6 +311,10 @@ pub(in super::super) enum ProjectCheck {
         rules: Vec<ProjectDelegation>,
     },
     Capability(Box<CapabilityFolders>),
+    ThreadImage {
+        folders: Box<CapabilityFolders>,
+        turn: u64,
+    },
     Image(Box<CapabilityFolders>),
     ImagePrompt {
         run: u64,
@@ -350,7 +354,10 @@ impl ProjectCheck {
             Self::DrainDelegate { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
             Self::Capture { thread, .. } => thread.as_deref(),
-            Self::Capability(check) | Self::Image(check) | Self::ImagePrompt { folders: check, .. } => check.thread(),
+            Self::Capability(check)
+            | Self::ThreadImage { folders: check, .. }
+            | Self::Image(check)
+            | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Review { thread, .. } => thread.as_deref(),
             Self::Assign { request, .. } => Some(&request.thread),
             Self::Prompt { child, .. } => Some(child),
@@ -388,7 +395,10 @@ impl ProjectCheck {
                 Some(PathBuf::from(cwd)),
                 rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
-            Self::Capability(check) | Self::Image(check) | Self::ImagePrompt { folders: check, .. } => check.folders(),
+            Self::Capability(check)
+            | Self::ThreadImage { folders: check, .. }
+            | Self::Image(check)
+            | Self::ImagePrompt { folders: check, .. } => check.folders(),
             Self::SaveCapabilities { expected, projects, .. } => (
                 None,
                 projects
@@ -988,7 +998,10 @@ impl Service {
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
-            ProjectCheck::Capability(_) | ProjectCheck::Image(_) | ProjectCheck::ImagePrompt { .. } => check
+            ProjectCheck::Capability(_)
+            | ProjectCheck::ThreadImage { .. }
+            | ProjectCheck::Image(_)
+            | ProjectCheck::ImagePrompt { .. } => check
                 .destination_thread()
                 .and_then(|thread| self.thread_harness(thread))
                 .and_then(crate::harness::Harness::review_process_cwd),
@@ -1069,6 +1082,7 @@ impl Service {
                 }
             }
             ProjectCheck::Capability(check)
+            | ProjectCheck::ThreadImage { folders: check, .. }
             | ProjectCheck::Image(check)
             | ProjectCheck::ImagePrompt { folders: check, .. }
                 if check.thread().is_some() =>

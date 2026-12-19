@@ -1864,7 +1864,8 @@ current settings before retrying.
 
 On the person socket, `{"op":"thread-image-status","thread":"…"}`
 checks the current writable turn for a wallpaper offer. Lever checks the
-requesting process against the thread. The `thread-image-status` reply
+requesting process against the thread and resolves the same folder limits
+that apply to its MCP image calls. The `thread-image-status` reply
 gives a `state` of `off`, `ambiguous`, `unavailable` or `ready`. Only
 `ready` includes the resolved `target`, a Provider's `endpoint` when
 applicable and an opaque `revision` for this turn and destination. The

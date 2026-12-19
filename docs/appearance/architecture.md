@@ -779,7 +779,10 @@ In an Agent thread the [shipped guide](../../base/desktop/skills/crowbaros/syste
 uses Lever's permission-checked `generate_image` tool or the native
 generator when Lever defers to the same Harness. The action asks for
 `thread-image-status` on the person's socket. Lever checks the caller
-against the thread and its active writable turn. The reply gives only
+against the thread and its active writable turn. At each check it verifies
+the thread's folder and applies all enclosing image generation limits.
+An unverified folder, a changed turn or a lost destination withdraws
+the offer. The reply gives only
 the availability or the resolved destination and a revision tied to
 that turn and its settings. Provider lists, key names, project folders
 and other settings stay private. The Agent's offer digest covers the

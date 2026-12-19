@@ -202,6 +202,23 @@ impl Service {
             .project_image_status(check.cwd, &check.query, matched, effective))
     }
 
+    pub(in crate::service) fn checked_thread_image_offer(
+        &mut self,
+        folders: &CapabilityFolders,
+        turn: u64,
+        result: &ProjectResult,
+    ) -> RequestOutcome {
+        if folders
+            .thread()
+            .and_then(|thread| self.image_mode(thread, turn))
+            .is_some()
+            && let Ok((_, limit)) = self.checked_capability_limit(folders, result)
+        {
+            return self.thread_image_offer(turn, limit.as_ref());
+        }
+        Self::thread_image_reply(crowbar_protocol::lever::ThreadImageStatus::Unavailable)
+    }
+
     pub(in crate::service) fn checked_image_scope(
         &self,
         folders: CapabilityFolders,
