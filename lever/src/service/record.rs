@@ -643,6 +643,12 @@ impl<'a> Recorded<'a> {
         self.store.subagent_summary(thread_id, session)
     }
 
+    pub(super) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> bool {
+        self.store
+            .has_subagent_act(subagent_id, harness_call_id)
+            .unwrap_or(false)
+    }
+
     /// The turn the store has the subagent in a harness session in.
     pub(super) fn subagent_turn(&self, thread_id: &str, session: &str) -> Result<Option<u64>, String> {
         self.store.subagent_turn(thread_id, session)

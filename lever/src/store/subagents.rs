@@ -375,6 +375,16 @@ impl Store {
             .map_err(|e| format!("could not read where the subagent's answer stands: {e}"))
     }
 
+    pub(crate) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM subagent_acts WHERE subagent_id = ?1 AND harness_call_id = ?2)",
+                params![subagent_id, harness_call_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not look up subagent act: {e}"))
+    }
+
     /// Inserts or updates an act belonging to a subagent, returning Lever's
     /// own act ID (`act-...`).
     pub fn upsert_subagent_act(&self, patch: &SubagentActPatch<'_>, now: i64) -> Result<ActRecord, String> {

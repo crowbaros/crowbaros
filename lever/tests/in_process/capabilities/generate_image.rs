@@ -470,10 +470,26 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
             harness_call_id: call.clone(),
             text: FENCED.repeat(512),
         };
+        let subact = |name: Option<&str>, state: &str| HarnessEvent::SubagentAct {
+            thread_id: caller.thread.clone(),
+            harness_subagent_id: "child".into(),
+            subagent_title: None,
+            harness_call_id: call.clone(),
+            kind: Some("other".into()),
+            title: name.map(str::to_owned),
+            state: Some(state.into()),
+            detail: Some(FENCED.into()),
+        };
         caller.harness.push_events([
+            subact(initial, "working"),
+            subact(Some(title), "working"),
+            subact(Some("Writing the picture"), "working"),
+            subact(None, "done"),
             act(true, initial, "working"),
             stream(),
             act(false, Some(title), "working"),
+            stream(),
+            act(false, Some("Writing the picture"), "working"),
             stream(),
             act(false, None, "done"),
         ]);
@@ -497,6 +513,14 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
             .reply
             .unwrap();
         assert!(!resumed.to_string().contains(FENCED), "{title}");
+        let turn = &resumed["turns"][0];
+        for record in [turn, &turn["subagents"][0]] {
+            let acts = record["acts"].as_array().unwrap();
+            assert_eq!(acts.len(), i + 1);
+            assert_eq!(acts[i]["state"], "done", "{title}");
+            assert_eq!(acts[i]["title"], title);
+            assert!(acts[i]["detail"].is_null());
+        }
         caller.check_private();
     }
 }

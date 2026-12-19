@@ -396,7 +396,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
 
 pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
     if let Some(update) = update
-        && !is_history_or_task_tool(title)
+        && !private_tool_detail(title)
+        && (!is_history_or_task_tool(title) || private_tool_detail(&update))
     {
         *title = update;
     }

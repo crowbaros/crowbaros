@@ -199,11 +199,11 @@ impl Service {
         } else {
             answers
         };
-        if image && answers.is_empty()
-            || action
+        if (image && answers.is_empty())
+            || (action
                 && (harness_subagent_id.is_some()
                     || answers.is_empty()
-                    || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024))
+                    || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
             || !can_record_scope(title)
             || detail.is_some_and(|s| !can_record_scope(s))
             || path.is_some_and(|s| !can_record_scope(s))

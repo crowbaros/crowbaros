@@ -1512,7 +1512,10 @@ impl Service {
             return Effects::default();
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
-        if title.is_some_and(|t| crate::fulcrum::is_input_tool_title(t) || crate::mcp::image_tool_title(t)) {
+        if title.is_some_and(crate::fulcrum::is_input_tool_title)
+            || (title.is_some_and(crate::mcp::image_tool_title)
+                && !self.recorded().has_subagent_act(&sub.id, harness_call_id))
+        {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
@@ -1631,7 +1634,9 @@ impl Service {
         broadcasts.extend(self.record().handoff_delivered(thread_id, log));
         broadcasts.extend(self.record().break_thought(thread_id, turn, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
-        if title.is_some_and(|t| crate::fulcrum::is_input_tool_title(t) || crate::mcp::image_tool_title(t)) {
+        if title.is_some_and(crate::fulcrum::is_input_tool_title)
+            || (is_new && title.is_some_and(crate::mcp::image_tool_title))
+        {
             if !is_new {
                 self.record()
                     .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
