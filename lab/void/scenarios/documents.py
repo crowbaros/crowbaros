@@ -142,6 +142,25 @@ def viewer_quotes(session, directory):
         session.wait('Quote returns focus to the original Viewer window', lambda: focused(session, 'Viewer', filename) == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
+    window = open_document(session, 'Viewer', directory + '/sample.pdf', '/tmp/viewer-page-quote.log')
+    frame(session, 'Viewer', 'sample.pdf', window, '14-page', lambda body: color_size(body, (38, 64, 97))[0] > 300)
+    session.key('ctrl', 'shift', 'l')
+
+    def lasso():
+        session.qmp.pointer(390 / 1280, 170 / 960)
+        session.button(True)
+        try:
+            session.qmp.pointer(700 / 1280, 300 / 960)
+            session.capture('viewer-15-page-lasso')
+        finally:
+            session.button(False)
+
+    card = visual_quote.opening(session, 'viewer-16-page-quote', lasso)
+    session.check('Quote shows the blue heading from the selected PDF region', card.count(bytes((38, 64, 97))) > 400)
+    visual_quote.dismiss(session, 'viewer-16-page-quote', card)
+    session.key('esc')
+    session.key('esc')
+    close_document(session, 'Viewer', 'q')
 
 
 def color_size(body, color):

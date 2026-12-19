@@ -579,7 +579,8 @@ In each theme, check frames 08–13. Ask Agent shows the path. Ctrl+I
 attaches the gold-banded picture, then removes it. Ctrl+Shift+L, Right,
 Shift+Down and Enter quote a cropped area. Escape returns to Markup.
 A black redaction must appear in the picture and in the next Quote preview.
-Dismiss each preview without staging it.
+Dismiss each preview without staging it. In frames 14–16, drag across the
+PDF heading. Check the cropped preview, page number and region in Quote.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
