@@ -105,6 +105,11 @@ impl Returned {
                 "Use the current offer and the absolute path of the returned picture.",
             ));
         }
+        if thread_id_from_env().is_none() {
+            return Err(ActionError::permission_denied(
+                "Return the picture in the Agent thread that requested it.",
+            ));
+        }
         let check = |timeout| {
             if cancelled() {
                 return Err(stopped());

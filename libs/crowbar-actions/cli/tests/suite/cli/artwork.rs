@@ -315,6 +315,22 @@ fn a_return_matches_only_its_calling_thread_and_offer_and_accepts_no_other_conte
     let home = TempHome::new("art-stale");
     let offer = offered(&home);
     let image = result_image(&home);
+    let person = direct_offer(&home, &provider());
+    let outside_thread = invoke(
+        &home,
+        None,
+        &[provider()],
+        &[
+            "theme",
+            "artwork",
+            "--offer",
+            &person,
+            "--image",
+            image.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    rejected(&outside_thread, ErrorKind::PermissionDenied);
     let result = json!({"offer":offer,"image":image});
     for bad in [
         json!(null),
