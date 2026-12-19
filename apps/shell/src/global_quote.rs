@@ -96,7 +96,10 @@ impl Popover for GlobalQuotePopover {
 
 impl GlobalQuotePopover {
     fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preparing_image() || self.model.read(cx).snapshot.locked {
+        if self.preparing_image()
+            || self.model.read(cx).snapshot.locked
+            || (self.text.trim().is_empty() && self.images.is_empty())
+        {
             return;
         }
         let agent = &self.model.read(cx).agent;
@@ -117,10 +120,6 @@ impl GlobalQuotePopover {
         }
         let comment = self.comment_input.read(cx).text().trim().to_string();
         let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
-        if self.text.trim().is_empty() && staged_images.is_empty() {
-            self.close(window, cx);
-            return;
-        }
         let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
             target: self.destination.target.clone(),
             preview: self.text.clone(),

@@ -428,3 +428,42 @@ fn a_quote_can_be_staged_without_interrupting_a_running_clone(cx: &mut TestAppCo
     assert!(!job.cancelled());
     model.read_with(cx, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Manuscript")));
 }
+
+#[gpui::test]
+fn a_narrow_quote_previews_each_image_and_can_remove_them_without_staging(cx: &mut TestAppContext) {
+    use crowbar_protocol::quote::{MAX_IMAGES, QuoteRequest};
+    let model = with_draft(cx);
+    let pixels = image::RgbaImage::from_pixel(8, 6, image::Rgba([64, 96, 37, 255]));
+    let images = (1..=MAX_IMAGES)
+        .map(|i| crowbar_ui::quote::png(&pixels, &format!("Area {i}")).unwrap())
+        .collect();
+    let quote = crate::quote_intake::PreparedQuote::local(QuoteRequest::Submit {
+        text: None,
+        images,
+        metadata: Default::default(),
+    })
+    .unwrap();
+    cx.update(|cx| super::show_prepared(&model, &quote, None, cx).unwrap());
+    let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.run_until_parked();
+    let scale = win.update(|w, _| w.scale_factor());
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for id in 1..=MAX_IMAGES {
+        let control = tree.find(Role::Image, &format!("Area {id} · 8 × 6")).unwrap();
+        let center = control.center_logical(scale).unwrap();
+        assert!(!control.hidden && center.x > px(0.) && center.x < px(360.) && center.y < px(480.));
+    }
+    for id in (1..=MAX_IMAGES).rev() {
+        click(&mut win, Role::Button, &format!("Remove image {id}"));
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(tree.controls.iter().filter(|c| c.role == Role::Image).count(), id - 1);
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}

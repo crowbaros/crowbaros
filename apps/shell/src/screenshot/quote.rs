@@ -46,7 +46,7 @@ impl Overlay {
                 }
             }
             Screen::Edit(_) => self.action(Action::Export(Output::Ask), w, cx),
-            _ => {}
+            Screen::Pick(..) => {}
         }
     }
 
