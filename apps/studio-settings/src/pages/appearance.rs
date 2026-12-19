@@ -1001,6 +1001,9 @@ impl AppearanceState {
     }
 
     pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
+        if self.accent_preview.is_some() {
+            return Some(PreviewScope::Settings);
+        }
         self.has_unsaved_edits()
             .then_some(if self.trial.is_some() || self.desktop_preview {
                 PreviewScope::Desktop

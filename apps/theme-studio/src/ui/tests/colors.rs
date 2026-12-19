@@ -866,6 +866,23 @@ async fn dragging_previews_the_measured_role_locally_and_releases_one_desktop_ed
     let shown = preview.join().unwrap();
     assert_eq!(crowbar_theme::hex(shown.edit.active.colors.accent), chosen);
     assert_eq!(color_value(cx), chosen);
+    let rail = slider(cx, "Hue");
+    cx.simulate_mouse_down(rail, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Theme Studio preview · Colors")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(rail, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Desktop preview · Colors")
+            .is_some()
+    );
+    assert_eq!(color_value(cx), chosen);
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     shown.assert_released();
@@ -939,6 +956,12 @@ fn a_custom_starting_accent_can_be_cancelled_or_undone_without_overwriting_a_loc
     let center = slider(cx, "Lightness and chroma");
     cx.simulate_mouse_down(center, Left, Modifiers::none());
     assert_eq!(draft(cx).accent, locked.accent);
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Theme Studio preview")
+            .is_some()
+    );
     assert_ne!(
         cx.read(|cx| studio.read(cx).colors.starting_preview()),
         Some(locked.accent)

@@ -106,13 +106,13 @@ impl Controls {
             format!("{} → {}", accent.choice, accent.value)
         };
         let width = super::content_width(window);
-        let wrap = width < 324.;
         let available = if width < 568. { width - 16. } else { (width - 48.) * 0.5 };
         let swatch_width = 4. * f32::from(p.interface.px(12.)) + 2.;
         let columns = [7, 4, 3]
             .into_iter()
-            .find(|&count| available >= count as f32 * swatch_width)
+            .find(|&count| available >= f32::from(count) * swatch_width)
             .unwrap_or(2);
+        let wrap = columns < 7;
         let mut choices = div()
             .id("theme-accents")
             .role(Role::RadioGroup)
@@ -120,7 +120,10 @@ impl Controls {
             .grid()
             .grid_cols(columns)
             .w_full()
-            .when(available >= columns as f32 * (swatch_width + 4.), |d| d.gap_1());
+            .when(
+                available >= f32::from(columns) * (swatch_width + 4.),
+                gpui::Styled::gap_1,
+            );
         let custom = self.custom.swatch(accents);
         let choice = if custom.is_some() {
             CUSTOM

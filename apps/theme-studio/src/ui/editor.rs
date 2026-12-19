@@ -955,7 +955,8 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.colors.picker.dragging() {
+        let picking = self.colors.picker.dragging();
+        if !picking {
             let edit = self.live_edit(cx);
             self.desktop.update(&self.paths, edit);
         }
@@ -1077,17 +1078,14 @@ impl Render for Studio {
             None
         };
         let mut workspace_panel = None;
-        let live_panel = self.desktop.showing() && (editing_colors || generating);
+        let preview_panel = (picking && editing_colors) || (self.desktop.showing() && (editing_colors || generating));
         if let Some((title, (bar, panel))) = page {
             toolbar = bar;
-            let title = if live_panel {
-                if generating {
-                    "Desktop preview · Wallpaper"
-                } else {
-                    "Desktop preview · Colors"
-                }
-            } else {
-                title
+            let title = match (preview_panel, picking, generating) {
+                (true, true, _) => "Theme Studio preview · Colors",
+                (true, _, true) => "Desktop preview · Wallpaper",
+                (true, _, _) => "Desktop preview · Colors",
+                _ => title,
             };
             workspace_panel = Some((title, panel));
         } else if !back && !workspace {
@@ -1333,7 +1331,13 @@ impl Render for Studio {
                         .aria_label(title.clone())
                         .min_w_0()
                         .truncate()
-                        .child(if width < px(500.) { "Live".into() } else { title.clone() })
+                        .child(if width >= px(500.) {
+                            title.clone()
+                        } else if picking {
+                            "Local".into()
+                        } else {
+                            "Live".into()
+                        })
                 };
                 if short || width < px(330.) {
                     root.child(
@@ -1345,7 +1349,7 @@ impl Render for Studio {
                             .px_1()
                             .bg(rgb(p.surface))
                             .when(width >= px(300.), |d| {
-                                if live_panel {
+                                if preview_panel {
                                     d.child(preview_title())
                                 } else {
                                     d.child(div().flex_1().min_w_0().truncate().child(title.clone()))
@@ -1355,7 +1359,7 @@ impl Render for Studio {
                     )
                 } else {
                     let bar = crowbar_ui::titlebar(title.clone(), controls, p).trailing(toolbar);
-                    root.child(if live_panel {
+                    root.child(if preview_panel {
                         bar.title_content(preview_title())
                     } else {
                         bar

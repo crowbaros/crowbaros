@@ -654,7 +654,11 @@ impl AppearancePage {
                                 .py(px(2.))
                                 .flex_shrink_0()
                                 .font_weight(p.interface.emphasis())
-                                .aria_label("Unsaved changes")
+                                .aria_label(if state.accent_preview.is_some() {
+                                    scope
+                                } else {
+                                    "Unsaved changes"
+                                })
                                 .aria_description(scope),
                         )
                     })

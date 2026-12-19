@@ -799,6 +799,7 @@ async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(
         let preview = palette(cx);
         assert_ne!(chosen, original);
         assert_ne!(preview.accent, saved.accent);
+        assert!(assert_window_tree(cx).find(Role::Status, "Settings preview").is_some());
         assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         if cancel {
@@ -822,6 +823,22 @@ async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(
         let shown = peer.join().unwrap();
         assert_eq!(shown.edit.active.colors.accent, preview.accent);
         assert_eq!(hex_entry(cx), chosen);
+        let rail = assert_window_tree(cx)
+            .find(Role::Slider, "Hue")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        cx.simulate_mouse_down(rail, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, "Settings preview").is_some());
+        keypress(cx, "escape");
+        cx.simulate_mouse_up(rail, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hex_entry(cx), chosen);
+        assert!(cx.read(|cx| matches!(
+            view.read(cx).pages.appearance.state.preview_scope(),
+            Some(crate::pages::appearance::PreviewScope::Desktop)
+        )));
         assert_eq!(appearance::get(&paths).unwrap(), before);
         keypress(cx, "ctrl-z");
         shown.assert_released();
