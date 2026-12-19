@@ -132,14 +132,17 @@ impl Rig {
     }
 
     fn with_keyring(settings: LeverSettings, prober: VersionProber, keyring: Arc<MemoryKeyring>) -> Self {
-        let dir = TempDir::new();
+        Self::open(TempDir::new(), SettingsManager::in_memory(settings), prober, keyring)
+    }
+
+    fn open(dir: TempDir, settings: SettingsManager, prober: VersionProber, keyring: Arc<MemoryKeyring>) -> Self {
         let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
         let log = Log::open(dir.0.join("lever.log")).unwrap();
         let harness = FakeHarnessHandle::new(capabilities());
         let kr: Arc<dyn Keyring> = keyring;
         let mut svc = Service::with_settings(
             store,
-            SettingsManager::in_memory(settings),
+            settings,
             Box::new(harness.factory()),
             Box::new(prober),
             kr,
@@ -1388,6 +1391,148 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
             );
             assert_eq!(rig.harness.spawns(), spawns);
         }
+    }
+}
+
+#[test]
+fn antigravity_uses_the_pinned_gemini_provider_for_an_image_and_its_edit_and_restores_both_previews() {
+    use crate::capabilities::{read_http_request, write_json_response};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use crowbar_lever::settings::write_settings_file;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = TempDir::new();
+    let file = dir.0.join("lever.json");
+    let keyring = MemoryKeyring::unlocked();
+    let provider = ProviderConfig {
+        id: "coast".into(),
+        kind: ProviderKind::GoogleGemini,
+        name: "Studio".into(),
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key_secret: Some("API_KEY".into()),
+        default_model: Some("unselected".into()),
+        models: vec![],
+        enabled: true,
+        allow_insecure_http: false,
+    };
+    let key = ProviderKey::for_provider(&provider).unwrap();
+    keyring
+        .set_provider_secret(&key, &SecretValue::new("fixture-key"))
+        .unwrap();
+    let mut settings = default_antigravity_settings();
+    settings.version = 3;
+    settings.providers.push(provider);
+    write_settings_file(&file, &settings).unwrap();
+    let open = |dir| {
+        Rig::open(
+            dir,
+            SettingsManager::from_file(file.clone()),
+            VersionProber::default(),
+            Arc::clone(&keyring),
+        )
+    };
+    let mut rig = open(dir);
+    assert_eq!(rig.capability_status(60)["image_generation"]["state"], "ambiguous");
+    let pin = json!({"mode":"provider","provider":"coast","model":"studio-image"});
+    let update = rig
+        .person(
+            61,
+            json!({"op":"set-capabilities","capabilities":{"image_generation":pin}}),
+        )
+        .unwrap_or_else(|| rig.wait_for_peer_reply(61));
+    assert_eq!(update["reply"], "capability-status", "{update}");
+    let (thread, auth, session) = rig.start_thread("builtin-antigravity", "coast-sess");
+    let spawns = rig.harness.spawns();
+    let first = rig.dir.0.join("morning.png");
+    let second = rig.dir.0.join("evening.png");
+    let mut previous = None;
+    for (prompt, path) in [("Coast at dawn", &first), ("Make it dusk", &second)] {
+        let mut args = json!({"prompt":prompt, "output_path":path});
+        let mut parts = vec![json!({"text":prompt})];
+        if let Some(data) = previous {
+            args["reference_images"] = json!([first]);
+            parts.push(json!({"inlineData":{"mimeType":"image/png","data":data}}));
+        }
+        let outcome = rig.tool_outcome(
+            62,
+            json!({
+                "op":"mcp-call", "tool":"generate_image", "session":session, "auth":auth, "arguments":args
+            }),
+        );
+        let card = &outcome
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        let detail = card["detail"].as_str().unwrap();
+        assert!(detail.contains("Studio") && detail.contains("studio-image") && detail.contains(prompt));
+        if path == &second {
+            assert!(detail.contains(first.to_str().unwrap()));
+        }
+        let ok = rig
+            .person(
+                63,
+                json!({"op":"answer","thread":thread,"request":card["request"],"answer":"once"}),
+            )
+            .unwrap();
+        assert_eq!(ok["reply"], "ok");
+        let png = sample_png(if path == &first { 22 } else { 24 }, 15);
+        let encoded = STANDARD.encode(&png);
+        previous = Some(encoded.clone());
+        let server = listener.try_clone().unwrap();
+        let response = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let (head, bytes) = read_http_request(&mut stream).unwrap();
+            assert!(head.starts_with("POST /v1beta/models/studio-image:generateContent "));
+            assert!(head.to_ascii_lowercase().contains("x-goog-api-key: fixture-key"));
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["contents"], json!([{"role":"user","parts":parts}]));
+            write_json_response(
+                &mut stream,
+                200,
+                &json!({"candidates":[{"content":{"parts":[
+                    {"inlineData":{"mimeType":"image/png","data":encoded}}
+                ]}}]}),
+            );
+        });
+        let result = rig.wait_for_peer_reply(62);
+        assert_eq!(result["ok"], true, "{result}");
+        response.join().unwrap();
+        assert_eq!(fs::read(path).unwrap(), png);
+        assert_eq!(rig.harness.spawns(), spawns);
+    }
+    let Rig { dir, svc, .. } = rig;
+    drop(svc);
+    let mut restarted = open(dir);
+    let status = restarted.capability_status(64);
+    assert_eq!(status["image_generation"]["configured"], pin);
+    assert_eq!(status["image_generation"]["providers"][0]["key_status"], "set");
+    let saved = restarted
+        .svc
+        .handle_request(
+            65,
+            false,
+            false,
+            &json!({"op":"resume","thread":thread}),
+            &mut restarted.log,
+        )
+        .reply
+        .unwrap();
+    let images: Vec<_> = saved["turns"][0]["acts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.get("generated_image"))
+        .collect();
+    assert_eq!(images.len(), 2);
+    for (image, width) in images.into_iter().zip([22, 24]) {
+        assert_eq!(image["source"], json!({"provider":"Studio"}));
+        assert_eq!(image["model"], "studio-image");
+        assert_eq!(image["width"], width);
+        assert!(!image["thumbnail_base64"].as_str().unwrap().is_empty());
     }
 }
 
