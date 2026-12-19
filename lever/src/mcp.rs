@@ -595,11 +595,20 @@ pub fn is_builtin_tool(name: &str) -> bool {
 
 pub(crate) fn image_tool_title(title: &str) -> bool {
     let name = title.trim().to_ascii_lowercase();
-    name == TOOL_GENERATE_IMAGE || crowbar_protocol::lever::names_tool(&name, TOOL_GENERATE_IMAGE)
+    name == TOOL_GENERATE_IMAGE
+        || crowbar_protocol::lever::names_tool(&name, TOOL_GENERATE_IMAGE)
+        || name
+            .split_once(' ')
+            .is_some_and(|(_, tool)| crowbar_protocol::lever::names_tool(tool, TOOL_GENERATE_IMAGE))
 }
 
 pub(crate) fn private_tool_detail(title: &str) -> bool {
-    image_tool_title(title) || crowbar_protocol::lever::is_personal_word_action(title)
+    image_tool_title(title)
+        || title
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))
+        || crowbar_protocol::lever::is_personal_word_action(title)
 }
 
 fn generate_image_tool_definition() -> Value {
@@ -1850,6 +1859,21 @@ mod tests {
             assert!(call_timeout(name) > BRIDGE_SOCKET_TIMEOUT);
         }
         assert_eq!(call_timeout(TOOL_LIST_WAITS), BRIDGE_SOCKET_TIMEOUT);
+    }
+
+    #[test]
+    fn image_approval_recognizes_bridge_titles_without_claiming_a_native_run() {
+        for title in [
+            "generate_image",
+            "Crowbar:generate_image",
+            "Run crowbar_generate_image",
+            "Worker mcp__crowbar__generate_image",
+        ] {
+            assert!(image_tool_title(title), "{title}");
+        }
+        for title in ["Run generate_image", "another_generate_image", "Generate image"] {
+            assert!(!image_tool_title(title), "{title}");
+        }
     }
 
     #[test]

@@ -3334,7 +3334,7 @@ fn check_interrupted_group_recovery(version: u32) {
 }
 
 #[test]
-fn a_personal_word_is_visible_for_confirmation_but_absent_from_the_record() {
+fn private_tool_details_are_visible_for_confirmation_but_absent_from_the_record() {
     let store = store_in_temp("spelling");
     let thread = "thread";
     let turn = begin_thread(&store, thread, "Dictionary");
@@ -3356,6 +3356,10 @@ fn a_personal_word_is_visible_for_confirmation_but_absent_from_the_record() {
         "spelling_add",
         "crowbar_spelling_remove",
         "Worker mcp__crowbar__spelling_add",
+        "generate_image",
+        "Run crowbar_generate_image",
+        "Worker mcp__crowbar__generate_image",
+        "Run generate_image",
     ] {
         for new in [true, false] {
             let name = new.then_some(title);
