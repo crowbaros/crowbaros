@@ -272,7 +272,8 @@ fn display_name(slug: Option<&str>) -> String {
     let Some(name) = slug.strip_prefix("omarchy-").and_then(|s| s.strip_suffix("-theme")) else {
         return slug.trim().to_owned();
     };
-    name.split(['-', '_'])
+    let title = name
+        .split(['-', '_'])
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut word = word.to_owned();
@@ -282,7 +283,12 @@ fn display_name(slug: Option<&str>) -> String {
             word
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if title.trim().is_empty() {
+        "Imported colors".into()
+    } else {
+        title
+    }
 }
 
 fn plain_notice(bytes: &[u8]) -> Result<&str, ActionError> {

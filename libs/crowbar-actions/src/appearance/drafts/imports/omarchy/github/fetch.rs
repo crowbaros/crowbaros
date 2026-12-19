@@ -85,8 +85,8 @@ fn receive(
             break;
         }
         if (body.len() + n) as u64 > limit + 3 {
-            return Err(ActionError::invalid_input(
-                "A GitHub response exceeds the import limit.",
+            return Err(ActionError::unavailable(
+                "GitHub returned more data than expected. Check the repository and revision.",
             ));
         }
         body.extend_from_slice(&buffer[..n]);
@@ -108,8 +108,16 @@ fn only_complete_success_bodies_fit_the_requested_bound() {
         receive(reader, 4, || Ok(()))
     };
     assert_eq!(read(b"\0bin200").unwrap(), b"\0bin");
-    for response in [b"".as_slice(), b"2002", b"bad301", b"bad403", b"abcde200", b"abcde"] {
-        assert!(read(response).is_err());
+    for response in [
+        b"".as_slice(),
+        b"2002",
+        b"bad301",
+        b"moved301",
+        b"bad403",
+        b"abcde200",
+        b"abcde",
+    ] {
+        assert_eq!(read(response).unwrap_err().kind, crate::ErrorKind::Unavailable);
     }
 }
 

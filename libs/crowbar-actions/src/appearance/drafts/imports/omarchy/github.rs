@@ -166,7 +166,8 @@ fn read(
     let commit = std::str::from_utf8(&commit)
         .map_err(|_| invalid())?
         .trim_end_matches('\n');
-    if !hex(commit, 40) || hex(revision, 40) && revision != commit {
+    let pinned = revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex(commit, 40) || pinned && !revision.eq_ignore_ascii_case(commit) {
         return Err(invalid());
     }
     let tree = |id: &str| entries(&get(&format!("{api}/git/trees/{id}"), TREE, MAX_TREE)?);

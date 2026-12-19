@@ -227,6 +227,22 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
 }
 
 #[test]
+fn slugs_without_a_theme_name_use_the_same_fallback_in_the_draft_and_report() {
+    let home = tempfile::tempdir().unwrap();
+    for slug in ["omarchy--theme", "omarchy-_-theme", "omarchy-__--_-theme"] {
+        let root = home.path().join(slug);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("colors.toml"), LEGACY).unwrap();
+        let draft = omarchy(&root).unwrap();
+        assert_eq!(draft.name, "Imported colors");
+        assert_eq!(
+            draft.import_report().unwrap().rows()[0].1,
+            "Omarchy · Imported colors · colors.toml"
+        );
+    }
+}
+
+#[test]
 fn explicit_mode_wins_over_a_legacy_marker_then_luminance_breaks_the_tie() {
     use crowbar_theme::Appearance;
     let home = tempfile::tempdir().unwrap();

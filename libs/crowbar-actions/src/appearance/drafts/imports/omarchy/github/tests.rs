@@ -155,6 +155,29 @@ fn the_repository_and_revision_are_checked_before_any_request() {
 }
 
 #[test]
+fn a_full_commit_pin_must_match_the_resolved_commit_in_any_letter_case() {
+    for revision in [
+        REV.to_owned(),
+        REV.to_uppercase(),
+        format!("{}{}", REV[..20].to_uppercase(), &REV[20..]),
+    ] {
+        for resolved in [REV, ART] {
+            let url = format!("{URL}/tree/{revision}");
+            let result = read(&url, &|| Ok(()), |url, accept, _| match accept {
+                COMMIT => Ok(resolved.as_bytes().to_vec()),
+                TREE => {
+                    assert_eq!(url, format!("{API}/git/trees/{REV}"));
+                    Ok(listing(&[blob(FILE, COLORS.len())]))
+                }
+                RAW => Ok(COLORS.to_vec()),
+                _ => panic!("unexpected request"),
+            });
+            assert_eq!(result.is_ok(), resolved == REV);
+        }
+    }
+}
+
+#[test]
 fn malformed_or_incomplete_metadata_and_unsafe_repository_entries_are_refused() {
     for path in ["", ".", "..", "../a.png", "/a.png", "a/b", "a\\b", "a\nb"] {
         assert!(entries(&listing(&[blob(path, 1)])).is_err());

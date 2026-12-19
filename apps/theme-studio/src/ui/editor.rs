@@ -257,7 +257,7 @@ impl Studio {
             )
             .when(!short && !suggestions, |d| {
                 d.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(12.)).child(
-                    "PNG, JPEG, WebP, GIF, BMP, TIFF\nGhostty themes · Omarchy colors.toml · Base16 or Base24 YAML",
+                    "PNG, JPEG, WebP, GIF, BMP, TIFF\nGhostty · Base16 or Base24 YAML · Omarchy files or GitHub URLs",
                 ))
             })
     }
