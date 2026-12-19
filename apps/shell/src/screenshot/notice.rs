@@ -13,6 +13,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Saved {
     pub document: Document,
+    pub origin: (u32, u32),
     pub thumbnail: Arc<RenderImage>,
     pub name: Option<String>,
     pub image: Arc<Image>,

@@ -10,8 +10,8 @@ use crate::channel::Sender;
 use base64::Engine as _;
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer, QuoteReply,
-    QuoteRequest, SOCKET_ENV, validate_request,
+    MAX_FRAME, MAX_IMAGE_BYTES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer, QuoteReply, QuoteRequest,
+    SOCKET_ENV, validate_request,
 };
 use gpui::RenderImage;
 use std::fmt;
@@ -122,10 +122,49 @@ impl OfferedImage {
 
 /// One validated, image-normalized quote submission received on the shell's quote intake socket.
 #[derive(Clone, Debug)]
-pub(crate) struct QuoteIntake {
+pub(crate) struct PreparedQuote {
     pub(crate) text: Option<String>,
     pub(crate) images: Vec<PreparedQuoteImage>,
     pub(crate) metadata: QuoteMetadata,
+}
+
+impl PreparedQuote {
+    pub(crate) fn local(request: QuoteRequest) -> Result<Self, QuoteReply> {
+        Self::prepare(request, Instant::now() + TOTAL_BUDGET)
+    }
+
+    fn prepare(request: QuoteRequest, deadline: Instant) -> Result<Self, QuoteReply> {
+        validate_request(&request).map_err(|message| QuoteReply::Error {
+            kind: QuoteErrorKind::Invalid,
+            message,
+        })?;
+        let QuoteRequest::Submit { text, images, metadata } = request;
+        let mut prepared = Vec::with_capacity(images.len());
+        for (idx, raw) in images.iter().enumerate() {
+            if Instant::now() >= deadline {
+                return Err(QuoteReply::Error {
+                    kind: QuoteErrorKind::Unavailable,
+                    message: "Timed out normalizing quote images".into(),
+                });
+            }
+            let image = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref())
+                .ok_or_else(|| QuoteReply::Error {
+                    kind: QuoteErrorKind::Invalid,
+                    message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
+                })?;
+            prepared.push(image);
+        }
+        Ok(Self {
+            text,
+            images: prepared,
+            metadata,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QuoteIntake {
+    pub(crate) quote: PreparedQuote,
     pub(crate) offer: Option<OfferedImage>,
     control: ControlHandle,
 }
@@ -357,46 +396,13 @@ fn handle_peer(
             return;
         }
     };
-    if let Err(message) = validate_request(&request) {
-        write_reply(
-            &mut framed,
-            &QuoteReply::Error {
-                kind: QuoteErrorKind::Invalid,
-                message,
-            },
-        );
-        return;
-    }
-    let QuoteRequest::Submit {
-        text,
-        images: raw_images,
-        metadata,
-    } = request;
-
-    let mut prepared_images = Vec::with_capacity(raw_images.len().min(MAX_IMAGES));
-    for (idx, raw) in raw_images.iter().take(MAX_IMAGES).enumerate() {
-        if Instant::now() >= deadline {
-            write_reply(
-                &mut framed,
-                &QuoteReply::Error {
-                    kind: QuoteErrorKind::Unavailable,
-                    message: "Timed out normalizing quote images".to_string(),
-                },
-            );
+    let quote = match PreparedQuote::prepare(request, deadline) {
+        Ok(quote) => quote,
+        Err(reply) => {
+            write_reply(&mut framed, &reply);
             return;
         }
-        let Some(norm) = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref()) else {
-            write_reply(
-                &mut framed,
-                &QuoteReply::Error {
-                    kind: QuoteErrorKind::Invalid,
-                    message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
-                },
-            );
-            return;
-        };
-        prepared_images.push(norm);
-    }
+    };
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -429,12 +435,10 @@ fn handle_peer(
         pending,
     });
     let (handoff, connection) = async_channel::bounded(1);
-    let offer = metadata.offer.map(|kind| OfferedImage { kind, connection });
+    let offer = quote.metadata.offer.map(|kind| OfferedImage { kind, connection });
     let intake = QuoteIntake {
         offer,
-        text,
-        images: prepared_images,
-        metadata,
+        quote,
         control: ControlHandle(control.clone()),
     };
     let reply = if tx.send(intake).is_err() {
@@ -516,7 +520,7 @@ mod tests {
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
             assert!(item.try_claim());
-            assert!(item.images.is_empty());
+            assert!(item.quote.images.is_empty());
             item.respond(Ok(()));
             let offered = item.offer.unwrap();
             assert_eq!(offered.kind, QuoteOffer::VisibleImage);
@@ -548,9 +552,9 @@ mod tests {
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
             assert!(item.try_claim());
-            assert_eq!(item.text.as_deref(), Some("quoted text"));
-            assert_eq!(item.metadata.app.as_deref(), Some("chromium"));
-            assert_eq!(item.metadata.url.as_deref(), Some("https://example.org"));
+            assert_eq!(item.quote.text.as_deref(), Some("quoted text"));
+            assert_eq!(item.quote.metadata.app.as_deref(), Some("chromium"));
+            assert_eq!(item.quote.metadata.url.as_deref(), Some("https://example.org"));
             item.respond(Ok(()));
         });
 

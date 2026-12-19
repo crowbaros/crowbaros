@@ -51,9 +51,15 @@ fn the_picker_keeps_the_tools_and_guide_at_one_edge(cx: &mut TestAppContext) {
         let edit = inside(&mut win, "Edit before saving");
         let cancel = inside(&mut win, "Cancel");
         let help = inside(&mut win, "Shortcuts");
+        let ask = inside(&mut win, "Ask Agent");
         let mode = inside(&mut win, "Capture mode");
         let ratio = inside(&mut win, "Region aspect ratio");
-        assert!(mode.right() <= edit.left() && edit.right() <= help.left() && help.right() <= cancel.left());
+        assert!(
+            mode.right() <= edit.left()
+                && edit.right() <= ask.left()
+                && ask.right() <= help.left()
+                && help.right() <= cancel.left()
+        );
         assert!(cancel.top() >= px(height * 0.5), "{cancel:?}");
         assert!(ratio.top() >= cancel.bottom());
         win.simulate_keystrokes("space");
@@ -642,4 +648,44 @@ fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
     }
     win.simulate_keystrokes("escape");
     assert!(app.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn asking_from_the_picker_or_editor_previews_only_the_selection_and_waits_for_confirmation(cx: &mut TestAppContext) {
+    cx.update(crate::composer::bind);
+    for edit in [false, true] {
+        let model = test_model(LauncherClient::default(), cx);
+        model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+        let mut win = show(&model, cx);
+        if edit {
+            win.simulate_keystrokes("e");
+        } else {
+            win.simulate_keystrokes("ctrl-shift-a");
+            win.run_until_parked();
+            picking(&mut win, Mode::Smart, false);
+        }
+        drag(&mut win, (80., 100.), (280., 220.));
+        if edit {
+            win.simulate_keystrokes("d");
+            drag(&mut win, (345., 270.), (430., 340.));
+            click(&mut win, "Ask Agent");
+        }
+        win.run_until_parked();
+        assert!(cx.read_from_clipboard().is_none());
+        assert!(model.read_with(cx, |m, _| super::super::overlay(m).is_none()
+            && m.screenshot_notice.is_none()));
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        let handle = cx.windows().into_iter().next().unwrap();
+        let mut quote = VisualTestContext::from_window(handle, cx);
+        resize(&mut quote, 800., 600.);
+        assert!(
+            crowbar_ui::assert_window_tree(&mut quote)
+                .find(gpui::Role::Image, "Screenshot · 300 × 180")
+                .is_some()
+        );
+        quote.simulate_keystrokes("escape");
+        quote.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        assert!(cx.read_from_clipboard().is_none());
+    }
 }

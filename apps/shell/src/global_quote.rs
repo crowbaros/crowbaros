@@ -19,7 +19,7 @@ use crate::{
     compositor::{self, QuoteGesture},
     drawer,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    quote_intake::QuoteIntake,
+    quote_intake::{OfferedImage, PreparedQuote, QuoteIntake},
     theme::Palette,
     ui::{Close, icon, layer, with_margin},
 };
@@ -926,49 +926,37 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
     if !intake.try_claim() {
         return;
     }
-    let (locked, snapshot, displays) = {
-        let m = model.read(cx);
-        (m.snapshot.locked, m.snapshot.clone(), m.displays.clone())
-    };
-    if locked {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
-            "Desktop is locked".to_string(),
-        )));
-        return;
+    intake.respond(show_prepared(model, &intake.quote, intake.offer.clone(), cx));
+}
+
+pub(crate) fn show_prepared(
+    model: &Entity<Model>,
+    quote: &PreparedQuote,
+    offer: Option<OfferedImage>,
+    cx: &mut App,
+) -> Result<(), (crowbar_protocol::quote::QuoteErrorKind, String)> {
+    use crowbar_protocol::quote::QuoteErrorKind;
+    let m = model.read(cx);
+    if m.snapshot.locked {
+        return Err((QuoteErrorKind::Unavailable, "Desktop is locked".into()));
     }
-    let text = intake.text.clone().unwrap_or_default();
-    let images: Vec<_> = intake
+    let (source, output) = enrich_quote_source(&quote.metadata, &m.snapshot, &m.displays);
+    let images = quote
         .images
         .iter()
-        .take(MAX_SEND_IMAGES)
         .cloned()
         .enumerate()
         .map(|(idx, img)| PendingImage::prepared(idx as u64 + 1, img))
         .collect();
-    if text.trim().is_empty() && images.is_empty() {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Invalid,
-            "Quote must include non-empty text or at least one image".to_string(),
-        )));
-        return;
-    }
-
-    let (source, output) = enrich_quote_source(&intake.metadata, &snapshot, &displays);
     let content = QuoteContent {
-        text,
+        text: quote.text.clone().unwrap_or_default(),
         source,
         images,
-        offer: intake.offer.clone(),
+        offer,
     };
-    if open_quote_popover(model, output, (0, 0), content, cx) {
-        intake.respond(Ok(()));
-    } else {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
-            "Could not open Quote popover".to_string(),
-        )));
-    }
+    open_quote_popover(model, output, (0, 0), content, cx)
+        .then_some(())
+        .ok_or_else(|| (QuoteErrorKind::Unavailable, "Could not open Quote popover".into()))
 }
 
 fn open_quote_popover(
@@ -984,7 +972,6 @@ fn open_quote_popover(
         images,
         offer,
     } = content;
-    close_active_popover(model, cx);
     let (destination, palette) = {
         let m = model.read(cx);
         let Some(choice) = m.agent.quote_target_options().into_iter().next() else {
@@ -1033,6 +1020,7 @@ fn open_quote_popover(
     );
     match opened {
         Ok(w) => {
+            close_active_popover(model, cx);
             model.update(cx, |m, _| {
                 m.active_popover = Some(ActivePopover::new(w));
             });

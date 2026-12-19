@@ -4,6 +4,7 @@ mod input;
 mod menu;
 mod notice;
 mod picker;
+mod quote;
 mod view;
 
 #[cfg(test)]
@@ -151,6 +152,7 @@ pub(crate) struct Overlay {
     model: Entity<Model>,
     screen: Screen,
     previous: Option<Box<Saved>>,
+    origin: (u32, u32),
     preview: Arc<RenderImage>,
     focus: FocusHandle,
     sheet: Option<Sheet>,
@@ -188,6 +190,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
             cx.new(|_| Overlay {
                 model: owner,
                 screen,
+                origin: previous.as_ref().map_or((0, 0), |saved| saved.origin),
                 previous,
                 preview: frame.preview,
                 focus,
@@ -229,13 +232,14 @@ impl Popover for Overlay {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
     Draft,
+    Ask,
     Copy,
     Save,
     Both,
 }
 
 impl Saved {
-    fn encode(document: Document) -> Result<Self> {
+    fn encode(document: Document, origin: (u32, u32)) -> Result<Self> {
         let pixels = document.picture.render()?;
         let image = Arc::new(Image::from_bytes(ImageFormat::Png, capture::png(&pixels)?));
         let (width, height) = pixels.dimensions();
@@ -244,6 +248,7 @@ impl Saved {
         let thumbnail = preview(image::imageops::thumbnail(&*pixels, fit(width), fit(height)))?;
         Ok(Self {
             document,
+            origin,
             image,
             thumbnail,
             name: None,
@@ -278,7 +283,10 @@ impl Overlay {
         let Screen::Pick(picker, frozen) = &self.screen else {
             return;
         };
-        if self.busy || !self.active(w, cx) || frozen.pixel_rect(selection).is_none() {
+        let Some(rect) = frozen.pixel_rect(selection) else {
+            return;
+        };
+        if self.busy || !self.active(w, cx) {
             return;
         }
         if matches!(selection, Selection::Region { .. }) {
@@ -291,7 +299,9 @@ impl Overlay {
             });
         }
         let frozen = frozen.clone();
+        self.origin = (rect.x, rect.y);
         let annotate = picker.annotate;
+        let output = if picker.ask { Output::Ask } else { Output::Both };
         let scale = (picker.target.scale_120 as f32 / 120.).clamp(0.25, 4.);
         self.busy = true;
         self.error = None;
@@ -316,7 +326,7 @@ impl Overlay {
                 view.busy = false;
                 match result {
                     Ok((document, Some(image))) => view.edit(document, image, w, cx),
-                    Ok((document, None)) => view.publish(document, Output::Both, w, cx),
+                    Ok((document, None)) => view.publish(document, output, w, cx),
                     Err(_) => {
                         view.error = Some("Could not prepare the selection. Try again.");
                         cx.notify();
@@ -334,9 +344,16 @@ impl Overlay {
         self.busy = true;
         self.error = None;
         cx.notify();
+        if output == Output::Ask {
+            self.quote_selection(document, w, cx);
+            return;
+        }
+        let origin = self.origin;
         let selection =
             matches!(self.screen, Screen::Pick(..)).then(|| (document.picture.source.clone(), document.scale));
-        let encode = cx.background_executor().spawn(async move { Saved::encode(document) });
+        let encode = cx
+            .background_executor()
+            .spawn(async move { Saved::encode(document, origin) });
         cx.spawn_in(w, async move |view, cx| {
             let mut result = encode.await;
             if matches!(output, Output::Save | Output::Both)
@@ -389,6 +406,7 @@ impl Overlay {
                         }
                         view.error = Some(match output {
                             Output::Copy => "Could not copy. Try again.",
+                            Output::Ask => "Could not open Quote. Try again.",
                             Output::Draft => "Could not keep the edit. Try again.",
                             Output::Save | Output::Both => "Could not save. Retry or choose Copy.",
                         });

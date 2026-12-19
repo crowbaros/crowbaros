@@ -71,6 +71,7 @@ pub(super) fn size_label(editor: &Editor) -> String {
 impl Output {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Ask => "Ask Agent",
             Self::Copy => "Copy",
             Self::Save => "Save",
             Self::Both => "Copy and save",
@@ -227,7 +228,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 layout
                     .control("finish-menu", "Finish", p, true)
                     .aria_keyshortcuts("O")
-                    .aria_description("Copy, save or discard")
+                    .aria_description("Ask Agent, copy, save or discard")
                     .w(px(if narrow { 47. } else { 64. }))
                     .child("Finish")
                     .when(!narrow, |b| b.child(p.icon(Icon::ChevronDown, p.on_accent, 11.)))
@@ -240,12 +241,13 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         })
 }
 
-fn outputs(layout: EditorLayout, p: Palette, cx: &mut Context<Overlay>) -> Div {
+fn outputs(layout: EditorLayout, compact: bool, p: Palette, cx: &mut Context<Overlay>) -> Div {
     layout
         .bar(p)
         .child(
             layout
                 .control("discard", "Cancel", p, false)
+                .when(compact, |el| el.px(px(3.)))
                 .child("Cancel")
                 .on_click(cx.listener(|s, event, w, cx| {
                     if fresh(event) {
@@ -253,10 +255,12 @@ fn outputs(layout: EditorLayout, p: Palette, cx: &mut Context<Overlay>) -> Div {
                     }
                 })),
         )
-        .children([Output::Copy, Output::Save, Output::Both].map(|output| {
+        .children([Output::Ask, Output::Copy, Output::Save, Output::Both].map(|output| {
             let label = output.label();
             layout
                 .control(label, label, p, output == Output::Both)
+                .when(compact, |el| el.px(px(3.)))
+                .when(output == Output::Ask, |el| el.aria_keyshortcuts("Ctrl+Shift+A"))
                 .child(label)
                 .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                     if fresh(event) {
@@ -350,7 +354,7 @@ impl Overlay {
             el.child(bottom.child(tools))
         } else {
             el.child(strip(true).top(px(layout.inset)).child(tools))
-                .child(bottom.child(outputs(layout, p, cx)))
+                .child(bottom.child(outputs(layout, size.x < 410., p, cx)))
         }
     }
 }

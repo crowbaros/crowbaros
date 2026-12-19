@@ -43,6 +43,7 @@ impl Overlay {
     ) -> Div {
         let small = size.x < 380. || size.y < 260.;
         let height = px(if small { 24. } else { 28. });
+        let compact = size.x < 258.;
         let mode = button("capture-mode", "Capture mode", p, false)
             .aria_description(picker.mode.name())
             .aria_keyshortcuts("M")
@@ -86,14 +87,27 @@ impl Overlay {
                         el.bg(rgb(p.accent)).child(p.icon(Icon::Check, p.on_accent, 12.))
                     }),
             )
-            .child("Edit first")
+            .when(compact, |el| el.w(height).px_0())
+            .when(!compact, |el| el.child("Edit first"))
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event)
                     && !s.busy
                     && let Screen::Pick(picker, _) = &mut s.screen
                 {
-                    picker.annotate = !picker.annotate;
+                    picker.toggle_edit();
                     cx.notify();
+                }
+            }));
+        let ask = button("capture-ask", "Ask Agent", p, picker.ask)
+            .aria_keyshortcuts("Ctrl+Shift+A")
+            .aria_toggled(picker.ask.into())
+            .h(height)
+            .px(px(if small { 4. } else { 8. }))
+            .whitespace_nowrap()
+            .child(if small { "Ask" } else { "Ask Agent" })
+            .on_click(cx.listener(|s, event, w, cx| {
+                if fresh(event) {
+                    s.ask_agent(w, cx);
                 }
             }));
         let cancel = button("capture-cancel", "Cancel", p, false)
@@ -116,6 +130,7 @@ impl Overlay {
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(mode)
             .child(hint(edit, "Edit first · E".into(), p))
+            .child(hint(ask, "Ask Agent · Ctrl+Shift+A".into(), p))
             .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
             .child(cancel);
         let inset = px(4.);
@@ -127,7 +142,7 @@ impl Overlay {
                     .id("capture-controls")
                     .role(Role::Group)
                     .aria_label("Screenshot controls")
-                    .w(px((size.x - 10.).clamp(1., if small { 240. } else { 346. })))
+                    .w(px((size.x - 10.).clamp(1., if small { 284. } else { 436. })))
                     .flex_col()
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .on_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
@@ -157,8 +172,11 @@ impl Overlay {
     ) -> Div {
         let height = px(if small { 24. } else { 28. });
         let edit = picker.annotate;
+        let ask = picker.ask;
         let selection = picker.selection();
         let prompt = match picker.mode {
+            Mode::Smart if picker.ask => "Drag or click to ask".into(),
+            Mode::Region if picker.ask && pixels.is_none() => "Drag a region to ask".into(),
             Mode::Smart if small && !edit => "Drag or click · Save + copy".into(),
             Mode::Smart if picker.annotate => "Drag or click to edit".into(),
             Mode::Smart => "Drag or click to save and copy".into(),
@@ -220,16 +238,29 @@ impl Overlay {
                         p,
                         true,
                     )
-                    .aria_description(if edit { "Open in the editor" } else { "Save and copy" })
+                    .aria_description(if ask {
+                        "Review in Quote"
+                    } else if edit {
+                        "Open in the editor"
+                    } else {
+                        "Save and copy"
+                    })
                     .h(height)
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .aria_keyshortcuts("Enter")
-                    .child(if edit { "Capture to edit" } else { "Capture" })
+                    .child(if ask {
+                        "Ask Agent"
+                    } else if edit {
+                        "Capture to edit"
+                    } else {
+                        "Capture"
+                    })
                     .on_click(cx.listener(move |s, event, w, cx| {
                         if fresh(event)
                             && let Screen::Pick(picker, _) = &s.screen
                             && picker.annotate == edit
+                            && picker.ask == ask
                             && picker.selection() == selection
                         {
                             s.enter(w, cx);

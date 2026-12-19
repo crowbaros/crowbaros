@@ -326,13 +326,18 @@ impl Overlay {
             cx.stop_propagation();
             return;
         }
+        if modifiers.control && modifiers.shift && !modifiers.alt && key == "a" && !event.is_held {
+            self.ask_agent(w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if key == "enter" && !modifiers.modified() && !event.is_held {
             self.enter(w, cx);
             return;
         }
         match &mut self.screen {
             Screen::Pick(picker, _) => {
-                if modifiers.control && key == "a" && !event.is_held {
+                if modifiers.control && !modifiers.shift && key == "a" && !event.is_held {
                     self.capture(Selection::Display, w, cx);
                     return;
                 }
@@ -346,7 +351,7 @@ impl Overlay {
                     }
                     "space" if !picker.dragging() => picker.tools_at_top = !picker.tools_at_top,
                     "tab" => picker.aspect.cycle(modifiers.shift),
-                    "e" | "a" => picker.annotate = !picker.annotate,
+                    "e" | "a" => picker.toggle_edit(),
                     "r" => picker.restore(self.model.read(cx).last_region.as_ref()),
                     "d" => picker.set_mode(Mode::Display),
                     "w" => picker.set_mode(Mode::Window),

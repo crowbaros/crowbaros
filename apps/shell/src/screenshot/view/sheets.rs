@@ -170,6 +170,7 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("+ · − · 0", "Zoom and fit"),
             ("Ctrl+C", "Copy"),
             ("Ctrl+S", "Save"),
+            ("Ctrl+Shift+A", "Ask Agent"),
             ("Enter", "Export or edit text"),
         ]
     } else if narrow {
@@ -185,6 +186,7 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("D", "Select display"),
             ("Ctrl+A", "Capture display"),
             ("Enter", "Capture selection"),
+            ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),
         ]
     } else {
@@ -200,6 +202,7 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("D", "Select the display"),
             ("Ctrl+A", "Capture the display"),
             ("Enter", "Capture the selection"),
+            ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),
         ]
     }
