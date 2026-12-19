@@ -742,17 +742,17 @@ There the person updates one app or all of them. Nothing is installed until
 they do.
 
 The service looks at its schedule once a minute against the wall clock, so a
-check that came due while the machine slept or was off runs soon after it
-wakes or the person logs in. A check that reaches no vendor (offline, the
-vendor's server down) sends nothing and is tried again
-after 1 minute, then 2, 4 and 8, and every 15 minutes after that. A card is
-not sent again for releases the person was already told of, until the app is up
-to date or a newer release comes out. A card dropped unseen, for example while
-the screen is locked, is sent again 15 minutes after it went. Each further card
-in a row that goes unseen waits twice as long, up to 6 hours, until the person
-sees one. The schedule and what the person was told are kept in
-`$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`, default root
-`~/.local/state`).
+check that came due while the machine slept or was off runs soon after it wakes
+or the person logs in. A check that reaches no vendor (offline, the vendor's
+server down, or its release not found where the recipe says) sends nothing and
+is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes after
+that. A card is not sent again for releases the person was already told of,
+until the app is up to date or a newer release comes out. A card dropped
+unseen, for example while the screen is locked, is sent again 15 minutes after
+it went. Each further card in a row that goes unseen waits twice as long, up to
+6 hours, until the person sees one. The schedule and what the person was told
+are kept in `$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`,
+default root `~/.local/state`).
 
 ## Offline spelling
 

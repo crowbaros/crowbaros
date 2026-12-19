@@ -11,14 +11,24 @@ use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::Value;
 
 const PACKAGES: &str = "com.crowbaros.Software.desktop";
+/// How long a call to the notification service may take before the link is dropped.
+const CALL_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most closes kept while a card is being sent and its ID is not yet known.
+const HELD_CLOSES: usize = 64;
 
 /// The card showing and what became of the card before it. Each close is
 /// matched to the card it names; a card is replaced under a new ID, and the
 /// one it replaces stops counting first, so a late close of it is ignored.
+/// The lock on it is never held across a bus call.
 #[derive(Debug, Default)]
 struct Card {
     /// The card showing, by its ID, or 0.
     shown: u32,
+    /// Whether a card is being sent, so a close may name it before its ID is known.
+    sending: bool,
+    /// The closes that came while a card was being sent: each ID, reason and time.
+    held: Vec<(u32, u32, u64)>,
     /// What became of the last card that went, and when.
     went: Option<(Went, u64)>,
 }
@@ -27,7 +37,13 @@ impl Card {
     /// A close of the card `id` for `reason`, at `at`: what it says of the
     /// person, if it closed the card showing.
     fn closed(&mut self, id: u32, reason: u32, at: u64) -> Option<Went> {
-        if id == 0 || id != self.shown {
+        if id == 0 {
+            return None;
+        }
+        if id != self.shown {
+            if self.sending && self.held.len() < HELD_CLOSES {
+                self.held.push((id, reason, at));
+            }
             return None;
         }
         self.shown = 0;
@@ -39,7 +55,20 @@ impl Card {
     /// A new card is about to be sent: the card showing, which it replaces
     /// and which stops counting now, and what became of the card before it.
     fn replace(&mut self) -> (u32, Option<(Went, u64)>) {
+        self.sending = true;
+        self.held.clear();
         (std::mem::take(&mut self.shown), self.went.take())
+    }
+
+    /// The card was sent as `id`, or not at all: a close of it that came
+    /// while it was sent counts now, and what it says of the person is given.
+    fn sent(&mut self, id: Option<u32>) -> Option<Went> {
+        self.sending = false;
+        let held = std::mem::take(&mut self.held);
+        let id = id?;
+        self.shown = id;
+        let (_, reason, at) = held.into_iter().find(|(closed, ..)| *closed == id)?;
+        self.closed(id, reason, at)
     }
 }
 
@@ -53,7 +82,11 @@ pub(crate) struct Notices {
 impl Notices {
     /// What became of the last card since this was last asked, and when, if it went.
     pub(crate) fn went(&self) -> Option<(Went, u64)> {
-        self.card.lock().unwrap_or_else(PoisonError::into_inner).went.take()
+        self.card().went.take()
+    }
+
+    fn card(&self) -> std::sync::MutexGuard<'_, Card> {
+        self.card.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Shows one card naming each app and its release, in place of the last,
@@ -68,14 +101,13 @@ impl Notices {
             *bus = None;
         }
         if bus.is_none() {
-            self.card.lock().unwrap_or_else(PoisonError::into_inner).shown = 0;
+            self.card().shown = 0;
             *bus = Some(self.connect()?);
         }
         let Some(connection) = bus.as_ref() else {
             return Err("no session bus".into());
         };
-        let mut card = self.card.lock().unwrap_or_else(PoisonError::into_inner);
-        let (replaced, before) = card.replace();
+        let (replaced, before) = self.card().replace();
         if replaced != 0 {
             let _ = connection.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(replaced,));
         }
@@ -100,16 +132,20 @@ impl Notices {
         let id: u32 = match reply.and_then(|message| message.body().deserialize()) {
             Ok(id) => id,
             Err(error) => {
-                card.went = before;
-                drop(card);
+                {
+                    let mut card = self.card();
+                    card.sent(None);
+                    card.went = before;
+                }
                 if let Some(connection) = bus.take() {
                     let _ = zbus::block_on(connection.inner().clone().close());
                 }
                 return Err(error.to_string());
             }
         };
-        card.shown = id;
-        drop(card);
+        if self.card().sent(Some(id)) == Some(Went::Clicked) {
+            open_packages();
+        }
         eprintln!(
             "offered updates for {}",
             available.keys().cloned().collect::<Vec<_>>().join(", ")
@@ -119,7 +155,10 @@ impl Notices {
 
     /// Connects to the session bus and listens there for each card going away.
     fn connect(&self) -> Result<Connection, String> {
-        let connection = Connection::session().map_err(|e| format!("no session bus: {e}"))?;
+        let connection = zbus::blocking::connection::Builder::session()
+            .map(|builder| builder.method_timeout(CALL_TIME))
+            .and_then(zbus::blocking::connection::Builder::build)
+            .map_err(|e| format!("no session bus: {e}"))?;
         let rule = MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(NAME)
@@ -275,6 +314,37 @@ mod tests {
         card.shown = 9;
         assert_eq!(card.closed(9, CloseReason::Dismissed.code(), 5), Some(Went::Clicked));
         assert_eq!(card.went.take(), Some((Went::Clicked, 5)));
+    }
+
+    #[test]
+    fn a_close_that_comes_before_its_card_s_id_is_known_counts_once_the_id_is() {
+        let unseen = CloseReason::Undefined.code();
+        let mut card = Card {
+            shown: 3,
+            ..Card::default()
+        };
+        assert_eq!(card.replace(), (3, None));
+        assert_eq!(card.closed(3, unseen, 1), None, "the card replaced stopped counting");
+        assert_eq!(card.closed(4, unseen, 2), None, "the new card's ID is not known yet");
+        assert_eq!(card.closed(5, CloseReason::Dismissed.code(), 3), None);
+        assert_eq!(
+            card.sent(Some(5)),
+            Some(Went::Clicked),
+            "the close of the card sent counts"
+        );
+        assert_eq!(card.went.take(), Some((Went::Clicked, 3)));
+        assert_eq!(card.shown, 0);
+        assert!(card.held.is_empty());
+
+        card.replace();
+        for id in 100..100 + 2 * HELD_CLOSES as u32 {
+            card.closed(id, unseen, 4);
+        }
+        assert_eq!(card.held.len(), HELD_CLOSES, "held closes are bounded");
+        assert_eq!(card.sent(None), None, "a card never sent takes no close");
+        assert!(!card.sending && card.held.is_empty());
+        assert_eq!(card.closed(7, unseen, 5), None, "no card sending keeps no close");
+        assert!(card.held.is_empty());
     }
 
     #[test]
