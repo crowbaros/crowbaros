@@ -4,6 +4,7 @@ mod colors;
 mod compare;
 mod editor;
 mod export;
+mod import;
 mod library;
 mod review;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use gpui_component::{
     Root,
     input::{InputEvent, InputState},
 };
+use import::Command as ImportCommand;
 use library::Library;
 use std::{path::PathBuf, sync::Arc};
 use wallpapers::Command as ArtCommand;
@@ -109,6 +111,7 @@ enum Action {
     Browse(Section),
     Back,
     Start(Start),
+    Import(ImportCommand),
     Suggest,
     Dismiss,
     CheckArtwork,
@@ -139,6 +142,7 @@ enum Action {
 enum StudioControl {
     Extract,
     Import,
+    ImportChoice(ImportCommand),
     AddBackground,
     Mode(Appearance),
     Study(Study),
@@ -259,6 +263,7 @@ struct Studio {
     review: Option<review::Sheet>,
     comparison: Option<compare::Comparison>,
     export: Option<export::Workspace>,
+    import: Option<import::Workspace>,
     colors: colors::Workspace,
     art: wallpapers::Workspace,
     palette: UiPalette,
@@ -353,6 +358,7 @@ impl Studio {
             review: None,
             comparison: None,
             export: None,
+            import: None,
             colors: colors::Workspace::new(w, cx),
             art: wallpapers::Workspace::new(w, cx),
             palette,
@@ -382,7 +388,11 @@ impl Studio {
     }
 
     fn interactive(&self) -> bool {
-        !self.busy && !self.draft.confirming_close && self.decision.is_none() && !self.naming_theme
+        !self.busy
+            && self.import.is_none()
+            && !self.draft.confirming_close
+            && self.decision.is_none()
+            && !self.naming_theme
     }
 
     fn superseded(&self) -> bool {
@@ -861,6 +871,7 @@ impl Studio {
         if self.busy {
             return false;
         }
+        self.import = None;
         self.comparison = None;
         if self
             .draft
@@ -882,7 +893,17 @@ impl Studio {
         match start {
             Start::Blank => self.set_design(Artwork::blank(), false, w, cx),
             Start::Duplicate(id) => self.run_job(Job::Duplicate(id), w, cx),
-            Start::Import => self.pick_file("Import colors", StudioControl::Import, Job::Import, w, cx),
+            Start::Import => {
+                if Self::single_row_only(w) {
+                    return;
+                }
+                self.library.open = false;
+                self.browsing = false;
+                self.import = Some(import::Workspace::new(w, cx));
+                self.controls
+                    .handle(StudioControl::ImportChoice(ImportCommand::File), cx)
+                    .focus(w, cx);
+            }
             Start::Open(id) => self.run_job(Job::Open(id), w, cx),
         }
     }
@@ -918,6 +939,31 @@ impl Studio {
 
     fn single_row_only(w: &Window) -> bool {
         w.viewport_size().height < px(115.)
+    }
+
+    fn import_command(&mut self, command: ImportCommand, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.import else { return };
+        if command != ImportCommand::Cancel && (page.downloading() || Self::single_row_only(w)) {
+            return;
+        }
+        self.browsing = false;
+        match command {
+            ImportCommand::Cancel => {
+                self.import = None;
+                self.controls.handle(StudioControl::Import, cx).focus(w, cx);
+            }
+            ImportCommand::File => {
+                self.import = None;
+                self.pick_file("Import colors", StudioControl::Import, Job::Import, w, cx);
+            }
+            ImportCommand::Preview => {
+                self.controls
+                    .handle(StudioControl::ImportChoice(ImportCommand::Cancel), cx)
+                    .focus(w, cx);
+                page.fetch_palette(drafts::import_omarchy, w, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn open_export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1038,6 +1084,12 @@ impl Studio {
 
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
+            return;
+        }
+        if self.import.is_some() && !matches!(action, Action::Close) {
+            if let Action::Import(command) = action {
+                self.import_command(command, w, cx);
+            }
             return;
         }
         match action {

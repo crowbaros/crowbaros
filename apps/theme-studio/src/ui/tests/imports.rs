@@ -33,6 +33,8 @@ fn keys(cx: &mut VisualTestContext, keys: &str) {
 
 #[track_caller]
 fn choose(cx: &mut VisualTestContext, selected: Option<&Path>) {
+    assert!(assert_window_tree(cx).find(Role::Button, "Choose file…").is_some());
+    keys(cx, "enter");
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
         assert!(options.files && !options.multiple && !options.directories);
@@ -57,6 +59,156 @@ fn details(cx: &mut VisualTestContext) {
             "missing {label}"
         );
     }
+}
+
+#[gpui::test]
+fn a_repository_error_keeps_the_url_editable_and_escape_returns_to_the_working_copy(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    keys(cx, "ctrl-n b a y ctrl-p tab enter");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let visible = |cx: &mut VisualTestContext, role, name: &str| {
+        let tree = assert_window_tree(cx);
+        let rect = tree.find(role, name).unwrap().bounds.unwrap();
+        assert!(
+            rect.height() >= 20. * scale
+                && rect.y0 >= 0.
+                && rect.y1 <= 133. * scale
+                && rect.x0 >= 0.
+                && rect.x1 <= 213. * scale,
+            "{name} {rect:?}"
+        );
+    };
+    visible(cx, Role::Button, "Choose file…");
+    keys(cx, "tab");
+    visible(cx, Role::TextInput, "Omarchy repository URL");
+    cx.simulate_input("https://example.org/owner/theme");
+    keys(cx, "tab");
+    visible(cx, Role::Button, "Preview draft");
+    keys(cx, "enter");
+    visible(cx, Role::TextInput, "Omarchy repository URL");
+    let error = |cx: &mut VisualTestContext| {
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("github.com"))
+    };
+    assert!(error(cx));
+    keys(cx, "ctrl-a");
+    cx.simulate_input("https://github.com/owner");
+    cx.run_until_parked();
+    assert!(!error(cx));
+    keys(cx, "enter");
+    assert!(error(cx));
+    keys(cx, "ctrl-s ctrl-n escape");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.import.is_none());
+        assert!(s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().name, "bay");
+    });
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn a_picture_outside_the_decode_limit_keeps_the_open_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    image::RgbImage::new(16_385, 1)
+        .save(file.parent().unwrap().join("backgrounds/1.png"))
+        .unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-n b a y ctrl-p tab enter");
+    choose(cx, Some(&file));
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.error && s.draft.is_dirty() && s.previews.is_empty());
+        assert_eq!(s.design.as_ref().unwrap().name, "bay");
+    });
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn a_downloaded_palette_stays_in_the_editor_until_a_visual_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Import colors…");
+    keys(cx, "tab");
+    let url = "https://github.com/example/omarchy-estuary-theme/tree/summer";
+    cx.simulate_input(url);
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.import.as_mut().unwrap().fetch_palette(
+                move |source, cancelled| {
+                    assert_eq!(source, url);
+                    assert!(!cancelled());
+                    drafts::import_palette(&file, None)
+                },
+                w,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    details(cx);
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.import.is_none());
+        assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(s.previews.len(), 2);
+        assert!(s.draft.is_dirty() && s.live_edit(cx).is_none());
+    });
+    keys(cx, "ctrl-a b a y");
+    cx.update(|_, cx| assert!(studio.read(cx).live_edit(cx).is_none()));
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    keys(cx, "ctrl-l");
+    cx.update(|_, cx| assert!(studio.read(cx).live_edit(cx).is_some()));
+    keys(cx, "ctrl-s");
+    assert!(drafts::open_draft(&(&store).into(), "bay").is_ok());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn cancelling_a_download_rejects_even_a_late_success(cx: &mut TestAppContext) {
+    use crate::ui::{Action, import::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let file = palette(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-n b a y ctrl-p tab enter");
+    let (tx, rx) = async_channel::bounded(1);
+    cx.update(|w, cx| {
+        studio.update(cx, |s, cx| {
+            s.import.as_mut().unwrap().fetch_palette(
+                move |_, cancelled| {
+                    tx.try_send(cancelled()).unwrap();
+                    drafts::import_palette(&file, None)
+                },
+                w,
+                cx,
+            );
+            s.execute(Action::Import(Command::Cancel), w, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(rx.try_recv().unwrap());
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.import.is_none() && s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().name, "bay");
+        assert!(s.previews.is_empty());
+    });
+    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert!(store.saved_appearance().unwrap().is_none());
 }
 
 #[gpui::test]
