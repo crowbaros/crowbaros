@@ -134,3 +134,31 @@ fn gray_retains_hue_and_the_strip_accepts_fine_coarse_and_page_steps(cx: &mut Te
     let edge = cursor(cx);
     assert!((edge.chroma - max_srgb_chroma(edge.lightness, 41.)).abs() < 1e-8);
 }
+
+#[gpui::test]
+fn the_hue_rail_preserves_lightness_and_cancels_an_interrupted_drag(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    let tree = assert_window_tree(cx);
+    let scale = cx.update(|w, _| w.scale_factor());
+    let center = tree.find(Role::Slider, "Hue").unwrap().center_logical(scale).unwrap();
+    let cursor = |cx: &gpui::VisualTestContext| cx.read(|cx| editor.read(cx).picker.0.selection.get());
+    let original = cursor(cx);
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+    let far = point(px(500.), px(0.));
+    cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::none());
+    assert_eq!(cursor(cx).hue, 360.);
+    assert_eq!(cursor(cx).lightness, original.lightness);
+    cx.simulate_mouse_move(far, None, Modifiers::none());
+    assert_eq!(cursor(cx).rgb, original.rgb);
+    assert_eq!(cursor(cx).hue, original.hue);
+    cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(far, MouseButton::Left, Modifiers::none());
+    cx.read(|cx| {
+        let Editor { color, events, .. } = editor.read(cx);
+        assert!(matches!(events.as_slice(), [
+            ColorPick::Preview(_), ColorPick::Preview(_), ColorPick::Cancel,
+            ColorPick::Preview(_), ColorPick::Preview(a), ColorPick::Commit(b)
+        ] if a == b && b == color));
+    });
+}

@@ -371,12 +371,9 @@ impl Studio {
             );
         }
         let mut accents = div().flex().flex_wrap().gap(px(3.));
-        let mut samples = draft.samples().to_vec();
         let custom = self.colors.customizing();
-        if !custom && !samples.contains(&draft.accent) {
-            samples.insert(0, draft.accent);
-        }
-        for (i, accent) in samples.into_iter().enumerate() {
+        let samples = draft.samples();
+        for (i, &accent) in samples.iter().enumerate() {
             let color = accent.rgb();
             let enabled = self.interactive();
             let handle = self.controls.handle(Control::Accent(color), cx).tab_stop(enabled);
@@ -438,7 +435,7 @@ impl Studio {
             .aria_expanded(custom)
             .aria_description("Choose a starting accent for this study")
             .aria_value(crowbar_theme::hex(draft.accent.rgb()))
-            .when(custom, |button| {
+            .when(custom || !samples.contains(&draft.accent), |button| {
                 button.child(
                     compact::color_sample(p, draft.accent.rgb())
                         .size(px(14.))

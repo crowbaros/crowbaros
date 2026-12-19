@@ -248,6 +248,12 @@ fn the_eyedropper_samples_only_the_visible_draft_picture_with_the_keyboard_or_po
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(accent(cx), mixed, "{width}");
+        let hue = assert_window_tree(cx)
+            .find(Role::Slider, "Hue")
+            .unwrap()
+            .numeric_value
+            .unwrap();
+        assert!((hue - crowbar_theme::editing::rgb_to_oklch(mixed)[2]).abs() < 1e-6);
         cx.simulate_keystrokes("ctrl-z");
         assert_eq!(accent(cx), original);
     }
@@ -948,6 +954,16 @@ fn a_custom_starting_accent_can_be_cancelled_or_undone_without_overwriting_a_loc
     cx.simulate_keystrokes("shift-down");
     assert_ne!(draft(cx).accent, locked.accent);
     click(cx, "Done");
+    let edited = draft(cx);
+    let tree = assert_window_tree(cx);
+    let trigger = tree.find(Role::Button, "Custom…").unwrap();
+    assert_eq!(trigger.value.as_deref(), Some(edited.accent.to_string().as_str()));
+    let circles = tree
+        .controls
+        .iter()
+        .filter(|node| node.role == Role::Button && node.name.starts_with("Accent #"))
+        .count();
+    assert_eq!(circles, edited.samples().len());
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(draft(cx).accent, locked.accent);
     assert_eq!(draft(cx).plan, locked.plan);
@@ -983,4 +999,38 @@ fn compact_color_navigation_reveals_both_picker_axes_and_returns_to_the_field_at
         );
         assert!(rect.height() >= 18. * scale);
     }
+}
+
+#[gpui::test]
+fn the_starting_accent_picker_is_reachable_by_keyboard_at_triple_scale(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    cx.simulate_scale_factor_change(3.);
+    cx.simulate_resize(gpui::size(px(213.), px(133.)));
+    cx.simulate_keystrokes("escape");
+    let focused = |cx: &mut VisualTestContext, role, label| {
+        cx.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let ctrl = report.find(role, label).unwrap();
+        if ctrl.id != tree.focus {
+            return false;
+        }
+        let bounds = ctrl.bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            bounds.x0 >= 0. && bounds.x1 <= 213. * scale && bounds.y0 >= 28. * scale && bounds.y1 <= 133. * scale,
+            "{label} {bounds:?}"
+        );
+        true
+    };
+    assert!((0..20).any(|_| {
+        cx.simulate_keystrokes("tab");
+        focused(cx, Role::Button, "Custom…")
+    }));
+    cx.simulate_keystrokes("enter");
+    assert!(focused(cx, Role::Slider, "Lightness and chroma"));
+    cx.simulate_keystrokes("shift-down tab");
+    assert!(focused(cx, Role::Slider, "Hue"));
+    cx.simulate_keystrokes("pageup escape");
+    assert!(focused(cx, Role::Button, "Custom…"));
 }
