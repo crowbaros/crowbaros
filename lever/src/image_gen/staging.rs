@@ -1,5 +1,5 @@
-use super::ImageGenError;
-use super::validate::VerifiedReferenceImage;
+use super::validate::{VerifiedOutputImage, VerifiedReferenceImage, verify_output_image};
+use super::{CancelHandle, ImageGenError};
 use crate::sys;
 use crowbar_fs::{ReadError, ensure_dir, open_regular_beneath_nofollow, refuse_symlink_ancestors};
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+const MAX_IMAGE_CANDIDATES: usize = 64;
 const STAGING_PARENT_DIR: &str = "image-gen-staging";
 const BRAIN_SUBDIR: &str = ".gemini/antigravity-cli/brain";
 
@@ -89,11 +90,12 @@ impl PrivateStagingDir {
         &self.reference_paths
     }
 
-    pub(crate) fn extract_generated_image_bytes(
+    pub(crate) fn extract_generated_image(
         &self,
         answer_text: &str,
         session_id: Option<&str>,
-    ) -> Result<Vec<u8>, ImageGenError> {
+        cancel: &CancelHandle,
+    ) -> Result<VerifiedOutputImage, ImageGenError> {
         let mut allowed_parents = Vec::with_capacity(2);
         if let Some(session_rel) = session_id
             .filter(|id| is_safe_session_segment(id))
@@ -114,7 +116,11 @@ impl PrivateStagingDir {
                     continue;
                 }
                 if let Ok(entries) = fs::read_dir(&dir) {
-                    let mut found: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+                    let mut found: Vec<PathBuf> = entries
+                        .take(MAX_IMAGE_CANDIDATES + 1)
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.path())
+                        .collect();
                     found.sort();
                     scanned.extend(found);
                 }
@@ -122,10 +128,28 @@ impl PrivateStagingDir {
             scanned
         };
 
+        if candidates.len() > MAX_IMAGE_CANDIDATES {
+            return Err(ImageGenError::provider(
+                "The harness left too many possible image files.",
+            ));
+        }
         let mut last_error: Option<ImageGenError> = None;
         for candidate in candidates {
-            match self.read_staging_image_candidate(&candidate, &allowed_parents) {
-                Ok(bytes) => return Ok(bytes),
+            if cancel.is_cancelled() {
+                return Err(ImageGenError::cancelled());
+            }
+            let bytes = match self.read_staging_image_candidate(&candidate, &allowed_parents) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    last_error = Some(err);
+                    continue;
+                }
+            };
+            if cancel.is_cancelled() {
+                return Err(ImageGenError::cancelled());
+            }
+            match verify_output_image(&bytes) {
+                Ok(image) => return Ok(image),
                 Err(err) => last_error = Some(err),
             }
         }
@@ -347,8 +371,9 @@ mod tests {
         )
         .unwrap();
 
+        let cancel = CancelHandle::new();
         let err = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", outside.display()), Some("sess-1"))
+            .extract_generated_image(&format!("IMAGE_PATH: {}", outside.display()), Some("sess-1"), &cancel)
             .unwrap_err();
         assert!(err.message.contains("outside"), "{}", err.message);
         assert!(!err.message.contains(&outside.display().to_string()));
@@ -360,7 +385,11 @@ mod tests {
         let other_file = other_brain.join("other.jpg");
         fs::write(&other_file, sample_png()).unwrap();
         let err = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", other_file.display()), Some("sess-1"))
+            .extract_generated_image(
+                &format!("IMAGE_PATH: {}", other_file.display()),
+                Some("sess-1"),
+                &cancel,
+            )
             .unwrap_err();
         assert!(err.message.contains("outside"), "{}", err.message);
         assert!(!err.message.contains("sess-other"));
@@ -370,14 +399,22 @@ mod tests {
         let nested_file = nested_dir.join("nested.jpg");
         fs::write(&nested_file, sample_png()).unwrap();
         let err = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", nested_file.display()), Some("sess-1"))
+            .extract_generated_image(
+                &format!("IMAGE_PATH: {}", nested_file.display()),
+                Some("sess-1"),
+                &cancel,
+            )
             .unwrap_err();
         assert!(err.message.contains("outside"), "{}", err.message);
 
         let hardlink_path = brain_dir.join("linked.jpg");
         fs::hard_link(&outside, &hardlink_path).unwrap();
         let err = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", hardlink_path.display()), Some("sess-1"))
+            .extract_generated_image(
+                &format!("IMAGE_PATH: {}", hardlink_path.display()),
+                Some("sess-1"),
+                &cancel,
+            )
             .unwrap_err();
         assert!(err.message.contains("hard links"), "{}", err.message);
         let _ = fs::remove_file(&hardlink_path);
@@ -385,15 +422,20 @@ mod tests {
         let symlink_path = brain_dir.join("sym.jpg");
         symlink(&outside, &symlink_path).unwrap();
         let err = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", symlink_path.display()), Some("sess-1"))
+            .extract_generated_image(
+                &format!("IMAGE_PATH: {}", symlink_path.display()),
+                Some("sess-1"),
+                &cancel,
+            )
             .unwrap_err();
         assert!(err.message.contains("regular"), "{}", err.message);
         let _ = fs::remove_file(&symlink_path);
 
         let err = stage
-            .extract_generated_image_bytes(
+            .extract_generated_image(
                 &format!("IMAGE_PATH: {}", stage.reference_paths()[0].display()),
                 Some("sess-1"),
+                &cancel,
             )
             .unwrap_err();
         assert!(err.message.contains("outside"), "{}", err.message);
@@ -402,18 +444,76 @@ mod tests {
         let brain_file = brain_dir.join("generated.jpg");
         fs::write(&brain_file, &expected_bytes).unwrap();
         let got = stage
-            .extract_generated_image_bytes(&format!("IMAGE_PATH: {}", brain_file.display()), Some("sess-1"))
+            .extract_generated_image(
+                &format!("IMAGE_PATH: {}", brain_file.display()),
+                Some("sess-1"),
+                &cancel,
+            )
             .unwrap();
-        assert_eq!(got, expected_bytes);
+        assert_eq!(got.bytes, expected_bytes);
         let _ = fs::remove_file(&brain_file);
 
         let output_file = stage.output_dir().join("generated.png");
         fs::write(&output_file, &expected_bytes).unwrap();
-        let got = stage.extract_generated_image_bytes("", Some("sess-1")).unwrap();
-        assert_eq!(got, expected_bytes);
+        let got = stage.extract_generated_image("", Some("sess-1"), &cancel).unwrap();
+        assert_eq!(got.bytes, expected_bytes);
 
         drop(stage);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unreported_output_skips_metadata_and_invalid_images_but_never_overrides_a_reported_path() {
+        let base = std::env::temp_dir().join(format!("crowbar-image-scan-{}", sys::random_hex(8)));
+        ensure_dir(&base, 0o700).unwrap();
+        let stage = PrivateStagingDir::create(&base, 3, &[]).unwrap();
+        let session = stage.root().join(BRAIN_SUBDIR).join("current");
+        ensure_dir(&session, 0o700).unwrap();
+        fs::write(session.join("00-metadata.json"), b"{}").unwrap();
+        fs::write(session.join("01-partial.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let png = sample_png();
+        fs::write(session.join("02-result"), &png).unwrap();
+
+        let cancel = CancelHandle::new();
+        let got = stage.extract_generated_image("", Some("current"), &cancel).unwrap();
+        assert_eq!(got.bytes, png);
+        let reported = format!("IMAGE_PATH: {}", session.join("01-partial.png").display());
+        assert!(
+            stage
+                .extract_generated_image(&reported, Some("current"), &cancel)
+                .is_err()
+        );
+        assert!(cancel.cancel());
+        let stopped = stage.extract_generated_image("", Some("current"), &cancel).unwrap_err();
+        assert_eq!(stopped.kind, crate::image_gen::ImageGenErrorKind::Cancelled);
+
+        drop(stage);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn unreported_output_refuses_an_oversized_scan_without_limiting_a_single_reported_image() {
+        let base = std::env::temp_dir().join(format!("crowbar-image-limit-{}", sys::random_hex(8)));
+        ensure_dir(&base, 0o700).unwrap();
+        let stage = PrivateStagingDir::create(&base, 4, &[]).unwrap();
+        let cancel = CancelHandle::new();
+        let image = stage.output_dir().join("image.png");
+        let png = sample_png();
+        fs::write(&image, &png).unwrap();
+        for i in 1..MAX_IMAGE_CANDIDATES {
+            fs::write(stage.output_dir().join(i.to_string()), b"{}").unwrap();
+        }
+        assert_eq!(stage.extract_generated_image("", None, &cancel).unwrap().bytes, png);
+        fs::write(stage.output_dir().join("extra"), b"{}").unwrap();
+        let err = stage.extract_generated_image("", None, &cancel).unwrap_err();
+        assert!(err.message.contains("too many"));
+        let reported = format!("IMAGE_PATH: {}", image.display());
+        assert_eq!(
+            stage.extract_generated_image(&reported, None, &cancel).unwrap().bytes,
+            png
+        );
+        drop(stage);
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

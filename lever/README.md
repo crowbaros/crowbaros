@@ -1944,7 +1944,15 @@ Then select it for image generation.
   `execute_url(*)`, and `download_url(*)` and disabling non-workspace access,
   marks the ephemeral session ignored in Lever's store, and removes the staging
   directory on completion, error, timeout, or Stop. The verified CLI lacks
-  ACP session deletion. See the [live generation and edit check](../docs/development/lever-antigravity-images-2026-12-19.md).
+  ACP session deletion. Lever allows 180 seconds for generation and a
+  separate 180 seconds for final verification and publication. When
+  supported, session deletion has a 10-second deadline. The MCP bridge
+  limits the whole tool call to 210 seconds.
+  Lever checks only reported output paths when the Harness supplies them.
+  Otherwise it checks the session folder and then the output folder, in
+  filename order within each. It rejects more than 64 candidates and skips
+  metadata and incomplete images until it finds a valid image.
+  See the [live generation and edit check](../docs/development/lever-antigravity-images-2026-12-19.md).
 - **In-thread native deferral.** When a thread runs on an image-capable
   harness instance that is itself the active `image_generation` backend, Lever
   omits `generate_image` from that thread's MCP tool list and refuses

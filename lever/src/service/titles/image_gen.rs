@@ -11,7 +11,7 @@ use crate::harness::{
 use crate::image_gen::deferral::{ImageToolPolicy, evaluate_in_thread_policy, should_defer_in_thread_call};
 use crate::image_gen::staging::{PrivateStagingDir, is_expected_native_image_act};
 use crate::image_gen::storage::{OutputDestination, publish_verified_image};
-use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images, verify_output_image};
+use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images};
 use crate::image_gen::{CancelHandle, ImageCompletion, ImageGenError, ImageGenErrorKind, image_preview};
 use crate::log::{Event, Log};
 use crowbar_protocol::lever::{CapabilityBackend, GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
@@ -928,11 +928,7 @@ impl Service {
                     if cancel.is_cancelled() {
                         return Err(ImageGenError::cancelled());
                     }
-                    let raw_bytes = staging.extract_generated_image_bytes(&answer_text, brain_session.as_deref())?;
-                    if cancel.is_cancelled() {
-                        return Err(ImageGenError::cancelled());
-                    }
-                    let verified = verify_output_image(&raw_bytes)?;
+                    let verified = staging.extract_generated_image(&answer_text, brain_session.as_deref(), &cancel)?;
                     let written_path = publish_verified_image(&destination, &verified, &cancel)?;
                     let preview = image_preview(&verified);
                     Ok(ImageCompletion {

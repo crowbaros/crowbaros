@@ -1337,7 +1337,9 @@ proposed work from what Lever supports today.
     requires Linux Landlock ABI 3 or later. Its child can execute the
     resolved CLI and its loader, read runtime dependencies and staged
     references, and write files only in private runtime and output folders.
-    It keeps network access and desktop sign-in through Secret Service.
+    It keeps network access and the session bus and runtime directory for
+    Secret Service sign-in. The file restrictions do not isolate the CLI
+    from other desktop services on the same bus or other same-user sockets.
     Lever verifies the selected Model and destination before sending the
     brief. `capability-status` discloses each Harness's
     product capability label and verified underlying model, and
