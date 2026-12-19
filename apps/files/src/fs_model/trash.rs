@@ -1,144 +1,29 @@
 // SPDX-License-Identifier: MIT
-//! FreeDesktop Trash listing, atomic `.trashinfo` reservation, move-to-Trash, and restore.
 
-use super::browse::build_entry;
-use super::entry::Entry;
-use super::ops::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
-use super::paths::{decode_percent_path, encode_percent_path, trash_root, trashinfo_name};
-use chrono::{DateTime, Local};
-use std::{
-    fs, io,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
-
-/// Reads the original location from a `.trashinfo` file. A relative path is relative to the
-/// folder that holds the Trash, as the FreeDesktop Trash specification says.
-fn parse_trashinfo_path(info_path: &Path, trash: &Path) -> Option<PathBuf> {
-    let text = fs::read(info_path).ok()?;
-    for line in text.split(|b| *b == b'\n') {
-        if let Some(rest) = line.strip_prefix(b"Path=") {
-            let path = decode_percent_path(std::str::from_utf8(rest).ok()?.trim());
-            if path.is_absolute() {
-                return Some(path);
-            }
-            return Some(trash.parent().unwrap_or(Path::new("/")).join(path));
-        }
-    }
-    None
-}
+use super::{browse::build_entry, entry::Entry};
+use crowbar_fs::trash::{original_path, trash_root};
+pub(crate) use crowbar_fs::{move_to_trash, move_to_trash_in, restore_from_trash, restore_from_trash_in};
+use std::fs;
 
 pub(crate) fn read_trash() -> Vec<Entry> {
-    let root = trash_root();
+    let Ok(root) = trash_root() else {
+        return Vec::new();
+    };
     let files_dir = root.join("files");
-    let info_dir = root.join("info");
+
     let Ok(rd) = fs::read_dir(&files_dir) else {
         return Vec::new();
     };
     let mut entries = Vec::new();
     for item in rd.flatten() {
         let path = item.path();
-        let info_path = info_dir.join(trashinfo_name(&item.file_name()));
         if let Some(mut entry) = build_entry(path, true) {
-            entry.trash_original = parse_trashinfo_path(&info_path, &root);
+            entry.trash_original = original_path(&item.file_name(), &root);
             entries.push(entry);
         }
     }
     entries.sort_by_key(|a| std::cmp::Reverse(a.modified));
     entries
-}
-
-pub(crate) fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
-    let files_dir = trash.join("files");
-    let info_dir = trash.join("info");
-    fs::create_dir_all(&files_dir).map_err(|e| format!("Cannot create Trash/files: {e}"))?;
-    fs::create_dir_all(&info_dir).map_err(|e| format!("Cannot create Trash/info: {e}"))?;
-    if is_real_folder(src) && is_ancestor(src, trash) {
-        return Err("This folder holds the Trash, so it cannot go in the Trash.".into());
-    }
-
-    let name = file_name_of(src)?;
-    let original = std::path::absolute(src).map_err(|e| format!("Cannot resolve {}: {e}", src.display()))?;
-    let now: DateTime<Local> = SystemTime::now().into();
-    let info_body = format!(
-        "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        encode_percent_path(&original),
-        now.format("%Y-%m-%dT%H:%M:%S")
-    );
-    let info_for = |dst: &Path| -> io::Result<PathBuf> {
-        Ok(info_dir.join(trashinfo_name(file_name_of(dst).map_err(io::Error::other)?)))
-    };
-
-    let (dst, copied) = move_into(
-        src,
-        &files_dir,
-        name,
-        // Reserve each name with its .trashinfo first, atomically, as the Trash specification asks.
-        |dst| write_new(&info_for(dst)?, info_body.as_bytes(), std::io::Write::write_all),
-        |dst| {
-            if let Ok(info) = info_for(dst) {
-                let _ = fs::remove_file(info);
-            }
-        },
-    )
-    .map_err(|e| format!("Could not move “{}” to Trash: {e}", name.to_string_lossy()))?;
-
-    if let Some(was) = copied {
-        // The Trash holds a full copy with its .trashinfo. Keep both, whatever the original does.
-        remove_original(src, &was).map_err(|e| {
-            format!(
-                "A copy of “{}” is in the Trash, but the original was not removed: {e}",
-                name.to_string_lossy()
-            )
-        })?;
-    }
-    Ok(dst)
-}
-
-/// Creates `path`, which must not exist, and fills it with `write`. If filling fails, the file is
-/// removed again, so a half-written `.trashinfo` never holds a name.
-fn write_new(path: &Path, body: &[u8], write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    write(&mut file, body).inspect_err(|_| {
-        let _ = fs::remove_file(path);
-    })
-}
-
-pub(crate) fn move_to_trash(src: &Path) -> Result<PathBuf, String> {
-    move_to_trash_in(src, &trash_root())
-}
-
-pub(crate) fn restore_from_trash_in(trash_file: &Path, trash: &Path) -> Result<PathBuf, String> {
-    let name = file_name_of(trash_file)?;
-    let info_path = trash.join("info").join(trashinfo_name(name));
-    let original = parse_trashinfo_path(&info_path, trash)
-        .ok_or_else(|| "Original location is unknown for this Trash item.".to_string())?;
-    let parent = original
-        .parent()
-        .ok_or_else(|| "Invalid original directory.".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("Cannot recreate parent folder: {e}"))?;
-    let orig_name = original.file_name().unwrap_or(name);
-    let (dst, copied) = move_into(trash_file, parent, orig_name, |_| Ok(()), |_| {})
-        .map_err(|e| format!("Could not restore “{}”: {e}", orig_name.to_string_lossy()))?;
-    if let Some(was) = copied {
-        remove_original(trash_file, &was).map_err(|e| {
-            format!(
-                "Restored a copy to {}, but did not remove it from the Trash: {e}",
-                dst.display()
-            )
-        })?;
-    }
-    let _ = fs::remove_file(&info_path);
-    Ok(dst)
-}
-
-pub(crate) fn restore_from_trash(trash_file: &Path) -> Result<PathBuf, String> {
-    restore_from_trash_in(trash_file, &trash_root())
 }
 
 #[cfg(test)]
@@ -150,7 +35,6 @@ mod tests {
     };
     use std::{
         ffi::OsStr,
-        io::Write,
         os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     };
 
@@ -270,22 +154,6 @@ mod tests {
 
         let restored = restore_from_trash_in(&trash.join("files/photo.png"), &trash).unwrap();
         assert_eq!(restored, root.join("Pictures/photo.png"));
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_half_written_trashinfo_does_not_hold_its_name() {
-        let root = temp_dir("write-new");
-        let info = root.join("draft.md.trashinfo");
-        let failed = write_new(&info, b"[Trash Info]", |file, body| {
-            file.write_all(&body[..1])?;
-            Err(io::Error::other("disk full"))
-        });
-        assert!(failed.is_err());
-        assert!(!info.exists());
-        write_new(&info, b"[Trash Info]", std::io::Write::write_all).unwrap();
-        assert_eq!(fs::read_to_string(&info).unwrap(), "[Trash Info]");
 
         let _ = fs::remove_dir_all(&root);
     }
