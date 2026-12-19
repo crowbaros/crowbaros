@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
+#[derive(Clone)]
 pub(crate) struct Raster {
     pub(crate) image: Arc<RenderImage>,
     pub(crate) width: u32,
@@ -41,6 +42,7 @@ pub(crate) struct Viewer {
     pub(crate) path: Option<PathBuf>,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
+    pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
     pub(crate) page_failures: BTreeMap<usize, String>,
@@ -90,6 +92,7 @@ impl Viewer {
             path: None,
             document: None,
             raster: None,
+            markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
             page_failures: BTreeMap::new(),
@@ -619,7 +622,7 @@ impl Viewer {
         if self.busy || self.prompt.is_some() {
             return;
         }
-        crowbar_ui::quote::open(self.quote(cx), cx, |viewer, error| viewer.status = error);
+        self.quote_visible(cx);
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {

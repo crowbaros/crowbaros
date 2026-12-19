@@ -1986,6 +1986,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-actions",
  "crowbar-fs",
+ "crowbar-markup",
  "crowbar-theme",
  "crowbar-ui",
  "gpui-component",
