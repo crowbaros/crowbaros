@@ -1,7 +1,4 @@
-use super::{
-    ActionError, AppearancePaths, ArtworkOffer, CHECK_TIMEOUT, Draft, DraftInfo, query, stopped, storage,
-    thread_id_from_env,
-};
+use super::{ActionError, AppearancePaths, ArtworkOffer, CHECK_TIMEOUT, Draft, DraftInfo, query, stopped, storage};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, ClientRequest, ErrorCode, GenerateImageRequest, GeneratedImageResult, MAX_IMAGE_DIMENSION,
@@ -85,18 +82,13 @@ pub fn generate_artwork(
     generation: &ArtworkGeneration,
     interrupted: &dyn Fn() -> bool,
 ) -> Result<DraftInfo, ActionError> {
-    if thread_id_from_env().is_some() {
-        return Err(ActionError::permission_denied(
-            "Use generate_image in the Agent thread and return the picture for review.",
-        ));
-    }
     let cancelled = || interrupted() || generation.finished.get().is_some();
     if cancelled() {
         return Err(stopped());
     }
     let reference_images = generation.validate()?;
     let (status, mut stream) = query(paths, Instant::now() + CHECK_TIMEOUT).map_err(|_| unavailable())?;
-    let offer = super::ArtworkResult::confirm(&status, &generation.offer)?;
+    let offer = super::ArtworkResult::confirm(&status, &generation.offer, None)?;
     let (backend, id, model) = offer.route().ok_or_else(unavailable)?;
     let staging = tempfile::Builder::new()
         .prefix("artwork-")
@@ -189,7 +181,11 @@ fn receive(
             ..
         } => Err(ActionError::unavailable("Unlock the keyring to generate artwork.")),
         Reply::Error {
-            code: ErrorCode::Refused | ErrorCode::Unsupported | ErrorCode::NoInstance,
+            code: ErrorCode::Refused,
+            ..
+        } => Err(super::changed()),
+        Reply::Error {
+            code: ErrorCode::Unsupported | ErrorCode::NoInstance,
             ..
         } => Err(ActionError::unavailable(
             "This image generator is unavailable. Check Lever Settings.",

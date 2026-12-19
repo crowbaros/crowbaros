@@ -66,6 +66,13 @@ fn success(out: &Output) -> Value {
 #[test]
 fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailable() {
     let home = TempHome::new("art-offer");
+    let catalog: CatalogDescription = serde_json::from_slice(&home.run(&["describe"], None).stdout).unwrap();
+    let schema = &catalog
+        .actions
+        .iter()
+        .find(|a| a.thing == "theme" && a.act == "artwork")
+        .unwrap()
+        .output_schema;
     for (status, expected, message) in [
         (inactive("off"), "off", "off"),
         (inactive("unavailable"), "unavailable", "unavailable"),
@@ -86,6 +93,42 @@ fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailab
         assert!(text.contains(message), "{text}");
         if expected == "offered" {
             assert_eq!(result["target"], status["image_generation"]["resolved"]);
+            let kind = &result["target"]["kind"];
+            let fields = result.as_object().unwrap();
+            let properties = &schema["properties"];
+            assert!(fields.keys().all(|key| properties.get(key).is_some()), "{result}");
+            assert_eq!(properties["endpoint"]["type"], "string");
+            assert_eq!(result["endpoint"].is_string(), kind == "provider");
+            let target = properties["target"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["properties"]["kind"]["const"] == *kind)
+                .unwrap();
+            let actual = result["target"].as_object().unwrap();
+            assert!(actual.keys().all(|key| target["properties"].get(key).is_some()));
+            assert!(target["required"].as_array().unwrap().contains(&json!("model")));
+            assert!(
+                target["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|key| actual.contains_key(key.as_str().unwrap()))
+            );
+            let variant = schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| {
+                    s["properties"]["status"]["const"] == "offered"
+                        && s["properties"]["target"]["properties"]["kind"]["const"] == *kind
+                })
+                .unwrap();
+            assert_eq!(variant["maxProperties"], fields.len());
+            assert_eq!(
+                variant["required"].as_array().unwrap().contains(&json!("endpoint")),
+                kind == "provider"
+            );
             assert_eq!(result["offer"].as_str().unwrap().len(), 64);
             assert!(text.contains(result["offer"].as_str().unwrap()));
         } else {

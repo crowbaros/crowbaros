@@ -61,7 +61,10 @@ fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deco
 impl ThemeArtworkArgs {
     pub fn run(self, paths: &AppearancePaths, cancelled: &dyn Fn() -> bool) -> Result<ArtworkResult, ActionError> {
         match (self.generate, self.returned, self.keep, self.cancel) {
-            (None, None, None, None) => Ok(artwork_offer(paths)),
+            (None, None, None, None) => Ok(check_offer(paths, thread_id_from_env().as_deref())),
+            (Some(_), None, None, None) if thread_id_from_env().is_some() => Err(ActionError::permission_denied(
+                "Use generate_image in the Agent thread and return the picture for review.",
+            )),
             (Some(request), None, None, None) => generate_artwork(paths, &request, cancelled).map(review),
             (None, Some(result), None, None) => result.stage(paths, cancelled).map(review),
             (None, None, Some(id), None) if super::artwork_id(&id) => {
@@ -106,17 +109,17 @@ impl Returned {
                 "Use the current offer and the absolute path of the returned picture.",
             ));
         }
-        if thread_id_from_env().is_none() {
+        let Some(thread) = thread_id_from_env() else {
             return Err(ActionError::permission_denied(
                 "Return the picture in the Agent thread that requested it.",
             ));
-        }
+        };
         let check = |timeout| {
             if cancelled() {
                 return Err(stopped());
             }
             let (status, _) = query(paths, Instant::now() + timeout).map_err(|_| changed())?;
-            ArtworkResult::confirm(&status, &self.offer)?;
+            ArtworkResult::confirm(&status, &self.offer, Some(&thread))?;
             if cancelled() { Err(stopped()) } else { Ok(()) }
         };
         check(CHECK_TIMEOUT)?;
@@ -242,14 +245,14 @@ impl ArtworkResult {
         format!("{reason} or use Generate for local wallpapers.")
     }
 
-    fn confirm(status: &CapabilityStatus, expected: &str) -> Result<ArtworkOffer, ActionError> {
-        match Self::status(status).map_err(|_| changed())? {
+    fn confirm(status: &CapabilityStatus, expected: &str, thread: Option<&str>) -> Result<ArtworkOffer, ActionError> {
+        match Self::status(status, thread).map_err(|_| changed())? {
             Self::Offered(offer) if offer.offer == expected => Ok(offer),
             _ => Err(changed()),
         }
     }
 
-    fn status(status: &CapabilityStatus) -> Result<Self, FrameError> {
+    fn status(status: &CapabilityStatus, thread: Option<&str>) -> Result<Self, FrameError> {
         let image = &status.image_generation;
         if status.settings_error.is_some() {
             return Ok(Self::Unavailable);
@@ -313,7 +316,7 @@ impl ArtworkResult {
         if !is_valid_instance_id(id) || name.trim().is_empty() || name.contains(UpdateProject::unsafe_character) {
             return Ok(Self::Unavailable);
         }
-        let identity = serde_json::to_vec(&(thread_id_from_env(), &target, destination))?;
+        let identity = serde_json::to_vec(&(thread, target, destination))?;
         let offer = format!("{:x}", Sha256::digest(identity));
         Ok(Self::Offered(ArtworkOffer {
             offer,
@@ -332,8 +335,12 @@ fn resolved_provider(status: &CapabilityStatus) -> Option<&ProviderStatusWire> {
 }
 
 pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
+    check_offer(paths, None)
+}
+
+fn check_offer(paths: &AppearancePaths, thread: Option<&str>) -> ArtworkResult {
     query(paths, Instant::now() + CHECK_TIMEOUT)
-        .and_then(|(status, _)| ArtworkResult::status(&status))
+        .and_then(|(status, _)| ArtworkResult::status(&status, thread))
         .unwrap_or(ArtworkResult::Unavailable)
 }
 

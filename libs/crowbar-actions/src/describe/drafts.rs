@@ -156,8 +156,9 @@ pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
     let target = json!({"oneOf":[
         {"type":"object","required":["kind","provider","provider_name","model"],"additionalProperties":false,
             "properties":{"kind":{"const":"provider"},"provider":{"type":"string"},"provider_name":{"type":"string"},"model":{"type":"string"}}},
-        {"type":"object","required":["kind","instance","name"],"additionalProperties":false,
-            "properties":{"kind":{"const":"harness"},"instance":{"type":"string"},"name":{"type":"string"}}}
+        {"type":"object","required":["kind","instance","name","model"],"additionalProperties":false,
+            "properties":{"kind":{"const":"harness"},"instance":{"type":"string"},"name":{"type":"string"},
+                "model":{"type":"string"},"capability_label":{"type":"string"}}}
     ]});
     action(
         id,
@@ -174,10 +175,13 @@ pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
             "keep":trial, "cancel":trial
         }}),
         json!({"type":"object","additionalProperties":false,"required":["status"],
-            "properties":{"status":{"type":"string"},"offer":offer,"target":target,"id":trial,"name":name(),"revision":revision()},
+            "properties":{"status":{"type":"string"},"offer":offer,"target":target,"endpoint":{"type":"string"},"id":trial,"name":name(),"revision":revision()},
             "oneOf":[
                 {"properties":{"status":{"enum":["unavailable","ambiguous","off"]}},"maxProperties":1},
-                {"properties":{"status":{"const":"offered"}},"required":["offer","target"],"maxProperties":3},
+                {"properties":{"status":{"const":"offered"},"target":{"properties":{"kind":{"const":"provider"}}}},
+                    "required":["offer","target","endpoint"],"maxProperties":4},
+                {"properties":{"status":{"const":"offered"},"target":{"properties":{"kind":{"const":"harness"}}}},
+                    "required":["offer","target"],"maxProperties":3},
                 {"properties":{"status":{"const":"review"}},"required":["id","revision","name"],"maxProperties":4},
                 {"properties":{"status":{"const":"kept"}},"required":["id","revision"],"maxProperties":3},
                 {"properties":{"status":{"const":"discarded"}},"required":["id"],"maxProperties":2}

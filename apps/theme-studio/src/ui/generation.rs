@@ -16,8 +16,15 @@ pub(super) enum Command {
     Generate,
 }
 
+#[derive(Clone, Copy)]
+enum AfterCleanup {
+    Cancel,
+    Close,
+}
+
 struct Running {
     request: ArtworkGeneration,
+    after_cleanup: Option<AfterCleanup>,
     _observer: Task<()>,
 }
 
@@ -90,6 +97,13 @@ impl Workspace {
         self.running.is_some()
     }
 
+    pub(super) fn close_after_cleanup(&mut self) -> bool {
+        let Some(running) = &mut self.running else { return false };
+        running.request.cancel();
+        running.after_cleanup = Some(AfterCleanup::Close);
+        true
+    }
+
     fn ready(&self, cx: &App) -> bool {
         self.running.is_none() && self.offer.is_ok() && !self.prompt.read(cx).value().trim().is_empty()
     }
@@ -135,14 +149,14 @@ impl Workspace {
         s.browsing = false;
         match command {
             Command::Cancel => {
-                if let Some(running) = &page.running {
-                    if !running.request.cancel() {
-                        return;
+                if let Some(running) = &mut page.running {
+                    if running.request.cancel() {
+                        running.after_cleanup = Some(AfterCleanup::Cancel);
                     }
-                    s.message = "Image generation cancelled. No draft created.".into();
+                } else {
+                    s.generation = None;
+                    s.controls.handle(Control::CheckArtwork, cx).focus(w, cx);
                 }
-                s.generation = None;
-                s.controls.handle(Control::CheckArtwork, cx).focus(w, cx);
             }
             _ if page.running.is_some() || Studio::single_row_only(w) => return,
             Command::Check => s.run_job(Job::CheckArtwork, w, cx),
@@ -205,6 +219,7 @@ impl Workspace {
                     });
                     page.running = Some(Running {
                         request,
+                        after_cleanup: None,
                         _observer: observer,
                     });
                     s.controls.handle(Control::Generation(Command::Cancel), cx).focus(w, cx);
@@ -217,8 +232,20 @@ impl Workspace {
 
     fn finish(s: &mut Studio, result: Result<String, ActionError>, w: &mut Window, cx: &mut Context<Studio>) {
         let Some(page) = &mut s.generation else { return };
-        page.running = None;
+        let after_cleanup = page.running.take().and_then(|running| running.after_cleanup);
         s.browsing = false;
+        if let Some(next) = after_cleanup {
+            s.generation = None;
+            match next {
+                AfterCleanup::Close => s.execute(Action::Close, w, cx),
+                AfterCleanup::Cancel => {
+                    s.message = "Image generation cancelled. No draft created.".into();
+                    s.controls.handle(Control::CheckArtwork, cx).focus(w, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         match result {
             Ok(id) => {
                 s.generation = None;
@@ -247,6 +274,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
     let p = s.palette;
     let narrow = w.viewport_size().width < px(480.);
     let running = page.running();
+    let stopping = page.running.as_ref().is_some_and(|run| run.after_cleanup.is_some());
     let mut button = |command: Command, label: &'static str, cx: &mut Context<Studio>| {
         ControlSpec::new(
             format!("generation-{command:?}"),
@@ -255,7 +283,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             Action::Generation(command),
         )
         .primary(command == Command::Generate)
-        .enabled(!s.busy && (command != Command::Generate || page.ready(cx)))
+        .enabled(!s.busy && !stopping && (command != Command::Generate || page.ready(cx)))
         .draw(&mut s.controls, p, command != Command::Cancel, w, cx)
         .px(px(if narrow { 7. } else { 12. }))
     };
@@ -304,7 +332,9 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
         .child(
             status(
                 "generation-title",
-                if running {
+                if stopping {
+                    "Finishing cleanup…"
+                } else if running {
                     "Generating wallpaper…"
                 } else {
                     "Generate a wallpaper"
@@ -346,7 +376,9 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
                 .map(|d| match &recipient {
                     Ok(label) => d
                         .child(status("generation-recipient", label.clone()).font_weight(p.interface.emphasis()))
-                        .child(if running {
+                        .child(if stopping {
+                            "Removing temporary files."
+                        } else if running {
                             "Generating from your prompt and any chosen reference image."
                         } else {
                             "Generate sends your prompt and any chosen reference image to this destination."

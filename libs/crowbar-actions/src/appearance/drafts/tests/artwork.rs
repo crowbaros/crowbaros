@@ -199,6 +199,7 @@ fn an_unrelated_unverified_or_refused_result_cannot_publish_a_draft() {
         ("link", json!(null)),
         ("error", json!("error")),
         ("error", json!("cancelled")),
+        ("error", json!("refused")),
     ] {
         let generation = ArtworkGeneration::new(&offer, "Moonlight".to_owned(), None);
         thread::scope(|scope| {
@@ -219,6 +220,9 @@ fn an_unrelated_unverified_or_refused_result_cannot_publish_a_draft() {
             });
             let error = generate_artwork(&session.paths, &generation, &|| false).unwrap_err();
             assert!(!error.message.contains("private details"));
+            if key == "error" && value == "refused" {
+                assert_eq!(error.kind, ErrorKind::Conflict);
+            }
             assert!(!server.join().unwrap().exists());
         });
         assert!(summaries(&session.paths).unwrap().is_empty(), "{key}");

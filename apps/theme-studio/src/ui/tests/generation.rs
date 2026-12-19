@@ -27,9 +27,13 @@ struct Session {
 impl Session {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+        Self::for_store(dir, &store)
+    }
+
+    fn for_store(dir: tempfile::TempDir, store: &ThemeStore) -> Self {
         let root = dir.path();
-        let store = ThemeStore::new(root.join("config"), root.join("system"));
-        let mut paths = AppearancePaths::from(&store);
+        let mut paths = AppearancePaths::from(store);
         let listener = fixture::bind(&mut paths, root.join("lever")).unwrap();
         let reference = root.join("Coastal colors.png");
         image::RgbImage::from_pixel(32, 18, image::Rgb([25, 146, 184]))
@@ -211,7 +215,8 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
 }
 
 #[gpui::test]
-fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &mut TestAppContext) {
+async fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     cx.update(init);
     for (pointer, closing) in [(true, false), (false, false), (false, true)] {
         let session = Session::new();
@@ -270,6 +275,7 @@ fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &mut Te
             }
             server.join().unwrap();
         });
+        cx.condition(&studio, |s, _| s.generation.is_none()).await;
         cx.run_until_parked();
         cx.read(|cx| {
             let s = studio.read(cx);
@@ -281,6 +287,64 @@ fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &mut Te
         assert!(drafts::summaries(&session.paths).unwrap().is_empty());
         session.unchanged();
     }
+}
+
+#[gpui::test]
+async fn the_last_window_waits_for_private_artwork_cleanup_even_after_escape(cx: &mut TestAppContext) {
+    const CHILD: &str = "CROWBAR_TEST_ARTWORK_CLOSE";
+    let Ok(keys_to_close) = std::env::var(CHILD) else {
+        for keys in ["ctrl-q", "escape ctrl-q"] {
+            let root = tempfile::tempdir().unwrap();
+            let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+            let _writer = store.lock_appearance().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ui::tests::generation::the_last_window_waits_for_private_artwork_cleanup_even_after_escape",
+                ])
+                .env(CHILD, keys)
+                .env("TMPDIR", root.path())
+                .env(crowbar_actions::root_helper::ENV_THREAD_ID, "opening-thread")
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
+            let drafts = store.config_dir().join("theme-drafts");
+            assert!(fs::read_dir(drafts).unwrap().next().is_none());
+            assert!(
+                !fs::read_dir(root.path()).unwrap().any(|e| e
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b"artwork-"))
+            );
+        }
+        return;
+    };
+    cx.executor().allow_parking();
+    cx.update(init);
+    let root = std::env::temp_dir();
+    let store = ThemeStore::new(root.join("config"), root.join("system"));
+    let session = Session::for_store(tempfile::tempdir().unwrap(), &store);
+    let (studio, cx) = session.open(cx, true);
+    let status = fixture::provider();
+    session.check(cx, &status, false);
+    cx.simulate_input("Shoreline");
+    cx.run_until_parked();
+    let peer = session.serve(&status);
+    click(cx, "Generate");
+    let request = peer.join().unwrap();
+    assert_eq!(request["prompt"], "Shoreline");
+    let drafts = store.config_dir().join("theme-drafts");
+    let until = Instant::now() + WAIT;
+    while !fs::read_dir(&drafts).is_ok_and(|mut entries| entries.next().is_some()) {
+        assert!(Instant::now() < until, "waiting for draft staging");
+        thread::sleep(Duration::from_millis(5));
+    }
+    keys(cx, &keys_to_close);
+    cx.condition(&studio, |s, _| s.generation.is_none()).await;
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    session.unchanged();
 }
 
 #[gpui::test]

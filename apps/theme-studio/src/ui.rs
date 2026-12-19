@@ -891,6 +891,14 @@ impl Studio {
             return false;
         }
         self.cancel_color_drag(w, cx);
+        if self
+            .generation
+            .as_mut()
+            .is_some_and(generation::Workspace::close_after_cleanup)
+        {
+            cx.notify();
+            return false;
+        }
         self.import = None;
         self.comparison = None;
         self.generation = None;

@@ -749,16 +749,17 @@ Lever resolves the image generation capability. If it is off, unavailable
 or ambiguous, Theme Studio points to Lever Settings and offers the local
 procedural generator. Checking sends no thread history, prompt or image.
 
-A ready response identifies the Provider and Model or the Harness
-instance. The action returns the resolved target and an offer digest
-covering that target, the local thread hint and the Provider endpoint
-and credential name when present. The digest identifies a disclosure.
-It grants no access.
+A ready response names the Model and either the Provider and its
+endpoint or the Harness instance. The action returns that destination
+and an offer digest covering the target, the calling thread if any,
+and the Provider endpoint and credential name when present. The digest
+identifies a disclosure. It grants no access. A person using Theme
+Studio checks the destination directly even when an Agent opened the app.
 Theme Studio shows the recipient, prompt and optional reference before
 the person chooses **Generate**. The terminal takes the same offer.
 A fresh check on the generation connection must match before the action
-sends `generate-image`. It names the backend and the resolved Model when
-available and requests 16:9. Only the explicit prompt and one optional
+sends `generate-image`. It names the backend and the resolved Model and
+requests 16:9. Only the explicit prompt and one optional
 chosen image supply context. No Agent thread starts.
 
 The action supplies a unique request ID and a new output path in a
@@ -769,7 +770,8 @@ format, dimensions and digest and uses the local draft picture decoder.
 The temporary output goes away on success or failure. Cancel, Escape,
 window close and terminal interruption signal cancellation. The worker
 checks for cancellation while waiting, sends `cancel-capability` for
-this request and ignores late results. Cancellation and publication
+this request and ignores late results. Studio keeps the window open until
+the worker removes its temporary files. Cancellation and publication
 compete for a single decision immediately before the draft store's
 atomic rename. A cancelled request cannot publish a draft.
 
