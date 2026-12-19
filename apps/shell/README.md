@@ -670,6 +670,11 @@ historical behavior evidence, not a current Fedora workflow.
   thread's mode. A long Model name shortens without cutting into the
   effort. The attachment, sharing and send buttons move below these
   controls when space is tight. Either control opens the picker.
+  Before the list loads, the drawer uses a saved Model name when
+  available. It makes simple names such as `big-pickle` readable as
+  **Big Pickle** and keeps version numbers and opaque IDs intact.
+  When the list arrives, the label and tooltip follow the selected
+  Model even if the pointer stays still. The mode control stays put.
   Each harness has a name and a mark. The Harness, Provider and Model
   lists sit side by side. In a narrow drawer the harnesses sit above
   the providers and Models.

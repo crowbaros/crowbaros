@@ -223,10 +223,8 @@ impl Tip {
             palette,
         }
     }
-}
 
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn element(&self) -> Div {
         let p = self.palette;
         div().pt(px(6.)).child(
             div()
@@ -242,6 +240,12 @@ impl Render for Tip {
                 .text_color(rgb(p.text))
                 .child(self.label.clone()),
         )
+    }
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.element()
     }
 }
 
