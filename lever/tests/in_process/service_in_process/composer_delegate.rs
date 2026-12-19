@@ -18,19 +18,7 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
     }
 }
 
-fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
-    let cwd = dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path) = build_with_config(
-        dir,
-        full_capabilities(),
-        None,
-        HarnessConfig {
-            id: "fake".into(),
-            name: "Fake OpenCode".into(),
-            kind: HarnessKind::OpenCode,
-            ..fake_config()
-        },
-    );
+pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
     let add_reviewer = svc
         .handle_request(
             1,
@@ -45,29 +33,25 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
                     "program": "/bin/true"
                 }
             }),
-            &mut log,
+            log,
         )
         .reply
         .unwrap();
     assert_eq!(add_reviewer["reply"], "instance", "{add_reviewer}");
 
     let read_reviewer = json!({"op":"models","instance":"review-codex","cwd":cwd});
-    assert!(
-        svc.handle_request(3, true, false, &read_reviewer, &mut log)
-            .reply
-            .is_none()
-    );
+    assert!(svc.handle_request(3, true, false, &read_reviewer, log).reply.is_none());
     handle.push_events([
         HarnessEvent::Initialized,
         HarnessEvent::ModelsProbed {
-            cwd: cwd.clone(),
+            cwd: cwd.to_string(),
             result: Ok(multi_model_catalog(
                 &[("gpt-5.4", "GPT 5.4"), ("gpt-5.4-mini", "GPT 5.4 Mini")],
                 "gpt-5.4",
             )),
         },
         HarnessEvent::EffortsProbed {
-            target: EffortTarget::new(&cwd, "gpt-5.4"),
+            target: EffortTarget::new(cwd, "gpt-5.4"),
             result: Ok(vec![
                 EffortOption {
                     id: "low".into(),
@@ -80,15 +64,30 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
             ]),
         },
         HarnessEvent::EffortsProbed {
-            target: EffortTarget::new(&cwd, "gpt-5.4-mini"),
+            target: EffortTarget::new(cwd, "gpt-5.4-mini"),
             result: Ok(vec![EffortOption {
                 id: "high".into(),
                 name: "High".into(),
             }]),
         },
     ]);
-    svc.on_harness_readable(&mut log);
+    svc.on_harness_readable(log);
+}
 
+fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
+    let cwd = dir.0.to_str().unwrap().to_owned();
+    let (mut svc, handle, mut log, db_path) = build_with_config(
+        dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            id: "fake".into(),
+            name: "Fake OpenCode".into(),
+            kind: HarnessKind::OpenCode,
+            ..fake_config()
+        },
+    );
+    add_reviewer(&mut svc, &handle, &mut log, &cwd);
     let sent = svc
         .handle_request(
             1,

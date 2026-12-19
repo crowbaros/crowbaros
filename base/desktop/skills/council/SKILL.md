@@ -16,6 +16,9 @@ Use the members the person chose for this review or named in their
 standing instructions. A personal council skill takes precedence.
 
 Call the Crowbar tool `review_targets` in the parent thread.
+If `targets` is empty, give the person the returned `message` and stop.
+Keep paths, internal IDs, access details and capacity counts out of
+failure reports.
 If fewer than three places are free, tell the person the council cannot
 start yet. Lever does not queue the group. Check again when a task
 finishes, without polling.

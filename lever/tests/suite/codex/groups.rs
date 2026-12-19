@@ -44,6 +44,44 @@ fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
     serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
 }
 
+const NO_PROFILE: &str = "No eligible profile is available for delegation. Choose another profile or try again later.";
+
+#[test]
+fn unavailable_delegation_keeps_profile_and_parent_details_out_of_tool_results() {
+    let dir = TempDir::new();
+    let mut spare = codex_instance("inactive-profile", "Inactive Profile", &dir.0.join("inactive"));
+    spare["enabled"] = json!(false);
+    let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![spare]);
+    let mut missing = give("missing", &["Check"]);
+    missing["arguments"]["assignments"][0]["instance"] = json!("inactive-profile");
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            {"name":"review_targets","arguments":{"instance":"inactive-profile"}},
+            {"name":"review_targets","arguments":{"instance":"/example/private/profile"}},
+            missing
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    assert_eq!(
+        result["replies"],
+        json!([
+            {"targets":[],"message": NO_PROFILE},
+            {"error": NO_PROFILE},
+            {"error": NO_PROFILE}
+        ])
+    );
+    assert_eq!(
+        store(&lever)
+            .query_row("SELECT COUNT(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(!dir.0.join("review-opened").exists());
+}
+
 #[test]
 fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() {
     let dir = TempDir::new();
@@ -68,7 +106,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         &mut peer,
         &parent,
         json!([
-            targets, research, filtered, pair, targets, research, pair, extra, forged
+            targets, research, filtered, targets, pair, targets, research, pair, extra, forged
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
@@ -76,6 +114,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     let [
         empty,
         question,
+        unavailable,
         partial,
         group,
         full,
@@ -101,7 +140,9 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
             .iter()
             .any(|t| t["instance"] == "fixture" && t["status"] == "available")
     );
-    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &one), (full, 3, &all)] {
+    assert_eq!(unavailable, &json!({"targets":[],"message": NO_PROFILE}));
+    assert!(one.get("capacity").is_none());
+    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &all), (full, 3, &all)] {
         assert!(legacy.get("capacity").is_none());
         let mut expected = legacy.clone();
         expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
@@ -330,7 +371,7 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
         assert!(item["error"].is_string(), "{replies}");
     }
     let reasons = replies["replies"][0]["error"].as_str().unwrap();
-    assert!(reasons.contains("harness") && reasons.contains("effort"), "{reasons}");
+    assert_eq!(reasons, NO_PROFILE);
     let valid = give("inspect", &["One", "Two", "Three"]);
     db.execute_batch(
         "CREATE TRIGGER prevent_second BEFORE INSERT ON tasks WHEN NEW.position=1
@@ -339,7 +380,10 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
     .unwrap();
     let n = send_calls(&dir.0, &mut peer, &parent, json!([valid]));
     let blocked = tool_results(&mut peer, &parent, n);
-    assert!(blocked["replies"][0]["error"].is_string(), "{blocked}");
+    assert_eq!(
+        blocked["replies"],
+        json!([{"error":"Lever could not read or save this task. Try again later."}])
+    );
     db.execute_batch("DROP TRIGGER prevent_second").unwrap();
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))

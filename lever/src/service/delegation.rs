@@ -30,6 +30,14 @@ pub(super) struct DelegateCheck<'a> {
     pub(super) result: Option<&'a ProjectResult>,
 }
 
+pub(super) const NO_ELIGIBLE_PROFILE: &str =
+    "No eligible profile is available for delegation. Choose another profile or try again later.";
+
+pub(super) enum ReviewRequester {
+    Person,
+    Agent,
+}
+
 pub(super) enum ReviewDelivery {
     Wait,
     Hold,
@@ -633,6 +641,7 @@ impl Service {
     pub(super) fn plan_reviews(
         &self,
         request: &ReviewGroup,
+        requester: ReviewRequester,
         parent: &ThreadMeta,
         folders: &ReviewFolders,
         result: &ProjectResult,
@@ -668,7 +677,10 @@ impl Service {
         }
         let count = plans.len() - refusals.len();
         if count == 0 {
-            return Err(refused(&refusals.join("\n")));
+            return Err(match requester {
+                ReviewRequester::Person => refused(&refusals.join("\n")),
+                ReviewRequester::Agent => refused(NO_ELIGIBLE_PROFILE),
+            });
         }
         self.review_capacity(&request.thread)?.require(count)?;
         Ok((plans, directory.folders.map(FolderFingerprint::checked)))

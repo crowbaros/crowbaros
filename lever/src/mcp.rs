@@ -539,7 +539,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List read-only review and research choices for this folder, even outside a project. capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
+            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),

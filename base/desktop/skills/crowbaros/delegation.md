@@ -12,6 +12,10 @@ instance, Model and effort. If access cannot be verified, ask the person
 to choose and confirm a compatible mode. Never widen access or substitute
 a target to work around a refusal.
 
+If `targets` is empty, give the person the returned `message` and stop.
+When delegation cannot start, keep folder paths, internal IDs, access
+details and capacity counts out of the explanation.
+
 Use the `delegate` schema for the arguments. A self-contained brief is
 enough. Include a completion condition or stopping point when it matters.
 A verified parent can read those conditions after a move or restart.

@@ -2629,7 +2629,13 @@ and report cannot authorize a review.
    [the choices for this project](#review-targets). Use an available
    instance, Model and effort exactly as listed.
 
-   The bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
+   If no choice is available, including after an instance filter, the
+   bridge returns just an empty `targets` list and a `message` for the
+   person. An unknown instance returns the same message as an error.
+   Keep folder paths, internal IDs, access details and capacity out of
+   the explanation. Ask before choosing a different profile.
+
+   With an available choice the bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
    when one of this parent’s three places is taken. Each attached child
    with an active assignment or a running or queued follow-up counts
    once across all review and research groups. Filtering by `instance`
@@ -2679,9 +2685,11 @@ and report cannot authorize a review.
    ```
 
    Lever refuses the whole request for malformed input, a policy
-   violation or insufficient capacity. If no reviewer can run, the
-   error lists the reasons. Otherwise Lever records the group and
-   first turns together before any launch. A failed launch ends only
+   violation or insufficient capacity. If all the requested profiles
+   are unavailable, the bridge tells the person to choose another
+   profile or try again later. The terminal can show the individual
+   reasons. Otherwise Lever records the group and first turns together
+   before any launch. A failed launch ends only
    its own task. Reordering the assignments changes the request and
    needs a new key.
 
