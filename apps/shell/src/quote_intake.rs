@@ -512,6 +512,102 @@ mod tests {
         assert!(!allowed(1003, 1001, None));
     }
 
+    #[gpui::test]
+    fn attaching_filters_text_only_threads_and_never_stages_before_confirmation(cx: &mut gpui::TestAppContext) {
+        use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+        use gpui::{Role, VisualTestContext, px, size};
+        let path = temp_sock("attach");
+        let (tx, mut rx) = channel();
+        start(&path, None, tx).unwrap();
+        let peer = path.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let client = std::thread::spawn(move || {
+            let request = QuoteRequest::Submit {
+                text: Some("/work/photo.png".into()),
+                images: Vec::new(),
+                metadata: QuoteMetadata {
+                    app: Some("com.crowbaros.Viewer".into()),
+                    ..Default::default()
+                },
+            };
+            crowbar_protocol::quote::offer_to(&peer, request, QuoteOffer::VisibleImage, || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                crowbar_ui::quote::png(&image::RgbaImage::new(12, 9), "Visible image")
+            })
+        });
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        cx.update(crowbar_ui::bind_text_input_keys);
+        let model = crate::tests::test_model(Default::default(), cx);
+        model.update(cx, |m, _| {
+            m.agent = crate::agent::connected_controller();
+            m.agent.handle_event(parse_agent_event(&serde_json::json!({
+                "event": "threads",
+                "threads": [
+                    {"thread":"main","title":"Main work","cwd":"/work"},
+                    {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"main","turn":2,"independent":false,"context":"handoff"}}
+                ]
+            })).unwrap());
+        });
+        let item = next(&mut rx);
+        cx.update(|cx| crate::global_quote::handle_quote_intake(&model, item, cx));
+        let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        let destinations = |win: &mut VisualTestContext| {
+            win.simulate_keystrokes("ctrl-p");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(tree.controls.iter().any(|c| c.name.starts_with("Main work,")));
+            let has_side = tree.controls.iter().any(|c| c.name.starts_with("Word choices,"));
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            has_side
+        };
+        assert!(destinations(&mut win));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let scale = win.update(|w, _| w.scale_factor());
+        let attach = crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Button, "Attach visible image")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        win.simulate_click(attach, Default::default());
+        win.run_until_parked();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        client.join().unwrap().unwrap();
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Image, "Visible image · 12 × 9")
+                .is_some()
+        );
+        assert!(!destinations(&mut win));
+        win.simulate_keystrokes("ctrl-i");
+        win.run_until_parked();
+        assert!(destinations(&mut win));
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Image, "Visible image · 12 × 9")
+                .is_none()
+        );
+        win.simulate_keystrokes("ctrl-i");
+        win.run_until_parked();
+        assert!(!destinations(&mut win));
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.update(cx, |m, _| {
+            let id = m.agent.primary_quoted_target().unwrap();
+            m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(id)));
+            let quotes = m.agent.render_snapshot().staged_quotes;
+            assert_eq!(quotes.len(), 1);
+            assert_eq!(quotes[0].images.len(), 1);
+            assert_eq!(quotes[0].images[0].width, 12);
+        });
+        let _ = fs::remove_file(path);
+    }
+
     #[test]
     fn the_popover_gets_no_pixels_until_it_requests_an_offered_snapshot() {
         let path = temp_sock("offer");
