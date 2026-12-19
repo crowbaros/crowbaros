@@ -175,6 +175,12 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
     false
 }
 
+fn withhold_act_detail(title: Option<&str>, previous: Option<&str>, replaces_detail: bool) -> bool {
+    title.is_some_and(crate::mcp::private_tool_detail)
+        || previous.is_some_and(crate::mcp::private_tool_detail)
+        || (!replaces_detail && title.or(previous).is_none_or(crate::mcp::is_placeholder_act_title))
+}
+
 /// Redacts an act detail at the SQLite persistence boundary if it contains a
 /// raw base64 PNG or JPEG image payload (SQLite never stores image payloads).
 pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {

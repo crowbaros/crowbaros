@@ -604,6 +604,14 @@ pub(crate) fn image_tool_title(title: &str) -> bool {
             .any(|suffix| crowbar_protocol::lever::names_tool(suffix, TOOL_GENERATE_IMAGE))
 }
 
+pub(crate) fn is_placeholder_act_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("tool")
+        || trimmed.eq_ignore_ascii_case("act")
+        || trimmed.eq_ignore_ascii_case("mcp")
+}
+
 pub(crate) fn private_tool_detail(title: &str) -> bool {
     image_tool_title(title)
         || title

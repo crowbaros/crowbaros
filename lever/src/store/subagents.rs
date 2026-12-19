@@ -405,10 +405,11 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query subagent act: {e}"))?;
 
-        let personal = patch.title.is_some_and(crate::mcp::private_tool_detail)
-            || existing
-                .as_ref()
-                .is_some_and(|act| crate::mcp::private_tool_detail(&act.2));
+        let personal = super::withhold_act_detail(
+            patch.title,
+            existing.as_ref().map(|act| act.2.as_str()),
+            patch.replace_detail,
+        );
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
