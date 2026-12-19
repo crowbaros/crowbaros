@@ -12,6 +12,13 @@ pub struct PixelRect {
 }
 
 impl PixelRect {
+    pub fn fits_inside(self, width: u32, height: u32) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width <= width.saturating_sub(self.x)
+            && self.height <= height.saturating_sub(self.y)
+    }
+
     pub fn sample_bgra(self, pixels: &[u8], at: Point) -> Option<u32> {
         if self.width == 0
             || self.height == 0
@@ -138,5 +145,27 @@ impl Aspect {
         let space_y = if dy < 0. { start.1 } else { h - start.1 };
         let length = dx.abs().max(dy.abs() * ratio).min(space_x).min(space_y * ratio);
         (start.0 + length.copysign(dx), start.1 + (length / ratio).copysign(dy))
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A renderable crop contains at least one pixel and both exclusive edges fit, even for overflowing inputs.
+    #[kani::proof]
+    fn valid_crops_are_exactly_nonempty_subrectangles() {
+        let r = PixelRect {
+            x: kani::any(),
+            y: kani::any(),
+            width: kani::any(),
+            height: kani::any(),
+        };
+        let width: u32 = kani::any();
+        let height: u32 = kani::any();
+        let right = u64::from(r.x) + u64::from(r.width);
+        let bottom = u64::from(r.y) + u64::from(r.height);
+        let inside = r.width != 0 && r.height != 0 && right <= u64::from(width) && bottom <= u64::from(height);
+        assert_eq!(r.fits_inside(width, height), inside);
     }
 }

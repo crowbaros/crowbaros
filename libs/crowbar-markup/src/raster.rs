@@ -14,13 +14,7 @@ impl Picture {
     pub fn render(&self) -> Result<Arc<RgbaImage>> {
         let c = self.crop;
         let extent = self.extent();
-        ensure!(
-            c.width > 0
-                && c.height > 0
-                && c.width <= extent.width.saturating_sub(c.x)
-                && c.height <= extent.height.saturating_sub(c.y),
-            "Crop outside the image"
-        );
+        ensure!(c.fits_inside(extent.width, extent.height), "Crop outside the image");
         let mut image = if let Some(grid) = &self.grid {
             Arc::new(grid.pixels(&self.source, c))
         } else if self.source.dimensions() == (c.width, c.height) {
