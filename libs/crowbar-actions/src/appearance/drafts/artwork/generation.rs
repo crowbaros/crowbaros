@@ -69,7 +69,7 @@ impl ArtworkGeneration {
         };
         let Some(text) = path
             .to_str()
-            .filter(|s| path.is_absolute() && !s.chars().any(char::is_control))
+            .filter(|s| path.is_absolute() && !s.contains(crowbar_protocol::lever::UpdateProject::unsafe_character))
         else {
             return Err(ActionError::invalid_input(
                 "Choose an absolute path to a reference image.",
@@ -95,7 +95,7 @@ pub fn generate_artwork(
     }
     let reference_images = generation.validate()?;
     let (status, mut stream) = query(paths, Instant::now() + CHECK_TIMEOUT).map_err(|_| unavailable())?;
-    let offer = status.confirm(&generation.offer)?;
+    let offer = super::ArtworkResult::confirm(&status, &generation.offer)?;
     let (backend, model) = offer.route();
     let staging = tempfile::Builder::new()
         .prefix("artwork-")
@@ -117,6 +117,7 @@ pub fn generate_artwork(
         size: None,
         output_path: Some(output.to_str().ok_or_else(unavailable)?.to_owned()),
         provider: Some(backend.to_owned()),
+        expected_provider: super::resolved_provider(&status).cloned().map(Box::new),
         model: model.map(str::to_owned),
     });
     if cancelled() {

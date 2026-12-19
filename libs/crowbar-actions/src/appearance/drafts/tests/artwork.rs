@@ -54,6 +54,7 @@ impl Session {
         let request = peer.read_frame_before::<Value>(until).unwrap();
         assert_eq!(request["op"], "generate-image");
         assert_eq!(request["aspect_ratio"], "16:9");
+        assert_eq!(request["expected_provider"], status["image_generation"]["providers"][0]);
         assert_eq!(request["prompt"], "Moonlight");
         assert!(request.get("reference_images").is_none());
         let mut image = fixture::generated(&request, &ONE_BLUE_PIXEL_PNG, 1, 1).unwrap();
@@ -87,6 +88,23 @@ fn availability_requires_an_unambiguous_resolved_target_and_usable_settings() {
     for (field, invalid) in [("model", ""), ("provider_name", "bad\nname"), ("provider", " ")] {
         let mut status = fixture::provider();
         status["image_generation"]["resolved"][field] = json!(invalid);
+        assert_eq!(session.status(&status), ArtworkResult::Unavailable);
+    }
+    for (field, value) in [
+        ("enabled", json!(false)),
+        ("key_status", json!("locked")),
+        ("name", json!("Another Provider")),
+        ("base_url", json!("https://user@example.org")),
+    ] {
+        let mut status = fixture::provider();
+        status["image_generation"]["providers"][0][field] = value;
+        assert_eq!(session.status(&status), ArtworkResult::Unavailable);
+    }
+    let mut hidden = fixture::provider();
+    hidden["image_generation"]["resolved"]["model"] = json!("studio\u{202e}model");
+    assert_eq!(session.status(&hidden), ArtworkResult::Unavailable);
+    for (mut status, list) in [(fixture::provider(), "providers"), (fixture::harness(), "harnesses")] {
+        status["image_generation"][list] = json!([]);
         assert_eq!(session.status(&status), ArtworkResult::Unavailable);
     }
     let mut broken = fixture::provider();

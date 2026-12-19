@@ -108,7 +108,7 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
         (
             true,
             fixture::provider(),
-            "Provider Studio Images (studio) · Model coast-1",
+            "Provider Studio Images (studio) · Model coast-1 · https://example.org",
         ),
         (
             false,
@@ -170,6 +170,7 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
         if pointer {
             assert_eq!(request["reference_images"], json!([session.reference]));
             assert_eq!(request["provider"], "studio");
+            assert_eq!(request["expected_provider"], status["image_generation"]["providers"][0]);
             assert_eq!(request["model"], "coast-1");
         } else {
             assert!(request.get("reference_images").is_none());
@@ -483,7 +484,10 @@ fn a_small_window_keeps_the_recipient_and_send_action_together(cx: &mut TestAppC
     keys(cx, "tab tab");
     let tree = assert_window_tree(cx);
     let target = tree
-        .find(Role::Status, "Provider Studio Images (studio) · Model coast-1")
+        .find(
+            Role::Status,
+            "Provider Studio Images (studio) · Model coast-1 · https://example.org",
+        )
         .unwrap();
     assert!(!target.hidden);
     let send = tree.find(Role::Button, "Generate").unwrap();

@@ -11,8 +11,8 @@ use crate::{
 };
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
-    CapabilityAvailability, CapabilityResolvedTarget, CapabilityStatus, ClientRequest, Reply, is_valid_instance_id,
-    is_valid_model_id, read_reply,
+    CapabilityAvailability, CapabilityResolvedTarget, CapabilityStatus, ClientRequest, ProviderKeyStatus,
+    ProviderStatusWire, Reply, UpdateProject, check_base_url, is_valid_instance_id, is_valid_model_id, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -115,7 +115,7 @@ impl Returned {
                 return Err(stopped());
             }
             let (status, _) = query(paths, Instant::now() + timeout).map_err(|_| changed())?;
-            status.confirm(&self.offer)?;
+            ArtworkResult::confirm(&status, &self.offer)?;
             if cancelled() { Err(stopped()) } else { Ok(()) }
         };
         check(CHECK_TIMEOUT)?;
@@ -166,6 +166,8 @@ pub fn discard_artwork(paths: &AppearancePaths, expected: &DraftSummary) -> Resu
 pub struct ArtworkOffer {
     pub offer: String,
     pub target: CapabilityResolvedTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 impl ArtworkOffer {
@@ -176,7 +178,8 @@ impl ArtworkOffer {
                 provider_name,
                 model,
             } => {
-                format!("Provider {provider_name} ({provider}) · Model {model}")
+                let endpoint = self.endpoint.as_deref().unwrap_or_default();
+                format!("Provider {provider_name} ({provider}) · Model {model} · {endpoint}")
             }
             CapabilityResolvedTarget::Harness { instance, name } => {
                 format!("Harness {name} ({instance}) · Model chosen by the Harness")
@@ -228,15 +231,15 @@ impl ArtworkResult {
         format!("{reason} or use Generate for local wallpapers.")
     }
 
-    fn confirm(self, expected: &str) -> Result<ArtworkOffer, ActionError> {
-        match self {
+    fn confirm(status: &CapabilityStatus, expected: &str) -> Result<ArtworkOffer, ActionError> {
+        match Self::status(status).map_err(|_| changed())? {
             Self::Offered(offer) if offer.offer == expected => Ok(offer),
             _ => Err(changed()),
         }
     }
 
-    fn status(status: CapabilityStatus) -> Result<Self, FrameError> {
-        let image = status.image_generation;
+    fn status(status: &CapabilityStatus) -> Result<Self, FrameError> {
+        let image = &status.image_generation;
         if status.settings_error.is_some() {
             return Ok(Self::Unavailable);
         }
@@ -246,46 +249,74 @@ impl ArtworkResult {
             CapabilityAvailability::Unavailable => return Ok(Self::Unavailable),
             CapabilityAvailability::Ready => (),
         }
-        let Some(target) = image.resolved else {
+        let Some(target) = &image.resolved else {
             return Ok(Self::Unavailable);
         };
-        let (id, name, destination) = match &target {
+        let (id, name, destination) = match target {
             CapabilityResolvedTarget::Provider {
                 provider,
                 provider_name,
                 model,
             } => {
-                if !is_valid_model_id(model) {
+                let Some(destination) = resolved_provider(status) else {
+                    return Ok(Self::Unavailable);
+                };
+                if !is_valid_model_id(model)
+                    || model.contains(UpdateProject::unsafe_character)
+                    || &destination.name != provider_name
+                    || !destination.enabled
+                    || !matches!(
+                        destination.key_status,
+                        ProviderKeyStatus::Set | ProviderKeyStatus::NotRequired
+                    )
+                    || check_base_url(&destination.base_url).is_err()
+                {
                     return Ok(Self::Unavailable);
                 }
-                let destination = image
-                    .providers
-                    .iter()
-                    .find(|p| &p.id == provider)
-                    .map(|p| (p.kind, &p.base_url, &p.api_key_secret));
-                (provider, provider_name, destination)
+                (provider, provider_name, Some(destination))
             }
             CapabilityResolvedTarget::Harness { instance, name } => {
                 if image.providers.iter().any(|p| &p.id == instance) {
                     return Ok(Self::Ambiguous);
                 }
+                if !image
+                    .harnesses
+                    .iter()
+                    .any(|h| &h.instance == instance && &h.name == name && h.ready)
+                {
+                    return Ok(Self::Unavailable);
+                }
                 (instance, name, None)
             }
         };
-        if !is_valid_instance_id(id) || name.trim().is_empty() || name.chars().any(char::is_control) {
+        if !is_valid_instance_id(id) || name.trim().is_empty() || name.contains(UpdateProject::unsafe_character) {
             return Ok(Self::Unavailable);
         }
         let identity = serde_json::to_vec(&(thread_id_from_env(), &target, destination))?;
         let offer = format!("{:x}", Sha256::digest(identity));
-        Ok(Self::Offered(ArtworkOffer { offer, target }))
+        Ok(Self::Offered(ArtworkOffer {
+            offer,
+            target: target.clone(),
+            endpoint: destination.map(|p| p.base_url.clone()),
+        }))
     }
 }
 
-pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
-    query(paths, Instant::now() + CHECK_TIMEOUT).map_or(ArtworkResult::Unavailable, |(status, _)| status)
+fn resolved_provider(status: &CapabilityStatus) -> Option<&ProviderStatusWire> {
+    let image = &status.image_generation;
+    let CapabilityResolvedTarget::Provider { provider, .. } = image.resolved.as_ref()? else {
+        return None;
+    };
+    image.providers.iter().find(|p| &p.id == provider)
 }
 
-fn query(paths: &AppearancePaths, until: Instant) -> Result<(ArtworkResult, FramedStream), FrameError> {
+pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
+    query(paths, Instant::now() + CHECK_TIMEOUT)
+        .and_then(|(status, _)| ArtworkResult::status(&status))
+        .unwrap_or(ArtworkResult::Unavailable)
+}
+
+fn query(paths: &AppearancePaths, until: Instant) -> Result<(CapabilityStatus, FramedStream), FrameError> {
     let socket = paths.agent_socket.as_deref().ok_or(FrameError::Closed)?;
     let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
@@ -297,5 +328,5 @@ fn query(paths: &AppearancePaths, until: Instant) -> Result<(ArtworkResult, Fram
     else {
         return Err(FrameError::Closed);
     };
-    Ok((ArtworkResult::status(status)?, stream))
+    Ok((status, stream))
 }

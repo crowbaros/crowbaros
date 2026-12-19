@@ -70,7 +70,11 @@ fn artwork_discloses_the_resolved_target_or_explains_why_generation_is_unavailab
         (inactive("off"), "off", "off"),
         (inactive("unavailable"), "unavailable", "unavailable"),
         (inactive("ambiguous"), "ambiguous", "Automatic"),
-        (provider(), "offered", "Provider Studio Images (studio) · Model coast-1"),
+        (
+            provider(),
+            "offered",
+            "Provider Studio Images (studio) · Model coast-1 · https://example.org",
+        ),
         (harness(), "offered", "Harness Work (work)"),
     ] {
         let replies = std::slice::from_ref(&status);
@@ -150,6 +154,7 @@ fn direct_generation_pins_the_disclosed_target_and_keeps_the_artwork_private_unt
                     "aspect_ratio":"16:9","provider":backend,"output_path":request["output_path"]});
                 if let Some(model) = model {
                     expected["model"] = json!(model);
+                    expected["expected_provider"] = status["image_generation"]["providers"][0].clone();
                 }
                 if editing {
                     expected["reference_images"] = json!([reference]);
