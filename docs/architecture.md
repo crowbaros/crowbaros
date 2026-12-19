@@ -947,9 +947,17 @@ today from the deliveries that establish these guarantees.
   control group. Neither opening a folder nor arranging its windows
   authorizes reading the person's window contents.
 - **The shell owns a quote's destination.** Files, Editor, Transfer and Viewer
-  provide selected paths or text over the quote intake socket. The shell
-  shows the source and a separate choice of project, draft or thread.
-  It checks that choice against the current list before staging. Only
+  provide selected paths, text or images over the quote intake socket.
+  A bare Viewer quote offers its frozen raster on the same connection.
+  Only an explicit attachment request transfers the pixels. The shell
+  never opens a supplied path to make a preview. Screenshot uses the
+  same request validation, image normalization and floating Quote window
+  in process. Screenshot and Viewer flatten edits and crops with
+  `crowbar-markup` before handing them to Quote. Page, millisecond and
+  pixel coordinates stay with the source through review and staging.
+  The shell previews each attachment and lets the person choose a
+  project, draft or thread. It rechecks the destination and its support
+  for images when the person confirms staging. Only
   Send delivers it. A link back to the source is local to the shell
   session and follows a successful send to that thread. It needs a
   matching personal window ID and app and grants no access to contents.

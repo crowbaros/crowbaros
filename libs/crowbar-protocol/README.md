@@ -225,6 +225,22 @@ links none of what is here (`xtask` checks it,
   identifies its `transfer_completed` or `transfer_failed` event. Completed
   items appear in `recent` with sender `Browser Drop`.
 
+## Visual Quote
+
+[`quote`](src/quote.rs) accepts a one-based page, a playback position
+(`timestamp_ms`) or an ordered span ending at `timestamp_end_ms`. Milliseconds
+must fit exactly in a JSON safe integer. A `region` identifies a nonempty
+rectangle in source pixels before thumbnail scaling, with zero-based `x`
+and `y` measured from the top left. Both far edges are at most 16,384
+pixels and the area is at most 40 million pixels.
+
+A sender can include images in `submit` or offer a `visible_image` or `frame`
+with no pixels. After the ordinary acknowledgement, only an offer keeps
+the connection open. The shell asks once with `{"op":"attach"}` when the
+person chooses the attachment. The sender replies with one `QuoteImage`.
+Dismissal or a two-minute timeout releases an unused snapshot. Intake
+acceptance opens the preview. Staging and sending remain separate choices.
+
 ## Test
 
 ```sh
