@@ -18,7 +18,9 @@ pub(crate) use project_actions::{
 };
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
-use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, McpImageBlock};
+use crowbar_protocol::lever::{
+    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -28,8 +30,8 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LAUNCH_THREAD,
-    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_GENERATE_IMAGE, TOOL_KEY,
+    TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
     TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
     TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
@@ -177,6 +179,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_STOP_THREAD
             | TOOL_RUN_AS_ROOT
             | TOOL_RUN_AS_ROOT_IN_ORDER
+            | TOOL_GENERATE_IMAGE
     ) || !is_builtin_tool(tool)
     {
         BRIDGE_LONG_CALL_TIMEOUT
@@ -588,6 +591,37 @@ pub fn is_builtin_tool(name: &str) -> bool {
             .collect()
     });
     is_main_tool(name) || NAMES.contains(name)
+}
+
+pub(crate) fn image_tool_title(title: &str) -> bool {
+    let name = title.trim().to_ascii_lowercase();
+    name == TOOL_GENERATE_IMAGE || crowbar_protocol::lever::names_tool(&name, TOOL_GENERATE_IMAGE)
+}
+
+pub(crate) fn private_tool_detail(title: &str) -> bool {
+    image_tool_title(title) || crowbar_protocol::lever::is_personal_word_action(title)
+}
+
+fn generate_image_tool_definition() -> Value {
+    json!({
+        "name": TOOL_GENERATE_IMAGE,
+        "description": "Generate an image or edit the given reference images. Use absolute paths. Omit output_path for Lever's generated-images folder. Sends the prompt and references to the selected Model and may incur charges. Requires a writable turn outside plan mode.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type":"string", "minLength":1, "maxLength":MAX_IMAGE_PROMPT_BYTES},
+                "reference_images": {"type":"array", "maxItems":MAX_REFERENCE_IMAGES, "items":{"type":"string"}},
+                "aspect_ratio": {"type":"string"},
+                "size": {"type":"string"},
+                "output_path": {"type":"string"},
+                "provider": {"type":"string"},
+                "model": {"type":"string"}
+            },
+            "required": ["prompt"],
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+    })
 }
 
 /// What a call to one of the OS actions Lever serves shows the person: its
@@ -1297,7 +1331,8 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
-        }
+        },
+        generate_image_tool_definition()
     ])
 }
 
@@ -1402,7 +1437,11 @@ where
             tool,
             arguments,
             meta_session,
-        } => Some(tool_response(id, on_tool_call(tool, arguments, meta_session))),
+        } => Some(tool_response(
+            id,
+            on_tool_call(tool, arguments, meta_session),
+            tool == TOOL_GENERATE_IMAGE,
+        )),
         ToolEvent::List(id) => Some(list_response(id, &on_list_extra_tools())),
         ToolEvent::Cancel(_) => None,
     })
@@ -1560,7 +1599,7 @@ fn list_response(id: &Value, extra: &[Value]) -> Value {
     })
 }
 
-fn tool_response(id: &Value, outcome: ToolCallOutcome) -> Value {
+fn tool_response(id: &Value, outcome: ToolCallOutcome, generated_image: bool) -> Value {
     let mut content = Vec::new();
     if !outcome.text.is_empty() || outcome.image.is_none() {
         content.push(json!({ "type": "text", "text": outcome.text }));
@@ -1572,14 +1611,21 @@ fn tool_response(id: &Value, outcome: ToolCallOutcome) -> Value {
             "mimeType": img.mime_type
         }));
     }
-    json!({
+    let mut response = json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": {
             "content": content,
             "isError": !outcome.ok
         }
-    })
+    });
+    if generated_image
+        && outcome.ok
+        && let Ok(metadata @ Value::Object(_)) = serde_json::from_str(&outcome.text)
+    {
+        response["result"]["structuredContent"] = metadata;
+    }
+    response
 }
 
 fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<(), String> {
@@ -1807,6 +1853,19 @@ mod tests {
     }
 
     #[test]
+    fn generate_image_is_external_and_requires_long_call_deadline() {
+        assert!(is_builtin_tool(TOOL_GENERATE_IMAGE));
+        assert!(!AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_GENERATE_IMAGE));
+        assert_eq!(call_timeout(TOOL_GENERATE_IMAGE), BRIDGE_LONG_CALL_TIMEOUT);
+        let definition = generate_image_tool_definition();
+        assert_eq!(definition["inputSchema"]["required"], json!(["prompt"]));
+        assert_eq!(
+            definition["inputSchema"]["properties"]["reference_images"]["maxItems"],
+            4
+        );
+    }
+
+    #[test]
     fn stdio_protocol_handles_discover_initialize_list_and_call() {
         let input = [
             r#"{"jsonrpc":"2.0","id":"probe-1","method":"server/discover","params":{}}"#,
@@ -1932,6 +1991,41 @@ mod tests {
             Some("/tmp/demo")
         );
         assert_eq!(format_make_project_detail(&json!({"name": "   "}), home), None);
+    }
+
+    #[test]
+    fn generated_images_return_structured_metadata_with_or_without_a_preview() {
+        let input = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"generate_image",
+            "arguments":{"prompt":"cat"}}})
+        .to_string()
+            + "\n";
+        let metadata = json!({"path":"/tmp/image.png","width":32,"height":64,"provider":"local","model":"fixture"});
+        for preview in [
+            None,
+            Some(McpImageBlock {
+                mime_type: "image/png".into(),
+                data: "fixture".into(),
+            }),
+        ] {
+            let mut out = Vec::new();
+            serve_stdio(input.as_bytes(), &mut out, |tool, _, _| {
+                assert_eq!(tool, TOOL_GENERATE_IMAGE);
+                ToolCallOutcome {
+                    ok: true,
+                    text: metadata.to_string(),
+                    image: preview.clone(),
+                }
+            })
+            .unwrap();
+            let response: Value = serde_json::from_slice(&out).unwrap();
+            let result = &response["result"];
+            assert_eq!(result["structuredContent"], metadata);
+            assert_eq!(result["content"][0]["text"], metadata.to_string());
+            assert_eq!(
+                result["content"].as_array().unwrap().len(),
+                1 + usize::from(preview.is_some())
+            );
+        }
     }
 
     #[test]

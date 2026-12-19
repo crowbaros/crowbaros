@@ -1,3 +1,5 @@
+mod generate_image;
+
 use crate::common;
 
 use base64::Engine as _;

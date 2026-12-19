@@ -1,5 +1,6 @@
 use super::Service;
 use super::action_worker::CapabilityJob;
+use super::own_act::ImageAct;
 use super::wire::{RequestOutcome, error_outcome, ok_reply};
 use crate::image_gen::{
     self, DirectProviderSpec, HttpTimeouts, ImageGenError, ImageGenErrorKind, ValidatedImageRequest,
@@ -46,17 +47,12 @@ impl Service {
     pub(super) fn submit_direct_image_generation(
         &mut self,
         peer_id: u64,
-        thread: Option<(String, u64)>,
+        act: Option<ImageAct>,
         prepared: PreparedImageGeneration,
     ) -> Result<String, ImageGenError> {
-        let (thread_id, turn) = match thread {
-            Some((tid, turn)) => (Some(tid), Some(turn)),
-            None => (None, None),
-        };
         self.start_image_generation_worker(CapabilityJob {
             peer_id,
-            thread_id,
-            turn,
+            act,
             store_dir: prepared.store_dir,
             spec: prepared.spec,
             request: prepared.request,

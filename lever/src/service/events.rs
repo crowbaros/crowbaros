@@ -86,6 +86,9 @@ impl Service {
                 if !opening {
                     effects
                         .broadcasts
+                        .extend(self.stop_images_on_mode_change(&thread_id, &mode, log));
+                    effects
+                        .broadcasts
                         .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
                 }
                 match self
@@ -1185,6 +1188,9 @@ impl Service {
             if prompt_sent && !settling_mode {
                 effects
                     .broadcasts
+                    .extend(self.stop_images_on_mode_change(thread_id, &mode, log));
+                effects
+                    .broadcasts
                     .extend(self.stop_incompatible_reviews(thread_id, &mode, log));
                 self.record().session_mode(thread_id, &mode, log);
                 effects.broadcasts.push(thread_updated(
@@ -1506,7 +1512,7 @@ impl Service {
             return Effects::default();
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
-        if title.is_some_and(crate::fulcrum::is_input_tool_title) {
+        if title.is_some_and(|t| crate::fulcrum::is_input_tool_title(t) || crate::mcp::image_tool_title(t)) {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
@@ -1625,7 +1631,7 @@ impl Service {
         broadcasts.extend(self.record().handoff_delivered(thread_id, log));
         broadcasts.extend(self.record().break_thought(thread_id, turn, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
-        if title.is_some_and(crate::fulcrum::is_input_tool_title) {
+        if title.is_some_and(|t| crate::fulcrum::is_input_tool_title(t) || crate::mcp::image_tool_title(t)) {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,

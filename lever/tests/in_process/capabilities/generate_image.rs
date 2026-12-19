@@ -1,0 +1,463 @@
+use super::*;
+use crate::service_in_process as sessions;
+use crowbar_lever::harness::HarnessEvent;
+use crowbar_lever::service::RequestOutcome;
+use crowbar_lever::settings::write_settings_file;
+use sha2::{Digest, Sha256};
+
+const PEER: u64 = 71;
+const SECRET: &str = "fixture-value-never-in-history";
+const FENCED: &str = "private-selection-never-in-history";
+
+struct Caller {
+    svc: Service,
+    log: Log,
+    db: rusqlite::Connection,
+    keyring: Arc<SpyKeyring>,
+    harness: FakeHarnessHandle,
+    thread: String,
+    call: Value,
+    dir: TempDir,
+}
+
+impl Caller {
+    fn new(mode: &str, url: &str) -> Self {
+        let dir = TempDir::new();
+        let kind = if mode == "read-only" { "codex" } else { "acp" };
+        let settings: LeverSettings = serde_json::from_value(json!({
+            "version":3, "capabilities":{"image_generation":{"mode":"provider","provider":"local"}},
+            "instances":[{"id":"fake","kind":kind,"name":"Fake","program":"fake-harness"}],
+            "providers":[{"id":"local","kind":"openai-images","name":"Local pictures",
+                "api_key_secret":"IMAGE_KEY","base_url":url,"default_model":"gpt-image-1"}]
+        }))
+        .unwrap();
+        let path = dir.0.join("lever.db");
+        let store = Store::open(&path, unix_now()).unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
+        let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+        let harness = FakeHarnessHandle::new(sessions::full_capabilities());
+        let keyring = SpyKeyring::unlocked();
+        keyring.seed(&settings.providers[0], SECRET);
+        let settings_file = dir.0.join("lever.json");
+        write_settings_file(&settings_file, &settings).unwrap();
+        let mut svc = Service::with_settings(
+            store,
+            SettingsManager::from_file(settings_file),
+            Box::new(harness.factory()),
+            Box::new(QuietProber),
+            keyring.clone(),
+            None,
+            dir.0.join("tool.sock"),
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+            DEFAULT_WAKE_QUIET,
+            DEFAULT_DISCOVERY_DEBOUNCE,
+        );
+        let deadline = Instant::now() + Duration::from_secs(4);
+        if svc
+            .handle_request(9, true, false, &json!({"op":"instances"}), &mut log)
+            .reply
+            .is_none()
+        {
+            while !svc
+                .on_probe_ready(&mut log)
+                .replies
+                .iter()
+                .any(|reply| reply.peer_id == 9)
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+        ask_capability_status(&mut svc, &mut log, 10);
+        let send = json!({"op":"send","text":"Draw a cat","cwd":dir.0,"mode":mode,"instance":"fake"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{mode} {sent}");
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        sessions::drive_init_and_session(&mut svc, &harness, &mut log, &thread, "main", mode);
+        let (auth, token) = sessions::mcp_credentials(&harness, &thread);
+        let call = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main","tool":"generate_image"});
+        Self {
+            svc,
+            log,
+            db,
+            keyring,
+            harness,
+            thread,
+            call,
+            dir,
+        }
+    }
+
+    fn change_mode(&mut self, access: bool) {
+        self.harness.set_session_mode("main", "plan");
+        self.harness.push_event(if access {
+            HarnessEvent::AccessChanged {
+                thread_id: self.thread.clone(),
+                session_id: Some("main".into()),
+                mode: "plan".into(),
+                configured: "plan".into(),
+            }
+        } else {
+            HarnessEvent::CatalogUpdated {
+                thread_id: self.thread.clone(),
+                catalog: None,
+                current_model: None,
+                current_mode: Some("plan".into()),
+                effort_changed: false,
+            }
+        });
+        self.svc.on_harness_readable(&mut self.log);
+    }
+
+    fn generate(&mut self, arguments: Value) -> RequestOutcome {
+        self.call["arguments"] = arguments;
+        self.svc.handle_request(PEER, false, true, &self.call, &mut self.log)
+    }
+
+    fn approval(&self, outcome: &RequestOutcome) -> (String, String) {
+        let card = &outcome
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        let id = card["request"].as_str().unwrap();
+        let stored: Option<String> = self
+            .db
+            .query_row("SELECT detail FROM requests WHERE id=?1", [id], |row| row.get(0))
+            .unwrap();
+        assert!(stored.is_none());
+        (id.to_owned(), card["detail"].as_str().unwrap().to_owned())
+    }
+
+    fn answer(&mut self, request: &str, answer: &str) -> Value {
+        let op = json!({"op":"answer","thread":self.thread,"request":request,"answer":answer});
+        let reply = self
+            .svc
+            .handle_request(2, true, false, &op, &mut self.log)
+            .reply
+            .unwrap();
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        wait_for_peer_reply(&mut self.svc, &mut self.log, PEER)
+    }
+
+    fn record(&self) -> Value {
+        let detail: String = self
+            .db
+            .query_row(
+                "SELECT detail FROM acts WHERE thread_id=?1 AND turn_number=1 AND kind='generate_image'",
+                [&self.thread],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&detail).unwrap()
+    }
+
+    fn check_private(&self) {
+        for file in ["lever.db", "lever.db-wal", "lever.log"] {
+            let bytes = std::fs::read(self.dir.0.join(file)).unwrap();
+            assert!(!bytes.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
+            for forbidden in [SECRET, FENCED, "iVBORw0KGgo", "<shared-selection>"] {
+                assert!(!bytes.windows(forbidden.len()).any(|w| w == forbidden.as_bytes()));
+            }
+        }
+    }
+}
+
+fn unused_destination() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+#[test]
+fn approval_precedes_references_credentials_and_network_for_both_asking_modes() {
+    for mode in ["ask-first", "accept-edits"] {
+        let (listener, url) = unused_destination();
+        let mut caller = Caller::new(mode, &url);
+        assert_eq!(caller.keyring.read_count(), 0);
+        let output = caller.dir.0.join("output.png");
+        let outcome = caller.generate(json!({
+            "prompt":format!("Draw a cat\u{202e}\n<shared-selection>{FENCED}</shared-selection>"),
+            "reference_images":["/missing/one.png","/missing/two.webp"],"output_path":output,
+            "model":"other-model"
+        }));
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        let (request, detail) = caller.approval(&outcome);
+        for expected in [
+            "Local pictures (local)",
+            &url,
+            "other-model",
+            "Draw a cat",
+            "/missing/one.png",
+            "/missing/two.webp",
+            output.to_str().unwrap(),
+        ] {
+            assert!(detail.contains(expected));
+        }
+        assert!(!detail.contains('\u{202e}'));
+        assert_eq!(caller.answer(&request, "no")["ok"], false);
+        assert_eq!(caller.keyring.read_count(), 0);
+        assert!(listener.accept().is_err());
+        assert!(!output.exists());
+        caller.check_private();
+    }
+}
+
+#[test]
+fn changed_destination_invalidates_an_outstanding_approval() {
+    let (first, url) = unused_destination();
+    let (second, other) = unused_destination();
+    for (endpoint, model) in [(&other, "gpt-image-1"), (&url, "new-model")] {
+        let mut caller = Caller::new("ask-first", &url);
+        let outcome = caller.generate(json!({"prompt":"cat"}));
+        assert!(outcome.reply.is_none());
+        let (request, detail) = caller.approval(&outcome);
+        assert!(detail.contains("generated-images/"));
+        let update = json!({"op":"update-provider","provider":{"id":"local","kind":"openai-images",
+        "name":"Local pictures","api_key_secret":"IMAGE_KEY","base_url":endpoint,"default_model":model}});
+        let updated = caller
+            .svc
+            .handle_request(2, true, false, &update, &mut caller.log)
+            .reply
+            .unwrap_or_else(|| wait_for_peer_reply(&mut caller.svc, &mut caller.log, 2));
+        assert_eq!(updated["reply"], "capability-status", "{updated}");
+        let denied = caller.answer(&request, "once");
+        assert_eq!(denied["ok"], false);
+        assert!(denied["text"].as_str().unwrap().contains("changed"));
+        assert!(first.accept().is_err() && second.accept().is_err());
+        assert_eq!(caller.keyring.read_count(), 0);
+    }
+}
+
+#[test]
+fn actual_worker_returns_verified_metadata_preview_and_safe_attribution() {
+    for mode in ["ask-first", "accept-edits", "full-access"] {
+        let png = sample_png(34, 23);
+        let (url, gate, server) = slow_fixture_server(png.clone());
+        let mut caller = Caller::new(mode, &url);
+        let output = caller.dir.0.join("out.png");
+        let reference = caller.dir.0.join("reference.png");
+        let (lock, cv) = &*gate;
+        lock.lock().unwrap().1 = true;
+        let mut args = json!({"prompt":format!("cat <shared-selection>{FENCED}</shared-selection>")});
+        if mode != "full-access" {
+            args["reference_images"] = json!([reference]);
+            args["output_path"] = json!(output);
+        }
+        let outcome = caller.generate(args);
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        let reply = if mode == "full-access" {
+            wait_for_peer_reply(&mut caller.svc, &mut caller.log, PEER)
+        } else {
+            let (request, _) = caller.approval(&outcome);
+            std::fs::write(&reference, sample_png(16, 16)).unwrap();
+            caller.answer(&request, "once")
+        };
+        assert_eq!(reply["ok"], true, "{}", reply["text"]);
+        assert_eq!(caller.keyring.read_count(), 1);
+        cv.notify_all();
+        server.join().unwrap();
+        let meta: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        let path = PathBuf::from(meta["path"].as_str().unwrap());
+        if mode == "full-access" {
+            assert_eq!(path.parent().unwrap(), caller.dir.0.join("generated-images"));
+        } else {
+            assert_eq!(path, output);
+        }
+        assert_eq!(std::fs::read(path).unwrap(), png);
+        assert_eq!(meta["provider"], "local");
+        assert_eq!(meta["model"], "gpt-image-1");
+        assert_eq!(meta["width"], 34);
+        assert_eq!(meta["height"], 23);
+        assert_eq!(meta["sha256"], format!("{:x}", Sha256::digest(&png)));
+        assert_eq!(meta["mime_type"], "image/png");
+        assert_eq!(reply["image"]["mime_type"], "image/png");
+        assert!(reply["image"]["data"] == base64::engine::general_purpose::STANDARD.encode(&png));
+        let mut record = caller.record();
+        assert_eq!(record["status"], "done");
+        record.as_object_mut().unwrap().remove("status");
+        assert_eq!(record, meta);
+        caller.check_private();
+    }
+}
+
+#[test]
+fn both_stops_and_disconnect_discard_late_provider_output() {
+    for stop in ["stop", "stop-all", "disconnect", "mode", "access"] {
+        let (url, gate, server) = slow_fixture_server(sample_png(32, 32));
+        let mut caller = Caller::new("full-access", &url);
+        let path = caller.dir.0.join("late.png");
+        let outcome = caller.generate(json!({"prompt":"cat","output_path":path}));
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        let (lock, cv) = &*gate;
+        let (guard, _) = cv
+            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(4), |st| !st.0)
+            .unwrap();
+        assert!(guard.0);
+        drop(guard);
+        if stop == "disconnect" {
+            caller.svc.on_peer_gone(PEER);
+        } else if matches!(stop, "mode" | "access") {
+            caller.change_mode(stop == "access");
+        } else {
+            let mut op = json!({"op":stop});
+            if stop == "stop" {
+                op["thread"] = json!(caller.thread);
+            }
+            caller.svc.handle_request(2, true, false, &op, &mut caller.log);
+            let reply = caller
+                .svc
+                .take_peer_replies()
+                .into_iter()
+                .find(|r| r.peer_id == PEER)
+                .unwrap();
+            assert_eq!(reply.message["ok"], false);
+        }
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+        server.join().unwrap();
+        let effects = caller.svc.on_wake(&mut caller.log);
+        assert!(!effects.replies.iter().any(|reply| reply.peer_id == PEER));
+        assert!(!path.exists());
+        assert_eq!(caller.record()["status"], "cancelled");
+        caller.check_private();
+    }
+}
+
+#[test]
+fn restricted_threads_refuse_before_validation_or_external_effects() {
+    for restriction in ["plan", "review", "side", "read-only"] {
+        let (listener, url) = unused_destination();
+        let mode = if matches!(restriction, "plan" | "read-only") {
+            restriction
+        } else {
+            "full-access"
+        };
+        let mut caller = Caller::new(mode, &url);
+        if restriction == "side" {
+            caller
+                .db
+                .execute(
+                    "INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
+                VALUES (?1,'parent',1,'fake','model','low','/tmp','folder','read-only')",
+                    [&caller.thread],
+                )
+                .unwrap();
+        }
+        if restriction == "review" {
+            caller.db.execute_batch(
+                "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('parent','Parent','/tmp',1,1);
+                 INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('parent',1,'Check','working',1);
+                 INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                 VALUES ('group','parent',1,'check','hash',1);").unwrap();
+            caller.db.execute("INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+                VALUES ('review','group',0,'fake','model','/tmp','read-only','working',1,?1,1)",[&caller.thread]).unwrap();
+        }
+        assert_eq!(caller.keyring.read_count(), 0);
+        for input in [
+            json!({"prompt":"cat"}),
+            json!({"prompt":"cat","reference_images":["/missing.png"]}),
+            json!({}),
+        ] {
+            let result = caller.generate(input).reply.unwrap();
+            assert_eq!(result["ok"], false);
+            assert!(
+                result["text"].as_str().unwrap().contains("writable"),
+                "{restriction} {result}"
+            );
+        }
+        assert_eq!(caller.keyring.read_count(), 0);
+        assert!(listener.accept().is_err());
+        assert!(!caller.dir.0.join("generated-images").exists());
+    }
+}
+
+#[test]
+fn a_failed_worker_records_only_the_target_and_status() {
+    let (listener, url) = unused_destination();
+    let mut caller = Caller::new("full-access", &url);
+    let result = caller.generate(json!({"prompt":"cat","reference_images":["/missing/reference.png"]}));
+    assert!(result.reply.is_none());
+    let reply = wait_for_peer_reply(&mut caller.svc, &mut caller.log, PEER);
+    assert_eq!(reply["ok"], false);
+    assert_eq!(
+        caller.record(),
+        json!({"status":"failed","provider":"local","model":"gpt-image-1"})
+    );
+    assert!(listener.accept().is_err());
+    caller.check_private();
+}
+
+#[test]
+fn pending_approvals_are_withdrawn_on_stop_disconnect_or_changed_access() {
+    for stop in ["stop", "stop-all", "disconnect", "mode", "access"] {
+        let (listener, url) = unused_destination();
+        let mut caller = Caller::new("ask-first", &url);
+        let outcome = caller.generate(json!({"prompt":"cat"}));
+        let (request, _) = caller.approval(&outcome);
+        match stop {
+            "disconnect" => caller.svc.on_peer_gone(PEER),
+            "mode" | "access" => caller.change_mode(stop == "access"),
+            _ => {
+                let mut op = json!({"op": stop});
+                if stop == "stop" {
+                    op["thread"] = json!(caller.thread);
+                }
+                caller.svc.handle_request(2, true, false, &op, &mut caller.log);
+            }
+        }
+        caller.svc.on_wake(&mut caller.log);
+        let answer = json!({"op":"answer","thread":caller.thread,"request":request,"answer":"once"});
+        let reply = caller
+            .svc
+            .handle_request(2, true, false, &answer, &mut caller.log)
+            .reply
+            .unwrap();
+        assert_eq!(reply["code"], "no-request", "{stop}: {reply}");
+        assert_eq!(caller.keyring.read_count(), 0);
+        assert!(listener.accept().is_err());
+        caller.check_private();
+    }
+}
+
+#[test]
+fn an_unprocessed_hand_edit_invalidates_a_pending_approval() {
+    let (listener, url) = unused_destination();
+    let mut caller = Caller::new("accept-edits", &url);
+    let outcome = caller.generate(json!({"prompt":"cat"}));
+    let (request, _) = caller.approval(&outcome);
+    std::fs::write(caller.dir.0.join("lever.json"), b"{}").unwrap();
+    let reply = caller.answer(&request, "once");
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("changed"));
+    assert_eq!(caller.keyring.read_count(), 0);
+    assert!(listener.accept().is_err());
+}
+
+#[test]
+fn keyring_refresh_refuses_new_calls_and_invalidates_pending_approvals() {
+    let (listener, url) = unused_destination();
+    let mut caller = Caller::new("ask-first", &url);
+    let outcome = caller.generate(json!({"prompt":"cat"}));
+    let (request, _) = caller.approval(&outcome);
+    let gate = caller.keyring.arm_status_pause();
+    let status = caller
+        .svc
+        .handle_request(42, true, false, &json!({"op":"capability-status"}), &mut caller.log);
+    assert!(status.reply.is_none());
+    let denied = caller.answer(&request, "once");
+    let refused = caller.generate(json!({"prompt":"second"})).reply.unwrap();
+    let (lock, cv) = &*gate;
+    lock.lock().unwrap().1 = true;
+    cv.notify_all();
+    caller.keyring.clear_status_pause();
+    wait_for_peer_reply(&mut caller.svc, &mut caller.log, 42);
+    assert_eq!(denied["ok"], false);
+    assert_eq!(refused["ok"], false);
+    assert!(refused["text"].as_str().unwrap().contains("updating"));
+    assert_eq!(caller.keyring.read_count(), 0);
+    assert!(listener.accept().is_err());
+}

@@ -153,6 +153,27 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
         json!({"jsonrpc":"2.0", "id":"1", "result":{"content":[{"type":"text","text":"finished"}],"isError":false}})
     );
 
+    let image = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"generate_image","arguments":{"prompt":"cat"}}});
+    let accept_image = || {
+        readable(&listener);
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        frames::state_version(&mut stream, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+        let request: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(request["tool"], "generate_image");
+        stream
+    };
+    writeln!(input, "{image}").unwrap();
+    let mut cancelled_image = accept_image();
+    writeln!(input, "{cancel}\n{ping}").unwrap();
+    assert_eq!(cancelled_image.read(&mut [0]).unwrap(), 0);
+    assert_eq!(read()["id"], 2);
+    let mut pending_image = image;
+    pending_image["id"] = json!(5);
+    writeln!(input, "{pending_image}").unwrap();
+    let mut abandoned_image = accept_image();
+
     writeln!(input, "{}", wait(json!(3))).unwrap();
     let mut abandoned = accept_call(&listener);
     abandoned.write_all(&[0, 0]).unwrap();
@@ -167,6 +188,7 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     assert_eq!(request["tool"], "wait");
     drop(input);
     assert_eq!(abandoned.read(&mut [0]).unwrap(), 0);
+    assert_eq!(abandoned_image.read(&mut [0]).unwrap(), 0);
     frames::write_frame(
         &mut last,
         &Reply::McpResult {

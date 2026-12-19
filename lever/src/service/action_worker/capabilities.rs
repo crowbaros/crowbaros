@@ -1,11 +1,12 @@
 use super::PendingActions;
 use crate::image_gen::{
-    CancelHandle, DirectProviderSpec, HttpTimeouts, ImageGenError, ImageGenErrorKind, ValidatedImageRequest,
-    execute_direct_image_generation,
+    CancelHandle, DirectProviderSpec, HttpTimeouts, ImageCompletion, ImageGenError, ImageGenErrorKind,
+    ValidatedImageRequest, execute_direct_image_generation,
 };
+use crate::service::own_act::{ImageAct, ImageRecord};
 use crate::service::wire::{PeerReply, error_reply, mcp_result};
 use crate::sys;
-use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, GeneratedImageResult, Reply};
+use crowbar_protocol::lever::{ErrorCode, GenerateImageRequest, Reply};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,8 +18,7 @@ const PROVIDER_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(in crate::service) struct CapabilityJob {
     pub(in crate::service) peer_id: u64,
-    pub(in crate::service) thread_id: Option<String>,
-    pub(in crate::service) turn: Option<u64>,
+    pub(in crate::service) act: Option<ImageAct>,
     pub(in crate::service) store_dir: PathBuf,
     pub(in crate::service) spec: DirectProviderSpec,
     pub(in crate::service) request: ValidatedImageRequest,
@@ -28,22 +28,33 @@ pub(in crate::service) struct CapabilityJob {
 struct RunningCapability {
     job_id: u64,
     peer_id: u64,
-    thread_id: Option<String>,
-    turn: Option<u64>,
+    act: Option<ImageAct>,
     request_id: String,
     cancel: Arc<CancelHandle>,
     deadline: Instant,
 }
 
 impl RunningCapability {
+    fn record_cancellation(&self, records: &mut Vec<ImageRecord>, status: &'static str) {
+        if let Some(act) = &self.act {
+            records.push(ImageRecord {
+                act: act.clone(),
+                status,
+                output: None,
+            });
+        }
+    }
+
     fn matches_thread(&self, thread_id: &str, turn: Option<u64>) -> bool {
-        self.thread_id.as_deref() == Some(thread_id) && turn.is_none_or(|t| self.turn == Some(t))
+        self.act
+            .as_ref()
+            .is_some_and(|act| act.thread == thread_id && turn.is_none_or(|t| act.turn == t))
     }
 }
 
 struct CompletedCapability {
     job_id: u64,
-    result: Result<GeneratedImageResult, ImageGenError>,
+    result: Result<ImageCompletion, ImageGenError>,
 }
 
 struct DeferredCapability {
@@ -59,6 +70,7 @@ pub(super) struct CapabilityWorkers {
     active: HashMap<u64, RunningCapability>,
     workers: Vec<std::thread::JoinHandle<()>>,
     deferred: Vec<DeferredCapability>,
+    records: Vec<ImageRecord>,
 }
 
 impl Default for CapabilityWorkers {
@@ -71,6 +83,7 @@ impl Default for CapabilityWorkers {
             active: HashMap::new(),
             workers: Vec::new(),
             deferred: Vec::new(),
+            records: Vec::new(),
         }
     }
 }
@@ -95,12 +108,13 @@ impl CapabilityWorkers {
         Ok(())
     }
 
-    fn cancel_running(&mut self, job_id: u64) -> Option<RunningCapability> {
-        if self.active.get(&job_id)?.cancel.cancel() {
-            self.active.remove(&job_id)
-        } else {
-            None
+    fn cancel_running(&mut self, job_id: u64, status: &'static str) -> Option<RunningCapability> {
+        if !self.active.get(&job_id)?.cancel.cancel() {
+            return None;
         }
+        let entry = self.active.remove(&job_id)?;
+        entry.record_cancellation(&mut self.records, status);
+        Some(entry)
     }
 
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
@@ -114,7 +128,9 @@ impl CapabilityWorkers {
     }
 
     pub(super) fn active_thread_ids(&self) -> impl Iterator<Item = String> + '_ {
-        self.active.values().filter_map(|entry| entry.thread_id.clone())
+        self.active
+            .values()
+            .filter_map(|entry| entry.act.as_ref().map(|act| act.thread.clone()))
     }
 
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {
@@ -126,7 +142,7 @@ impl CapabilityWorkers {
             .map(|(id, _)| *id)
             .collect();
         for job_id in matching {
-            self.cancel_running(job_id);
+            self.cancel_running(job_id, "cancelled");
         }
     }
 
@@ -139,7 +155,7 @@ impl CapabilityWorkers {
             .collect();
         let mut replies = Vec::new();
         for job_id in matching {
-            if let Some(entry) = self.cancel_running(job_id) {
+            if let Some(entry) = self.cancel_running(job_id, "cancelled") {
                 replies.push(PeerReply {
                     peer_id: entry.peer_id,
                     message: mcp_result(false, why.to_string(), None),
@@ -186,6 +202,14 @@ impl PendingActions {
             .extract_if(.., |entry| entry.deadline > now)
             .map(|entry| (entry.peer_id, entry.request))
             .collect()
+    }
+
+    pub(in crate::service) fn cancel_thread_images(&mut self, thread: &str, why: &str) -> Vec<PeerReply> {
+        self.capabilities.cancel_for_turn(thread, None, why)
+    }
+
+    pub(in crate::service) fn take_image_records(&mut self) -> Vec<ImageRecord> {
+        std::mem::take(&mut self.capabilities.records)
     }
 
     pub(in crate::service) fn start_image_generation(&mut self, job: CapabilityJob) -> Result<String, ImageGenError> {
@@ -253,8 +277,7 @@ impl PendingActions {
             RunningCapability {
                 job_id,
                 peer_id: job.peer_id,
-                thread_id: job.thread_id,
-                turn: job.turn,
+                act: job.act,
                 request_id: request_id.clone(),
                 cancel,
                 deadline: Instant::now() + timeouts.total,
@@ -283,8 +306,8 @@ impl PendingActions {
             .values()
             .find(|entry| entry.request_id == request_id)
             .map(|entry| entry.job_id)?;
-        let entry = self.capabilities.cancel_running(job_id)?;
-        let message = if entry.thread_id.is_some() {
+        let entry = self.capabilities.cancel_running(job_id, "cancelled")?;
+        let message = if entry.act.is_some() {
             mcp_result(false, "Image generation was cancelled.".to_string(), None)
         } else {
             error_reply(ErrorCode::Cancelled, "Image generation was cancelled.")
@@ -307,10 +330,10 @@ impl PendingActions {
         }
         let jobs: Vec<_> = self.capabilities.active.keys().copied().collect();
         for id in jobs {
-            let Some(entry) = self.capabilities.cancel_running(id) else {
+            let Some(entry) = self.capabilities.cancel_running(id, "cancelled") else {
                 continue;
             };
-            let message = if entry.thread_id.is_some() {
+            let message = if entry.act.is_some() {
                 mcp_result(false, "Image generation was stopped.".to_string(), None)
             } else {
                 error_reply(ErrorCode::Cancelled, "Image generation was stopped.")
@@ -342,9 +365,31 @@ impl PendingActions {
             let Some(entry) = self.capabilities.active.remove(&done.job_id) else {
                 continue;
             };
-            let message = match done.result {
-                Ok(generated) => Reply::GeneratedImage(generated).into(),
-                Err(err) => error_reply(err.kind.to_wire_code(), &err.message),
+            let message = match (entry.act, done.result) {
+                (None, Ok(image)) => Reply::GeneratedImage(image.metadata).into(),
+                (None, Err(err)) => error_reply(err.kind.to_wire_code(), &err.message),
+                (Some(act), Ok(ImageCompletion { metadata, preview })) => {
+                    let text = serde_json::json!(metadata).to_string();
+                    self.capabilities.records.push(ImageRecord {
+                        act,
+                        status: "done",
+                        output: Some(metadata),
+                    });
+                    mcp_result(true, text, preview)
+                }
+                (Some(act), Err(_)) => {
+                    self.capabilities.records.push(ImageRecord {
+                        act,
+                        status: "failed",
+                        output: None,
+                    });
+                    mcp_result(
+                        false,
+                        "Image generation failed. Check the reference images, destination and Provider settings."
+                            .into(),
+                        None,
+                    )
+                }
             };
             replies.push(PeerReply {
                 peer_id: entry.peer_id,
@@ -369,10 +414,15 @@ impl PendingActions {
             .map(|(job_id, _)| *job_id)
             .collect();
         for job_id in expired {
-            if let Some(entry) = self.capabilities.cancel_running(job_id) {
+            if let Some(entry) = self.capabilities.cancel_running(job_id, "timeout") {
+                let message = if entry.act.is_some() {
+                    mcp_result(false, "Image generation timed out.".into(), None)
+                } else {
+                    error_reply(ErrorCode::Error, "Image generation timed out.")
+                };
                 replies.push(PeerReply {
                     peer_id: entry.peer_id,
-                    message: error_reply(ErrorCode::Error, "Image generation timed out."),
+                    message,
                     subscribe: None,
                 });
             }
@@ -383,7 +433,7 @@ impl PendingActions {
     pub(in crate::service) fn shutdown_capabilities(&mut self) {
         self.capabilities.deferred.clear();
         for (_, entry) in self.capabilities.active.drain() {
-            entry.cancel.cancel();
+            entry.cancel(&mut self.capabilities.records, "cancelled");
         }
     }
 }

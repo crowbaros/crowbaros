@@ -1379,7 +1379,10 @@ fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
     for def in tools {
         let name = def["name"].as_str().expect("tool name");
         let auto = should_auto_allow_crowbar_mcp(name, &[]);
-        let expected_gated = matches!(name, crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT);
+        let expected_gated = matches!(
+            name,
+            crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT | crate::mcp::TOOL_GENERATE_IMAGE
+        );
         assert_eq!(auto, !expected_gated, "tool {name}");
         if def["annotations"]["readOnlyHint"].as_bool() == Some(true) {
             assert!(auto, "read-only tool {name} must be auto-allowed");

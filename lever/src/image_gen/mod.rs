@@ -12,7 +12,8 @@ pub(crate) use http::{CancelHandle, HttpTimeouts};
 pub(crate) use validate::{ValidatedImageRequest, validate_request};
 
 use crate::keyring::{Keyring, KeyringError, ProviderKey};
-use crowbar_protocol::lever::{ErrorCode, GeneratedImageResult, ProviderKind};
+use base64::Engine as _;
+use crowbar_protocol::lever::{ErrorCode, GeneratedImageResult, McpImageBlock, ProviderKind};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -110,6 +111,21 @@ impl ImageGenError {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
+pub(crate) struct ImageCompletion {
+    pub(crate) metadata: GeneratedImageResult,
+    pub(crate) preview: Option<McpImageBlock>,
+}
+
+const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+
+fn image_preview(image: &validate::VerifiedOutputImage) -> Option<McpImageBlock> {
+    (image.bytes.len() <= MAX_PREVIEW_BYTES).then(|| McpImageBlock {
+        data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+        mime_type: image.format.mime_type().into(),
+    })
+}
+
 pub(crate) fn execute_direct_image_generation(
     request_id: Option<String>,
     store_dir: &Path,
@@ -117,7 +133,7 @@ pub(crate) fn execute_direct_image_generation(
     request: &ValidatedImageRequest,
     timeouts: HttpTimeouts,
     cancel: &CancelHandle,
-) -> Result<GeneratedImageResult, ImageGenError> {
+) -> Result<ImageCompletion, ImageGenError> {
     if cancel.is_cancelled() {
         return Err(ImageGenError::cancelled());
     }
@@ -174,17 +190,20 @@ pub(crate) fn execute_direct_image_generation(
     }
 
     let verified = validate::verify_output_image(&raw_image_bytes)?;
+    let preview = image_preview(&verified);
     let written_path: PathBuf = storage::publish_verified_image(&destination, &verified, cancel)?;
-
-    Ok(GeneratedImageResult {
-        request_id,
-        path: written_path.to_string_lossy().into_owned(),
-        mime_type: verified.format.mime_type().to_string(),
-        width: verified.width,
-        height: verified.height,
-        sha256: verified.sha256,
-        bytes: verified.bytes.len() as u64,
-        provider: spec.provider_id.clone(),
-        model: spec.model.clone(),
+    Ok(ImageCompletion {
+        metadata: GeneratedImageResult {
+            request_id,
+            path: written_path.to_string_lossy().into_owned(),
+            mime_type: verified.format.mime_type().to_string(),
+            width: verified.width,
+            height: verified.height,
+            sha256: verified.sha256,
+            bytes: verified.bytes.len() as u64,
+            provider: spec.provider_id.clone(),
+            model: spec.model.clone(),
+        },
+        preview,
     })
 }

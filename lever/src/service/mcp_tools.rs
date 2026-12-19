@@ -4,6 +4,7 @@
 mod actions;
 mod caller;
 mod harnesses;
+mod images;
 mod launch;
 mod make_project;
 mod project_actions;
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 enum Confirmation {
     Action(ConfirmedAction),
+    Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
     Project(Box<project_actions::PendingProjectAction>),
 }
@@ -285,12 +287,19 @@ impl Service {
         self.dispatch_bridge_call(peer_id, call, None, log)
     }
 
-    pub(super) fn finish_confirmation(&mut self, peer: u64, accepted: bool, log: &mut Log) -> Option<Vec<Broadcast>> {
+    pub(super) fn finish_confirmation(
+        &mut self,
+        peer: u64,
+        request_id: &str,
+        accepted: bool,
+        log: &mut Log,
+    ) -> Option<Vec<Broadcast>> {
         if self.mcp.actions.contains_key(&peer) {
             return self.answer_thread_action(peer, accepted);
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
+            Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
             Confirmation::Action(held) if accepted => self.dispatch_bridge_call(
@@ -415,6 +424,9 @@ impl Service {
             if meta_session.is_none() {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
+        }
+        if tool == mcp::TOOL_GENERATE_IMAGE {
+            return self.agent_generate_image(peer_id, thread_id, caller_session, is_subagent, &call, log);
         }
         if !mcp::is_builtin_tool(tool) {
             self.refresh_actions();

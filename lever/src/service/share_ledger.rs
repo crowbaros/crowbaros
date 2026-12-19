@@ -528,7 +528,7 @@ impl ShareLedger {
     pub(super) fn act_output_blocked(&self, thread_id: &str, turn: u64, harness_call_id: &str, title: &str) -> bool {
         let input_key = (thread_id.to_string(), harness_call_id.to_string());
         if self.input_act_suppressed(&input_key)
-            || crowbar_protocol::lever::is_personal_word_action(title)
+            || crate::mcp::private_tool_detail(title)
             || fulcrum::share_tool_kind(title).is_some()
         {
             return true;

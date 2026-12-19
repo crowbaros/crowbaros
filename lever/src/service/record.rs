@@ -4,7 +4,7 @@
 
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
-use super::own_act::OwnAct;
+use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
@@ -21,6 +21,7 @@ use crate::store::{
     SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
+use crowbar_protocol::lever::{ActState, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -29,6 +30,7 @@ use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink,
     RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -442,6 +444,11 @@ impl<'a> Recorded<'a> {
     /// The number of the turn a thread works on.
     pub(super) fn working_turn_number(&self, thread_id: &str) -> Option<u64> {
         self.turns.working_turn_number(thread_id)
+    }
+
+    pub(super) fn working_mode(&self, thread_id: &str, turn: u64) -> Option<&str> {
+        let active = self.turns.working_turn(thread_id)?;
+        (active.turn == turn && !active.unsaved && active.stop_asked.is_none()).then_some(active.mode.as_str())
     }
 
     /// Every thread that works on a turn, with the turn's number.
@@ -2598,7 +2605,7 @@ impl<'a> Recorder<'a> {
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
-                if crowbar_protocol::lever::is_personal_word_action(&record.title) {
+                if crate::mcp::private_tool_detail(&record.title) {
                     record.detail = None;
                 }
                 record.state = state;
@@ -2610,6 +2617,32 @@ impl<'a> Recorder<'a> {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
         }]
+    }
+
+    pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {
+        let ImageRecord { act, status, output } = record;
+        let state = if output.is_some() {
+            ActState::Done
+        } else {
+            ActState::Failed
+        };
+        let mut detail = match output {
+            Some(image) => json!(image),
+            None => json!({"provider": act.provider, "model": act.model}),
+        };
+        detail["status"] = json!(status);
+        self.own_act(
+            &act.thread,
+            act.turn,
+            act.subagent.as_deref(),
+            OwnAct {
+                call_id: &format!("image-{}", crate::sys::random_hex(12)),
+                kind: TOOL_GENERATE_IMAGE,
+                title: "Generate image",
+                state: &state,
+                detail: Some(&detail.to_string()),
+            },
+        )
     }
 
     /// Records an act Lever made itself, in the turn or in the subagent it

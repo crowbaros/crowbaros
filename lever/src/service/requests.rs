@@ -62,7 +62,7 @@ impl Service {
                 if responses.is_some() || !matches!(answer, "once" | "no") {
                     return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
                 }
-                let Some(mut broadcasts) = self.finish_confirmation(peer, answer == "once", log) else {
+                let Some(mut broadcasts) = self.finish_confirmation(peer, request_id, answer == "once", log) else {
                     return no_request();
                 };
                 broadcasts.extend(
@@ -176,8 +176,20 @@ impl Service {
             return effects;
         }
         let filtered;
+        let image = crate::mcp::image_tool_title(title);
+        let (harness_call_id, detail, path) = if image {
+            (
+                "",
+                Some(
+                    "Allow the harness to ask Lever to generate an image. Lever checks access and confirms the destination before sending the request.",
+                ),
+                None,
+            )
+        } else {
+            (harness_call_id, detail, path)
+        };
         let action = crate::mcp::thread_action_name(title).is_some();
-        let answers = if action {
+        let answers = if action || image {
             filtered = answers
                 .iter()
                 .filter(|(id, _)| matches!(id.as_str(), "once" | "no"))
@@ -187,10 +199,11 @@ impl Service {
         } else {
             answers
         };
-        if action
-            && (harness_subagent_id.is_some()
-                || answers.is_empty()
-                || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024))
+        if image && answers.is_empty()
+            || action
+                && (harness_subagent_id.is_some()
+                    || answers.is_empty()
+                    || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024))
             || !can_record_scope(title)
             || detail.is_some_and(|s| !can_record_scope(s))
             || path.is_some_and(|s| !can_record_scope(s))

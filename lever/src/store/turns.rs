@@ -746,12 +746,10 @@ impl Store {
                 .map_err(|e| format!("could not query act: {e}"))?
         };
 
-        let personal = patch
-            .title
-            .is_some_and(crowbar_protocol::lever::is_personal_word_action)
+        let personal = patch.title.is_some_and(crate::mcp::private_tool_detail)
             || existing
                 .as_ref()
-                .is_some_and(|act| crowbar_protocol::lever::is_personal_word_action(&act.3));
+                .is_some_and(|act| crate::mcp::private_tool_detail(&act.3));
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
@@ -1559,7 +1557,7 @@ impl Store {
                     request.subagent,
                     request.kind,
                     safe_title,
-                    safe_detail.as_deref().filter(|_| !crowbar_protocol::lever::is_personal_word_action(&safe_title)),
+                    safe_detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&safe_title)),
                     request.path,
                     answers,
                     questions_json,

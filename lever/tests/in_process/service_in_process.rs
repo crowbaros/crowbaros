@@ -44,7 +44,7 @@ fn fake_config() -> HarnessConfig {
     }
 }
 
-fn full_capabilities() -> HarnessCapabilities {
+pub(super) fn full_capabilities() -> HarnessCapabilities {
     HarnessCapabilities {
         supports_modes: true,
         supports_steering: true,
@@ -107,7 +107,7 @@ fn drive_harness_start(svc: &mut Service, log: &mut Log, thread_id: &str) {
     }
 }
 
-fn drive_init_and_session(
+pub(super) fn drive_init_and_session(
     svc: &mut Service,
     handle: &FakeHarnessHandle,
     log: &mut Log,
@@ -3910,7 +3910,7 @@ impl Drop for FakeShareFulcrum {
     }
 }
 
-fn mcp_credentials(handle: &FakeHarnessHandle, tid: &str) -> (String, String) {
+pub(super) fn mcp_credentials(handle: &FakeHarnessHandle, tid: &str) -> (String, String) {
     let servers = handle.mcp_servers_for(tid);
     let auth = servers[0]
         .env

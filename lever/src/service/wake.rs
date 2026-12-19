@@ -381,7 +381,7 @@ impl Service {
         effects.broadcasts.extend(self.resume_authorized_prompts(log));
         self.advance_thread_actions(&mut effects, log);
         self.match_known_projects(log);
-        effects.broadcasts.extend(self.peers.take_broadcasts());
+        effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
         effects.broadcasts.extend(expired_shares);
         effects.broadcasts.extend(expired_terminal);
@@ -437,7 +437,7 @@ impl Service {
         self.take_fulcrum_input_on_wake();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
-        effects.broadcasts.extend(self.peers.take_broadcasts());
+        effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         self.gather_departing();
@@ -446,6 +446,7 @@ impl Service {
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
         self.pending_actions.shutdown_capabilities();
+        self.take_deferred_broadcasts();
         self.pending_actions.shutdown_scripts();
         self.retry_stops(log);
         self.stop_capture_worker();
