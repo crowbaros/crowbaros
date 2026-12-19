@@ -15,7 +15,7 @@ mod tree_tests;
 use backend::{LeverBackend, LiveLeverBackend};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use state::{LeverSettingsState, PageId};
+use state::{LeverSettingsState, PageId, ProviderSettingsState};
 use std::path::PathBuf;
 use std::sync::Arc;
 use view::{Escape, LeverSettingsView, Next, Previous, Quit};
@@ -58,17 +58,17 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "crowbaros-lever-settings [--page harnesses|threads|projects|general] [--socket PATH] [crowbar-lever-settings://PAGE]"
+                    "crowbaros-lever-settings [--page harnesses|threads|projects|general|providers|capabilities] [--socket PATH] [crowbar-lever-settings://PAGE]"
                 );
                 return Ok(CliAction::ExitOk);
             }
             "--page" => {
                 let val = iter
                     .next()
-                    .ok_or("--page requires harnesses, threads, projects, or general")?;
+                    .ok_or("--page requires harnesses, threads, projects, general, providers, or capabilities")?;
                 project = project_id(val);
                 page = PageId::from_arg(val).ok_or_else(|| {
-                    format!("unknown page '{val}' (expected harnesses, threads, projects, or general)")
+                    format!("unknown page '{val}' (expected harnesses, threads, projects, general, providers, or capabilities)")
                 })?;
             }
             "--socket" => {
@@ -124,8 +124,9 @@ fn main() -> std::process::ExitCode {
     };
 
     #[cfg(feature = "gallery")]
-    let (initial_state, backend, live_rx): (
+    let (initial_state, providers, backend, live_rx): (
         LeverSettingsState,
+        ProviderSettingsState,
         Arc<dyn LeverBackend>,
         Option<async_channel::Receiver<backend::LiveEvent>>,
     ) = if let Some(scene) = gallery {
@@ -136,13 +137,14 @@ fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::from(2);
             }
         };
-        (state, Arc::new(gallery::GalleryBackend), None)
+        let (backend, providers) = gallery::GalleryBackend::for_scene(&scene);
+        (state, providers, Arc::new(backend), None)
     } else {
         live_setup(page, socket)
     };
 
     #[cfg(not(feature = "gallery"))]
-    let (initial_state, backend, live_rx) = live_setup(page, socket);
+    let (initial_state, providers, backend, live_rx) = live_setup(page, socket);
 
     gpui_platform::application()
         .with_assets(crowbar_ui::harness_marks::HarnessMarkAssets)
@@ -163,12 +165,13 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let entity =
-                        cx.new(|cx| LeverSettingsView::new(initial_state, backend, live_rx, project, window, cx));
+                    let entity = cx.new(|cx| {
+                        LeverSettingsView::new(initial_state, providers, backend, live_rx, project, window, cx)
+                    });
                     let weak = entity.downgrade();
                     window.on_window_should_close(cx, move |_window, cx| {
                         weak.update(cx, |this, cx| {
-                            let ok = this.state.request_close();
+                            let ok = this.request_close();
                             if !ok {
                                 cx.notify();
                             }
@@ -200,6 +203,7 @@ fn live_setup(
     socket: Option<PathBuf>,
 ) -> (
     LeverSettingsState,
+    ProviderSettingsState,
     Arc<dyn LeverBackend>,
     Option<async_channel::Receiver<backend::LiveEvent>>,
 ) {
@@ -208,7 +212,7 @@ fn live_setup(
     state.drawer_place = live.read_drawer_place();
     let (tx, rx) = async_channel::unbounded();
     live.spawn_watcher(tx);
-    (state, live, Some(rx))
+    (state, ProviderSettingsState::default(), live, Some(rx))
 }
 
 #[cfg(test)]

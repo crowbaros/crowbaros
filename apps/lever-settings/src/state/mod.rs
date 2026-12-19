@@ -7,6 +7,7 @@ mod models;
 #[cfg(any(test, feature = "gallery"))]
 mod preload;
 pub(crate) mod projects;
+pub(crate) mod providers;
 #[cfg(test)]
 mod tests;
 mod wizard;
@@ -22,9 +23,11 @@ use crowbar_protocol::lever::{
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
+pub(crate) use crowbar_protocol::lever::CapabilityTarget;
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
 pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
 use models::InstanceOffers;
+pub(crate) use providers::{ProviderDestination, ProviderSettingsState};
 pub(crate) use wizard::{AddHarnessWizard, AddStep};
 
 pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -49,10 +52,19 @@ pub(crate) enum PageId {
     Threads,
     Projects,
     General,
+    Providers,
+    Capabilities,
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 4] = [Self::Harnesses, Self::Threads, Self::Projects, Self::General];
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Harnesses,
+        Self::Threads,
+        Self::Projects,
+        Self::General,
+        Self::Providers,
+        Self::Capabilities,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -60,6 +72,8 @@ impl PageId {
             Self::Threads => "Threads",
             Self::Projects => "Projects",
             Self::General => "General",
+            Self::Providers => "Providers",
+            Self::Capabilities => "Capabilities",
         }
     }
 
@@ -76,6 +90,8 @@ impl PageId {
             "projects" => Some(Self::Projects),
             page if crowbar_protocol::lever::project_settings_id(page).is_some() => Some(Self::Projects),
             "general" => Some(Self::General),
+            "providers" | "provider" => Some(Self::Providers),
+            "capabilities" | "capability" => Some(Self::Capabilities),
             _ => None,
         }
     }
@@ -139,6 +155,13 @@ pub(crate) enum PendingConfirm {
         target_name: String,
     },
     DiscardUnsavedAdd,
+    DiscardUnsavedProvider {
+        target: ProviderDestination,
+    },
+    RemoveProvider {
+        id: String,
+        name: String,
+    },
     /// Install a harness by its vendor-app recipe, from `origin`. A recipe
     /// that `needs_root` raises an ask for its root acts.
     Install {

@@ -2,18 +2,23 @@
 //! Root GPUI view for Lever Settings: quiet breadcrumb titlebar, flat sidebar,
 //! single-surface pages, inline error band, and conditional confirm/status bar.
 
+pub(crate) mod capabilities;
 pub(crate) mod general;
 pub(crate) mod harnesses;
 mod icons;
 mod inputs;
 mod projects;
+pub(crate) mod providers;
 mod tasks;
 pub(crate) mod threads;
 pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::projects::{Field, Projects};
-use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm};
+use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
+use crowbar_protocol::lever::{
+    CapabilityStatus, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDER_SECRET_BYTES,
+};
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, titlebar, watch_user_palette,
     window_controls,
@@ -69,6 +74,7 @@ impl Dropdown {
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
+    pub(crate) providers: crate::state::ProviderSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
     pub(crate) open_dropdown: Option<Dropdown>,
@@ -106,6 +112,10 @@ pub(crate) struct LeverSettingsView {
     pub(crate) wiz_new_env_key_input: Entity<TextInput>,
     pub(crate) wiz_new_env_val_input: Entity<TextInput>,
     pub(crate) wiz_new_env_secret_input: Entity<TextInput>,
+    pub(crate) provider_name_input: Entity<TextInput>,
+    pub(crate) provider_base_url_input: Entity<TextInput>,
+    pub(crate) provider_model_id_input: Entity<TextInput>,
+    pub(crate) provider_secret_input: Entity<TextInput>,
     did_initial_probe: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +123,7 @@ pub(crate) struct LeverSettingsView {
 impl LeverSettingsView {
     pub(crate) fn new(
         initial_state: LeverSettingsState,
+        providers: crate::state::ProviderSettingsState,
         backend: Arc<dyn LeverBackend>,
         live_rx: Option<async_channel::Receiver<LiveEvent>>,
         project: Option<String>,
@@ -157,6 +168,24 @@ impl LeverSettingsView {
         let wiz_new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
+        let provider_name_input = make_input(
+            "Provider name",
+            "Display name",
+            MAX_PROVIDER_NAME_CHARS * char::MAX.len_utf8(),
+            false,
+            palette,
+            cx,
+        );
+        let provider_base_url_input = make_input("Base URL", "https://…", MAX_BASE_URL_BYTES, true, palette, cx);
+        let provider_model_id_input = make_input(
+            "Model ID",
+            "Default Model",
+            MAX_MODEL_ID_CHARS * char::MAX.len_utf8(),
+            true,
+            palette,
+            cx,
+        );
+        let provider_secret_input = make_masked_input("Provider API key", MAX_PROVIDER_SECRET_BYTES, palette, cx);
 
         let mut subs = vec![cx.on_focus_lost(window, Self::restore_focus)];
         for entity in [
@@ -259,6 +288,19 @@ impl LeverSettingsView {
         }
 
         for input in [
+            &provider_name_input,
+            &provider_base_url_input,
+            &provider_model_id_input,
+            &provider_secret_input,
+        ] {
+            subs.push(cx.subscribe(input, |this, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Changed) {
+                    this.pull_provider_inputs(cx);
+                }
+            }));
+        }
+
+        for input in [
             &wiz_new_env_key_input,
             &wiz_new_env_val_input,
             &wiz_new_env_secret_input,
@@ -297,6 +339,10 @@ impl LeverSettingsView {
                             }
                             LiveEvent::Disconnected(msg) => {
                                 this.state.apply_disconnected(msg);
+                                this.providers.connected = false;
+                                this.providers.secret_pending = false;
+                                this.providers.secret_clear = false;
+                                inputs::clear_entry(&this.provider_secret_input, cx);
                                 this.projects.invalidate();
                                 this.open_dropdown = None;
                                 this.sync_input_disabled(cx);
@@ -326,6 +372,16 @@ impl LeverSettingsView {
                             LiveEvent::DrawerPlace(place) => {
                                 this.state.apply_drawer_place(place);
                             }
+                            LiveEvent::Providers(snapshot) => {
+                                this.apply_provider_update(*snapshot, cx);
+                            }
+                            LiveEvent::ProviderError(message) => {
+                                this.providers.connected = false;
+                                this.providers.error = Some(message);
+                                this.providers.secret_pending = false;
+                                inputs::clear_entry(&this.provider_secret_input, cx);
+                                this.sync_provider_disabled(cx);
+                            }
                         }
                         cx.notify();
                     });
@@ -339,6 +395,7 @@ impl LeverSettingsView {
 
         let view = Self {
             state: initial_state,
+            providers,
             projects: Projects::new(project),
             backend,
             palette,
@@ -377,9 +434,14 @@ impl LeverSettingsView {
             wiz_new_env_key_input,
             wiz_new_env_val_input,
             wiz_new_env_secret_input,
+            provider_name_input,
+            provider_base_url_input,
+            provider_model_id_input,
+            provider_secret_input,
             did_initial_probe: false,
             _subscriptions: subs,
         };
+        view.sync_provider_inputs(cx);
         view.sync_detail_inputs(cx);
         view.sync_wizard_inputs(cx);
         view.sync_input_disabled(cx);
@@ -499,6 +561,106 @@ impl LeverSettingsView {
         }
     }
 
+    pub(crate) fn apply_provider_update(&mut self, status: CapabilityStatus, cx: &mut Context<Self>) {
+        let previous = self.providers.draft_base.clone();
+        self.providers.apply_status(status);
+        self.sync_provider_disabled(cx);
+        if matches!(self.state.confirm, Some(PendingConfirm::RemoveProvider { .. }))
+            && (previous != self.providers.draft_base || self.providers.locked())
+        {
+            self.state.confirm = None;
+        }
+        if !self.providers.draft_is_dirty() {
+            self.sync_provider_inputs(cx);
+        } else if !self.providers.secret_pending {
+            inputs::clear_entry(&self.provider_secret_input, cx);
+        }
+    }
+
+    pub(super) fn focus_provider(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers.draft.is_some() {
+            window.focus(&self.provider_name_input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus_for("providers-add-openai-images", cx), cx);
+        }
+    }
+
+    fn open_provider(&mut self, target: ProviderDestination, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers.draft_is_dirty() {
+            self.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider { target });
+        } else {
+            self.providers.navigate(target);
+            self.sync_provider_inputs(cx);
+            self.focus_provider(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn request_close(&mut self) -> bool {
+        self.state.request_close() && self.guard_provider_close()
+    }
+
+    fn guard_provider_close(&mut self) -> bool {
+        if self.providers.saving {
+            return false;
+        }
+        if self.providers.draft_is_dirty() {
+            self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
+            return false;
+        }
+        true
+    }
+
+    fn accept_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.state.confirm.as_ref() {
+            Some(PendingConfirm::DiscardUnsavedProvider { target }) => {
+                let target = target.clone();
+                self.state.confirm = None;
+                if let ProviderDestination::Page(page) = target {
+                    self.state.set_page_local(page, self.backend.as_ref());
+                }
+                self.providers.navigate(target);
+                true
+            }
+            Some(PendingConfirm::RemoveProvider { id, .. }) => {
+                let id = id.clone();
+                self.state.confirm = None;
+                if !self.state.connected
+                    || !self.providers.connected
+                    || self.providers.locked()
+                    || self.providers.selected_id.as_ref() != Some(&id)
+                    || self.providers.draft_is_dirty()
+                {
+                    return false;
+                }
+                if let Some(expected) = self.providers.selected() {
+                    providers::change_provider(self, window, cx, providers::Change::Remove, move |backend, _| {
+                        backend.remove_provider(&expected)
+                    });
+                }
+                false
+            }
+            _ => self.state.execute_confirm(self.backend.as_ref()),
+        }
+    }
+
+    fn finish_page_change(&mut self, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        self.discard_editor(cx);
+        inputs::clear_entry(&self.wiz_new_env_secret_input, cx);
+        if self.state.page == PageId::Threads {
+            self.spawn_preload_threads_page(cx);
+        } else if self.state.page == PageId::Harnesses {
+            self.spawn_preload_selected_models(cx);
+            if !self.did_initial_probe {
+                self.did_initial_probe = true;
+                self.spawn_check_again(true, cx);
+            }
+        }
+        self.sync_detail_inputs(cx);
+        cx.notify();
+    }
+
     fn on_next(&mut self, _: &Next, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.open_dropdown {
             if self.focus_for(menu.trigger(), cx).is_focused(window) {
@@ -550,7 +712,7 @@ impl LeverSettingsView {
             self.cancel_wizard(window, cx);
             return;
         }
-        if self.state.handle_escape() {
+        if self.state.handle_escape() && self.guard_provider_close() {
             self.clear_wizard_entry(cx);
             window.remove_window();
             cx.quit();
@@ -560,7 +722,7 @@ impl LeverSettingsView {
     }
 
     fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.request_close() {
+        if self.request_close() {
             window.remove_window();
             cx.quit();
         } else {
@@ -618,6 +780,8 @@ impl LeverSettingsView {
                         PageId::Threads => icons::Icon::Threads,
                         PageId::Projects => icons::Icon::Projects,
                         PageId::General => icons::Icon::General,
+                        PageId::Providers => icons::Icon::Providers,
+                        PageId::Capabilities => icons::Icon::Capabilities,
                     }
                     .draw(16., if active { palette.signal_fg() } else { palette.muted }),
                 )
@@ -629,24 +793,18 @@ impl LeverSettingsView {
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
-                    if this.state.page == page {
+                    if this.state.page == page || this.providers.saving {
                         return;
                     }
-                    this.open_dropdown = None;
-                    this.discard_editor(cx);
-                    inputs::clear_entry(&this.wiz_new_env_secret_input, cx);
-                    this.state.set_page_local(page, this.backend.as_ref());
-                    if page == PageId::Threads {
-                        this.spawn_preload_threads_page(cx);
-                    } else if page == PageId::Harnesses {
-                        this.spawn_preload_selected_models(cx);
-                        if !this.did_initial_probe {
-                            this.did_initial_probe = true;
-                            this.spawn_check_again(true, cx);
-                        }
+                    if this.providers.draft_is_dirty() {
+                        this.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider {
+                            target: ProviderDestination::Page(page),
+                        });
+                        cx.notify();
+                        return;
                     }
-                    this.sync_detail_inputs(cx);
-                    cx.notify();
+                    this.state.set_page_local(page, this.backend.as_ref());
+                    this.finish_page_change(cx);
                 }),
             ));
         }
@@ -656,6 +814,10 @@ impl LeverSettingsView {
     fn render_error_band(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (label, dismissible) = if let Some(err) = self.state.snapshot().settings_error.as_deref() {
             (format!("Settings file error: {err}"), false)
+        } else if matches!(self.state.page, PageId::Providers | PageId::Capabilities)
+            && let Some(err) = &self.providers.error
+        {
+            (err.clone(), false)
         } else if let Some(err) = &self.state.refusal_error {
             (err.clone(), true)
         } else {
@@ -708,8 +870,9 @@ impl LeverSettingsView {
             );
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
+            let is_unsaved_provider = matches!(confirm, PendingConfirm::DiscardUnsavedProvider { .. });
             let is_project_limit = matches!(confirm, PendingConfirm::RemoveProjectLimit(_));
-            let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
+            let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add || is_unsaved_provider;
             let (message, cancel_label, action_label, danger) = match confirm {
                 PendingConfirm::RemoveProjectLimit(project) => (
                     format!(
@@ -733,7 +896,11 @@ impl LeverSettingsView {
                     false,
                 ),
                 PendingConfirm::DiscardUnsavedClose => (
-                    "You have unsaved harness edits.".into(),
+                    match (self.state.draft_is_dirty(), self.providers.draft_is_dirty()) {
+                        (true, true) => "You have unsaved harness and Provider edits.".into(),
+                        (false, true) => "You have unsaved Provider edits.".into(),
+                        (_, false) => "You have unsaved harness edits.".into(),
+                    },
                     "Keep editing",
                     "Discard & close",
                     true,
@@ -750,9 +917,23 @@ impl LeverSettingsView {
                     "Discard & add",
                     true,
                 ),
+                PendingConfirm::DiscardUnsavedProvider { target } => (
+                    match target {
+                        ProviderDestination::Page(page) => format!("Discard Provider edits and open {}?", page.label()),
+                        ProviderDestination::New(kind) => format!("Discard Provider edits and add {}?", kind.label()),
+                        ProviderDestination::Existing(_) => "Discard edits and open another Provider?".into(),
+                        ProviderDestination::Discard => "Discard unsaved Provider edits?".into(),
+                    },
+                    "Keep editing",
+                    "Discard edits",
+                    true,
+                ),
+                PendingConfirm::RemoveProvider { name, .. } => {
+                    (format!("Remove '{name}' and its API key?"), "Cancel", "Remove", true)
+                }
                 PendingConfirm::Install { .. } => return None,
                 PendingConfirm::StopInstallClose { name } => (
-                    if self.state.close_discards_edits() {
+                    if self.state.close_discards_edits() || self.providers.draft_is_dirty() {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
                     } else {
                         format!("{name} is still installing. Closing stops it.")
@@ -803,7 +984,7 @@ impl LeverSettingsView {
                                 is_local_discard || self.state.connected,
                                 WidgetCtx::new(&accept_focus, accept_focused, palette),
                                 self.action_cb(cx, move |this, w, cx| {
-                                    if this.state.execute_confirm(this.backend.as_ref()) {
+                                    if this.accept_confirm(w, cx) {
                                         if is_unsaved_close {
                                             w.remove_window();
                                             cx.quit();
@@ -817,6 +998,14 @@ impl LeverSettingsView {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
                                             this.focus_wizard(w, cx);
+                                        } else if is_unsaved_provider {
+                                            this.sync_provider_inputs(cx);
+                                            if this.state.page == PageId::Providers {
+                                                this.focus_provider(w, cx);
+                                            } else {
+                                                this.finish_page_change(cx);
+                                                this.restore_focus(w, cx);
+                                            }
                                         } else {
                                             this.sync_detail_inputs(cx);
                                             this.focus_harness(w, cx);
@@ -919,6 +1108,8 @@ impl Render for LeverSettingsView {
             PageId::Threads => threads::render_threads(self, &self.state, palette, window, cx).into_any_element(),
             PageId::Projects => projects::render(self, window, cx).into_any_element(),
             PageId::General => general::render_general(self, &self.state, palette, window, cx).into_any_element(),
+            PageId::Providers => providers::render(self, palette, window, cx).into_any_element(),
+            PageId::Capabilities => capabilities::render(self, palette, window, cx).into_any_element(),
         };
 
         div()

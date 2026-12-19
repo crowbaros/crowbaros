@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
+    let (backend, providers) = GalleryBackend::for_scene(scene);
     let (view, window) =
-        cx.add_window_view(|w, cx| LeverSettingsView::new(state, Arc::new(GalleryBackend), None, None, w, cx));
+        cx.add_window_view(|w, cx| LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx));
     window.simulate_resize(size(px(800.), px(640.)));
     window.run_until_parked();
     (view, window)
@@ -33,6 +34,375 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
         assert_eq!(labels, headings);
         window.update(|w, _| w.remove_window());
     }
+}
+
+#[gpui::test]
+fn provider_and_capability_gallery_scenes_expose_accessible_controls(cx: &mut TestAppContext) {
+    use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+    for theme in builtin_themes().into_iter().take(2) {
+        let palette = crowbar_ui::UiPalette::from_theme(&theme);
+        for ink in [palette.text, palette.muted] {
+            assert!(contrast_ratio(palette.surface, ink) >= 4.5);
+        }
+        for (scene, role, control) in [
+            ("providers-empty", Role::Status, "No Providers configured"),
+            ("providers-configured", Role::Button, "OpenAI Images · Set in keyring"),
+            ("providers-locked", Role::Button, "OpenAI Images · Locked"),
+            ("providers-http", Role::Switch, "Allow plain HTTP"),
+            ("providers-unsaved", Role::Button, "Discard"),
+            (
+                "capabilities-ambiguous",
+                Role::Status,
+                "More than one target is ready. Choose a Harness or a Provider and Model.",
+            ),
+            (
+                "capabilities-automatic",
+                Role::Status,
+                "Image generation uses OpenAI Images · gpt-image-1.",
+            ),
+            ("capabilities-harness", Role::RadioButton, "Harness · Antigravity"),
+            (
+                "capabilities-provider",
+                Role::RadioButton,
+                "Provider · OpenAI Images / gpt-image-1",
+            ),
+            ("capabilities-off", Role::RadioButton, "Off"),
+        ] {
+            let (view, window) = open(scene, cx);
+            window.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.palette = palette;
+                    v.sync_input_palettes(cx);
+                    cx.notify();
+                });
+            });
+            let tree = assert_window_tree(window);
+            let target = tree.find(role, control).unwrap_or_else(|| panic!("{scene} {control}"));
+            assert!(!target.disabled, "{scene}");
+            if role == Role::RadioButton {
+                assert_eq!(target.selected, Some(true));
+            }
+            if scene.starts_with("providers-") && scene != "providers-empty" {
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                for label in ["Provider name", "Base URL", "Model ID", "Provider API key"] {
+                    if label == "Provider API key" && scene == "providers-locked" {
+                        continue;
+                    }
+                    let role = if label == "Provider API key" {
+                        Role::PasswordInput
+                    } else {
+                        Role::TextInput
+                    };
+                    let bounds = tree.find(role, label).unwrap().bounds.unwrap();
+                    assert!(bounds.x1 - bounds.x0 >= 240. * scale, "{scene} {label} {bounds:?}");
+                }
+            }
+            if scene == "providers-locked" {
+                assert!(tree.find(Role::PasswordInput, "Provider API key").is_none());
+                for label in ["Clear API key", "Remove Provider"] {
+                    assert!(tree.find(Role::Button, label).unwrap().disabled);
+                }
+            }
+            let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+            for c in &tree.controls {
+                if let Some(b) = c.bounds
+                    && !c.hidden
+                {
+                    assert!(b.x0 >= 0. && b.x1 <= width, "{scene} {} {b:?}", c.name);
+                }
+            }
+            window.update(|w, _| w.remove_window());
+        }
+    }
+}
+
+fn tab_to(window: &mut VisualTestContext, label: &str) {
+    for _ in 0..30 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == label {
+            return;
+        }
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[gpui::test]
+fn provider_keyboard_add_replace_clear_and_remove(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProviderKeyStatus;
+    cx.update(crate::bind_settings_keys);
+    for add in ["Add OpenAI Images", "Add Google Gemini"] {
+        let (view, window) = open("providers-empty", cx);
+        tab_to(window, add);
+        window.simulate_keystrokes("enter");
+        assert_eq!(focus_name(window), "Provider name");
+        tab_to(window, "Provider API key");
+        window.simulate_keystrokes("shift-tab");
+        assert_eq!(focus_name(window), "Model ID");
+        window.simulate_keystrokes("tab");
+        for input in ["sample", "replacement"] {
+            window.simulate_input(input);
+            let tree = assert_window_tree(window);
+            assert!(
+                tree.find(Role::PasswordInput, "Provider API key")
+                    .unwrap()
+                    .value
+                    .is_none()
+            );
+            assert!(
+                tree.controls
+                    .iter()
+                    .all(|c| !c.name.contains(input) && !c.value.as_deref().is_some_and(|v| v.contains(input)))
+            );
+            tab_to(window, "Save Provider");
+            window.simulate_keystrokes("space");
+            assert_eq!(focus_name(window), "Provider name");
+            view.read_with(window, |v, cx| {
+                assert_eq!(
+                    v.providers.selected_status().unwrap().key_status,
+                    ProviderKeyStatus::Set
+                );
+                assert!(!v.providers.draft_is_dirty());
+                assert!(v.provider_secret_input.read(cx).is_empty());
+            });
+            tab_to(window, "Provider API key");
+        }
+        tab_to(window, "Clear API key");
+        window.simulate_keystrokes("enter");
+        assert_eq!(focus_name(window), "Save Provider");
+        window.simulate_keystrokes("enter");
+        view.read_with(window, |v, _| {
+            assert_eq!(
+                v.providers.selected_status().unwrap().key_status,
+                ProviderKeyStatus::NotSet
+            );
+        });
+        tab_to(window, "Remove Provider");
+        window.simulate_keystrokes("enter");
+        assert_eq!(focus_name(window), "Cancel");
+        window.simulate_keystrokes("tab space");
+        assert_eq!(focus_name(window), "Add OpenAI Images");
+        assert!(
+            assert_window_tree(window)
+                .find(Role::Status, "No Providers configured")
+                .is_some()
+        );
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn provider_changes_and_close_ask_before_dropping_a_masked_draft(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-configured", cx);
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    window.simulate_keystrokes("ctrl-q");
+    assert_eq!(focus_name(window), "Keep editing");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Provider API key");
+    click(window, Role::Button, "Add Google Gemini");
+    assert_eq!(focus_name(window), "Keep editing");
+    window.simulate_keystrokes("escape");
+    view.read_with(window, |v, cx| assert!(!v.provider_secret_input.read(cx).is_empty()));
+    click(window, Role::Tab, "Capabilities");
+    assert_eq!(focus_name(window), "Keep editing");
+    window.simulate_keystrokes("tab enter");
+    assert_eq!(focus_name(window), "Capabilities");
+    view.read_with(window, |v, cx| {
+        assert!(v.provider_secret_input.read(cx).is_empty());
+        assert!(!v.providers.draft_is_dirty());
+    });
+}
+
+#[gpui::test]
+fn provider_watch_preserves_edits_and_clears_the_key_when_locked(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("providers-configured").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("providers-configured");
+    let mut snapshot = providers.status.clone();
+    let (tx, rx) = async_channel::unbounded();
+    let (view, window) =
+        cx.add_window_view(|w, cx| LeverSettingsView::new(state, providers, Arc::new(backend), Some(rx), None, w, cx));
+    let send = |status| {
+        tx.try_send(crate::backend::LiveEvent::Providers(Box::new(status)))
+            .unwrap();
+    };
+    snapshot.image_generation.providers[0].name = "Shared".into();
+    send(snapshot.clone());
+    window.run_until_parked();
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.provider_name_input.read(cx).text(), "Shared");
+    });
+    tab_to(window, "Provider name");
+    window.simulate_input(" draft");
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    snapshot.image_generation.providers[1].name = "Remote".into();
+    send(snapshot.clone());
+    window.run_until_parked();
+    view.read_with(window, |v, cx| assert!(!v.provider_secret_input.read(cx).is_empty()));
+    snapshot.image_generation.providers[0].key_status = crowbar_protocol::lever::ProviderKeyStatus::Locked;
+    send(snapshot);
+    window.run_until_parked();
+    view.read_with(window, |v, cx| {
+        assert!(v.provider_secret_input.read(cx).is_empty());
+        assert!(v.provider_name_input.read(cx).text().contains("draft"));
+        assert!(v.providers.draft_is_dirty());
+    });
+}
+
+#[gpui::test]
+fn provider_http_warning_requires_consent_only_off_loopback(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-configured", cx);
+    for (url, warning) in [
+        ("http://localhost:8080", false),
+        ("http://[::1]", false),
+        ("https://images.example.org", false),
+        ("http://images.example.org", true),
+    ] {
+        window.update(|_, cx| {
+            view.read(cx)
+                .provider_base_url_input
+                .clone()
+                .update(cx, |i, cx| i.set_text(url, cx));
+        });
+        let tree = assert_window_tree(window);
+        assert_eq!(tree.find(Role::Switch, "Allow plain HTTP").is_some(), warning);
+        assert_eq!(tree.find(Role::Button, "Save Provider").unwrap().disabled, warning);
+    }
+    tab_to(window, "Allow plain HTTP");
+    window.simulate_keystrokes("space");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        let saved = v.providers.selected_status().unwrap();
+        assert!(saved.allow_insecure_http);
+        assert_eq!(saved.key_status, crowbar_protocol::lever::ProviderKeyStatus::NotSet);
+    });
+}
+
+#[gpui::test]
+fn provider_keys_do_not_follow_an_address_edit_and_auth_is_optional_only_on_custom_servers(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProviderKeyStatus;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-empty", cx);
+    tab_to(window, "Add OpenAI Images");
+    window.simulate_keystrokes("enter");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Require an API key")
+            .is_none()
+    );
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    window.update(|_, cx| {
+        view.read(cx)
+            .provider_base_url_input
+            .clone()
+            .update(cx, |i, cx| i.set_text("http://localhost:9876", cx));
+    });
+    view.read_with(window, |v, cx| {
+        assert!(v.provider_secret_input.read(cx).is_empty());
+        assert!(!v.providers.secret_pending);
+    });
+    tab_to(window, "Require an API key");
+    window.simulate_keystrokes("space");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    tab_to(window, "Provider API key");
+    window.simulate_input(" invalid");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, cx| {
+        assert!(v.state.refusal_error.is_some());
+        assert!(v.provider_secret_input.read(cx).is_empty());
+        assert_eq!(
+            v.providers.selected_status().unwrap().key_status,
+            ProviderKeyStatus::NotRequired
+        );
+    });
+    for expected in [
+        ProviderKeyStatus::NotRequired,
+        ProviderKeyStatus::NotSet,
+        ProviderKeyStatus::NotRequired,
+    ] {
+        view.read_with(window, |v, _| {
+            assert_eq!(v.providers.selected_status().unwrap().key_status, expected);
+        });
+        tab_to(window, "Require an API key");
+        window.simulate_keystrokes("space");
+        tab_to(window, "Save Provider");
+        window.simulate_keystrokes("enter");
+    }
+}
+
+#[gpui::test]
+fn provider_capability_choices_switch_by_keyboard(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("capabilities-ambiguous", cx);
+    for label in [
+        "Harness · Antigravity",
+        "Provider · OpenAI Images / gpt-image-1",
+        "Off",
+        "Automatic",
+    ] {
+        tab_to(window, label);
+        window.simulate_keystrokes("space");
+        assert_eq!(focus_name(window), label);
+        let tree = assert_window_tree(window);
+        assert_eq!(tree.find(Role::RadioButton, label).unwrap().selected, Some(true));
+        assert_eq!(
+            tree.controls
+                .iter()
+                .filter(|c| c.role == Role::RadioButton && c.selected == Some(true))
+                .count(),
+            1
+        );
+    }
+}
+
+#[gpui::test]
+fn removing_a_pinned_provider_switches_image_generation_off(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("capabilities-provider", cx);
+    click(window, Role::Tab, "Providers");
+    tab_to(window, "Remove Provider");
+    window.simulate_keystrokes("enter tab enter");
+    click(window, Role::Tab, "Capabilities");
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::RadioButton, "Off").unwrap().selected, Some(true));
+    assert!(
+        tree.find(Role::RadioButton, "Provider · OpenAI Images / gpt-image-1")
+            .is_none()
+    );
+    assert!(tree.find(Role::Status, "Image generation is off.").is_some());
+}
+
+#[gpui::test]
+fn provider_drafts_survive_external_changes_without_overwriting_them(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-unsaved", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut changed = v.providers.status.clone();
+            changed.image_generation.providers[0].name = "Changed elsewhere".into();
+            v.apply_provider_update(changed, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Save Provider").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Clear API key").unwrap().disabled);
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.provider_name_input.read(cx).text(), "OpenAI Images (draft)");
+    });
+    tab_to(window, "Discard");
+    window.simulate_keystrokes("enter tab space");
+    assert_eq!(focus_name(window), "Provider name");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.provider_name_input.read(cx).text(), "Changed elsewhere");
+    });
 }
 
 #[gpui::test]
@@ -2261,7 +2631,8 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     let mut state = state_for_scene("threads").unwrap();
     state.page = crate::state::PageId::Projects;
     let (view, window) = cx.add_window_view(|w, cx| {
-        LeverSettingsView::new(state, Arc::new(GalleryBackend), None, Some("second".into()), w, cx)
+        let (backend, providers) = GalleryBackend::for_scene("project-limits");
+        LeverSettingsView::new(state, providers, Arc::new(backend), None, Some("second".into()), w, cx)
     });
     window.simulate_resize(size(px(800.), px(640.)));
     window.update(|_, cx| {
@@ -2373,4 +2744,243 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     click(window, Role::ComboBox, "Project Harness");
     click(window, Role::ListBoxOption, "Use Lever Settings");
     view.read_with(window, |v, _| assert!(v.projects.current().unwrap().start.is_empty()));
+}
+
+#[gpui::test]
+fn provider_watch_keeps_valid_unicode_names_and_model_ids_intact(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS};
+    let (view, window) = open("providers-configured", cx);
+    let name = "🎨".repeat(MAX_PROVIDER_NAME_CHARS);
+    let model = "🌲".repeat(MAX_MODEL_ID_CHARS);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let provider = &mut status.image_generation.providers[0];
+            provider.name = name.clone();
+            provider.default_model = model.clone();
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.provider_name_input.read(cx).text(), name);
+        assert_eq!(v.provider_model_id_input.read(cx).text(), model);
+        assert!(!v.providers.draft_is_dirty());
+    });
+}
+
+#[gpui::test]
+fn provider_watch_keeps_keyboard_focus_on_the_same_capability_choice(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("capabilities-ambiguous", cx);
+    let label = "Provider · OpenAI Images / gpt-image-1";
+    tab_to(window, label);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            status.image_generation.harnesses.clear();
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    assert_eq!(focus_name(window), label);
+    window.simulate_keystrokes("space");
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::RadioButton, label)
+            .unwrap()
+            .selected,
+        Some(true)
+    );
+}
+
+#[gpui::test]
+fn provider_close_names_both_unsaved_drafts(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("unsaved", cx);
+    click(window, Role::Tab, "Providers");
+    tab_to(window, "Provider name");
+    window.simulate_input(" work");
+    window.simulate_keystrokes("ctrl-q");
+    assert_eq!(focus_name(window), "Keep editing");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "You have unsaved harness and Provider edits.")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn provider_limits_leave_the_harness_model_name_capacity_intact(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let name = "m".repeat(120);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_model_name_input.update(cx, |i, cx| i.set_text(&name, cx));
+        });
+    });
+    view.read_with(window, |v, cx| assert_eq!(v.new_model_name_input.read(cx).text(), name));
+}
+
+#[gpui::test]
+fn provider_choices_keep_the_pinned_harness_visible_until_it_is_ready(cx: &mut TestAppContext) {
+    let (view, window) = open("capabilities-harness", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            status.image_generation.harnesses[0].ready = false;
+            status.image_generation.state = crowbar_protocol::lever::CapabilityAvailability::Unavailable;
+            status.image_generation.reason = Some("Sign in to Antigravity.".into());
+            status.image_generation.resolved = None;
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Status, "Sign in to Antigravity.").is_some());
+    assert_eq!(
+        tree.find(Role::RadioButton, "Harness · Antigravity (not ready)")
+            .unwrap()
+            .selected,
+        Some(true)
+    );
+}
+
+#[test]
+fn the_next_provider_watch_can_select_a_newly_saved_provider_after_an_unrelated_update() {
+    let (_, mut state) = GalleryBackend::for_scene("providers-configured");
+    let mut complete = state.status.clone();
+    let new = state.status.image_generation.providers.pop().unwrap();
+    state.begin_change();
+    state.apply_status(state.status.clone());
+    state.finish_change(Some(complete.clone()));
+    state.select(Some(new.id.clone()));
+    complete.image_generation.providers[0].name = "Side edit".into();
+    state.apply_status(complete);
+    assert_eq!(state.selected_status(), Some(&new));
+}
+
+#[gpui::test]
+fn provider_choices_identify_a_disabled_pin_without_offering_it_as_a_target(cx: &mut TestAppContext) {
+    let (view, window) = open("capabilities-provider", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let image = &mut status.image_generation;
+            image.providers[0].enabled = false;
+            image.state = crowbar_protocol::lever::CapabilityAvailability::Unavailable;
+            image.reason = Some("The Provider is disabled.".into());
+            image.resolved = None;
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let pin = tree
+        .find(Role::RadioButton, "Provider · OpenAI Images / gpt-image-1 (disabled)")
+        .unwrap();
+    assert_eq!(pin.selected, Some(true));
+    assert!(pin.disabled);
+}
+
+#[gpui::test]
+fn a_key_clear_for_the_old_address_cannot_disable_auth_at_the_new_one(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-configured", cx);
+    click(window, Role::Button, "Clear API key");
+    window.update(|_, cx| {
+        view.read(cx).provider_base_url_input.clone().update(cx, |i, cx| {
+            i.set_text("https://images.example.org", cx);
+        });
+    });
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Button, "Clear API key")
+            .unwrap()
+            .disabled
+    );
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        let provider = v.providers.selected_status().unwrap();
+        assert_eq!(provider.base_url, "https://images.example.org");
+        assert_eq!(provider.key_status, crowbar_protocol::lever::ProviderKeyStatus::NotSet);
+        assert!(provider.api_key_secret.is_some());
+    });
+}
+
+#[gpui::test]
+fn a_pinned_harness_outside_the_enabled_list_keeps_its_selection(cx: &mut TestAppContext) {
+    let (view, window) = open("capabilities-harness", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let image = &mut status.image_generation;
+            image.harnesses.clear();
+            image.state = crowbar_protocol::lever::CapabilityAvailability::Unavailable;
+            image.resolved = None;
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let pin = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::RadioButton && c.selected == Some(true))
+        .unwrap();
+    assert!(pin.disabled);
+    assert_eq!(pin.name.to_lowercase(), "harness · antigravity (unavailable)");
+}
+
+#[gpui::test]
+fn restoring_a_saved_address_preserves_its_key_after_disabling_auth_elsewhere(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProviderKeyStatus;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-empty", cx);
+    tab_to(window, "Add OpenAI Images");
+    window.simulate_keystrokes("enter");
+    let set_address = |window: &mut VisualTestContext, url: &str| {
+        window.update(|_, cx| {
+            view.read(cx)
+                .provider_base_url_input
+                .clone()
+                .update(cx, |i, cx| i.set_text(url, cx));
+        });
+    };
+    let saved = "https://images.example.org";
+    set_address(window, saved);
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        assert_eq!(
+            v.providers.selected_status().unwrap().key_status,
+            ProviderKeyStatus::Set
+        );
+    });
+    set_address(window, "https://other.example.org");
+    tab_to(window, "Require an API key");
+    window.simulate_keystrokes("space");
+    view.read_with(window, |v, _| {
+        assert!(!v.providers.draft.as_ref().unwrap().needs_secret());
+    });
+    set_address(window, saved);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Require an API key")
+            .is_none()
+    );
+    tab_to(window, "Provider name");
+    window.simulate_input(" renamed");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        let provider = v.providers.selected_status().unwrap();
+        assert_eq!(provider.base_url, saved);
+        assert_eq!(provider.key_status, ProviderKeyStatus::Set);
+        assert!(provider.api_key_secret.is_some());
+    });
 }

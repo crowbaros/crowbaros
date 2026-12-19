@@ -1869,6 +1869,9 @@ Then select it for image generation.
   protocol's default endpoint. Plain HTTP outside `localhost`, `127.0.0.1`
   and `[::1]` requires `allow_insecure_http`. The snapshot flags these
   connections for the person.
+  Send the original non-secret Provider configuration in `expected` on
+  updates, removals and key edits to refuse a stale edit when a different
+  client has changed the destination.
 - `add-provider` accepts an optional `api_key` alongside the Provider.
   `set-provider-secret` takes the Provider ID in `provider` and the new
   key in `value`. `remove-provider-secret` takes just `provider`. The

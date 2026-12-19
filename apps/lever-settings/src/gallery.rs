@@ -4,12 +4,15 @@
 
 use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
-use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
+use crate::state::{AddHarnessWizard, AddStep, CapabilityTarget, LeverSettingsState, PageId, ProviderSettingsState};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, DEFAULT_OPENCODE_PROGRAM, DelegationSettings, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectDelegation, SecretValue, StatusInfo, TitleModel,
+    AddedModel, BackendReadiness, CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire,
+    CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM, DelegationSettings,
+    EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
+    ProjectDelegation, ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route, RouteCandidate, RouteChoice,
+    SecretValue, StatusInfo, TitleModel, resolve_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -35,9 +38,62 @@ pub(crate) const SCENES: &[&str] = &[
     "installing",
     "install-failed",
     "installed",
+    "providers-empty",
+    "providers-configured",
+    "providers-locked",
+    "providers-http",
+    "capabilities-automatic",
+    "capabilities-ambiguous",
+    "capabilities-harness",
+    "capabilities-provider",
+    "capabilities-off",
+    "providers-unsaved",
 ];
 
-pub(crate) struct GalleryBackend;
+pub(crate) struct GalleryBackend(std::sync::Mutex<CapabilityStatus>);
+
+impl GalleryBackend {
+    pub(crate) fn for_scene(scene: &str) -> (Self, ProviderSettingsState) {
+        let mut providers = sample_provider_snapshot();
+        match scene {
+            "providers-empty" => providers.image_generation.providers.clear(),
+            "providers-locked" => {
+                for provider in &mut providers.image_generation.providers {
+                    provider.key_status = ProviderKeyStatus::Locked;
+                }
+            }
+            "capabilities-harness" => {
+                providers.image_generation.configured = CapabilityTarget::Harness {
+                    instance: "antigravity".into(),
+                }
+            }
+            "capabilities-provider" => {
+                providers.image_generation.configured = CapabilityTarget::Provider {
+                    provider: "openai-images".into(),
+                    model: Some("gpt-image-1".into()),
+                }
+            }
+            "capabilities-off" => providers.image_generation.configured = CapabilityTarget::Off,
+            "capabilities-automatic" => providers.image_generation.harnesses.clear(),
+            "providers-http" => {
+                let first = &mut providers.image_generation.providers[0];
+                first.base_url = "http://images.example.org".into();
+                first.allow_insecure_http = true;
+                first.insecure_http_warning = true;
+            }
+            _ => {}
+        }
+        resolve_gallery(&mut providers.image_generation);
+        let mut state = ProviderSettingsState::default();
+        state.apply_status(providers.clone());
+        if scene == "providers-unsaved"
+            && let Some(draft) = state.draft.as_mut()
+        {
+            draft.name = "OpenAI Images (draft)".into();
+        }
+        (Self(std::sync::Mutex::new(providers)), state)
+    }
+}
 
 impl LeverBackend for GalleryBackend {
     fn status(&self) -> Result<StatusInfo, BackendError> {
@@ -230,6 +286,146 @@ impl LeverBackend for GalleryBackend {
     fn write_drawer_place(&self, _place: DrawerPlace) -> Result<(), BackendError> {
         Ok(())
     }
+
+    fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {
+        let mut snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = &mut snapshot.image_generation;
+        match request {
+            ClientRequest::AddProvider { mut provider, api_key } => {
+                if api_key.is_some() {
+                    provider
+                        .api_key_secret
+                        .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
+                }
+                image.providers.push(ProviderStatusWire {
+                    base_url: provider.effective_base_url().into(),
+                    default_model: provider.effective_default_model().into(),
+                    insecure_http_warning: provider.allow_insecure_http,
+                    key_status: if api_key.is_some() {
+                        ProviderKeyStatus::Set
+                    } else if provider.needs_secret() {
+                        ProviderKeyStatus::NotSet
+                    } else {
+                        ProviderKeyStatus::NotRequired
+                    },
+                    id: provider.id,
+                    kind: provider.kind,
+                    name: provider.name,
+                    models: provider.models,
+                    enabled: provider.enabled,
+                    api_key_secret: provider.api_key_secret,
+                    allow_insecure_http: provider.allow_insecure_http,
+                });
+            }
+            ClientRequest::UpdateProvider { provider, .. } => {
+                if let Some(existing) = image.providers.iter_mut().find(|p| p.id == provider.id) {
+                    if existing.base_url != provider.effective_base_url() {
+                        existing.key_status = ProviderKeyStatus::NotSet;
+                    }
+                    existing.base_url = provider.effective_base_url().into();
+                    existing.default_model = provider.effective_default_model().into();
+                    existing.name = provider.name;
+                    existing.models = provider.models;
+                    existing.enabled = provider.enabled;
+                    if provider.api_key_secret.is_some() {
+                        existing.api_key_secret = provider.api_key_secret;
+                    }
+                    existing.allow_insecure_http = provider.allow_insecure_http;
+                    existing.insecure_http_warning = provider.allow_insecure_http;
+                    if existing.api_key_secret.is_none() {
+                        existing.key_status = ProviderKeyStatus::NotRequired;
+                    } else if existing.key_status == ProviderKeyStatus::NotRequired {
+                        existing.key_status = ProviderKeyStatus::NotSet;
+                    }
+                }
+            }
+            ClientRequest::RemoveProvider { id, .. } => {
+                image.providers.retain(|p| p.id != id);
+                if image.configured.provider() == Some(&id) {
+                    image.configured = CapabilityTarget::Off;
+                }
+            }
+            ClientRequest::SetProviderSecret { provider, value, .. } => {
+                if value.as_str().trim() != value.as_str() {
+                    return Err(BackendError::Transport(
+                        "Remove surrounding spaces from the API key.".into(),
+                    ));
+                }
+                if let Some(p) = image.providers.iter_mut().find(|p| p.id == provider) {
+                    p.key_status = ProviderKeyStatus::Set;
+                    p.api_key_secret
+                        .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
+                }
+            }
+            ClientRequest::RemoveProviderSecret { provider, .. } => {
+                if let Some(p) = image.providers.iter_mut().find(|p| p.id == provider) {
+                    if ProviderSettingsState::from_wire(p).requires_secret() {
+                        p.key_status = ProviderKeyStatus::NotSet;
+                    } else {
+                        p.key_status = ProviderKeyStatus::NotRequired;
+                        p.api_key_secret = None;
+                    }
+                }
+            }
+            ClientRequest::SetCapabilities { capabilities } => image.configured = capabilities.image_generation,
+            _ => return Err(BackendError::Transport("Unknown gallery request.".into())),
+        }
+        resolve_gallery(image);
+        Ok(snapshot.clone())
+    }
+}
+
+fn resolve_gallery(image: &mut ImageGenerationStatusWire) {
+    let harnesses = image.harnesses.iter().map(|h| RouteCandidate {
+        backend: CapabilityBackend::Harness,
+        id: h.instance.as_str(),
+        readiness: if h.ready {
+            BackendReadiness::Ready
+        } else {
+            BackendReadiness::NotRunnable
+        },
+    });
+    let providers = image.providers.iter().map(|p| RouteCandidate {
+        backend: CapabilityBackend::Provider,
+        id: p.id.as_str(),
+        readiness: match p.key_status {
+            _ if !p.enabled => BackendReadiness::Disabled,
+            ProviderKeyStatus::Set | ProviderKeyStatus::NotRequired => BackendReadiness::Ready,
+            ProviderKeyStatus::NotSet => BackendReadiness::KeyNotSet,
+            ProviderKeyStatus::Locked => BackendReadiness::KeyringLocked,
+        },
+    });
+    let candidates = harnesses.chain(providers).collect::<Vec<_>>();
+    let route = resolve_route(RouteChoice::of(&image.configured), None, &candidates);
+    image.reason_code = route.reason();
+    image.state = route.availability();
+    image.resolved = match route {
+        Route::Resolved(CapabilityBackend::Harness, id) => {
+            image
+                .harnesses
+                .iter()
+                .find(|h| h.instance == id)
+                .map(|h| CapabilityResolvedTarget::Harness {
+                    instance: h.instance.clone(),
+                    name: h.name.clone(),
+                })
+        }
+        Route::Resolved(CapabilityBackend::Provider, id) => {
+            image
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| CapabilityResolvedTarget::Provider {
+                    provider: p.id.clone(),
+                    provider_name: p.name.clone(),
+                    model: match &image.configured {
+                        CapabilityTarget::Provider { model: Some(model), .. } => model.clone(),
+                        _ => p.default_model.clone(),
+                    },
+                })
+        }
+        _ => None,
+    };
 }
 
 /// What `vendor-apps show` says of the Claude Code recipe CrowbarOS ships.
@@ -492,8 +688,45 @@ fn sample_efforts() -> Vec<EffortInfo> {
     ]
 }
 
+fn sample_provider_snapshot() -> CapabilityStatus {
+    CapabilityStatus {
+        image_generation: ImageGenerationStatusWire {
+            state: CapabilityAvailability::Ambiguous,
+            configured: CapabilityTarget::Auto,
+            resolved: None,
+            reason: None,
+            reason_code: None,
+            providers: ProviderKind::ALL
+                .into_iter()
+                .map(|kind| ProviderStatusWire {
+                    id: kind.as_str().into(),
+                    kind,
+                    name: kind.label().into(),
+                    base_url: kind.default_base_url().into(),
+                    default_model: kind.default_model().into(),
+                    models: vec![kind.default_model().into()],
+                    enabled: true,
+                    key_status: match kind {
+                        ProviderKind::OpenaiImages => ProviderKeyStatus::Set,
+                        ProviderKind::GoogleGemini => ProviderKeyStatus::NotSet,
+                    },
+                    api_key_secret: Some(crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into()),
+                    allow_insecure_http: false,
+                    insecure_http_warning: false,
+                })
+                .collect(),
+            harnesses: vec![CapabilityHarnessWire {
+                instance: "antigravity".into(),
+                name: "Antigravity".into(),
+                ready: true,
+            }],
+        },
+        settings_error: None,
+    }
+}
+
 pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
-    let backend = GalleryBackend;
+    let backend = GalleryBackend(std::sync::Mutex::new(sample_provider_snapshot()));
     match scene {
         "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
         "harnesses" | "unsaved" | "many-models" | "settings-error" => {
@@ -642,6 +875,15 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             let mut s = LeverSettingsState::new(PageId::General);
             s.load_initial(&backend);
             s.set_page(PageId::General, &backend);
+            Ok(s)
+        }
+        scene if SCENES.contains(&scene) && (scene.starts_with("providers-") || scene.starts_with("capabilities-")) => {
+            let mut s = LeverSettingsState::new(if scene.starts_with("providers-") {
+                PageId::Providers
+            } else {
+                PageId::Capabilities
+            });
+            s.load_initial(&backend);
             Ok(s)
         }
         "stopped" => {

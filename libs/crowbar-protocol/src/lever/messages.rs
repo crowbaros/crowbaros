@@ -493,16 +493,24 @@ pub enum ClientRequest {
         api_key: Option<SecretValue>,
     },
     UpdateProvider {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Box<ProviderConfig>>,
         provider: ProviderConfig,
     },
     RemoveProvider {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Box<ProviderConfig>>,
         id: String,
     },
     SetProviderSecret {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Box<ProviderConfig>>,
         provider: String,
         value: SecretValue,
     },
     RemoveProviderSecret {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Box<ProviderConfig>>,
         provider: String,
     },
     SetCapabilities {

@@ -29,6 +29,7 @@ impl LeverSettingsState {
                 self.start_add_wizard();
                 true
             }
+            PendingConfirm::DiscardUnsavedProvider { .. } | PendingConfirm::RemoveProvider { .. } => false,
             PendingConfirm::RemoveInstance { id, name } => {
                 if !self.require_connected() {
                     return false;
