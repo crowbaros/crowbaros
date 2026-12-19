@@ -75,7 +75,7 @@ impl Card {
 /// The person's notification service, and what became of the last card.
 pub(crate) struct Notices {
     bus: Mutex<Option<Connection>>,
-    /// Held while a card is sent, so its close is matched only once its ID is known.
+    /// The card showing and the closes held while a card is sent.
     card: Arc<Mutex<Card>>,
 }
 
