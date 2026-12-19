@@ -401,13 +401,21 @@ impl DisplaysState {
                 Ok(Some(arm_confirm(self, output_name)))
             }
             Err(failure) => {
-                let target_applied = match &failure {
-                    ApplyFailure::Reread { applied, .. } | ApplyFailure::Apply { applied, .. } => {
+                let needs_rollback = match &failure {
+                    ApplyFailure::Reread { applied, .. } => applied.contains(&output_name),
+                    ApplyFailure::Apply { applied, outputs, .. } => {
                         applied.contains(&output_name)
+                            || match outputs {
+                                Some(refreshed) => refreshed
+                                    .iter()
+                                    .find(|o| o.name == output_name)
+                                    .is_some_and(|o| OutputDraft::from_output(o).mode() != previous),
+                                None => true,
+                            }
                     }
                 };
                 let msg = self.settle_apply_error(failure, Some(&live), &attempted, previous_name);
-                if target_applied {
+                if needs_rollback {
                     self.async_state.status =
                         format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
                     Ok(Some(arm_confirm(self, output_name)))
@@ -1710,6 +1718,60 @@ mod tests {
         );
         assert!(state.mode_confirm.is_some(), "failed revert must retain recovery state");
         assert_eq!(state.compact_notice(), Some("Revert failed"));
+
+        let mut lost_ack_state = loaded(&fake);
+        let req = lost_ack_state.begin_apply_mode(0, next).unwrap();
+        let mut changed_reread = req.live.clone();
+        changed_reread[0].width = next.width;
+        changed_reread[0].height = next.height;
+        changed_reread[0].refresh = next.refresh;
+        let outcome = ApplyOutcome {
+            live: req.live.clone(),
+            attempted: req.live.iter().map(OutputDraft::from_output).collect(),
+            result: Err(ApplyFailure::Apply {
+                applied: Vec::new(),
+                error: DisplayError::Failed("reply timed out".into()),
+                outputs: Some(changed_reread),
+            }),
+        };
+        assert!(
+            lost_ack_state
+                .finish_mode_apply(
+                    outcome,
+                    req.selected_name.as_deref(),
+                    req.output_name,
+                    req.previous,
+                    next,
+                )
+                .expect("lost ack with changed reread must arm rollback")
+                .is_some()
+        );
+        assert!(lost_ack_state.mode_confirm.is_some());
+
+        let mut uncertain_state = loaded(&fake);
+        let req = uncertain_state.begin_apply_mode(0, next).unwrap();
+        let outcome = ApplyOutcome {
+            live: req.live.clone(),
+            attempted: req.live.iter().map(OutputDraft::from_output).collect(),
+            result: Err(ApplyFailure::Apply {
+                applied: Vec::new(),
+                error: DisplayError::Failed("socket closed".into()),
+                outputs: None,
+            }),
+        };
+        assert!(
+            uncertain_state
+                .finish_mode_apply(
+                    outcome,
+                    req.selected_name.as_deref(),
+                    req.output_name,
+                    req.previous,
+                    next,
+                )
+                .expect("uncertain apply outcome with unread outputs must arm rollback")
+                .is_some()
+        );
+        assert!(uncertain_state.mode_confirm.is_some());
     }
 
     #[test]

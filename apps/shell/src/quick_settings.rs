@@ -377,6 +377,10 @@ impl Render for OsdOverlay {
     }
 }
 
+pub(crate) fn refresh_display_scales(model: &Entity<Model>, cx: &mut App) {
+    input::dispatch(model, DeviceRequest::ReadOutputs, cx);
+}
+
 pub(crate) fn close_osd(model: &Entity<Model>, cx: &mut App) {
     if let Some(w) = model.update(cx, |m, _| {
         m.osd_state = None;

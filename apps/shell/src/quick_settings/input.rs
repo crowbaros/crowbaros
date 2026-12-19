@@ -21,6 +21,7 @@ enum Update {
     Wifi(WifiQuickState),
     Bluetooth(BluetoothQuickState),
     Transfer(TransferQuickState),
+    DisplayScales(DisplayScaleQuickState),
     DisplayScale { output: String, scale_120: u32 },
 }
 
@@ -38,6 +39,11 @@ impl DeviceRequest {
                 ))
             }
             Self::ReadTransfer => Ok(Update::Transfer(launcher.transfer_status().unwrap_or_default())),
+            Self::ReadOutputs => Ok(Update::DisplayScales(
+                compositor
+                    .outputs()
+                    .map_or_default(DisplayScaleQuickState::from_outputs),
+            )),
             Self::Set(change) => change.apply(launcher, compositor),
             Self::Step(Level::Volume, delta) => launcher
                 .step_volume(delta)
@@ -132,6 +138,10 @@ impl Update {
                 status.transfer = transfer;
                 None
             }
+            Self::DisplayScales(scales) => {
+                status.display_scale = scales;
+                None
+            }
             Self::DisplayScale { output, scale_120 } => {
                 status.display_scale.update_scale(&output, scale_120);
                 None
@@ -177,6 +187,11 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 let failed = result.is_err();
                 if request == DeviceRequest::ReadTransfer
                     && matches!(&result, Ok(Update::Transfer(value)) if *value == model.read(cx).quick_status.transfer)
+                {
+                    return model.update(cx, |m, _| m.quick_requests.advance());
+                }
+                if request == DeviceRequest::ReadOutputs
+                    && matches!(&result, Ok(Update::DisplayScales(value)) if *value == model.read(cx).quick_status.display_scale)
                 {
                     return model.update(cx, |m, _| m.quick_requests.advance());
                 }

@@ -156,8 +156,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
                 let effects = model.update(cx, |m, _| {
                     m.displays.clone_from(&displays);
+                    m.quick_status.display_scale.retain_outputs(&displays);
                     m.agent.handle_intent(AgentIntent::DisplaysChanged(displays))
                 });
+                if let Some(handle) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
+                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                    quick_settings::refresh_display_scales(model, cx);
+                }
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }

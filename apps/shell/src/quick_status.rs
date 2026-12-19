@@ -34,6 +34,7 @@ pub(crate) enum Change {
 pub(crate) enum DeviceRequest {
     Read,
     ReadTransfer,
+    ReadOutputs,
     Set(Change),
     Step(Level, i32),
 }
@@ -70,6 +71,7 @@ impl DeviceRequests {
                     return false;
                 }
                 (Some(DeviceRequest::Read), DeviceRequest::Read) => return false,
+                (Some(DeviceRequest::ReadOutputs), DeviceRequest::ReadOutputs) => return false,
                 _ => {}
             }
         }
@@ -221,6 +223,12 @@ impl DisplayScaleQuickState {
             return true;
         }
         false
+    }
+
+    pub(crate) fn retain_outputs(&mut self, names: &[String]) -> bool {
+        let before = self.outputs.len();
+        self.outputs.retain(|o| names.iter().any(|n| n == &o.name));
+        self.outputs.len() != before
     }
 
     pub(crate) fn resolve_target(
@@ -531,7 +539,7 @@ mod tests {
         assert_eq!(step_display_scale_120(354, 2), 360);
         assert_eq!(step_display_scale_120(360, 1), 360);
 
-        let state = DisplayScaleQuickState {
+        let mut state = DisplayScaleQuickState {
             outputs: vec![
                 OutputScale {
                     name: "DP-1".into(),
@@ -569,6 +577,8 @@ mod tests {
             state.resolve_target(None, Some((9999, 9999)), None).unwrap().name,
             "DP-1"
         );
+        assert!(state.retain_outputs(&["DP-1".into()]));
+        assert_eq!(state.resolve_target(Some("HDMI-A-1"), None, None).unwrap().name, "DP-1");
     }
 
     #[test]
