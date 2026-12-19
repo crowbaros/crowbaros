@@ -339,7 +339,7 @@ impl Service {
             .filter(|inst| inst.enabled && factory::describe(inst.kind).native_image_generation)
             .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
             .collect();
-        Capabilities::new(&mut self.instances, states)
+        Capabilities::new(&mut self.instances, &self.store, states)
     }
 
     pub(super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
@@ -747,7 +747,7 @@ impl Service {
                         && new.effective_base_url() == old.effective_base_url()
                 });
                 if !kept {
-                    self.instances.provider_keys.defer_removal(old.id.clone());
+                    self.instances.provider_keys.defer_removal(&self.store, old.id.clone());
                 }
             }
         }

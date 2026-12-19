@@ -49,7 +49,10 @@ struct Rig {
 
 impl Rig {
     fn new(initial: Option<LeverSettings>, keyring: Arc<MemoryKeyring>) -> Self {
-        let dir = TempDir::new();
+        Self::open(TempDir::new(), initial, keyring)
+    }
+
+    fn open(dir: TempDir, initial: Option<LeverSettings>, keyring: Arc<MemoryKeyring>) -> Self {
         let settings = dir.0.join("lever.json");
         if let Some(cfg) = initial {
             write_settings_file(&settings, &cfg).unwrap();
@@ -708,4 +711,63 @@ fn replacing_a_named_key_can_finish_across_an_unrelated_settings_edit() {
     assert_eq!(reply["image_generation"]["state"], "off");
     assert!(rig.keyring.holds_value(SENTINEL));
     rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn cleanup_after_a_locked_removal_survives_restart_and_does_not_delete_a_later_key() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    keyring.set_locked(true);
+    write_settings_file(&rig.settings, &LeverSettings::default()).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    rig.status();
+    assert!(keyring.holds_value(SENTINEL));
+    let Rig { _dir: dir, svc, .. } = rig;
+    drop(svc);
+    let mut rig = Rig::open(dir, None, Arc::clone(&keyring));
+    keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    rig.status();
+    assert!(!keyring.holds_value(SENTINEL));
+    let (reply, _) = rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":"new-entry"}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "set");
+    let Rig { _dir: dir, svc, .. } = rig;
+    drop(svc);
+    let mut rig = Rig::open(dir, None, Arc::clone(&keyring));
+    assert_eq!(rig.status()["providers"][0]["key_status"], "set");
+    assert!(keyring.holds_value("new-entry"));
+    rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn a_failed_cleanup_record_is_reported_and_retried_while_the_keyring_is_locked() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    keyring.set_locked(true);
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER deny_marker BEFORE INSERT ON meta
+         WHEN NEW.key GLOB 'remove_provider_key:*' BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+    )
+    .unwrap();
+    write_settings_file(&rig.settings, &LeverSettings::default()).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    let (error, _) = rig.ask(json!({"op":"capability-status"}));
+    assert!(error["settings_error"].as_str().unwrap().contains("storage"), "{error}");
+    db.execute_batch("DROP TRIGGER deny_marker").unwrap();
+    let (pending, _) = rig.ask(json!({"op":"capability-status"}));
+    assert!(
+        pending["settings_error"].as_str().unwrap().contains("Unlock"),
+        "{pending}"
+    );
+    drop(db);
+    let Rig { _dir: dir, svc, .. } = rig;
+    drop(svc);
+    keyring.set_locked(false);
+    let mut rig = Rig::open(dir, None, Arc::clone(&keyring));
+    rig.status();
+    assert!(!keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&error, &pending]);
 }

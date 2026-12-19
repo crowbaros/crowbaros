@@ -652,6 +652,26 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn pending_provider_removals(&self) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare("SELECT value FROM meta WHERE key GLOB 'remove_provider_key:*'")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
+    pub(crate) fn mark_provider_removal(&self, id: &str, pending: bool) -> rusqlite::Result<()> {
+        let key = format!("remove_provider_key:{id}");
+        if pending {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, id],
+            )?;
+        } else {
+            self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        }
+        Ok(())
+    }
+
     /// Whether Lever has observed Models offered for `instance_id` while free
     /// hosted Models were off.
     pub fn instance_provider_models_seen(&self, instance_id: &str) -> Result<bool, String> {

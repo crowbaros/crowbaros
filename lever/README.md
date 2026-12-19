@@ -1866,8 +1866,9 @@ Then select it for image generation.
 
 - `add-provider` and `update-provider` take a complete `provider`. Its
   `kind` is `openai-images` or `google-gemini`. Omit `base_url` for the
-  protocol's default endpoint. Plain HTTP beyond loopback requires
-  `allow_insecure_http` and the snapshot flags it for the person.
+  protocol's default endpoint. Plain HTTP outside `localhost`, `127.0.0.1`
+  and `[::1]` requires `allow_insecure_http`. The snapshot flags these
+  connections for the person.
 - `add-provider` accepts an optional `api_key` alongside the Provider.
   `set-provider-secret` takes the Provider ID in `provider` and the new
   key in `value`. `remove-provider-secret` takes just `provider`. The
@@ -1885,7 +1886,8 @@ Then select it for image generation.
 - `remove-provider` takes an `id`, deletes that Provider's keyring entries
   and switches off any slot pinned to it. If someone removes a Provider
   from the file while the keyring is locked, Lever reports the pending
-  cleanup and retries on unlock or the next status check.
+  cleanup and retries on unlock or the next status check. Lever records
+  the pending Provider ID in SQLite so cleanup survives a restart.
 
 Lever writes version 3 of `lever.json` when it contains Providers or
 non-default capability choices. Existing settings without those fields

@@ -1,5 +1,6 @@
 use crate::keyring::{Keyring, KeyringError, ProviderKey, SecretPresence};
 use crate::settings::LeverSettings;
+use crate::store::Store;
 use crate::sys::WakeSender;
 use crowbar_protocol::lever::{ProviderConfig, ProviderKeyStatus, SecretValue};
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,7 @@ struct Probe {
 pub(in crate::service::instances) struct ProviderKeys {
     statuses: HashMap<String, ProviderKeyStatus>,
     cleanup: HashSet<String>,
+    storage_failed: bool,
     active: Option<Receiver<Probe>>,
     write: Option<Write>,
     stale: bool,
@@ -76,12 +78,37 @@ impl ProviderKeys {
         }
     }
 
-    pub(in crate::service::instances) fn defer_removal(&mut self, id: String) {
+    pub(super) fn restore(&mut self, store: &Store) {
+        let Ok(ids) = store.pending_provider_removals() else {
+            self.storage_failed = true;
+            return;
+        };
+        self.storage_failed = self
+            .cleanup
+            .iter()
+            .any(|id| !ids.contains(id) && store.mark_provider_removal(id, true).is_err());
+        self.cleanup.extend(ids);
+    }
+
+    pub(super) fn retry_storage(&mut self, store: &Store) {
+        if self.storage_failed {
+            self.restore(store);
+        }
+    }
+
+    pub(in crate::service::instances) fn defer_removal(&mut self, store: &Store, id: String) {
+        self.storage_failed |= store.mark_provider_removal(&id, true).is_err();
         self.cleanup.insert(id);
     }
 
-    pub(super) fn cleanup_pending(&self) -> bool {
-        !self.cleanup.is_empty()
+    pub(super) fn cleanup_error(&self) -> Option<String> {
+        if self.storage_failed {
+            Some("Check Lever’s storage. A pending Provider key removal could not be recorded or read.".into())
+        } else if !self.cleanup.is_empty() {
+            Some("A Provider key is waiting for removal. Unlock the keyring if it is locked.".into())
+        } else {
+            None
+        }
     }
 
     pub(in crate::service::instances) fn writing(&self) -> bool {
@@ -104,7 +131,7 @@ impl ProviderKeys {
         if !provider.needs_secret() {
             return ProviderKeyStatus::NotRequired;
         }
-        if self.cleanup.contains(&provider.id) {
+        if self.storage_failed || self.cleanup.contains(&provider.id) {
             return ProviderKeyStatus::Locked;
         }
         self.statuses
@@ -120,9 +147,14 @@ impl ProviderKeys {
         edit: Edit,
         change: Change,
     ) -> Result<(), KeyringError> {
+        if self.storage_failed {
+            return Err(KeyringError::Failed(
+                "Check Lever’s storage before changing Provider keys.".into(),
+            ));
+        }
         if self.cleanup.contains(&edit.id) {
             return Err(KeyringError::Locked(
-                "Unlock the keyring to finish removing the previous Provider key.".into(),
+                "Lever is still removing the previous Provider key. Check that the keyring is unlocked.".into(),
             ));
         }
         let id = edit.id.clone();
@@ -210,7 +242,7 @@ impl ProviderKeys {
         .ok();
     }
 
-    pub(super) fn collect(&mut self) -> bool {
+    pub(super) fn collect(&mut self, store: &Store) -> bool {
         let Some(active) = &self.active else { return false };
         let probe = match active.try_recv() {
             Ok(probe) => probe,
@@ -219,7 +251,11 @@ impl ProviderKeys {
         };
         self.active = None;
         for id in probe.removed {
-            self.cleanup.remove(&id);
+            if store.mark_provider_removal(&id, false).is_ok() {
+                self.cleanup.remove(&id);
+            } else {
+                self.storage_failed = true;
+            }
         }
         if !self.stale {
             self.statuses = probe.statuses;

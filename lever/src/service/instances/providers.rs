@@ -6,6 +6,7 @@ use crate::factory;
 use crate::keyring::{KeyringError, ProviderKey};
 use crate::log::{Event, Log};
 use crate::settings::{self, LeverSettings};
+use crate::store::Store;
 use crowbar_protocol::lever::{
     BackendReadiness, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilitySettings,
     CapabilityStatus, CapabilityTarget, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
@@ -186,12 +187,21 @@ fn describe_route(route: &Route<&str>, settings: &LeverSettings) -> Option<Strin
 
 pub(in super::super) struct Capabilities<'a> {
     instances: &'a mut InstanceCoordinator,
+    store: &'a Store,
     states: HashMap<String, InstanceState>,
 }
 
 impl<'a> Capabilities<'a> {
-    pub(super) fn new(instances: &'a mut InstanceCoordinator, states: HashMap<String, InstanceState>) -> Self {
-        Self { instances, states }
+    pub(super) fn new(
+        instances: &'a mut InstanceCoordinator,
+        store: &'a Store,
+        states: HashMap<String, InstanceState>,
+    ) -> Self {
+        Self {
+            instances,
+            store,
+            states,
+        }
     }
 
     fn image_capable(inst: &HarnessInstanceConfig) -> bool {
@@ -296,16 +306,19 @@ impl<'a> Capabilities<'a> {
                 providers,
                 harnesses,
             },
-            settings_error: self.instances.settings_error().map(str::to_string).or_else(|| {
-                self.instances
-                    .provider_keys
-                    .cleanup_pending()
-                    .then(|| "Unlock the keyring to finish removing a Provider key.".into())
-            }),
+            settings_error: self
+                .instances
+                .settings_error()
+                .map(str::to_string)
+                .or_else(|| self.instances.provider_keys.cleanup_error()),
         }
     }
 
     pub(in super::super) fn remember_initial_status(&mut self) {
+        self.instances.provider_keys.restore(self.store);
+        if self.instances.provider_keys.cleanup_error().is_some() {
+            self.instances.refresh_provider_keys();
+        }
         self.instances.last_capabilities = Some(self.capability_status());
     }
 
@@ -342,6 +355,7 @@ impl<'a> Capabilities<'a> {
 
     pub(in super::super) fn handle_capability_status(&mut self, peer: u64) -> RequestOutcome {
         if !self.instances.provider_keys.busy() {
+            self.instances.provider_keys.retry_storage(self.store);
             self.instances.refresh_provider_keys();
         }
         self.reply(peer)
@@ -392,7 +406,7 @@ impl<'a> Capabilities<'a> {
                 Err(settings_changed())
             };
             if restored.is_err() {
-                self.instances.provider_keys.defer_removal(edit.id);
+                self.instances.provider_keys.defer_removal(self.store, edit.id);
             }
             return restored;
         }
@@ -416,7 +430,7 @@ impl<'a> Capabilities<'a> {
                         return Err(settings_changed());
                     }
                 } else if let Err(outcome) = self.commit(&edit) {
-                    self.instances.provider_keys.defer_removal(edit.id);
+                    self.instances.provider_keys.defer_removal(self.store, edit.id);
                     return Err(outcome);
                 }
             }
@@ -448,7 +462,7 @@ impl<'a> Capabilities<'a> {
 
     pub(in super::super) fn collect(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        let mut refresh = self.instances.provider_keys.collect();
+        let mut refresh = self.instances.provider_keys.collect(self.store);
         if let Some((edit, stage, result)) = self.instances.provider_keys.take_write() {
             let peer = edit.peer;
             if let Err(outcome) = self.finish_write(edit, stage, result, log) {
