@@ -449,6 +449,31 @@ fn side_needs_the_parents_current_session_to_confirm_access_in_its_folder() {
 }
 
 #[test]
+fn a_saved_parent_without_a_verified_mode_needs_confirmation_before_side() {
+    let dir = TempDir::new();
+    let (lever, drawer, parent) = setup(&dir.0);
+    let database = lever.state.join("lever.sqlite");
+    drop(drawer);
+    drop(lever);
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
+        .unwrap();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    call(&mut drawer, json!({"op":"instances"}));
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let refused = call(&mut drawer, request(&parent, 1, "Withheld question"));
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(
+        refused["message"],
+        "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+    );
+    assert_eq!(refused["request"], format!("{:032x}", 1));
+    assert!(!dir.0.join("review-opened").exists());
+}
+
+#[test]
 fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);
@@ -460,7 +485,7 @@ fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
     assert_eq!(refused["code"], "refused", "{refused}");
     assert_eq!(
         refused["message"],
-        "This thread allows approval requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+        "This thread allows sandbox requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
     );
     assert_eq!(refused["request"], format!("{:032x}", 1));
     assert_eq!(

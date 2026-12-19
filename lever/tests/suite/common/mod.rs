@@ -684,9 +684,10 @@ pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, ins
         }
     } else {
         assert_eq!(side["code"], "refused", "{side}");
+        assert_eq!(side["request"], format!("{:032x}", 1));
         assert_eq!(
             side["message"],
-            "This harness can verify Side only for a parent with Full access. Ask in the parent thread to keep its current access."
+            "Ask in the parent thread to keep its current access. This harness can verify Side only when the parent has Full access."
         );
         assert!(
             ask_lever(&mut drawer, json!({"op":"list"}))["threads"]

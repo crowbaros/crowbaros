@@ -1948,6 +1948,11 @@ fn claude_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_
         let dir = TempDir::new();
         let (lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
         common::check_side_access(&lever, &mut peer, "claude-code", "sonnet", mode);
+        let launches = live_log_entries(&dir.0.join("log"))
+            .into_iter()
+            .filter(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
+            .count();
+        assert_eq!(launches, usize::from(mode == "full-access"));
     }
 }
 

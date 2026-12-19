@@ -2174,8 +2174,8 @@ in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
 confirmation of access prevents the start. Codex must confirm access for
-this session in this folder. The parent's mode must allow a read-only
-session that never asks for approval. For the other supported harnesses,
+this session in this folder. The parent’s mode must allow a read-only
+session without sandbox requests. For the other supported harnesses,
 Lever can verify this only when the parent has Full access. A refusal
 explains which check failed. You can ask in the parent instead and keep
 its current access.

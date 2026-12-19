@@ -43,6 +43,40 @@ enum ReviewUse {
     Continuation,
 }
 
+enum ReviewAccessProblem {
+    ChangingSession,
+    UnavailableSession,
+    Archived,
+    NeedsFullAccess,
+    SandboxRequests,
+    UnknownMode,
+    UnconfirmedFolder,
+}
+
+impl ReviewAccessProblem {
+    fn side_message(self) -> &'static str {
+        match self {
+            Self::ChangingSession => "The parent is changing sessions. Finish the change before asking in Side.",
+            Self::UnavailableSession => {
+                "The parent session is unavailable. Reopen the parent thread before asking in Side."
+            }
+            Self::Archived => "Restore the parent thread before asking in Side.",
+            Self::NeedsFullAccess => {
+                "Ask in the parent thread to keep its current access. This harness can verify Side only when the parent has Full access."
+            }
+            Self::SandboxRequests => {
+                "This thread allows sandbox requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+            }
+            Self::UnknownMode => {
+                "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+            }
+            Self::UnconfirmedFolder => {
+                "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again."
+            }
+        }
+    }
+}
+
 enum ReviewChoice {
     Available(String),
     Unavailable(&'static str),
@@ -461,7 +495,7 @@ impl Service {
         }
         if let Some(reason) = self.review_access_problem(thread, parent, usage).map_err(storage)? {
             return Err(refused(match usage {
-                ReviewUse::Side => reason,
+                ReviewUse::Side => reason.side_message(),
                 _ => ReviewStatus::IncompatibleAccess.label(),
             }));
         }
@@ -1287,25 +1321,21 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         usage: ReviewUse,
-    ) -> Result<Option<&'static str>, String> {
+    ) -> Result<Option<ReviewAccessProblem>, String> {
         if !matches!(usage, ReviewUse::Continuation)
             && (parent.has_pending_move() || self.session_change_pending(thread))
         {
-            return Ok(Some(
-                "The parent is changing sessions. Finish the change before asking in Side.",
-            ));
+            return Ok(Some(ReviewAccessProblem::ChangingSession));
         }
         let Some(inst) = self
             .resolve_session_instance(parent)
             .as_deref()
             .and_then(|id| self.instance_config(id))
         else {
-            return Ok(Some(
-                "The parent session is unavailable. Reopen the parent thread before asking in Side.",
-            ));
+            return Ok(Some(ReviewAccessProblem::UnavailableSession));
         };
         if self.recorded().archived(thread)? {
-            return Ok(Some("Restore the parent thread before asking in Side."));
+            return Ok(Some(ReviewAccessProblem::Archived));
         }
         let mode = match &parent.pending_move {
             Some(source) => source.mode.as_deref().unwrap_or_default(),
@@ -1313,17 +1343,15 @@ impl Service {
         };
         if !access_covers_review(inst.kind, mode) {
             return Ok(Some(if !inst.kind.configured_access() {
-                "This harness can verify Side only for a parent with Full access. Ask in the parent thread to keep its current access."
+                ReviewAccessProblem::NeedsFullAccess
             } else if AccessMode::parse(mode).is_some() {
-                "This thread allows approval requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+                ReviewAccessProblem::SandboxRequests
             } else {
-                "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+                ReviewAccessProblem::UnknownMode
             }));
         }
         if inst.kind.configured_access() && !self.recorded().source_access(thread, &parent.cwd)? {
-            return Ok(Some(
-                "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again.",
-            ));
+            return Ok(Some(ReviewAccessProblem::UnconfirmedFolder));
         }
         Ok(None)
     }

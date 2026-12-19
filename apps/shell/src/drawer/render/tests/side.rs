@@ -200,6 +200,14 @@ fn unsent_side_questions_are_drafts_in_the_parent_and_the_switcher(cx: &mut Test
             assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Switch Side (1)")));
         }
         click_drawer_control(&view, win, "side-threads:0");
+        let expanded = if saved { "Hide Side list" } else { "Hide Side drafts" };
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(expanded) && n.is_expanded() == Some(true))
+        );
         click_drawer_control(&view, win, &format!("side-open:{draft}"));
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.current_draft(), "When?");
