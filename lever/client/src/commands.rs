@@ -155,6 +155,29 @@ struct DisclosedImageTarget {
     request_model: Option<String>,
 }
 
+fn disclosed_harness(
+    id: &str,
+    name: &str,
+    capability_label: Option<&str>,
+    verified_model: Option<&str>,
+    requested_model: Option<&str>,
+) -> std::result::Result<DisclosedImageTarget, String> {
+    if let (Some(verified), Some(requested)) = (verified_model, requested_model)
+        && requested != verified
+    {
+        return Err(format!("{name} can only generate images with {verified}."));
+    }
+    let model = verified_model.or(requested_model);
+    Ok(DisclosedImageTarget {
+        backend: CapabilityBackend::Harness,
+        id: id.to_owned(),
+        name: name.to_owned(),
+        display_model: format_harness_capability(capability_label, model)
+            .unwrap_or_else(|| "image-generator".to_string()),
+        request_model: model.map(str::to_string),
+    })
+}
+
 fn select_disclosed_target(
     status: &crowbar_protocol::lever::CapabilityStatus,
     provider_override: Option<&str>,
@@ -187,16 +210,13 @@ fn select_disclosed_target(
                 harness.name, harness.instance
             ));
         }
-        let chosen_model = explicit_model.or(harness.model.as_deref());
-        let display_model = format_harness_capability(harness.capability_label.as_deref(), chosen_model)
-            .unwrap_or_else(|| "image-generator".to_string());
-        return Ok(DisclosedImageTarget {
-            backend: CapabilityBackend::Harness,
-            id: harness.instance.clone(),
-            name: harness.name.clone(),
-            display_model,
-            request_model: chosen_model.map(str::to_string),
-        });
+        return disclosed_harness(
+            &harness.instance,
+            &harness.name,
+            harness.capability_label.as_deref(),
+            harness.model.as_deref(),
+            explicit_model,
+        );
     }
     if let Some(req_id) = provider_override {
         let Some(provider) = ig.providers.iter().find(|p| p.id == req_id) else {
@@ -254,18 +274,13 @@ fn select_disclosed_target(
             name,
             model,
             capability_label,
-        }) => {
-            let chosen_model = explicit_model.or(model.as_deref());
-            let display_model = format_harness_capability(capability_label.as_deref(), chosen_model)
-                .unwrap_or_else(|| "image-generator".to_string());
-            Ok(DisclosedImageTarget {
-                backend: CapabilityBackend::Harness,
-                id: instance.clone(),
-                name: name.clone(),
-                display_model,
-                request_model: chosen_model.map(str::to_string),
-            })
-        }
+        }) => disclosed_harness(
+            instance,
+            name,
+            capability_label.as_deref(),
+            model.as_deref(),
+            explicit_model,
+        ),
         None => Err(ig
             .reason
             .clone()
@@ -1746,32 +1761,47 @@ mod tests {
         assert_eq!(sent, vec![ClientRequest::CapabilityStatus]);
     }
 
+    const SHARED_ID_STATUS: &str = r#"{
+        "reply":"capability-status",
+        "image_generation":{
+            "state":"ready",
+            "configured":{"mode":"harness","instance":"shared"},
+            "resolved":{"kind":"harness","instance":"shared","name":"Antigravity","model":"gemini-4-neon","capability_label":"image-generator"},
+            "harnesses":[{
+                "instance":"shared",
+                "name":"Antigravity",
+                "model":"gemini-4-neon",
+                "capability_label":"image-generator",
+                "ready":true
+            }],
+            "providers":[{
+                "id":"shared",
+                "kind":"openai-images",
+                "name":"Shared Provider",
+                "base_url":"http://127.0.0.1:8080",
+                "default_model":"gpt-image-1",
+                "enabled":true,
+                "key_status":"not-required"
+            }]
+        }
+    }"#;
+
+    #[test]
+    fn generate_image_only_offers_the_verified_model_for_a_default_or_named_harness() {
+        let Reply::CapabilityStatus(status) = serde_json::from_str(SHARED_ID_STATUS).unwrap() else {
+            panic!("expected capability status");
+        };
+        for harness in [None, Some("shared")] {
+            let selected = |model| select_disclosed_target(&status, None, harness, Some(model));
+            assert!(matches!(selected("other-model"), Err(message) if message.contains("gemini-4-neon")));
+            let target = selected("gemini-4-neon").unwrap();
+            assert_eq!(target.display_model, "image-generator (gemini-4-neon)");
+            assert_eq!(target.request_model.as_deref(), Some("gemini-4-neon"));
+        }
+    }
+
     #[test]
     fn generate_image_discloses_and_pins_harness_and_disambiguates_shared_ids() {
-        let shared_id_status = r#"{
-            "reply":"capability-status",
-            "image_generation":{
-                "state":"ready",
-                "configured":{"mode":"harness","instance":"shared"},
-                "resolved":{"kind":"harness","instance":"shared","name":"Antigravity","model":"gemini-4-neon","capability_label":"image-generator"},
-                "harnesses":[{
-                    "instance":"shared",
-                    "name":"Antigravity",
-                    "model":"gemini-4-neon",
-                    "capability_label":"image-generator",
-                    "ready":true
-                }],
-                "providers":[{
-                    "id":"shared",
-                    "kind":"openai-images",
-                    "name":"Shared Provider",
-                    "base_url":"http://127.0.0.1:8080",
-                    "default_model":"gpt-image-1",
-                    "enabled":true,
-                    "key_status":"not-required"
-                }]
-            }
-        }"#;
         let generated = r#"{
             "reply":"generated-image",
             "path":"/tmp/out.png",
@@ -1785,7 +1815,7 @@ mod tests {
         }"#;
 
         let (mut lever, handle, _quiet) =
-            crate::connection::mock_lever_turns(vec![shared_id_status.to_string(), generated.to_string()]);
+            crate::connection::mock_lever_turns(vec![SHARED_ID_STATUS.to_string(), generated.to_string()]);
         let resolved_harness = GenerateImageArgs {
             prompt: "A bridge".into(),
             reference_images: Vec::new(),
@@ -1808,7 +1838,7 @@ mod tests {
         assert_eq!(req.model.as_deref(), Some("gemini-4-neon"));
 
         let (mut lever, handle, _quiet) =
-            crate::connection::mock_lever_turns(vec![shared_id_status.to_string(), generated.to_string()]);
+            crate::connection::mock_lever_turns(vec![SHARED_ID_STATUS.to_string(), generated.to_string()]);
         let explicit_provider = GenerateImageArgs {
             provider: Some("shared".into()),
             ..resolved_harness
