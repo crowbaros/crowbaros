@@ -606,10 +606,16 @@ pub(crate) fn dropdown_wrap(
     let palette = view.palette;
     let anchor = std::rc::Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
     let trigger_anchor = anchor.clone();
+    let width = match view.open_dropdown {
+        Some(super::Dropdown::ImageLimit | super::Dropdown::ImageFolder) => {
+            (window.viewport_size().width - px(32.)).clamp(px(228.), px(416.))
+        }
+        _ => px(228.),
+    };
     let options = scrollable(palette, format!("menu-{:?}", view.open_dropdown), window, cx)
         .bg(rgb(palette.canvas))
         .track_focus(&view.menu_focus)
-        .w(px(228.))
+        .w(width)
         .max_h((window.viewport_size().height / 2. - px(48.)).min(px(296.)))
         .occlude()
         .rounded(px(RADIUS_CONTROL))

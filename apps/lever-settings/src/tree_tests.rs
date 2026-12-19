@@ -3155,6 +3155,11 @@ fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_par
     assert_eq!(focus_name(window), "This folder");
     window.simulate_keystrokes("enter tab");
     assert_eq!(focus_name(window), "Inherit");
+    let tree = assert_window_tree(window);
+    let trigger = tree.find(Role::ComboBox, "This folder").unwrap().bounds.unwrap();
+    let option = tree.find(Role::ListBoxOption, "Inherit").unwrap().bounds.unwrap();
+    assert!(option.width() > trigger.width(), "{option:?} {trigger:?}");
+    assert!(option.x0 >= 0. && option.x1 <= trigger.x1);
     window.simulate_keystrokes("escape");
     assert_eq!(focus_name(window), "This folder");
     tab_to(window, "Allow Provider · Studio");
