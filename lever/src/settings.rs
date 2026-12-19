@@ -1413,14 +1413,14 @@ mod tests {
             with(&|v| v["providers"][0]["models"] = serde_json::json!(["a", "a"])),
             with(&|v| v["providers"][0]["models"] = serde_json::json!(["bad\u{0}model"])),
             with(&|v| {
-                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "nope"})
+                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "nope"});
             }),
             with(&|v| {
-                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "harness", "instance": "nope"})
+                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "harness", "instance": "nope"});
             }),
             with(&|v| {
                 v["capabilities"]["image_generation"] =
-                    serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"})
+                    serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"});
             }),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "sometimes"})),
             with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
