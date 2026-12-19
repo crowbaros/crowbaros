@@ -135,6 +135,115 @@ fn scrolling_a_long_thread_keeps_the_turn_when_earlier_pages_arrive(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_docked_answer_keeps_its_lines_as_it_streams_and_finishes(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    let lines = (1..=100).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "working":true,
+                "turns":[{"turn":1, "message":"Show the lines", "state":"working", "answer":"Line 1"}]
+            }))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(760.)));
+    win.run_until_parked();
+    let update = |win: &mut gpui::VisualTestContext, event: Value| {
+        win.update(|w, cx| {
+            let effects = model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+            view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+        });
+        win.run_until_parked();
+        next_frame(win);
+    };
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    let split = lines.find("Line 60").unwrap() + 3;
+    for part in [&lines["Line 1".len()..split], &lines[split..]] {
+        update(win, json!({"event":"text", "thread":"parent", "turn":1, "text":part}));
+        assert!(place(win).at_bottom);
+    }
+    view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let answer = frame.scope_segments("md-1")[0];
+        assert_eq!(answer.display_text, lines);
+        assert_eq!(answer.layout.line_layouts().len(), 100);
+        assert!(answer.bounds.size.height >= answer.layout.line_height() * 100.);
+    });
+    wheel(&view, win, 300.);
+    let reading = place(win);
+    assert!(!reading.at_bottom);
+    let more = format!("\n{}\nLast line", "A long line still wraps. ".repeat(20).trim_end());
+    for event in [
+        json!({"event":"text", "thread":"parent", "turn":1, "text":more}),
+        json!({"event":"done", "thread":"parent", "turn":1}),
+    ] {
+        update(win, event);
+        assert_eq!(place(win).distance, reading.distance);
+        assert!(!place(win).at_bottom);
+        view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let answer = frame.scope_segments("md-1")[0];
+            assert_eq!(answer.display_text, format!("{lines}{more}"));
+            let layouts = answer.layout.line_layouts();
+            assert_eq!(layouts.len(), 102);
+            assert!(!layouts[100].wrap_boundaries().is_empty());
+            assert!(answer.bounds.size.height > answer.layout.line_height() * 102.);
+        });
+    }
+}
+
+#[gpui::test]
+fn dragging_across_rendered_quotes_and_list_items_copies_both_lines_and_their_formatting(cx: &mut TestAppContext) {
+    use crate::drawer::selection::selection_rects;
+    use gpui::MouseButton;
+    let model = review_drawer(cx);
+    let quote = "> **First** line\n> Second line";
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Quote","state":"done","answer":format!("{quote}\n\n- First item\n  continued")}]
+        })).unwrap());
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(760.)));
+    win.run_until_parked();
+    for (plain, formatted) in [
+        ("First line\nSecond line", quote),
+        ("First item\ncontinued", "- First item\n  continued"),
+    ] {
+        let (start, end) = view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let segment = frame
+                .scope_segments("md-1")
+                .into_iter()
+                .find(|s| s.display_text == plain)
+                .unwrap();
+            assert_eq!(segment.layout.line_layouts().len(), 2);
+            let rects = selection_rects(&segment.layout, 0..segment.display_text.len());
+            assert_eq!(rects.len(), 2);
+            (
+                gpui::point(rects[0].left() + px(1.), rects[0].center().y),
+                gpui::point(rects[1].right(), rects[1].center().y),
+            )
+        });
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        next_frame(win);
+        view.update(win, |v, cx| {
+            for (markdown, expected) in [(false, plain), (true, formatted)] {
+                assert!(v.copy_text_selection(markdown, cx));
+                assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(expected));
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn the_end_of_a_long_thread_follows_streamed_text_only_while_reading_the_end(cx: &mut TestAppContext) {
     use crate::agent::AgentEvent;
     let model = review_drawer(cx);

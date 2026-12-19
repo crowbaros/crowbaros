@@ -1599,28 +1599,25 @@ pub(crate) fn extract_from_segments(
                 }
                 md.push_str(&inline_md);
             }
-            BlockKind::ListItem { depth, marker } => {
-                if whole_or_start {
-                    has_markdown = true;
-                    for _ in 0..*depth {
-                        md.push_str("  ");
+            BlockKind::ListItem { depth, marker } if whole_or_start => {
+                has_markdown = true;
+                let marker = if marker == "•" { "-" } else { marker };
+                let prefix = format!("{}{marker} ", "  ".repeat(*depth));
+                md.push_str(&prefix);
+                for (i, line) in inline_md.split('\n').enumerate() {
+                    if i > 0 {
+                        md.push('\n');
+                        md.extend(std::iter::repeat_n(' ', prefix.len()));
                     }
-                    if marker == "•" {
-                        md.push_str("- ");
-                    } else {
-                        md.push_str(marker);
-                        md.push(' ');
-                    }
+                    md.push_str(line);
                 }
-                md.push_str(&inline_md);
             }
-            BlockKind::Quote => {
-                if whole_or_start {
-                    has_markdown = true;
-                    md.push_str("> ");
-                }
-                md.push_str(&inline_md);
+            BlockKind::Quote if whole_or_start => {
+                has_markdown = true;
+                md.push_str("> ");
+                md.push_str(&inline_md.replace('\n', "\n> "));
             }
+            BlockKind::Quote | BlockKind::ListItem { .. } => md.push_str(&inline_md),
             BlockKind::TableCell { .. } | BlockKind::CodeLine { .. } => {}
         }
     }
@@ -1793,6 +1790,52 @@ mod tests {
         assert_eq!(extracted.code_language.as_deref(), Some("rust"));
         assert_eq!(extracted.plain, "fn main() {\n    println!(\"hi\");");
         assert_eq!(extracted.markdown, "```rust\nfn main() {\n    println!(\"hi\");\n```");
+    }
+
+    #[test]
+    fn copying_multiline_quotes_and_list_items_keeps_each_line_in_its_block() {
+        let text = "one\ntwo";
+        for (kind, expected) in [
+            (BlockKind::Quote, "> one\n> two"),
+            (
+                BlockKind::ListItem {
+                    depth: 1,
+                    marker: "•".into(),
+                },
+                "  - one\n    two",
+            ),
+            (
+                BlockKind::ListItem {
+                    depth: 0,
+                    marker: "12.".into(),
+                },
+                "12. one\n    two",
+            ),
+        ] {
+            let segment = SegmentContent {
+                segment_ix: 0,
+                display_text: text,
+                spans: &[],
+                block_kind: &kind,
+                join_plain: "",
+                join_markdown: "",
+            };
+            let selection = ThreadSelection {
+                scope: "s".into(),
+                anchor: SelectionPoint { segment: 0, offset: 0 },
+                head: SelectionPoint {
+                    segment: 0,
+                    offset: text.len(),
+                },
+                granularity: SelectionGranularity::Char,
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            };
+            let copy = extract_from_segments(&[segment], &selection).unwrap();
+            assert_eq!(copy.plain, text);
+            assert_eq!(copy.markdown, expected);
+        }
     }
 
     #[test]
