@@ -41,6 +41,7 @@ const FIELD_REACH: &[(&str, &str)] = &[
     ("compositor/src/surface", "State"),
     ("lever/src/acp", "AcpHarness"),
     ("lever/src/service", "Service"),
+    ("lever/src/service/instances", "Service"),
     ("lever/src/store", "Store"),
 ];
 
