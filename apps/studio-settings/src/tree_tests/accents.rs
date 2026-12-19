@@ -658,6 +658,20 @@ fn editing_custom_hex_during_close_confirmation_keeps_the_displayed_draft(cx: &m
     assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0xabcdef);
 }
 
+fn start_accent_drag(cx: &mut VisualTestContext, axis: &str) -> gpui::Point<gpui::Pixels> {
+    let original = hex_entry(cx);
+    let scale = cx.update(|w, _| w.scale_factor());
+    let center = assert_window_tree(cx)
+        .find(Role::Slider, axis)
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    cx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_ne!(hex_entry(cx), original);
+    center
+}
+
 #[gpui::test]
 fn close_confirmation_cancels_an_accent_drag_and_restores_the_entry(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton::Left};
@@ -673,15 +687,7 @@ fn close_confirmation_cancels_an_accent_drag_and_restores_the_entry(cx: &mut Tes
     for (axis, text) in [("Hue", "#ab"), ("Lightness and chroma", "#123456")] {
         replace_hex(cx, text);
         keypress(cx, "ctrl-q");
-        let scale = cx.update(|w, _| w.scale_factor());
-        let center = assert_window_tree(cx)
-            .find(Role::Slider, axis)
-            .unwrap()
-            .center_logical(scale)
-            .unwrap();
-        cx.simulate_mouse_down(center, Left, Modifiers::none());
-        cx.run_until_parked();
-        assert_ne!(hex_entry(cx), text);
+        let center = start_accent_drag(cx, axis);
         assert!(assert_window_tree(cx).find(Role::Button, "Keep editing").is_none());
         if axis == "Hue" {
             keypress(cx, "ctrl-q");
@@ -716,15 +722,7 @@ fn hiding_the_compact_picker_during_a_drag_keeps_the_committed_accent(cx: &mut T
     click_control(cx, Role::RadioButton, "Accent: Custom");
     replace_hex(cx, "#123456");
     for pages in [true, false] {
-        let scale = cx.update(|w, _| w.scale_factor());
-        let center = assert_window_tree(cx)
-            .find(Role::Slider, "Lightness and chroma")
-            .unwrap()
-            .center_logical(scale)
-            .unwrap();
-        cx.simulate_mouse_down(center, Left, Modifiers::none());
-        cx.run_until_parked();
-        assert_ne!(hex_entry(cx), "#123456");
+        let center = start_accent_drag(cx, "Lightness and chroma");
         if pages {
             keypress(cx, "ctrl-l");
         } else {
@@ -751,6 +749,40 @@ fn hiding_the_compact_picker_during_a_drag_keeps_the_committed_accent(cx: &mut T
     }
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0x123456);
+}
+
+#[gpui::test]
+fn turning_on_studio_mode_elsewhere_interrupts_an_accent_drag(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#123456");
+    let center = start_accent_drag(cx, "Hue");
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    super::tests::notify(cx, &view, &paths);
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    assert_eq!(hex_entry(cx), "#123456");
+    cx.simulate_mouse_up(center, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(hex_entry(cx), "#123456");
+    focused(cx, Role::RadioButton, "Accent: Custom");
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert!(saved.studio);
+    assert_eq!(saved.theme_accent.map(|color| color.rgb()), Some(0x123456));
 }
 
 #[gpui::test]

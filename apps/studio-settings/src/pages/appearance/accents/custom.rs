@@ -297,17 +297,23 @@ impl Controls {
         &mut self,
         state: &mut AppearanceState,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Settings>,
     ) {
         if state.in_flight() || state.load_error {
             self.clear(state);
-            return;
-        }
-        if self.custom.observed != Custom::observe(state) {
+        } else if self.custom.observed != Custom::observe(state) {
             self.custom.close(state);
             if stored_custom(state.accents(state.chosen_design())).is_some() {
                 self.custom.open(state, cx);
             }
+        }
+        let studio = state.displayed().studio;
+        if studio {
+            self.cancel_drag(state, cx);
+        }
+        if (!self.custom.expanded() && self.custom.focused(window)) || (studio && self.custom.picker.focused(window)) {
+            window.focus(&self.choices[CUSTOM], cx);
         }
         if self.custom.expanded() {
             self.custom.input.update(cx, |field, _| field.set_palette(p));

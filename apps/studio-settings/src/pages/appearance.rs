@@ -1457,7 +1457,7 @@ impl SettingsPage for AppearancePage {
 
     fn prepare_render(&mut self, p: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         if self.inspector.showing_details() && self.history.is_none() {
-            self.inspector.accents.prepare(&mut self.state, p, cx);
+            self.inspector.accents.prepare(&mut self.state, p, window, cx);
         } else {
             self.inspector.accents.clear(&mut self.state);
         }
