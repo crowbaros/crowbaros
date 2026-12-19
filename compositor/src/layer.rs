@@ -274,7 +274,7 @@ impl State {
         let was_mapped = layer.mapped;
         let newly_mapped = has_buffer && !was_mapped;
         layer.mapped = has_buffer;
-        if !has_buffer {
+        if was_mapped && !has_buffer {
             layer.initial_commit = false;
             layer.configured = false;
             layer.sent.clear();
