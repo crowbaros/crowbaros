@@ -130,7 +130,7 @@ mod tests {
         let row = &pixels[..361 * 4];
         assert!(pixels.len() >= row.len() * 18);
         assert!(pixels.chunks_exact(row.len()).all(|other| other == row));
-        assert!(row.chunks_exact(4).all(|c| c[3] == 255));
+        assert!(row.as_chunks::<4>().0.iter().all(|c| c[3] == 255));
     }
 
     #[gpui::test]

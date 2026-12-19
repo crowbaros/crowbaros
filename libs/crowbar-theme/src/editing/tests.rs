@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorPlane, ContrastTargets, MAX_CHROMA, Role, Vision, formats::Hue, max_srgb_chroma, measurements, oklch_to_rgb,
-    rgb_to_oklch,
+    ColorPlan, ColorPlane, ContrastTargets, MAX_CHROMA, Role, Vision, formats::Hue, max_srgb_chroma, measurements,
+    oklch_to_rgb, rgb_to_oklch,
 };
-use crate::{builtin, color::Rgb, contrast_ratio, from_rgb};
+use crate::{Appearance, builtin, color::Rgb, contrast_ratio, from_rgb};
 use proptest::prelude::*;
 
 proptest! {
@@ -158,30 +158,53 @@ fn accent_targets_include_all_three_surfaces_and_unconstrained_planes_have_no_li
     }
 }
 
+fn check_accent_targets(plan: &ColorPlan, tone: Appearance, resolve: impl Fn(&ColorPlan) -> crate::ThemeColors) {
+    for vision in Vision::ALL {
+        let targets = plan.contrast_targets(tone, Role::Accent, vision, &resolve);
+        for candidate in [
+            resolve(plan).accent,
+            0x003c42,
+            0xf5faff,
+            0x80ccea,
+            0x989330,
+            0xd62885,
+            0x777777,
+        ] {
+            let mut trial = plan.clone();
+            trial.set(tone, Role::Accent, Rgb::from_color(candidate)).unwrap();
+            let colors = resolve(&trial);
+            let passes = measurements(&colors)
+                .into_iter()
+                .filter(|pair| pair.uses(Role::Accent))
+                .all(|pair| pair.simulate(vision).passes());
+            assert_eq!(targets.passes(candidate), passes, "{vision:?} {candidate:06x}");
+            assert_eq!(targets, trial.contrast_targets(tone, Role::Accent, vision, &resolve));
+        }
+    }
+}
+
 #[test]
 fn linked_ink_tracks_the_candidate_even_after_an_unreadable_dark_accent() {
-    use super::ColorPlan;
-    use crate::Appearance::Dark;
+    use Appearance::Dark;
     let mut plan = ColorPlan::default();
     let base = builtin::nullkeel_dark().colors;
     let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
     plan.set(Dark, Role::Accent, Rgb::from_color(0x003c42)).unwrap();
-    let mut locked = plan.clone();
-    locked.lock(Role::OnAccent, &resolve(&plan));
-    for plan in [plan, locked] {
-        for vision in Vision::ALL {
-            let targets = plan.contrast_targets(Dark, Role::Accent, vision, resolve);
-            for candidate in [base.accent, 0x003c42, 0xf5faff, 0x80ccea, 0x989330, 0xd62885] {
-                let mut trial = plan.clone();
-                trial.set(Dark, Role::Accent, Rgb::from_color(candidate)).unwrap();
-                let colors = resolve(&trial);
-                let passes = measurements(&colors)
-                    .into_iter()
-                    .filter(|pair| pair.uses(Role::Accent))
-                    .all(|pair| pair.simulate(vision).passes());
-                assert_eq!(targets.passes(candidate), passes, "{vision:?} {candidate:06x}");
-            }
-        }
+    check_accent_targets(&plan, Dark, resolve);
+    plan.lock(Role::OnAccent, &resolve(&plan));
+    check_accent_targets(&plan, Dark, resolve);
+}
+
+#[test]
+fn a_companion_can_inherit_button_text_or_follow_its_own_accent() {
+    use crate::extract::Study;
+    for source in [Appearance::Dark, Appearance::Light] {
+        let mut plan = ColorPlan::default();
+        let tone = plan.companion(source);
+        let resolve = |plan: &ColorPlan| plan.palette(tone, Study::Natural, Rgb::from_color(0x49d7e8), None);
+        check_accent_targets(&plan, tone, resolve);
+        plan.set(source, Role::OnAccent, Rgb::from_color(0xed178b)).unwrap();
+        check_accent_targets(&plan, tone, resolve);
     }
 }
 
