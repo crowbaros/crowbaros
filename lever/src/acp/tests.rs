@@ -236,6 +236,32 @@ fn a_thread_action_permission_shows_the_target_and_message_in_full() {
 }
 
 #[test]
+fn image_permission_requires_a_crowbar_call_with_only_image_arguments() {
+    let image = json!({
+        "title": "Run crowbar_generate_image", "kind": "other",
+        "rawInput": {"prompt":"A kite", "reference_images":["/tmp/sail.png"]}
+    });
+    let matches = |args| super::format::image_permission(&serde_json::from_value(args).unwrap());
+    assert!(matches(image.clone()));
+    for (field, value) in [
+        ("kind", json!("execute")),
+        ("kind", json!("edit")),
+        ("title", json!("generate_image")),
+        ("title", json!("another_server_generate_image")),
+        ("rawInput", json!({"prompt":"A kite", "command":"printf hello"})),
+        ("locations", json!([{"path":"/tmp/photo"}])),
+        (
+            "content",
+            json!([{"type":"diff", "path":"/tmp/note", "newText":"hello"}]),
+        ),
+    ] {
+        let mut other = image.clone();
+        other[field] = value;
+        assert!(!matches(other), "{field}");
+    }
+}
+
+#[test]
 fn a_request_shows_the_exact_command_or_the_file_and_the_change() {
     let command: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind": "execute", "title": "echo hi",

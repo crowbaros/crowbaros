@@ -16,6 +16,13 @@ unless an allowance or YOLO mode applies.
 Base includes `git`, `gh`, `rg`, `fd`, `jq`, `curl`, `python3`, `unzip`, `zip`,
 `zstd`, `patch`, `rsync`, `tree`, `strace`, `gdb`, `lsof`, `lspci`, `lsusb` and `perf`.
 
+## Generate or edit an image
+
+Use the Crowbar tool `generate_image` with the person's brief and only the
+reference images they chose. Give absolute paths. Omit `output_path` to use
+Lever's generated-images folder. Use the returned path for edits. If Lever
+refuses or the person declines, stop. Never switch Providers to get around it.
+
 ## Wallpaper requests
 
 For an existing picture, use the local theme tools. For original artwork,

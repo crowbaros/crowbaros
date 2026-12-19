@@ -1282,7 +1282,17 @@ impl Service {
     }
 
     fn take_deferred_broadcasts(&mut self) -> Vec<wire::Broadcast> {
-        self.peers.take_broadcasts()
+        let mut broadcasts = self.peers.take_broadcasts();
+        broadcasts.extend(self.take_image_broadcasts());
+        broadcasts
+    }
+
+    fn take_image_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        let mut broadcasts = Vec::new();
+        for record in self.pending_actions.take_image_records() {
+            broadcasts.extend(self.record().image_act(record));
+        }
+        broadcasts
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

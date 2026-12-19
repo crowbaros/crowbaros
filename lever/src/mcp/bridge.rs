@@ -1,6 +1,6 @@
 use super::{
-    BRIDGE_SOCKET_TIMEOUT, PROTOCOL_VERSION, TOOL_WAIT_THREAD, ToolCallOutcome, ToolEvent, call_timeout, list_response,
-    serve_input, tool_response, write_json_line,
+    BRIDGE_SOCKET_TIMEOUT, PROTOCOL_VERSION, TOOL_GENERATE_IMAGE, TOOL_WAIT_THREAD, ToolCallOutcome, ToolEvent,
+    call_timeout, list_response, serve_input, tool_response, write_json_line,
 };
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder, FrameError, LARGE_MAX_FRAME};
 use crowbar_protocol::lever::{ClientRequest, Reply};
@@ -35,7 +35,7 @@ fn reply_error(e: FrameError) -> String {
 
 #[derive(Clone, Copy)]
 enum Operation {
-    Call { timeout: Duration, wait: bool },
+    Call { timeout: Duration, wait: bool, image: bool },
     List,
 }
 
@@ -67,7 +67,7 @@ impl Operation {
             Ok(Reply::Error { message, .. }) | Err(message) => error(message),
             Ok(_) => error("Lever returned an unexpected tool response.".into()),
         };
-        tool_response(id, outcome)
+        tool_response(id, outcome, matches!(self, Self::Call { image: true, .. }))
     }
 }
 
@@ -175,6 +175,7 @@ fn dispatch(pending: &mut Vec<Pending>, path: &Path, auth: &str, session: &str, 
             Operation::Call {
                 timeout: call_timeout(tool),
                 wait: tool == TOOL_WAIT_THREAD,
+                image: tool == TOOL_GENERATE_IMAGE,
             },
             ClientRequest::McpCall {
                 auth: auth.into(),
@@ -267,7 +268,12 @@ pub(super) fn serve(path: &Path, auth: &str, session: &str, meta_key: Option<&st
             }
             if n == 0 {
                 eof = true;
-                pending.retain(|call| !matches!(call.operation, Operation::Call { wait: true, .. }));
+                pending.retain(|call| {
+                    !matches!(
+                        call.operation,
+                        Operation::Call { wait: true, .. } | Operation::Call { image: true, .. }
+                    )
+                });
             }
         }
         let mut i = 0;

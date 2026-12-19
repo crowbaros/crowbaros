@@ -4,7 +4,7 @@
 
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
-use super::own_act::OwnAct;
+use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
@@ -21,6 +21,7 @@ use crate::store::{
     SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
+use crowbar_protocol::lever::{ActState, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -29,6 +30,7 @@ use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink,
     RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -444,6 +446,11 @@ impl<'a> Recorded<'a> {
         self.turns.working_turn_number(thread_id)
     }
 
+    pub(super) fn working_mode(&self, thread_id: &str, turn: u64) -> Option<&str> {
+        let active = self.turns.working_turn(thread_id)?;
+        (active.turn == turn && !active.unsaved && active.stop_asked.is_none()).then_some(active.mode.as_str())
+    }
+
     /// Every thread that works on a turn, with the turn's number.
     pub(super) fn working_turn_numbers(&self) -> HashMap<String, u64> {
         self.turns
@@ -634,6 +641,20 @@ impl<'a> Recorded<'a> {
         session: &str,
     ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
         self.store.subagent_summary(thread_id, session)
+    }
+
+    pub(super) fn has_act(&self, thread_id: &str, turn: u64, harness_call_id: &str) -> bool {
+        self.store
+            .act_id_for_call(thread_id, turn, harness_call_id, false)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub(super) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> bool {
+        self.store
+            .has_subagent_act(subagent_id, harness_call_id)
+            .unwrap_or(false)
     }
 
     /// The turn the store has the subagent in a harness session in.
@@ -1783,7 +1804,7 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn discard_live_act_output_for_call(&mut self, thread_id: &str, turn: u64, harness_call_id: &str) {
-        if let Ok(Some((act_id, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
+        if let Ok(Some((act_id, _, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
             let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
             let _ = self.turns.take_pending_act_output(thread_id, &act_id);
@@ -1797,14 +1818,14 @@ impl<'a> Recorder<'a> {
         turn: u64,
         harness_call_id: &str,
     ) -> Option<String> {
-        let (act_id, title) = self
+        let (act_id, kind, title) = self
             .store
             .act_id_for_call(thread_id, turn, harness_call_id, false)
             .ok()??;
         let blocked = self
             .turns
             .shares()
-            .act_output_blocked(thread_id, turn, harness_call_id, &title);
+            .act_output_blocked(thread_id, turn, harness_call_id, &kind, &title);
         let pending = self.turns.take_pending_act_output(thread_id, &act_id);
         let redactor_tail = self
             .turns
@@ -1838,7 +1859,7 @@ impl<'a> Recorder<'a> {
         text: &str,
         log: &mut Log,
     ) -> Option<Broadcast> {
-        let (act_id, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
+        let (act_id, kind, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
             Ok(Some(found)) => found,
             Ok(None) => return None,
             Err(err) => {
@@ -1849,7 +1870,7 @@ impl<'a> Recorder<'a> {
         if self
             .turns
             .shares()
-            .act_output_blocked(thread_id, turn, harness_call_id, &title)
+            .act_output_blocked(thread_id, turn, harness_call_id, &kind, &title)
         {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
             let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
@@ -2508,6 +2529,9 @@ impl<'a> Recorder<'a> {
     pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
         match self.store.upsert_act(patch, unix_now()) {
             Ok((turn, act)) => {
+                if crate::mcp::private_tool_detail(&act.kind, &act.title) {
+                    self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
+                }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
@@ -2598,7 +2622,7 @@ impl<'a> Recorder<'a> {
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
-                if crowbar_protocol::lever::is_personal_word_action(&record.title) {
+                if crate::mcp::private_tool_detail(&record.kind, &record.title) {
                     record.detail = None;
                 }
                 record.state = state;
@@ -2610,6 +2634,32 @@ impl<'a> Recorder<'a> {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
         }]
+    }
+
+    pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {
+        let ImageRecord { act, status, output } = record;
+        let state = if output.is_some() {
+            ActState::Done
+        } else {
+            ActState::Failed
+        };
+        let mut detail = match output {
+            Some(image) => json!(image),
+            None => json!({"provider": act.provider, "model": act.model}),
+        };
+        detail["status"] = json!(status);
+        self.own_act(
+            &act.thread,
+            act.turn,
+            act.subagent.as_deref(),
+            OwnAct {
+                call_id: &format!("image-{}", crate::sys::random_hex(12)),
+                kind: TOOL_GENERATE_IMAGE,
+                title: "Generate image",
+                state: &state,
+                detail: Some(&detail.to_string()),
+            },
+        )
     }
 
     /// Records an act Lever made itself, in the turn or in the subagent it

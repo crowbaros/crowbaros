@@ -225,6 +225,7 @@ impl Service {
                         },
                         log,
                     ));
+                    broadcasts.extend(self.stop_subagent_images(thread_id, &active.subagent_id));
                     let synthetic = SubagentRecord {
                         id: active.subagent_id,
                         title: title
@@ -273,6 +274,7 @@ impl Service {
                 |w| w.thread_id == thread_id && w.record.subagent.as_deref() == Some(record.id.as_str()),
                 log,
             ));
+            broadcasts.extend(self.stop_subagent_images(thread_id, &record.id));
             if was_working && self.recorded().nothing_works_for(thread_id) {
                 self.end_turn_in_fulcrum(thread_id);
             }

@@ -895,6 +895,16 @@ ACP today:
   A supported main session can also
   [send to or stop another thread in its project](#sending-and-stopping-another-thread).
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
+  The `generate_image` tool takes a prompt and up to four reference images.
+  Ask first and Accept edits show the destination, Model, prompt, references
+  and output for confirmation. Full access runs directly. Plan, read-only,
+  review and Side threads cannot use it. The complete confirmation must fit
+  in 16 KiB. The bridge allows 210 seconds including time waiting for approval.
+  Stop, a lost Harness or a disconnected caller cancels work until publication
+  starts. Without an explicit output path, Lever saves the image privately in
+  `<store_dir>/generated-images/`. The result includes file metadata and an
+  optional preview up to 1 MiB and 1920 pixels per side. See
+  [the image options](#generate-image-and-cancel-capability).
   The ordinary tools include `make_project(name, place?)` (main thread
   only). It creates `~/Projects/<name>` or `<place>/<name>`
   and ties the calling thread to it. An existing folder must already
@@ -1093,8 +1103,8 @@ ACP today:
   after the card was withdrawn gets `no-request`, and the shell revokes the
   share it gave Fulcrum for that answer. Main-thread and live subagent `desktop_context()` calls return the requested
   snapshot directly and do not alter later messages. In Ask first, the harness asks the person before calling
-  `make_project` or `set_wait` (respecting any explicit rule for
-  `crowbar_make_project` or `crowbar_set_wait` in the person's OpenCode
+  `make_project`, `set_wait` or `generate_image` (respecting any explicit rule for
+  `crowbar_make_project`, `crowbar_set_wait` or `crowbar_generate_image` in the person's OpenCode
   rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
   `crowbar_end_wait`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,

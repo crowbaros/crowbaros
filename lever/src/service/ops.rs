@@ -2459,7 +2459,8 @@ impl Service {
                 if matches!(
                     act.state,
                     crowbar_protocol::lever::ActState::Pending | crowbar_protocol::lever::ActState::Working
-                ) && !crowbar_protocol::lever::is_personal_word_action(&act.title)
+                ) && !crate::mcp::private_tool_detail(&act.kind, &act.title)
+                    && !crate::mcp::unnamed_act(&act.kind, &act.title)
                     && crate::fulcrum::share_tool_kind(&act.title).is_none()
                     && let Some(live) = self.turns.live_act_output(thread_id, &act.id)
                 {
@@ -2482,7 +2483,7 @@ impl Service {
                 .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
-                if crowbar_protocol::lever::is_personal_word_action(&request.title)
+                if crate::mcp::private_tool_detail(&request.kind, &request.title)
                     && let Some(waiting) = self.recorded().waiting_request(&request.id)
                 {
                     request.detail.clone_from(&waiting.record.detail);

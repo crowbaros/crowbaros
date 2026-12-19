@@ -2597,6 +2597,7 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
+        broadcasts.extend(self.take_image_broadcasts());
         let compaction_end = match state {
             TurnState::Failed => CompactionState::Failed,
             _ => CompactionState::Cancelled,

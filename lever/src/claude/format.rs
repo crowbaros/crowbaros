@@ -466,7 +466,10 @@ pub(crate) fn format_permission_request(
 ) -> FormattedTool {
     let mut formatted = format_tool_call(raw_tool_name, input, home, display_name);
     if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
-        if mcp::THREAD_ACTIONS.contains(&tool) {
+        if tool == mcp::TOOL_GENERATE_IMAGE {
+            formatted.kind = mcp::TOOL_GENERATE_IMAGE;
+            formatted.detail = None;
+        } else if mcp::THREAD_ACTIONS.contains(&tool) {
             formatted.detail = mcp::thread_action_request(tool, input);
         } else if let Some(detail) = mcp::os_action_input_detail(tool, input) {
             formatted.detail = Some(detail);

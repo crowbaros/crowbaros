@@ -83,6 +83,7 @@ pub const TOOL_READ_THREAD: &str = "read_thread";
 pub const TOOL_LIST_THREADS: &str = "list_threads";
 pub const TOOL_LIST_HARNESSES: &str = "list_harnesses";
 pub const TOOL_WAIT_THREAD: &str = "wait_thread";
+pub const TOOL_GENERATE_IMAGE: &str = "generate_image";
 
 pub const THREAD_LINK_PREFIX: &str = "crowbar-thread://";
 
@@ -201,6 +202,7 @@ mod tests {
             (TOOL_READ_THREAD, "read_thread"),
             (TOOL_LIST_THREADS, "list_threads"),
             (TOOL_WAIT_THREAD, "wait_thread"),
+            (TOOL_GENERATE_IMAGE, "generate_image"),
             (TOOL_LIST_HARNESSES, "list_harnesses"),
         ];
         for (name, expected) in names {

@@ -67,6 +67,7 @@ pub(super) struct ShareLedger {
     /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
     /// because `handle_mcp_input_tool` already records the canonical `input` act.
     suppressed_input_act_calls: HashSet<(String, String)>,
+    suppressed_image_acts: HashMap<(String, String, String), u64>,
 }
 
 impl ShareLedger {
@@ -205,6 +206,29 @@ impl ShareLedger {
     /// that it must.
     pub(super) fn end_fulcrum_turn(&mut self, thread_id: &str) -> bool {
         self.fulcrum_turn_active.remove(thread_id)
+    }
+
+    pub(super) fn suppress_image_act(&mut self, target: &ShareActTarget<'_>, image: bool) -> bool {
+        if !image && self.suppressed_image_acts.is_empty() {
+            return false;
+        }
+        let key = (
+            target.thread_id.to_owned(),
+            target.scope_id.to_owned(),
+            target.harness_call_id.to_owned(),
+        );
+        if image {
+            self.suppressed_image_acts.insert(key, target.turn);
+            return true;
+        }
+        let Some(&turn) = self.suppressed_image_acts.get(&key) else {
+            return false;
+        };
+        if target.is_new && turn != target.turn {
+            self.suppressed_image_acts.remove(&key);
+            return false;
+        }
+        true
     }
 
     /// Has the harness's own row for an input tool's call left out, since
@@ -521,14 +545,22 @@ impl ShareLedger {
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
+        self.suppressed_image_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
     }
 
-    pub(super) fn act_output_blocked(&self, thread_id: &str, turn: u64, harness_call_id: &str, title: &str) -> bool {
+    pub(super) fn act_output_blocked(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        harness_call_id: &str,
+        kind: &str,
+        title: &str,
+    ) -> bool {
         let input_key = (thread_id.to_string(), harness_call_id.to_string());
         if self.input_act_suppressed(&input_key)
-            || crowbar_protocol::lever::is_personal_word_action(title)
+            || crate::mcp::private_tool_detail(kind, title)
             || fulcrum::share_tool_kind(title).is_some()
         {
             return true;
@@ -538,8 +570,8 @@ impl ShareLedger {
             return true;
         }
         !self.is_known_non_share_act(&call_key)
-            && self.has_pending_share_audit(thread_id)
-            && is_placeholder_act_title(title)
+            && (crate::mcp::unnamed_act(kind, title)
+                || (self.has_pending_share_audit(thread_id) && crate::mcp::is_placeholder_act_title(title)))
     }
 
     pub(super) fn act_output_share_holdback(&self, thread_id: &str) -> usize {
@@ -702,7 +734,7 @@ impl ShareLedger {
                 return (raw_detail.map(str::to_string), false);
             }
             if self.has_pending_share_audit(thread_id) {
-                if title.is_none_or(is_placeholder_act_title) {
+                if title.is_none_or(crate::mcp::is_placeholder_act_title) {
                     return (None, false);
                 }
                 // Cache unmatched concrete-title acts as non-share so concurrent unrelated acts keep their output.
@@ -710,7 +742,7 @@ impl ShareLedger {
                 return (raw_detail.map(str::to_string), false);
             }
             if let Some(t) = title
-                && !is_placeholder_act_title(t)
+                && !crate::mcp::is_placeholder_act_title(t)
             {
                 self.note_non_share_act(call_key, turn);
             }
@@ -752,14 +784,6 @@ impl ShareLedger {
             (None, true)
         }
     }
-}
-
-fn is_placeholder_act_title(title: &str) -> bool {
-    let trimmed = title.trim();
-    trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("tool")
-        || trimmed.eq_ignore_ascii_case("act")
-        || trimmed.eq_ignore_ascii_case("mcp")
 }
 
 fn bounded_share_fingerprint(trimmed: &str) -> String {

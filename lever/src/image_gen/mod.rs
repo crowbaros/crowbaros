@@ -12,7 +12,8 @@ pub(crate) use http::{CancelHandle, HttpTimeouts};
 pub(crate) use validate::{ValidatedImageRequest, validate_request};
 
 use crate::keyring::{Keyring, KeyringError, ProviderKey};
-use crowbar_protocol::lever::{ErrorCode, GeneratedImageResult, ProviderKind};
+use base64::Engine as _;
+use crowbar_protocol::lever::{ErrorCode, GeneratedImageResult, McpImageBlock, ProviderKind};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +60,21 @@ pub(crate) enum ImageGenErrorKind {
 }
 
 impl ImageGenErrorKind {
+    pub(crate) fn image_tool_message(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "Check the image options, reference images and destination folder.",
+            Self::AlreadyExists => "The output path already exists. Choose a new file.",
+            Self::NoInstance => "Choose a configured image generator in Lever Settings.",
+            Self::Locked => "Unlock the desktop keyring to use this image generator.",
+            Self::KeyringError => "Check the API key in Lever Settings.",
+            Self::Refused => "Check the selected image generator and its settings.",
+            Self::Unsupported => "This generator does not support the requested image options.",
+            Self::Cancelled => "Image generation was stopped.",
+            Self::ProviderError => "The Provider did not return a usable image. Check the service and Model.",
+            Self::StorageError => "Could not save the image. Check the destination folder.",
+        }
+    }
+
     pub(crate) fn to_wire_code(self) -> ErrorCode {
         match self {
             Self::InvalidRequest => ErrorCode::InvalidRequest,
@@ -110,6 +126,24 @@ impl ImageGenError {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
+pub(crate) struct ImageCompletion {
+    pub(crate) metadata: GeneratedImageResult,
+    pub(crate) preview: Option<McpImageBlock>,
+}
+
+const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+const MAX_PREVIEW_EDGE: u32 = 1920;
+
+fn image_preview(image: &validate::VerifiedOutputImage) -> Option<McpImageBlock> {
+    (image.bytes.len() <= MAX_PREVIEW_BYTES && image.width.max(image.height) <= MAX_PREVIEW_EDGE).then(|| {
+        McpImageBlock {
+            data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            mime_type: image.format.mime_type().into(),
+        }
+    })
+}
+
 pub(crate) fn execute_direct_image_generation(
     request_id: Option<String>,
     store_dir: &Path,
@@ -117,7 +151,7 @@ pub(crate) fn execute_direct_image_generation(
     request: &ValidatedImageRequest,
     timeouts: HttpTimeouts,
     cancel: &CancelHandle,
-) -> Result<GeneratedImageResult, ImageGenError> {
+) -> Result<ImageCompletion, ImageGenError> {
     if cancel.is_cancelled() {
         return Err(ImageGenError::cancelled());
     }
@@ -174,17 +208,20 @@ pub(crate) fn execute_direct_image_generation(
     }
 
     let verified = validate::verify_output_image(&raw_image_bytes)?;
+    let preview = image_preview(&verified);
     let written_path: PathBuf = storage::publish_verified_image(&destination, &verified, cancel)?;
-
-    Ok(GeneratedImageResult {
-        request_id,
-        path: written_path.to_string_lossy().into_owned(),
-        mime_type: verified.format.mime_type().to_string(),
-        width: verified.width,
-        height: verified.height,
-        sha256: verified.sha256,
-        bytes: verified.bytes.len() as u64,
-        provider: spec.provider_id.clone(),
-        model: spec.model.clone(),
+    Ok(ImageCompletion {
+        metadata: GeneratedImageResult {
+            request_id,
+            path: written_path.to_string_lossy().into_owned(),
+            mime_type: verified.format.mime_type().to_string(),
+            width: verified.width,
+            height: verified.height,
+            sha256: verified.sha256,
+            bytes: verified.bytes.len() as u64,
+            provider: spec.provider_id.clone(),
+            model: spec.model.clone(),
+        },
+        preview,
     })
 }

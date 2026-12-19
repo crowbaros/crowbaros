@@ -175,6 +175,20 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
     false
 }
 
+fn withhold_act_detail(
+    kind: Option<&str>,
+    title: Option<&str>,
+    previous: Option<(&str, &str)>,
+    replaces_detail: bool,
+) -> bool {
+    let (previous_kind, previous_title) = previous.unwrap_or(("other", ""));
+    let title = title.unwrap_or(previous_title);
+    let kind = kind.unwrap_or(previous_kind);
+    crate::mcp::private_tool_detail(previous_kind, previous_title)
+        || crate::mcp::private_tool_detail(kind, title)
+        || (!replaces_detail && crate::mcp::unnamed_act(kind, title))
+}
+
 /// Redacts an act detail at the SQLite persistence boundary if it contains a
 /// raw base64 PNG or JPEG image payload (SQLite never stores image payloads).
 pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {

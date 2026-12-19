@@ -58,9 +58,13 @@ fn settings_with_comments_and_trailing_commas_are_read() {
 
 #[test]
 fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
+    let with_image = |mut rules: Value| {
+        rules["crowbar_generate_image"] = rules["crowbar_delegate"].clone();
+        rules
+    };
     assert_eq!(
         ask_first_permission(&[]),
-        json!({
+        with_image(json!({
             "bash": { "*": "ask" },
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
@@ -100,7 +104,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "allow" },
             "crowbar_list_projects": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
-        })
+        }))
     );
 
     let theirs = json!({
@@ -114,7 +118,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let permission = ask_first_permission(&[theirs]);
     assert_eq!(
         permission,
-        json!({
+        with_image(json!({
             "bash": { "*": "ask", "git status": "allow", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -154,7 +158,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "allow" },
             "crowbar_list_projects": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
-        })
+        }))
     );
     let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
     assert_eq!(bash, ["*", "git status", "rm *"]);
@@ -208,7 +212,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let every = json!({ "permission": { "*": "deny", "read": "allow", "bash": { "git status": "allow" } } });
     assert_eq!(
         ask_first_permission(&[every]),
-        json!({
+        with_image(json!({
             "bash": { "*": "deny", "git status": "allow" },
             "edit": { "*": "deny" },
             "crowbar_*": { "*": "deny" },
@@ -248,7 +252,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "deny" },
             "crowbar_list_projects": { "*": "deny" },
             "crowbar_list_threads": { "*": "deny" }
-        })
+        }))
     );
     let listed = json!({ "permissions": [
             { "action": "shell", "resource": "rm *", "effect": "deny" },
@@ -257,7 +261,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
         ] });
     assert_eq!(
         ask_first_permission(&[listed]),
-        json!({
+        with_image(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -297,7 +301,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "allow" },
             "crowbar_list_projects": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
-        })
+        }))
     );
 
     let denied =
@@ -398,7 +402,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     });
     assert_eq!(
         ask_first_permission(&[patterned]),
-        json!({
+        with_image(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -438,14 +442,14 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "allow" },
             "crowbar_list_projects": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
-        })
+        }))
     );
     let older = json!({
         "permission": { "ba*": { "ls": "allow" }, "write": { "secret/**": "deny" }, "bash": { "rm *": "deny" } }
     });
     assert_eq!(
         ask_first_permission(&[older]),
-        json!({
+        with_image(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -485,7 +489,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_harnesses": { "*": "allow" },
             "crowbar_list_projects": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
-        })
+        }))
     );
     assert!(matches_wildcard("shell", "*"));
     assert!(matches_wildcard("shell", "s*l"));
@@ -1635,7 +1639,10 @@ fn ask_first_permission_classifies_every_builtin_mcp_tool() {
     for def in tools {
         let name = def["name"].as_str().expect("tool name");
         let key = format!("{}_{name}", crate::mcp::MCP_SERVER_NAME);
-        let expected = if matches!(name, crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT) {
+        let expected = if matches!(
+            name,
+            crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT | crate::mcp::TOOL_GENERATE_IMAGE
+        ) {
             "ask"
         } else {
             "allow"

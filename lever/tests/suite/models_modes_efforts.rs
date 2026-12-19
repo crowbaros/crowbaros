@@ -895,6 +895,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_update_project",
         "crowbar_run_project_script",
         "crowbar_delegate",
+        "crowbar_generate_image",
         "crowbar_cancel_task",
         "crowbar_send_thread",
         "crowbar_stop_thread",

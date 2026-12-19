@@ -375,6 +375,16 @@ impl Store {
             .map_err(|e| format!("could not read where the subagent's answer stands: {e}"))
     }
 
+    pub(crate) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM subagent_acts WHERE subagent_id = ?1 AND harness_call_id = ?2)",
+                params![subagent_id, harness_call_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not look up subagent act: {e}"))
+    }
+
     /// Inserts or updates an act belonging to a subagent, returning Lever's
     /// own act ID (`act-...`).
     pub fn upsert_subagent_act(&self, patch: &SubagentActPatch<'_>, now: i64) -> Result<ActRecord, String> {
@@ -405,18 +415,18 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query subagent act: {e}"))?;
 
-        let personal = patch
-            .title
-            .is_some_and(crowbar_protocol::lever::is_personal_word_action)
-            || existing
-                .as_ref()
-                .is_some_and(|act| crowbar_protocol::lever::is_personal_word_action(&act.2));
+        let personal = super::withhold_act_detail(
+            patch.kind,
+            patch.title,
+            existing.as_ref().map(|act| (act.1.as_str(), act.2.as_str())),
+            patch.replace_detail,
+        );
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
         let record = if let Some((id, cur_kind, mut new_title, cur_state, cur_detail, at, seq)) = existing {
-            let new_kind = patch.kind.map_or(cur_kind, str::to_string);
-            crate::mcp::update_act_title(&mut new_title, safe_title);
+            let mut new_kind = cur_kind;
+            crate::mcp::update_act_identity(&mut new_kind, &mut new_title, patch.kind, safe_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail

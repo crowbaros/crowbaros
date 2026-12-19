@@ -237,7 +237,7 @@ fn openai_text_to_image_writes_private_managed_file_and_metadata() {
     let spec = openai_spec(base_url, "gpt-image-1", Some("sk-test-secret-123"));
     let cancel = CancelHandle::new();
 
-    let result = execute_direct_image_generation(
+    let ImageCompletion { metadata: result, .. } = execute_direct_image_generation(
         Some("req-1".to_string()),
         &dir,
         &spec,
@@ -311,7 +311,7 @@ fn openai_edits_with_reference_images_uses_multipart_and_sanitized_filenames() {
     let spec = openai_spec(format!("{base_url}/v1"), "custom-edit-model", None);
     let cancel = CancelHandle::new();
 
-    let result = execute_direct_image_generation(
+    let ImageCompletion { metadata: result, .. } = execute_direct_image_generation(
         Some("req-edit".to_string()),
         &dir,
         &spec,
@@ -360,7 +360,7 @@ fn custom_base_url_without_api_key_sends_no_authorization_header() {
 
     let spec = openai_spec(base_url, "flux-local", None);
     let validated = validate_request(&make_request("A cabin in snow")).unwrap();
-    let result = execute_direct_image_generation(
+    let ImageCompletion { metadata: result, .. } = execute_direct_image_generation(
         None,
         &dir,
         &spec,
@@ -412,7 +412,7 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
     req.size = Some("2K".to_string());
     let validated = validate_request(&req).unwrap();
     let spec = gemini_spec(base_url, "models/gemini-2.5-flash-image", Some("AIza-test-key"));
-    let result = execute_direct_image_generation(
+    let ImageCompletion { metadata: result, .. } = execute_direct_image_generation(
         Some("gem-1".to_string()),
         &dir,
         &spec,
@@ -460,7 +460,9 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
     edit_req.reference_images = vec![ref1.to_string_lossy().into_owned(), ref2.to_string_lossy().into_owned()];
     let validated_edit = validate_request(&edit_req).unwrap();
     let edit_spec = gemini_spec(edit_url, "gemini-2.5-flash-image", Some("AIza-edit-key"));
-    let edit_result = execute_direct_image_generation(
+    let ImageCompletion {
+        metadata: edit_result, ..
+    } = execute_direct_image_generation(
         Some("gem-2".to_string()),
         &dir,
         &edit_spec,
@@ -1096,4 +1098,24 @@ fn explicit_nested_folders_are_private_and_created_only_for_ready_images() {
         assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preview_is_optional_above_the_byte_or_dimension_budget() {
+    let mut image = validate::VerifiedOutputImage {
+        format: validate::VerifiedImageFormat::Png,
+        width: 1,
+        height: 1,
+        sha256: String::new(),
+        bytes: vec![0; MAX_PREVIEW_BYTES],
+    };
+    for (width, height, preview) in [(1920, 1920, true), (1921, 1, false), (1, 1921, false)] {
+        image.width = width;
+        image.height = height;
+        assert_eq!(image_preview(&image).is_some(), preview);
+    }
+    image.width = 1;
+    image.height = 1;
+    image.bytes.push(0);
+    assert!(image_preview(&image).is_none());
 }

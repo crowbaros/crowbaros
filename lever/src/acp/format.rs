@@ -169,6 +169,22 @@ pub(crate) fn extract_modes(options: &[SessionConfigOption], dialect: &dyn AcpDi
     })
 }
 
+pub(super) fn image_permission(fields: &ToolCallUpdateFields) -> bool {
+    use crowbar_protocol::lever::GenerateImageRequest;
+    use serde::Deserialize;
+
+    matches!(fields.kind, None | Some(ToolKind::Other))
+        && fields.title.as_deref().is_some_and(|title| {
+            !title.trim().eq_ignore_ascii_case(mcp::TOOL_GENERATE_IMAGE) && mcp::image_tool_title(title)
+        })
+        && fields.content.as_ref().is_none_or(Vec::is_empty)
+        && fields.locations.as_ref().is_none_or(Vec::is_empty)
+        && fields
+            .raw_input
+            .as_ref()
+            .is_some_and(|input| GenerateImageRequest::deserialize(input).is_ok())
+}
+
 /// What a request shows the person: the exact command, or the file and the
 /// change, and the file's path for an edit.
 pub(super) fn request_detail(

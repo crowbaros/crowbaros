@@ -84,6 +84,7 @@ impl Service {
         self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
         broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
         self.cancel_thread_captures(tid, why);
+        broadcasts.extend(self.stop_thread_images(tid, "The Harness stopped."));
         replies.extend(self.drain_peer_replies());
 
         let untaken = self.settle_unanswered_steers(tid, log);
