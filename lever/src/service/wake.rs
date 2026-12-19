@@ -33,10 +33,11 @@ impl Service {
     pub(super) fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
         let desktop_unlocked = self.take_fulcrum_input();
         self.pump_tree_bridge();
-        let effects = self.process_waits();
+        let mut effects = self.process_waits();
         if desktop_unlocked && self.any_keyring_locked() {
             self.request_keyring_probe();
         }
+        effects.broadcasts.extend(self.capability_broadcast_if_changed());
         self.settle(effects)
     }
 

@@ -207,16 +207,16 @@ impl LeverSettings {
         self.providers.iter().find(|p| p.id == id)
     }
 
-    /// Points every Capability slot that names a Provider or Harness
-    /// instance no longer configured back to Automatic.
-    pub fn forget_missing_targets(&mut self) {
+    /// Turns off every Capability slot that names a Provider or Harness
+    /// instance no longer configured, so no other backend takes its place.
+    pub fn turn_off_missing_targets(&mut self) {
         let providers: HashSet<String> = self.providers.iter().map(|p| p.id.clone()).collect();
         let instances: HashSet<String> = self.instances.iter().map(|i| i.id.clone()).collect();
         for slot in self.capabilities.slots_mut() {
             let gone = slot.provider().is_some_and(|id| !providers.contains(id))
                 || slot.instance().is_some_and(|id| !instances.contains(id));
             if gone {
-                *slot = CapabilityTarget::Auto;
+                *slot = CapabilityTarget::Off;
             }
         }
     }
@@ -447,6 +447,13 @@ pub fn validate_provider(provider: &ProviderConfig) -> Result<(), String> {
                 provider.id
             ));
         }
+    }
+    if provider.requires_secret() && provider.api_key_secret.is_none() {
+        return Err(format!(
+            "Provider '{}' calls {}'s hosted service and needs an API key secret name.",
+            provider.id,
+            provider.kind.label()
+        ));
     }
     if let Some(secret) = provider.api_key_secret.as_deref()
         && !is_valid_secret_name(secret)
@@ -1258,6 +1265,194 @@ mod tests {
         assert_eq!(mgr.on_watcher_readable(), ReloadOutcome::Updated);
         assert_eq!(mgr.settings().new_thread.mode.as_deref(), Some("full-access"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a_provider(id: &str, name: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: id.into(),
+            kind: crowbar_protocol::lever::ProviderKind::OpenaiImages,
+            name: name.into(),
+            base_url: None,
+            api_key_secret: Some("API_KEY".into()),
+            default_model: None,
+            models: Vec::new(),
+            enabled: true,
+            allow_insecure_http: false,
+        }
+    }
+
+    fn with_capabilities() -> LeverSettings {
+        let mut settings = LeverSettings::default();
+        settings.providers.push(a_provider("openai", "OpenAI"));
+        settings.providers.push(ProviderConfig {
+            api_key_secret: None,
+            base_url: Some("http://127.0.0.1:8080/v1beta".into()),
+            models: vec!["gemini-2.5-flash-image".into(), "local-model".into()],
+            default_model: Some("local-model".into()),
+            ..a_provider("local", "Local Gemini")
+        });
+        settings.capabilities.image_generation = CapabilityTarget::Provider {
+            provider: "local".into(),
+            model: Some("gemini-2.5-flash-image".into()),
+        };
+        settings
+    }
+
+    #[test]
+    fn providers_and_capabilities_round_trip_and_choose_the_settings_version() {
+        let dir = temp_dir("capabilities-round-trip");
+        let path = dir.join("lever.json");
+        for (settings, version) in [
+            (LeverSettings::default(), 1),
+            (with_capabilities(), 3),
+            (
+                LeverSettings {
+                    capabilities: CapabilitySettings {
+                        image_generation: CapabilityTarget::Off,
+                    },
+                    ..LeverSettings::default()
+                },
+                3,
+            ),
+            (
+                LeverSettings {
+                    capabilities: CapabilitySettings {
+                        image_generation: CapabilityTarget::Harness {
+                            instance: ANTIGRAVITY_INSTANCE_ID.into(),
+                        },
+                    },
+                    ..LeverSettings::default()
+                },
+                3,
+            ),
+        ] {
+            let mut mgr = SettingsManager::from_file(path.clone());
+            mgr.save(settings.clone()).unwrap();
+            assert_eq!(mgr.settings().version, version);
+            let raw = std::fs::read(&path).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(json["version"], version);
+            assert_eq!(json.get("providers").is_some(), !settings.providers.is_empty());
+            assert_eq!(json.get("capabilities").is_some(), !settings.capabilities.is_default());
+            let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
+                panic!("expected loaded settings");
+            };
+            assert_eq!(loaded.providers, settings.providers);
+            assert_eq!(loaded.capabilities, settings.capabilities);
+            assert_eq!(&*loaded, mgr.settings());
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn earlier_settings_files_load_with_no_providers_and_automatic_and_move_to_version_three_on_save() {
+        let dir = temp_dir("capabilities-migrate");
+        let path = dir.join("lever.json");
+        for raw in [
+            serde_json::json!({"version": 1}),
+            serde_json::json!({"version": 1, "instances": []}),
+            serde_json::json!({"version": 2, "project_delegation": [{"folder": dir, "allowed": []}]}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+            let mut mgr = SettingsManager::from_file(path.clone());
+            assert!(mgr.error().is_none(), "{raw}: {:?}", mgr.error());
+            assert!(mgr.settings().providers.is_empty());
+            assert!(mgr.settings().capabilities.image_generation.is_auto());
+            let before = mgr.settings().clone();
+            mgr.save(before.clone()).unwrap();
+            assert_eq!(mgr.settings().version, before.version);
+            let mut next = before;
+            next.providers.push(a_provider("openai", "OpenAI"));
+            mgr.save(next).unwrap();
+            assert_eq!(mgr.settings().version, SETTINGS_VERSION);
+            assert_eq!(SettingsManager::from_file(path.clone()).settings(), mgr.settings());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_providers_and_capabilities_are_refused_without_replacing_the_last_good_settings() {
+        let dir = temp_dir("capabilities-invalid");
+        let path = dir.join("lever.json");
+        let mut mgr = SettingsManager::from_file(path.clone());
+        mgr.save(with_capabilities()).unwrap();
+        let saved = mgr.settings().clone();
+        let good = serde_json::to_value(&saved).unwrap();
+        let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = good.clone();
+            edit(&mut value);
+            value
+        };
+        let bad_files = [
+            with(&|v| v["version"] = 2.into()),
+            with(&|v| v["version"] = 4.into()),
+            with(&|v| v["providers"][0]["id"] = "bad id".into()),
+            with(&|v| v["providers"][0]["id"] = "".into()),
+            with(&|v| v["providers"][0]["id"] = "local".into()),
+            with(&|v| v["providers"][0]["name"] = "local gemini".into()),
+            with(&|v| v["providers"][0]["name"] = "Open\u{7}AI".into()),
+            with(&|v| v["providers"][0]["name"] = "Open\nAI".into()),
+            with(&|v| v["providers"][0]["name"] = " ".into()),
+            with(&|v| v["providers"][0]["kind"] = "dall-e".into()),
+            with(&|v| v["providers"][0]["base_url"] = "api.openai.com".into()),
+            with(&|v| v["providers"][0]["base_url"] = "https://key@api.openai.com".into()),
+            with(&|v| v["providers"][0]["base_url"] = "https://api.openai.com/?key=1".into()),
+            with(&|v| v["providers"][0]["base_url"] = "http://192.168.1.5:8080".into()),
+            with(&|v| v["providers"][0]["api_key_secret"] = "API KEY".into()),
+            with(&|v| {
+                v["providers"][0].as_object_mut().unwrap().remove("api_key_secret");
+            }),
+            with(&|v| {
+                v["providers"][1]["kind"] = "google-gemini".into();
+                v["providers"][1].as_object_mut().unwrap().remove("api_key_secret");
+            }),
+            with(&|v| v["providers"][0]["default_model"] = " padded".into()),
+            with(&|v| v["providers"][0]["models"] = serde_json::json!(["a", "a"])),
+            with(&|v| v["providers"][0]["models"] = serde_json::json!(["bad\u{0}model"])),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "nope"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "harness", "instance": "nope"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "sometimes"})),
+            with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
+        ];
+        for bad in bad_files {
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(matches!(mgr.reload_now(), ReloadOutcome::Error(_)), "{bad}");
+            assert_eq!(mgr.settings(), &saved, "{bad}");
+            assert!(mgr.error().is_some());
+            write_settings_file(&path, &saved).unwrap();
+            assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
+        }
+        let mut too_many = saved.clone();
+        too_many.providers = (0..=MAX_PROVIDERS).map(|n| a_provider(&format!("p{n}"), &format!("P{n}"))).collect();
+        assert!(mgr.save(too_many).is_err());
+        let mut lan = saved.clone();
+        lan.providers[0].base_url = Some("http://192.168.1.5:8080".into());
+        assert!(mgr.save(lan.clone()).is_err());
+        lan.providers[0].allow_insecure_http = true;
+        mgr.save(lan).unwrap();
+        assert_eq!(SettingsManager::from_file(path).settings(), mgr.settings());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_slot_naming_a_removed_provider_or_instance_turns_off() {
+        let mut settings = with_capabilities();
+        settings.turn_off_missing_targets();
+        assert_eq!(settings.capabilities, with_capabilities().capabilities);
+        settings.providers.retain(|p| p.id != "local");
+        settings.turn_off_missing_targets();
+        assert_eq!(settings.capabilities.image_generation, CapabilityTarget::Off);
+        settings.capabilities.image_generation = CapabilityTarget::Harness {
+            instance: ANTIGRAVITY_INSTANCE_ID.into(),
+        };
+        settings.instances.retain(|i| i.id != ANTIGRAVITY_INSTANCE_ID);
+        settings.turn_off_missing_targets();
+        assert_eq!(settings.capabilities.image_generation, CapabilityTarget::Off);
+        settings.capabilities.image_generation = CapabilityTarget::Auto;
+        settings.turn_off_missing_targets();
+        assert!(settings.capabilities.image_generation.is_auto());
     }
 
     #[test]

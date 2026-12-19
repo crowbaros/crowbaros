@@ -1,0 +1,435 @@
+//! Bus-free integration tests for Providers, their keyring API keys and the
+//! Capability slots on Lever's person socket.
+
+use crate::common;
+
+use common::TempDir;
+use common::fake_harness::FakeHarnessHandle;
+use crowbar_lever::keyring::{Keyring, MemoryKeyring};
+use crowbar_lever::log::Log;
+use crowbar_lever::probe::{InstanceProber, ProbeResult};
+use crowbar_lever::service::{Broadcast, Service, unix_now};
+use crowbar_lever::settings::{ANTIGRAVITY_INSTANCE_ID, LeverSettings, SettingsManager, write_settings_file};
+use crowbar_lever::store::Store;
+use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+const SENTINEL: &str = "sk-provider-secret-never-leak-5512093";
+
+struct ReadyProber;
+
+impl InstanceProber for ReadyProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        ProbeResult {
+            installed: true,
+            state: if instance.enabled {
+                InstanceState::Ready
+            } else {
+                InstanceState::Off
+            },
+            version: Some("1.5.3".into()),
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+}
+
+struct Rig {
+    svc: Service,
+    log: Log,
+    keyring: Arc<MemoryKeyring>,
+    settings: PathBuf,
+    db: PathBuf,
+    log_path: PathBuf,
+    _dir: TempDir,
+}
+
+impl Rig {
+    fn new(initial: Option<LeverSettings>, keyring: Arc<MemoryKeyring>) -> Self {
+        let dir = TempDir::new();
+        let settings = dir.0.join("lever.json");
+        if let Some(cfg) = initial {
+            write_settings_file(&settings, &cfg).unwrap();
+        }
+        let db = dir.0.join("lever.sqlite");
+        let log_path = dir.0.join("lever.log");
+        let store = Store::open(&db, unix_now()).unwrap();
+        let log = Log::open(log_path.clone()).unwrap();
+        let kr: Arc<dyn Keyring> = keyring.clone();
+        let svc = Service::with_settings(
+            store,
+            SettingsManager::from_file(settings.clone()),
+            Box::new(FakeHarnessHandle::new(Default::default()).factory()),
+            Box::new(ReadyProber),
+            kr,
+            None,
+            dir.0.join("tools.sock"),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        );
+        let mut rig = Self {
+            svc,
+            log,
+            keyring,
+            settings,
+            db,
+            log_path,
+            _dir: dir,
+        };
+        rig.settle();
+        rig
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..100 {
+            let effects = self.svc.on_probe_ready(&mut self.log);
+            if !effects.broadcasts.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn ask_as(&mut self, is_person: bool, request: Value) -> (Value, Vec<Broadcast>) {
+        let out = self.svc.handle_request(1, is_person, false, &request, &mut self.log);
+        (out.reply.expect("a reply"), out.broadcasts)
+    }
+
+    fn ask(&mut self, request: Value) -> (Value, Vec<Broadcast>) {
+        self.ask_as(true, request)
+    }
+
+    fn status(&mut self) -> Value {
+        let (reply, _) = self.ask(json!({"op": "capability-status"}));
+        assert_eq!(reply["reply"], "capability-status", "{reply}");
+        reply["image_generation"].clone()
+    }
+
+    fn file(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(&self.settings).unwrap()).unwrap()
+    }
+
+    fn assert_no_leak(&self, frames: &[&Value]) {
+        for frame in frames {
+            assert!(!frame.to_string().contains(SENTINEL), "{frame}");
+        }
+        for path in [&self.settings, &self.db, &self.log_path] {
+            if let Ok(bytes) = std::fs::read(path) {
+                assert!(
+                    !bytes.windows(SENTINEL.len()).any(|w| w == SENTINEL.as_bytes()),
+                    "{} holds the secret",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+fn capability_event(broadcasts: &[Broadcast]) -> Option<&Value> {
+    broadcasts
+        .iter()
+        .map(|b| &b.message)
+        .find(|m| m["event"] == "capability-status")
+}
+
+fn openai(id: &str, name: &str) -> Value {
+    json!({"id": id, "kind": "openai-images", "name": name})
+}
+
+fn local(id: &str, name: &str) -> Value {
+    json!({"id": id, "kind": "openai-images", "name": name, "base_url": "http://127.0.0.1:8080"})
+}
+
+#[test]
+fn providers_round_trip_through_the_person_socket_with_their_key_kept_in_the_keyring() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+
+    let status = rig.status();
+    assert_eq!(status["state"], "unavailable");
+    assert_eq!(status["reason_code"], "no-backend");
+    assert!(status.get("providers").is_none());
+
+    let (reply, broadcasts) = rig.ask(json!({"op": "add-provider", "provider": openai("openai", "OpenAI"), "api_key": SENTINEL}));
+    assert_eq!(reply["reply"], "capability-status", "{reply}");
+    let event = capability_event(&broadcasts).expect("watchers hear of the new Provider");
+    assert_eq!(event["image_generation"], reply["image_generation"]);
+    let provider = &reply["image_generation"]["providers"][0];
+    assert_eq!(provider["id"], "openai");
+    assert_eq!(provider["key_status"], "set");
+    assert_eq!(provider["api_key_secret"], "API_KEY");
+    assert_eq!(provider["base_url"], "https://api.openai.com");
+    assert_eq!(provider["default_model"], "gpt-image-1");
+    assert_eq!(reply["image_generation"]["state"], "ready");
+    assert_eq!(
+        reply["image_generation"]["resolved"],
+        json!({"kind": "provider", "provider": "openai", "provider_name": "OpenAI", "model": "gpt-image-1"})
+    );
+    assert_eq!(keyring.provider_keys_for("openai"), vec!["API_KEY".to_string()]);
+    assert!(keyring.holds_value(SENTINEL));
+    assert_eq!(rig.file()["version"], 3);
+    assert_eq!(rig.file()["providers"][0]["api_key_secret"], "API_KEY");
+    rig.assert_no_leak(&[&reply, event]);
+
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("openai", "Again")}));
+    assert_eq!(reply["code"], "already-exists", "{reply}");
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("second", "openai")}));
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("bad id", "Bad")}));
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+    let (reply, _) = rig.ask(
+        json!({"op": "add-provider", "provider": {"id": "lan", "kind": "openai-images", "name": "LAN", "base_url": "http://192.168.1.9:8000"}}),
+    );
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("ctl", "Bad"), "api_key": "a\u{7}b"}));
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+    assert!(keyring.provider_keys_for("ctl").is_empty());
+
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": {"id": "gemini", "kind": "google-gemini", "name": "Gemini"}}));
+    let gemini = &reply["image_generation"]["providers"][1];
+    assert_eq!(gemini["api_key_secret"], "API_KEY");
+    assert_eq!(gemini["key_status"], "not-set");
+    rig.ask(json!({"op": "remove-provider", "id": "gemini"}));
+
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": local("local", "Local")}));
+    let ig = &reply["image_generation"];
+    assert_eq!(ig["providers"][1]["key_status"], "not-required");
+    assert_eq!(ig["state"], "ambiguous");
+    assert_eq!(ig["reason_code"], "ambiguous");
+    assert!(ig["reason"].as_str().unwrap().contains("Choose one"), "{ig}");
+    assert!(ig.get("resolved").is_none());
+
+    let (reply, broadcasts) = rig.ask(json!({"op": "remove-provider-secret", "provider": "openai"}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "not-set");
+    assert_eq!(reply["image_generation"]["state"], "ready");
+    assert_eq!(reply["image_generation"]["resolved"]["provider"], "local");
+    assert!(capability_event(&broadcasts).is_some());
+    assert!(keyring.provider_keys_for("openai").is_empty());
+
+    let (reply, _) = rig.ask(json!({"op": "set-provider-secret", "provider": "openai", "value": SENTINEL}));
+    assert_eq!(reply["image_generation"]["providers"][0]["key_status"], "set");
+    assert_eq!(reply["image_generation"]["state"], "ambiguous");
+
+    let (reply, _) = rig.ask(json!({
+        "op": "update-provider",
+        "provider": {"id": "local", "kind": "openai-images", "name": "Local", "base_url": "http://localhost:9000/v1",
+                     "models": ["sdxl", "flux"], "enabled": false}
+    }));
+    let local_status = &reply["image_generation"]["providers"][1];
+    assert_eq!(local_status["enabled"], false);
+    assert_eq!(local_status["default_model"], "sdxl");
+    assert_eq!(reply["image_generation"]["resolved"]["provider"], "openai");
+
+    let (reply, _) = rig.ask(json!({"op": "remove-provider", "id": "openai"}));
+    assert_eq!(reply["reply"], "capability-status", "{reply}");
+    assert!(keyring.provider_keys_for("openai").is_empty());
+    assert!(!keyring.holds_value(SENTINEL));
+    assert!(rig.file()["providers"].as_array().unwrap().iter().all(|p| p["id"] != "openai"));
+    let (reply, _) = rig.ask(json!({"op": "remove-provider", "id": "openai"}));
+    assert_eq!(reply["code"], "no-instance", "{reply}");
+    rig.assert_no_leak(&[&reply]);
+    let log = std::fs::read_to_string(&rig.log_path).unwrap();
+    assert!(log.contains("added Provider 'openai'") && log.contains("removed Provider 'openai'"));
+}
+
+#[test]
+fn a_locked_keyring_refuses_provider_keys_and_removal_and_leaves_settings_as_they_were() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op": "add-provider", "provider": openai("openai", "OpenAI"), "api_key": "first-key"}));
+    let saved = rig.file();
+    keyring.set_locked(true);
+
+    let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("other", "Other"), "api_key": SENTINEL}));
+    assert_eq!(reply["code"], "locked", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("Unlock the desktop"));
+    let (reply, _) = rig.ask(json!({"op": "set-provider-secret", "provider": "openai", "value": SENTINEL}));
+    assert_eq!(reply["code"], "locked", "{reply}");
+    let (reply, _) = rig.ask(json!({"op": "remove-provider-secret", "provider": "openai"}));
+    assert_eq!(reply["code"], "locked", "{reply}");
+    let (reply, _) = rig.ask(json!({"op": "remove-provider", "id": "openai"}));
+    assert_eq!(reply["code"], "locked", "{reply}");
+    let (reply, _) = rig.ask(json!({
+        "op": "update-provider",
+        "provider": {"id": "openai", "kind": "openai-images", "name": "OpenAI", "api_key_secret": "RENAMED"}
+    }));
+    assert_eq!(reply["code"], "locked", "{reply}");
+    assert_eq!(rig.file(), saved);
+    assert!(!keyring.holds_value(SENTINEL));
+
+    let effects = rig.svc.on_keyring_changed(&mut rig.log);
+    let event = capability_event(&effects.broadcasts).expect("watchers hear the keyring locked");
+    assert_eq!(event["image_generation"]["providers"][0]["key_status"], "locked");
+    assert_eq!(event["image_generation"]["reason_code"], "no-backend");
+    rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "provider", "provider": "openai"}}}));
+    let status = rig.status();
+    assert_eq!(status["state"], "unavailable");
+    assert_eq!(status["reason_code"], "keyring-locked");
+    assert!(status["reason"].as_str().unwrap().contains("keyring is locked"), "{status}");
+
+    keyring.set_locked(false);
+    let effects = rig.svc.on_keyring_changed(&mut rig.log);
+    let event = capability_event(&effects.broadcasts).expect("watchers hear the keyring unlocked");
+    assert_eq!(event["image_generation"]["state"], "ready");
+    assert!(rig.svc.on_keyring_changed(&mut rig.log).broadcasts.iter().all(|b| b.message["event"] != "capability-status"));
+    rig.assert_no_leak(&[&status, event]);
+}
+
+#[test]
+fn explicit_pins_off_and_automatic_resolve_without_substituting_another_backend() {
+    let mut settings = LeverSettings::default();
+    settings.instance_mut(ANTIGRAVITY_INSTANCE_ID).unwrap().enabled = true;
+    let mut rig = Rig::new(Some(settings), MemoryKeyring::unlocked());
+
+    let status = rig.status();
+    assert_eq!(status["state"], "ready", "{status}");
+    assert_eq!(status["resolved"]["kind"], "harness");
+    assert_eq!(status["resolved"]["instance"], ANTIGRAVITY_INSTANCE_ID);
+    assert_eq!(status["harnesses"][0]["ready"], true);
+    assert_eq!(status["harnesses"].as_array().unwrap().len(), 1);
+
+    rig.ask(json!({"op": "add-provider", "provider": openai("openai", "OpenAI")}));
+    let status = rig.status();
+    assert_eq!(status["providers"][0]["key_status"], "not-set");
+    assert_eq!(status["resolved"]["instance"], ANTIGRAVITY_INSTANCE_ID);
+
+    rig.ask(json!({"op": "add-provider", "provider": local("local", "Local")}));
+    assert_eq!(rig.status()["state"], "ambiguous");
+
+    let (reply, broadcasts) = rig.ask(json!({
+        "op": "set-capabilities",
+        "capabilities": {"image_generation": {"mode": "provider", "provider": "local", "model": " flux "}}
+    }));
+    assert_eq!(reply["image_generation"]["resolved"]["provider"], "local");
+    assert_eq!(reply["image_generation"]["resolved"]["model"], "flux");
+    assert!(capability_event(&broadcasts).is_some());
+    assert_eq!(rig.file()["capabilities"]["image_generation"]["model"], "flux");
+
+    let (reply, _) = rig.ask(json!({
+        "op": "set-capabilities",
+        "capabilities": {"image_generation": {"mode": "provider", "provider": "openai"}}
+    }));
+    let ig = &reply["image_generation"];
+    assert_eq!(ig["state"], "unavailable");
+    assert_eq!(ig["reason_code"], "key-not-set");
+    assert!(ig.get("resolved").is_none(), "a pinned Provider without its key is not replaced: {ig}");
+
+    let (reply, _) = rig.ask(json!({
+        "op": "set-capabilities",
+        "capabilities": {"image_generation": {"mode": "harness", "instance": "opencode"}}
+    }));
+    assert_eq!(reply["image_generation"]["reason_code"], "not-capable");
+    assert!(reply["image_generation"].get("resolved").is_none());
+
+    let (reply, _) = rig.ask(json!({
+        "op": "set-capabilities",
+        "capabilities": {"image_generation": {"mode": "harness", "instance": "no-such"}}
+    }));
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+    let (reply, _) = rig.ask(json!({
+        "op": "set-capabilities",
+        "capabilities": {"image_generation": {"mode": "provider", "provider": "no-such"}}
+    }));
+    assert_eq!(reply["code"], "invalid-request", "{reply}");
+
+    let (reply, _) = rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "off"}}}));
+    assert_eq!(reply["image_generation"]["state"], "off");
+    assert_eq!(reply["image_generation"]["reason_code"], "off");
+    assert!(reply["image_generation"]["reason"].as_str().unwrap().contains("Lever Settings"));
+
+    rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "provider", "provider": "local"}}}));
+    let (reply, _) = rig.ask(json!({"op": "remove-provider", "id": "local"}));
+    assert_eq!(reply["image_generation"]["configured"], json!({"mode": "off"}));
+    assert_eq!(reply["image_generation"]["state"], "off");
+    assert!(reply["image_generation"].get("resolved").is_none(), "no other backend takes the removed Provider's place");
+    assert_eq!(rig.file()["capabilities"]["image_generation"], json!({"mode": "off"}));
+    rig.ask(json!({"op": "set-capabilities", "capabilities": {}}));
+    assert!(rig.file().get("capabilities").is_none());
+
+    let mut instance = rig.svc.settings_snapshot().instance(ANTIGRAVITY_INSTANCE_ID).unwrap().clone();
+    instance.enabled = false;
+    rig.ask(json!({"op": "update-instance", "instance": instance}));
+    rig.settle();
+    let status = rig.status();
+    assert_eq!(status["harnesses"][0]["ready"], false);
+    assert_eq!(status["reason_code"], "no-backend");
+}
+
+#[test]
+fn removing_a_pinned_harness_instance_turns_the_slot_off_rather_than_choosing_another() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    let added = json!({
+        "id": "agy-work", "kind": "antigravity", "name": "Antigravity Work", "accent": "", "enabled": true, "program": "agy"
+    });
+    let (reply, _) = rig.ask(json!({"op": "add-instance", "instance": added}));
+    assert_eq!(reply["reply"], "instance", "{reply}");
+    rig.settle();
+    rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "harness", "instance": "agy-work"}}}));
+    assert_eq!(rig.status()["resolved"]["instance"], "agy-work");
+    let (reply, broadcasts) = rig.ask(json!({"op": "remove-instance", "id": "agy-work"}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let event = capability_event(&broadcasts).expect("watchers hear the slot turned off");
+    assert_eq!(event["image_generation"]["configured"], json!({"mode": "off"}));
+    assert_eq!(event["image_generation"]["state"], "off");
+    assert_eq!(rig.file()["capabilities"]["image_generation"], json!({"mode": "off"}));
+}
+
+#[test]
+fn the_shell_can_neither_read_nor_change_providers_and_never_hears_their_status() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    for op in [
+        json!({"op": "capability-status"}),
+        json!({"op": "add-provider", "provider": openai("openai", "OpenAI"), "api_key": SENTINEL}),
+        json!({"op": "set-provider-secret", "provider": "openai", "value": SENTINEL}),
+        json!({"op": "remove-provider-secret", "provider": "openai"}),
+        json!({"op": "remove-provider", "id": "openai"}),
+        json!({"op": "update-provider", "provider": openai("openai", "OpenAI")}),
+        json!({"op": "set-capabilities", "capabilities": {}}),
+    ] {
+        let (reply, _) = rig.ask_as(false, op.clone());
+        assert_eq!(reply["code"], "unsupported", "{op}: {reply}");
+    }
+    assert!(!rig.keyring.holds_value(SENTINEL));
+    assert!(!rig.settings.exists() || rig.file().get("providers").is_none());
+}
+
+#[test]
+fn a_hand_edited_file_with_providers_reloads_live_and_a_bad_one_keeps_the_last_good_settings() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op": "add-provider", "provider": openai("openai", "OpenAI"), "api_key": SENTINEL}));
+    rig.status();
+
+    let mut edited = rig.svc.settings_snapshot().clone();
+    edited.providers[0].name = "OpenAI Images".into();
+    write_settings_file(&rig.settings, &edited).unwrap();
+    let effects = rig.svc.on_settings_changed(&mut rig.log);
+    let event = capability_event(&effects.broadcasts).expect("watchers hear the edit");
+    assert_eq!(event["image_generation"]["providers"][0]["name"], "OpenAI Images");
+
+    let good = rig.svc.settings_snapshot().clone();
+    let mut raw = rig.file();
+    raw["providers"][0]["base_url"] = "https://key@api.openai.com".into();
+    std::fs::write(&rig.settings, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let effects = rig.svc.on_settings_changed(&mut rig.log);
+    let event = capability_event(&effects.broadcasts).expect("watchers hear the settings error");
+    assert!(event["settings_error"].as_str().is_some());
+    assert_eq!(rig.svc.settings_snapshot(), &good);
+    assert_eq!(rig.status()["providers"][0]["name"], "OpenAI Images");
+    let (reply, _) = rig.ask(json!({"op": "remove-provider", "id": "openai"}));
+    assert_eq!(reply["code"], "settings-error", "{reply}");
+    assert!(keyring.holds_value(SENTINEL));
+
+    write_settings_file(&rig.settings, &LeverSettings::default()).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    assert!(keyring.provider_keys_for("openai").is_empty(), "a Provider removed by hand loses its key");
+    rig.assert_no_leak(&[]);
+}

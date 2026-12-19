@@ -404,6 +404,9 @@ impl Service {
     /// unlocked just now.
     pub(super) fn note_desktop_locked(&mut self, desktop_locked: bool) -> bool {
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
+        if self.instances.last_desktop_locked != desktop_locked {
+            self.forget_provider_keys();
+        }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
     }
@@ -479,11 +482,24 @@ impl Service {
     /// applies any changes without stopping active turns.
     pub(super) fn settings_changed(&mut self, log: &mut Log) -> Effects {
         let prev = self.instances.settings.settings().clone();
-        match self.instances.settings.on_watcher_readable() {
+        let outcome = self.instances.settings.on_watcher_readable();
+        self.apply_reload(&prev, outcome, log)
+    }
+
+    /// Re-reads Lever's settings file whether or not the watcher woke.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn settings_reloaded(&mut self, log: &mut Log) -> Effects {
+        let prev = self.instances.settings.settings().clone();
+        let outcome = self.instances.settings.reload_now();
+        self.apply_reload(&prev, outcome, log)
+    }
+
+    fn apply_reload(&mut self, prev: &LeverSettings, outcome: ReloadOutcome, log: &mut Log) -> Effects {
+        match outcome {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                let mut effects = self.apply_settings_diff(&prev, true, log);
+                let mut effects = self.apply_settings_diff(prev, true, log);
                 effects.broadcasts.extend(self.take_deferred_broadcasts());
                 effects.broadcasts.extend(self.capability_broadcast_if_changed());
                 effects

@@ -38,6 +38,49 @@ fn check_secret(value: &SecretValue) -> Result<(), RequestOutcome> {
     Ok(())
 }
 
+fn has_control(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
+fn refuse_control(provider: &ProviderConfig) -> Result<(), RequestOutcome> {
+    let fields = [
+        Some(provider.id.as_str()),
+        Some(provider.name.as_str()),
+        provider.base_url.as_deref(),
+        provider.api_key_secret.as_deref(),
+        provider.default_model.as_deref(),
+    ];
+    if fields.into_iter().flatten().chain(provider.models.iter().map(String::as_str)).any(has_control) {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Use Provider fields without control characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_control_in_targets(capabilities: &CapabilitySettings) -> Result<(), RequestOutcome> {
+    let named = capabilities.slots().into_iter().any(|(_, target)| match target {
+        CapabilityTarget::Provider { provider, model } => {
+            has_control(provider) || model.as_deref().is_some_and(has_control)
+        }
+        CapabilityTarget::Harness { instance } => has_control(instance),
+        CapabilityTarget::Auto | CapabilityTarget::Off => false,
+    });
+    if named {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Use Capability targets without control characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_next(next: &LeverSettings) -> Result<(), RequestOutcome> {
+    settings::validate_capabilities(&next.providers, &next.capabilities, &next.instances)
+        .map_err(|err| error_outcome(ErrorCode::InvalidRequest, &err))
+}
+
 fn normalize_provider(mut provider: ProviderConfig) -> ProviderConfig {
     provider.id = provider.id.trim().to_string();
     provider.name = provider.name.trim().to_string();
@@ -56,6 +99,9 @@ fn normalize_provider(mut provider: ProviderConfig) -> ProviderConfig {
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty())
         .collect();
+    if provider.requires_secret() && provider.api_key_secret.is_none() {
+        provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.to_string());
+    }
     provider
 }
 
@@ -74,10 +120,7 @@ fn normalize_capabilities(mut capabilities: CapabilitySettings) -> CapabilitySet
 }
 
 fn harness_runnable(state: InstanceState) -> bool {
-    matches!(
-        state,
-        InstanceState::Ready | InstanceState::SignedIn | InstanceState::NotSignedIn
-    )
+    matches!(state, InstanceState::Ready | InstanceState::SignedIn)
 }
 
 fn provider_readiness(provider: &ProviderConfig, key: ProviderKeyStatus) -> BackendReadiness {
@@ -117,7 +160,7 @@ fn describe_route(route: &Route<&str>, settings: &LeverSettings) -> Option<Strin
                 BackendReadiness::Disabled => format!("Image generation is set to {target}, which is switched off."),
                 BackendReadiness::NotCapable => format!("Image generation is set to {target}, which cannot generate images."),
                 BackendReadiness::NotRunnable => {
-                    format!("Image generation is set to {target}, which is not installed or cannot run.")
+                    format!("Image generation is set to {target}, which is not installed, signed in or able to run.")
                 }
                 BackendReadiness::KeyNotSet => {
                     format!("Image generation is set to {target}, whose API key is not set in the keyring.")
@@ -285,6 +328,7 @@ impl Service {
     }
 
     pub(in super::super) fn handle_capability_status(&mut self) -> RequestOutcome {
+        self.forget_provider_keys();
         let status = self.capability_status();
         self.instances.last_capabilities = Some(status.clone());
         RequestOutcome {
@@ -306,6 +350,9 @@ impl Service {
         api_key: Option<SecretValue>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(outcome) = refuse_control(&provider) {
+            return outcome;
+        }
         let mut provider = normalize_provider(provider);
         if let Some(key) = api_key.as_ref() {
             if let Err(outcome) = check_secret(key) {
@@ -326,24 +373,22 @@ impl Service {
             );
         }
         let id = provider.id.clone();
-        if let (Some(key), Some(name)) = (api_key.as_ref(), provider.api_key_secret.as_deref())
-            && let Err(err) = self.instances.keyring.set_provider_secret(&id, name, key)
-        {
-            return keyring_refusal(err);
-        }
-        drop(api_key);
-        let stored = provider.api_key_secret.is_some();
+        let secret_name = provider.api_key_secret.clone();
         let mut next = prev;
         next.providers.push(provider);
-        if let Err(err) = settings::validate_settings(&LeverSettings {
-            version: settings::SETTINGS_VERSION,
-            ..next.clone()
-        }) {
-            if stored {
-                let _ = self.instances.keyring.remove_provider_secrets(&id);
-            }
-            return error_outcome(ErrorCode::InvalidRequest, &err);
+        if let Err(outcome) = validate_next(&next) {
+            return outcome;
         }
+        let stored = match (api_key.as_ref(), secret_name.as_deref()) {
+            (Some(key), Some(name)) => {
+                if let Err(err) = self.instances.keyring.set_provider_secret(&id, name, key) {
+                    return keyring_refusal(err);
+                }
+                true
+            }
+            _ => false,
+        };
+        drop(api_key);
         if let Err(outcome) = self.save_capability_settings(next) {
             if stored {
                 let _ = self.instances.keyring.remove_provider_secrets(&id);
@@ -356,6 +401,9 @@ impl Service {
     }
 
     pub(in super::super) fn handle_update_provider(&mut self, provider: ProviderConfig, log: &mut Log) -> RequestOutcome {
+        if let Err(outcome) = refuse_control(&provider) {
+            return outcome;
+        }
         let provider = normalize_provider(provider);
         if let Err(err) = settings::validate_provider(&provider) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
@@ -375,11 +423,8 @@ impl Service {
         }
         let mut next = prev.clone();
         next.providers[pos] = provider;
-        if let Err(err) = settings::validate_settings(&LeverSettings {
-            version: settings::SETTINGS_VERSION,
-            ..next.clone()
-        }) {
-            return error_outcome(ErrorCode::InvalidRequest, &err);
+        if let Err(outcome) = validate_next(&next) {
+            return outcome;
         }
         if let Err(outcome) = self.save_capability_settings(next) {
             return outcome;
@@ -406,7 +451,7 @@ impl Service {
         }
         let mut next = prev.clone();
         next.providers.remove(pos);
-        next.forget_missing_targets();
+        next.turn_off_missing_targets();
         if let Err(outcome) = self.save_capability_settings(next) {
             return outcome;
         }
@@ -479,6 +524,9 @@ impl Service {
         capabilities: CapabilitySettings,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(outcome) = refuse_control_in_targets(&capabilities) {
+            return outcome;
+        }
         let capabilities = normalize_capabilities(capabilities);
         let prev = self.instances.settings().clone();
         if let Err(err) = settings::validate_capabilities(&prev.providers, &capabilities, &prev.instances) {

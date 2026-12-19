@@ -119,6 +119,12 @@ impl ProviderConfig {
     pub fn needs_secret(&self) -> bool {
         self.api_key_secret.is_some()
     }
+
+    /// Whether this Provider calls a hosted service that always takes an
+    /// API key: Google Gemini, or OpenAI Images at its own endpoint.
+    pub fn requires_secret(&self) -> bool {
+        self.kind == ProviderKind::GoogleGemini || self.base_url.is_none()
+    }
 }
 
 /// Configured routing target for a named Capability slot.
@@ -481,29 +487,23 @@ pub fn check_base_url(raw: &str) -> Result<BaseUrl<'_>, String> {
     if rest.contains(['?', '#', '\\']) {
         return Err("Use a base URL without a query, fragment or backslash.".into());
     }
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    if authority.contains('@') {
+    if rest.contains('@') {
         return Err("Keep credentials out of the base URL; store the API key in the keyring.".into());
     }
-    let (host, port) = if authority.starts_with('[') {
-        let Some(end) = authority.find(']') else {
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some(end) = bracketed.find(']') else {
             return Err("Close the IPv6 address in the base URL with ].".into());
         };
-        let inner = &authority[1..end];
-        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.')) {
+        if bracketed[..end].parse::<std::net::Ipv6Addr>().is_err() {
             return Err("Use a valid IPv6 address in the base URL.".into());
         }
-        (&authority[..=end], &authority[end + 1..])
+        (&authority[..end + 2], &bracketed[end + 1..])
     } else {
         let split = authority.find(':').unwrap_or(authority.len());
         let host = &authority[..split];
-        if host.is_empty()
-            || host.starts_with(['.', '-'])
-            || host.ends_with('-')
-            || host.contains("..")
-            || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-        {
-            return Err("Use a host name or address in the base URL.".into());
+        if !is_valid_host(host) {
+            return Err("Use a valid host name or IPv4 address in the base URL.".into());
         }
         (host, &authority[split..])
     };
@@ -523,6 +523,24 @@ pub fn check_base_url(raw: &str) -> Result<BaseUrl<'_>, String> {
         port,
         path,
     })
+}
+
+fn is_valid_host(host: &str) -> bool {
+    let Some(last) = host.rsplit('.').next() else {
+        return false;
+    };
+    if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+        return host.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// Whether `id` can name a Model: 1-200 characters, no surrounding
@@ -635,6 +653,385 @@ mod proofs {
                 Route::NoBackend => assert!(ready == 0),
                 _ => panic!("Automatic resolves, is ambiguous, or finds no backend"),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const BACKENDS: [CapabilityBackend; 2] = [CapabilityBackend::Harness, CapabilityBackend::Provider];
+    const READINESS: [BackendReadiness; 6] = [
+        BackendReadiness::Ready,
+        BackendReadiness::Disabled,
+        BackendReadiness::NotCapable,
+        BackendReadiness::NotRunnable,
+        BackendReadiness::KeyNotSet,
+        BackendReadiness::KeyringLocked,
+    ];
+    const IDS: [u8; 3] = [0, 1, 2];
+
+    fn every_candidate() -> Vec<RouteCandidate<u8>> {
+        let mut out = Vec::new();
+        for backend in BACKENDS {
+            for id in &IDS[..2] {
+                for readiness in READINESS {
+                    out.push(RouteCandidate {
+                        backend,
+                        id: *id,
+                        readiness,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn every_choice() -> Vec<RouteChoice<u8>> {
+        let mut out = vec![RouteChoice::Auto, RouteChoice::Off];
+        for backend in BACKENDS {
+            for id in IDS {
+                out.push(RouteChoice::Pinned(backend, id));
+            }
+        }
+        out
+    }
+
+    fn every_request() -> Vec<Option<(CapabilityBackend, u8)>> {
+        let mut out = vec![None];
+        for backend in BACKENDS {
+            for id in IDS {
+                out.push(Some((backend, id)));
+            }
+        }
+        out
+    }
+
+    fn check_route(choice: RouteChoice<u8>, request: Option<(CapabilityBackend, u8)>, candidates: &[RouteCandidate<u8>]) {
+        let route = resolve_route(choice, request, candidates);
+        let ready: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.readiness == BackendReadiness::Ready)
+            .collect();
+        let named = match choice {
+            RouteChoice::Off => {
+                assert_eq!(route, Route::Off);
+                assert_eq!(route.availability(), CapabilityAvailability::Off);
+                return;
+            }
+            RouteChoice::Pinned(backend, id) => Some(request.unwrap_or((backend, id))),
+            RouteChoice::Auto => request,
+        };
+        if let Some((backend, id)) = named {
+            let first = candidates.iter().find(|c| c.backend == backend && c.id == id);
+            let expected = match first {
+                None => Route::Missing(backend, id),
+                Some(c) if c.readiness == BackendReadiness::Ready => Route::Resolved(backend, id),
+                Some(c) => Route::NotReady(backend, id, c.readiness),
+            };
+            assert_eq!(route, expected, "{choice:?} {request:?} {candidates:?}");
+            return;
+        }
+        let expected = match ready.as_slice() {
+            [] => Route::NoBackend,
+            [only] => Route::Resolved(only.backend, only.id),
+            more => Route::Ambiguous(more.len()),
+        };
+        assert_eq!(route, expected, "{candidates:?}");
+        assert_eq!(route.reason().is_none(), matches!(route, Route::Resolved(..)));
+    }
+
+    #[test]
+    fn route_resolution_names_one_backend_or_says_exactly_why_not_across_every_small_configuration() {
+        let candidates = every_candidate();
+        let choices = every_choice();
+        let requests = every_request();
+        let mut sets: Vec<Vec<RouteCandidate<u8>>> = vec![Vec::new()];
+        for a in &candidates {
+            sets.push(vec![*a]);
+            for b in &candidates {
+                sets.push(vec![*a, *b]);
+            }
+        }
+        for set in &sets {
+            for choice in &choices {
+                for request in &requests {
+                    check_route(*choice, *request, set);
+                }
+            }
+        }
+        let ready = |backend, id| RouteCandidate {
+            backend,
+            id,
+            readiness: BackendReadiness::Ready,
+        };
+        for a in &candidates {
+            for b in &candidates {
+                let set = [*a, *b, ready(CapabilityBackend::Provider, 2)];
+                for choice in &choices {
+                    check_route(*choice, None, &set);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_with_zero_one_and_several_ready_backends() {
+        let harness = |id, readiness| RouteCandidate {
+            backend: CapabilityBackend::Harness,
+            id,
+            readiness,
+        };
+        let provider = |id, readiness| RouteCandidate {
+            backend: CapabilityBackend::Provider,
+            id,
+            readiness,
+        };
+        assert_eq!(resolve_route::<&str>(RouteChoice::Auto, None, &[]), Route::NoBackend);
+        assert_eq!(
+            resolve_route(
+                RouteChoice::Auto,
+                None,
+                &[
+                    harness("agy", BackendReadiness::Disabled),
+                    provider("img", BackendReadiness::KeyNotSet)
+                ]
+            ),
+            Route::NoBackend
+        );
+        assert_eq!(
+            resolve_route(
+                RouteChoice::Auto,
+                None,
+                &[
+                    harness("agy", BackendReadiness::Disabled),
+                    provider("img", BackendReadiness::Ready)
+                ]
+            ),
+            Route::Resolved(CapabilityBackend::Provider, "img")
+        );
+        let both = [
+            harness("agy", BackendReadiness::Ready),
+            provider("img", BackendReadiness::Ready),
+        ];
+        assert_eq!(resolve_route(RouteChoice::Auto, None, &both), Route::Ambiguous(2));
+        assert_eq!(
+            resolve_route(RouteChoice::Pinned(CapabilityBackend::Harness, "agy"), None, &both),
+            Route::Resolved(CapabilityBackend::Harness, "agy")
+        );
+        assert_eq!(
+            resolve_route(
+                RouteChoice::Pinned(CapabilityBackend::Harness, "agy"),
+                Some((CapabilityBackend::Provider, "img")),
+                &both
+            ),
+            Route::Resolved(CapabilityBackend::Provider, "img")
+        );
+        assert_eq!(
+            resolve_route(RouteChoice::Off, Some((CapabilityBackend::Provider, "img")), &both),
+            Route::Off
+        );
+        let locked = [
+            harness("agy", BackendReadiness::Ready),
+            provider("img", BackendReadiness::KeyringLocked),
+        ];
+        assert_eq!(
+            resolve_route(RouteChoice::Pinned(CapabilityBackend::Provider, "img"), None, &locked),
+            Route::NotReady(CapabilityBackend::Provider, "img", BackendReadiness::KeyringLocked)
+        );
+        assert_eq!(
+            resolve_route(RouteChoice::Pinned(CapabilityBackend::Provider, "gone"), None, &locked),
+            Route::Missing(CapabilityBackend::Provider, "gone")
+        );
+    }
+
+    #[test]
+    fn a_route_choice_reads_each_capability_target() {
+        let provider = CapabilityTarget::Provider {
+            provider: "img".into(),
+            model: Some("m".into()),
+        };
+        let harness = CapabilityTarget::Harness {
+            instance: "agy".into(),
+        };
+        assert_eq!(RouteChoice::of(&CapabilityTarget::Auto), RouteChoice::Auto);
+        assert_eq!(RouteChoice::of(&CapabilityTarget::Off), RouteChoice::Off);
+        assert_eq!(
+            RouteChoice::of(&provider),
+            RouteChoice::Pinned(CapabilityBackend::Provider, "img")
+        );
+        assert_eq!(
+            RouteChoice::of(&harness),
+            RouteChoice::Pinned(CapabilityBackend::Harness, "agy")
+        );
+    }
+
+    #[test]
+    fn capability_settings_and_providers_round_trip_through_json() {
+        for (target, expected) in [
+            (CapabilityTarget::Auto, json!({})),
+            (CapabilityTarget::Off, json!({"image_generation": {"mode": "off"}})),
+            (
+                CapabilityTarget::Harness {
+                    instance: "agy".into(),
+                },
+                json!({"image_generation": {"mode": "harness", "instance": "agy"}}),
+            ),
+            (
+                CapabilityTarget::Provider {
+                    provider: "img".into(),
+                    model: None,
+                },
+                json!({"image_generation": {"mode": "provider", "provider": "img"}}),
+            ),
+            (
+                CapabilityTarget::Provider {
+                    provider: "img".into(),
+                    model: Some("gpt-image-1".into()),
+                },
+                json!({"image_generation": {"mode": "provider", "provider": "img", "model": "gpt-image-1"}}),
+            ),
+        ] {
+            let settings = CapabilitySettings {
+                image_generation: target,
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(serde_json::from_value::<CapabilitySettings>(value).unwrap(), settings);
+        }
+        assert!(serde_json::from_value::<CapabilitySettings>(json!({"image_generation": {"mode": "maybe"}})).is_err());
+
+        let minimal: ProviderConfig =
+            serde_json::from_value(json!({"id": "img", "kind": "google-gemini", "name": "Gemini"})).unwrap();
+        assert!(minimal.enabled);
+        assert!(!minimal.needs_secret());
+        assert_eq!(minimal.effective_base_url(), "https://generativelanguage.googleapis.com");
+        assert_eq!(minimal.effective_default_model(), "gemini-2.5-flash-image");
+        assert_eq!(
+            serde_json::to_value(&minimal).unwrap(),
+            json!({"id": "img", "kind": "google-gemini", "name": "Gemini", "enabled": true})
+        );
+        assert!(serde_json::from_value::<ProviderConfig>(json!({"id": "x", "kind": "dall-e", "name": "X"})).is_err());
+    }
+
+    #[test]
+    fn base_urls_take_http_or_https_hosts_and_refuse_credentials_queries_and_control_characters() {
+        for (raw, host, port, path, loopback, insecure) in [
+            ("https://api.openai.com", "api.openai.com", None, "", false, false),
+            ("https://api.example.org/v1/", "api.example.org", None, "/v1/", false, false),
+            ("HTTPS://Api.Example.org:8443/v1", "Api.Example.org", Some(8443), "/v1", false, false),
+            ("http://localhost:8080", "localhost", Some(8080), "", true, false),
+            ("http://LOCALHOST/v1", "LOCALHOST", None, "/v1", true, false),
+            ("http://127.0.0.1:11434/v1", "127.0.0.1", Some(11434), "/v1", true, false),
+            ("http://[::1]:9000", "[::1]", Some(9000), "", true, false),
+            ("http://192.168.1.20:8000", "192.168.1.20", Some(8000), "", false, true),
+            ("http://[fe80::1]", "[fe80::1]", None, "", false, true),
+            ("http://inference.lan", "inference.lan", None, "", false, true),
+            ("http://[::ffff:192.168.0.1]:81", "[::ffff:192.168.0.1]", Some(81), "", false, true),
+            ("https://10.0.0.7:65535/api", "10.0.0.7", Some(65535), "/api", false, false),
+            ("https://a-b.c1.example", "a-b.c1.example", None, "", false, false),
+        ] {
+            let url = check_base_url(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!((url.host, url.port, url.path), (host, port, path), "{raw}");
+            assert_eq!(url.is_loopback(), loopback, "{raw}");
+            assert_eq!(url.is_insecure(), insecure, "{raw}");
+        }
+        for raw in [
+            "",
+            "api.openai.com",
+            "ftp://example.org",
+            "https://",
+            "https:///v1",
+            "https://user:pass@example.org",
+            "https://token@example.org/v1",
+            "https://example.org/v1?key=abc",
+            "https://example.org/#frag",
+            "https://exa mple.org",
+            "https://example.org/\u{7}",
+            "https://example.org\n",
+            "https://exämple.org",
+            "https://example.org:0",
+            "https://example.org:65536",
+            "https://example.org:",
+            "https://example.org:80x",
+            "https://-example.org",
+            "https://example..org",
+            "https://[::1",
+            "https://[]",
+            "https://[::g]",
+            "https://example.org\\v1",
+            "http://[::1]x",
+            "http://[1::2::3]",
+            "http://[12345::1]",
+            "http://[::1]:",
+            "http://999.1.1.1",
+            "http://1.2.3",
+            "http://256.0.0.1:8080",
+            "http://01.2.3.4",
+            "http://example.org.",
+            "http://ex_ample.org",
+            "http://example-.org",
+            "http://a.-b.org",
+            "http://example.org:8080:1",
+            "https://user@example.org",
+            "https://example.org/a@b",
+        ] {
+            assert!(check_base_url(raw).is_err(), "{raw:?} was accepted");
+        }
+        assert!(check_base_url(&format!("https://example.org/{}", "a".repeat(MAX_BASE_URL_BYTES))).is_err());
+    }
+
+    #[test]
+    fn every_short_url_the_checker_accepts_is_free_of_credentials_queries_and_control_characters() {
+        const ALPHABET: &[u8] = b"a1.:/@?#[] -\t";
+        let mut tail = Vec::new();
+        let mut checked = 0;
+        fn walk(tail: &mut Vec<u8>, depth: usize, checked: &mut usize) {
+            for scheme in ["http://", "https://"] {
+                let raw = format!("{scheme}{}", String::from_utf8_lossy(tail));
+                *checked += 1;
+                if let Ok(url) = check_base_url(&raw) {
+                    let rest = &raw[scheme.len()..];
+                    assert!(!url.host.is_empty(), "{raw}");
+                    assert!(!rest.contains(['@', '?', '#', ' ', '\t']), "{raw}");
+                    assert!(rest.starts_with(url.host), "{raw}");
+                    assert!(url.path.is_empty() || url.path.starts_with('/'), "{raw}");
+                    assert!(url.port.is_none_or(|p| p > 0), "{raw}");
+                    if let Some(inner) = url.host.strip_prefix('[') {
+                        assert!(inner.trim_end_matches(']').parse::<std::net::Ipv6Addr>().is_ok(), "{raw}");
+                    } else if url.host.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit())) {
+                        assert!(url.host.parse::<std::net::Ipv4Addr>().is_ok(), "{raw}");
+                    }
+                }
+            }
+            if depth == 0 {
+                return;
+            }
+            for &b in ALPHABET {
+                tail.push(b);
+                walk(tail, depth - 1, checked);
+                tail.pop();
+            }
+        }
+        walk(&mut tail, 5, &mut checked);
+        assert!(checked > 700_000);
+    }
+
+    #[test]
+    fn model_ids_and_secret_names_refuse_empty_padded_and_control_characters() {
+        for ok in ["gpt-image-1", "models/gemini-2.5-flash-image", "a b", "ü"] {
+            assert!(is_valid_model_id(ok), "{ok}");
+        }
+        for bad in ["", " gpt", "gpt ", "a\u{0}b", "a\nb", &"m".repeat(MAX_MODEL_ID_CHARS + 1)] {
+            assert!(!is_valid_model_id(bad), "{bad:?}");
+        }
+        for ok in ["API_KEY", "openai.key-2"] {
+            assert!(is_valid_secret_name(ok), "{ok}");
+        }
+        for bad in ["", "API KEY", "KEY=1", "kéy", "a\u{7}", &"K".repeat(MAX_SECRET_NAME_BYTES + 1)] {
+            assert!(!is_valid_secret_name(bad), "{bad:?}");
         }
     }
 }
