@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 use zbus::blocking::Connection;
 use zvariant::{OwnedValue, Value};
 
-const NAME: &str = "org.freedesktop.Notifications";
-const PATH: &str = "/org/freedesktop/Notifications";
+use crowbar_protocol::notifications::{BUS_NAME as NAME, OBJECT_PATH as PATH};
 /// Where the shell listens, unless `CROWBAR_NOTIFY_SOCKET` says otherwise.
 const SHELL_SOCKET: &str = "/run/crowbar-notify/socket";
 /// The most `NotificationClosed` signals waiting to be sent.

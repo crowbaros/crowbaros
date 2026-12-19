@@ -201,7 +201,8 @@ def desktop_oom_scores(out):
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
-                    "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer")
+                    "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
+                    "crowbar-vendor-updates")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -1084,6 +1085,24 @@ def vendor_apps_install_works(out):
             and only(lines, "done") == "")
 
 
+def vendor_updates_offered(out):
+    """Whether, with a stand-in tool installed at 1.0.0 and its vendor's
+    2.0.0 out, `crowbar vendor-apps check` said 2.0.0 is available, and the
+    vendor-app update check, started with nothing kept, offered it once in a
+    notification soon after, as the person, keeping what it offered in a file
+    only they read, having downloaded no release and installed nothing."""
+    lines = labelled(out)
+    return (only(lines, "install-rc") == "0"
+            and only(lines, "check") == "crowbar-check-tool: v2.0.0 is available; crowbar-check-tool 1.0.0 is installed."
+            and only(lines, "offered") == "1"
+            and only(lines, "owner") == f"{image.PERSON_UID} 600"
+            and only(lines, "kept") == "1"
+            and only(lines, "fetched") == "0"
+            and only(lines, "run") == "crowbar-check-tool 1.0.0"
+            and only(lines, "process") == "1"
+            and only(lines, "done") == "")
+
+
 def vendor_apps_refuse_root(out):
     """Whether `crowbar vendor-apps install` and `crowbar vendor-apps list`,
     run as root, each refused as an act root may not do, and said why."""
@@ -1466,6 +1485,7 @@ def root_helper_answers(out):
 
 
 VENDOR_APPS_CHECK = (rootfs.HERE / "checks/vendor_apps_check.sh").read_text()
+VENDOR_UPDATES_CHECK = (rootfs.HERE / "checks/vendor_updates_check.sh").read_text()
 
 
 ROOT_HELPER_WRONG_PASSWORD = "wrong-for-the-boot-check"
@@ -1592,7 +1612,7 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps", "transfer")
+                   "lever", "pipewire", "monitor-status", "apps", "transfer", "vendor-updates")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"
@@ -1981,6 +2001,9 @@ CHECKS = [
     ("crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release",
      VENDOR_APPS_CHECK,
      lambda out: vendor_apps_install_works(out), "person"),
+    ("the vendor-app update check offers a stand-in tool's new release in a notification, installing nothing",
+     VENDOR_UPDATES_CHECK,
+     lambda out: vendor_updates_offered(out)),
     ("crowbar vendor-apps refuses to install or list as root",
      "/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo \"install-rc $?\"; "
      "/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo \"list-rc $?\"",

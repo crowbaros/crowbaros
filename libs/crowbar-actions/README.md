@@ -160,6 +160,10 @@ conventions:
        commands behind one Fulcrum ask first, and removes nothing on a `no`.
      - `vendor-apps update` (`mutates: true`, `needs_root: false`) — updates
        installed vendor apps that do not update themselves (all, or named ones).
+     - `vendor-apps check` (`mutates: false`, `needs_root: false`) — looks up
+       the latest release of those apps as `update` does and installs nothing,
+       saying which have a newer release and whether each is running
+       (`crowbar vendor-apps check [<name>...]`).
    - Service actions (see [Services](#services) below):
      - `services list` (`mutates: false`, `needs_root: false`) — every runit
        service enabled in `/var/service`, with its state, process, how long
@@ -725,7 +729,7 @@ actions socket with code of its own.
 
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
-`src/vendor_apps/`: the six actions' arguments and answers, the recipe model
+`src/vendor_apps/`: the seven actions' arguments and answers, the recipe model
 and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
 carried out through. The engine that finds a release, downloads and checks
 it, unpacks it, and keeps its record is
@@ -738,13 +742,13 @@ and no archive reader. Base installs the TOML files in
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
 - **Dispatch reaches the engine through a port.** `DispatchContext` carries
-  `vendor_apps: &dyn VendorAppsPort` for the six `vendor-apps` arms.
+  `vendor_apps: &dyn VendorAppsPort` for the seven `vendor-apps` arms.
   The command supplies `crowbar_vendor_apps::Engine` here and in the
   separate `theme_packages` port for reading theme archives and downloads.
 - **`crowbar vendor-apps` is the one command at a terminal.** The person
   installs, lists, updates, and removes a vendor app at a terminal or over
   SSH with `crowbar vendor-apps install <name>`, `list`, `update [<name>...]`,
-  and `remove <name>`, the same actions the Agent calls, and Base's boot check
+  `check [<name>...]`, and `remove <name>`, the same actions the Agent calls, and Base's boot check
   and the lab's checks install with them too. Run as the system's root, each
   refuses: nothing a vendor ships is installed as root. Off the desktop, a
   recipe's root acts take the person's password at the terminal.
@@ -765,7 +769,7 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   nothing downloads and nothing runs. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,
-  updates, and removes vendor apps in its own process through
+  checks, updates, and removes vendor apps in its own process through
   `crowbar_vendor_apps`, with the answers' types from
   `crowbar_actions::vendor_apps`.
 

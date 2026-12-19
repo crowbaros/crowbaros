@@ -4,7 +4,7 @@ use crowbar_ui::{
     ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, titlebar,
     watch_component_theme, window_controls,
 };
-use crowbaros_software::transactions::Operation;
+use crowbaros_software::transactions::{Operation, PACKAGES_VENDOR_APPS_LINK};
 use crowbaros_software::{Filter, Package, installed};
 use gpui::{
     Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle, Window,
@@ -44,7 +44,7 @@ struct Packages {
 }
 
 impl Packages {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(open_on: Opening, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Packages");
         let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
             this.palette = palette;
@@ -70,6 +70,9 @@ impl Packages {
             _input: subscription,
         };
         app.load(cx);
+        if open_on == Opening::VendorApps {
+            app.vendor_apps(w, cx);
+        }
         app
     }
 
@@ -290,18 +293,36 @@ impl Render for Packages {
     }
 }
 
+/// The view Packages opens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Installed,
+    VendorApps,
+}
+
+/// The view the arguments ask for: Vendor apps for its link, and the
+/// installed packages for anything else.
+fn opening(args: &[String]) -> Opening {
+    match args {
+        [link] if link.trim_end_matches('/') == PACKAGES_VENDOR_APPS_LINK => Opening::VendorApps,
+        _ => Opening::Installed,
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    if std::env::args().any(|a| a == "--version") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
         println!("crowbaros-software {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
     }
+    let open_on = opening(&args);
     if rustix::process::geteuid().is_root() {
         eprintln!("Open Packages as the person's account.");
         return std::process::ExitCode::FAILURE;
     }
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(crowbar_ui::with_user_theme(|cx| {
+        .run(crowbar_ui::with_user_theme(move |cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-l", Find, Some("Packages")),
@@ -319,11 +340,26 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 |w, cx| {
-                    let packages = cx.new(|cx| Packages::new(w, cx));
+                    let packages = cx.new(|cx| Packages::new(open_on, w, cx));
                     cx.new(|cx| Root::new(packages, w, cx))
                 },
             )
             .expect("open Packages window");
         }));
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vendor_apps_link_opens_vendor_apps_and_anything_else_opens_the_installed_packages() {
+        assert_eq!(opening(&[]), Opening::Installed);
+        assert_eq!(opening(&[PACKAGES_VENDOR_APPS_LINK.into()]), Opening::VendorApps);
+        assert_eq!(opening(&[format!("{PACKAGES_VENDOR_APPS_LINK}/")]), Opening::VendorApps);
+        assert_eq!(opening(&["https://example.org".into()]), Opening::Installed);
+        assert_eq!(opening(&["crowbar-packages://elsewhere".into()]), Opening::Installed);
+        assert_eq!(opening(&["a".into(), "b".into()]), Opening::Installed);
+    }
 }

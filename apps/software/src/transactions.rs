@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 use crowbar_actions::software::InstalledSizes;
 pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit, TransactionPreview as Preview};
-pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
+pub use crowbar_actions::vendor_apps::{
+    PACKAGES_VENDOR_APPS_LINK, VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails,
+    VendorAppList, VendorAppSummary,
+};
 use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
     fs,
@@ -163,6 +166,11 @@ impl VendorOperation {
 
 pub fn vendor_list() -> Result<VendorAppList, String> {
     crowbar_vendor_apps::list().map_err(|e| e.message)
+}
+
+/// Looks up which installed vendor apps have a newer release, installing nothing.
+pub fn vendor_check() -> Result<VendorAppCheckResult, String> {
+    crowbar_vendor_apps::check(&[]).map_err(|e| e.message)
 }
 
 pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {

@@ -23,8 +23,8 @@ use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
 use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
-    VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
-    VendorAppsUpdateArgs,
+    VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
+    VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 use crate::windows::{
     WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
@@ -96,6 +96,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsInstall => args_type::<VendorAppsInstallArgs>(),
         ActionId::VendorAppsRemove => args_type::<VendorAppsRemoveArgs>(),
         ActionId::VendorAppsUpdate => args_type::<VendorAppsUpdateArgs>(),
+        ActionId::VendorAppsCheck => args_type::<VendorAppsCheckArgs>(),
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),

@@ -3,7 +3,7 @@
 //! recipe's release, downloads and checks it, unpacks it into the person's
 //! home, and keeps the record that lets it update or remove the app.
 //!
-//! `crowbar-actions` holds the six `vendor-apps` actions' arguments, answers,
+//! `crowbar-actions` holds the seven `vendor-apps` actions' arguments, answers,
 //! and recipe model. This crate carries them out, as [`Engine`] behind
 //! `crowbar-actions`'s `VendorAppsPort` for the `crowbar` command, and through
 //! the functions here for an app that installs in its own process.
@@ -36,8 +36,8 @@ mod void;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::{
-    VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveArgs,
-    VendorAppSaveResult, VendorAppUpdateResult, VendorAppsPort,
+    VendorAppCheckResult, VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult,
+    VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult, VendorAppsPort,
 };
 use crowbar_ipc::root_helper::OutputStream;
 use output::Output;
@@ -85,6 +85,10 @@ impl VendorAppsPort for Engine {
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<VendorAppUpdateResult, ActionError> {
         update_at(root_helper_socket, names, on_output)
+    }
+
+    fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
+        check(names)
     }
 }
 
@@ -169,6 +173,14 @@ pub fn update_at(
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
     let mut out = Output::Captured(&mut on_output);
     install::update_apps(&cx, root_helper_socket, names, &mut out)
+}
+
+/// Looks up the latest release of installed vendor apps (or the named
+/// subset) as [`update_at`] does, and installs nothing.
+pub fn check(names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
+    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let mut out = Output::Discard;
+    install::check_apps(&cx, names, &mut out)
 }
 
 /// Whether this process is the system's root: user ID 0, which is 0 outside

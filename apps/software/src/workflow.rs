@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbaros_software::transactions::{
-    self, Operation, Preview, SearchHit, SoftwarePackage, VendorAppDetails, VendorAppSummary, VendorOperation,
+    self, Operation, Preview, SearchHit, SoftwarePackage, VendorAppCheckItem, VendorAppCheckStatus, VendorAppDetails,
+    VendorAppSummary, VendorOperation,
 };
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 
 #[derive(Clone)]
@@ -39,6 +41,11 @@ pub(super) struct Workflow {
     vendor_warnings: Vec<String>,
     vendor_details: Option<VendorAppDetails>,
     vendor_scroll: UniformListScrollHandle,
+    vendor_checks: BTreeMap<String, VendorAppCheckItem>,
+    vendor_checking: bool,
+    vendor_check_generation: u64,
+    /// Whether the vendors should be asked again the next time the list loads.
+    vendor_checks_stale: bool,
     output: VecDeque<char>,
     output_scroll: gpui::ScrollHandle,
     repository_scroll: UniformListScrollHandle,
@@ -78,6 +85,10 @@ impl Workflow {
             vendor_warnings: vec![],
             vendor_details: None,
             vendor_scroll: UniformListScrollHandle::default(),
+            vendor_checks: BTreeMap::new(),
+            vendor_checking: false,
+            vendor_check_generation: 0,
+            vendor_checks_stale: true,
             output: VecDeque::new(),
             output_scroll: gpui::ScrollHandle::new(),
             repository_scroll: UniformListScrollHandle::default(),
@@ -246,12 +257,58 @@ impl Packages {
                         app.workflow.vendor_apps = list.apps;
                         app.workflow.vendor_warnings = list.warnings;
                         app.refilter_vendor_apps(cx);
+                        if app.workflow.vendor_checks_stale {
+                            app.check_vendor_apps(cx);
+                        }
                     }
                     Err(error) => {
                         app.workflow.error = Some(error);
                         cx.notify();
                     }
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn check_vendor_apps(&mut self, cx: &mut Context<Self>) {
+        self.workflow.vendor_check_generation += 1;
+        self.workflow.vendor_checks.clear();
+        self.workflow.vendor_checking = false;
+        self.workflow.vendor_checks_stale = false;
+        if !self
+            .workflow
+            .vendor_apps
+            .iter()
+            .any(|a| a.installed && a.updates_itself == Some(false))
+        {
+            return;
+        }
+        let generation = self.workflow.vendor_check_generation;
+        self.workflow.vendor_checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { transactions::vendor_check() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.workflow.vendor_check_generation != generation {
+                    return;
+                }
+                app.workflow.vendor_checking = false;
+                app.workflow.vendor_checks = match result {
+                    Ok(found) => found
+                        .results
+                        .into_iter()
+                        .map(|item| (item.name.clone(), item))
+                        .collect(),
+                    Err(_) => {
+                        app.workflow.vendor_checks_stale = true;
+                        BTreeMap::new()
+                    }
+                };
+                cx.notify();
             });
         })
         .detach();
@@ -314,6 +371,10 @@ impl Packages {
             let _ = this.update_in(cx, |app, w, cx| {
                 app.workflow.page = Page::VendorFinished(op);
                 app.workflow.pending = false;
+                app.workflow.vendor_check_generation += 1;
+                app.workflow.vendor_checking = false;
+                app.workflow.vendor_checks.clear();
+                app.workflow.vendor_checks_stale = true;
                 app.workflow.error = result.err();
                 app.workflow
                     .buttons
@@ -656,6 +717,12 @@ impl Packages {
                     .vendor_apps
                     .iter()
                     .any(|a| a.installed && a.updates_itself == Some(false));
+                let available = self
+                    .workflow
+                    .vendor_checks
+                    .values()
+                    .filter(|c| c.status == VendorAppCheckStatus::Available)
+                    .count();
                 body = body.child(
                     div()
                         .flex()
@@ -676,7 +743,10 @@ impl Packages {
                             !self.workflow.pending,
                             w,
                             cx,
-                            |app, _, cx| app.load_vendor_apps(cx),
+                            |app, _, cx| {
+                                app.workflow.vendor_checks_stale = true;
+                                app.load_vendor_apps(cx);
+                            },
                         ))
                         .child(self.workflow_button(
                             "vendor-update-all".into(),
@@ -690,6 +760,19 @@ impl Packages {
                 let installed_count = self.workflow.vendor_apps.iter().filter(|a| a.installed).count();
                 let summary = if self.workflow.pending {
                     "Reading vendor apps…".into()
+                } else if self.workflow.vendor_checking {
+                    "Checking vendors for updates…".into()
+                } else if available > 0 && self.workflow.vendor_visible.len() == self.workflow.vendor_apps.len() {
+                    format!(
+                        "{} with an update available ({} vendor apps, {} installed)",
+                        if available == 1 {
+                            "1 app".to_string()
+                        } else {
+                            format!("{available} apps")
+                        },
+                        self.workflow.vendor_apps.len(),
+                        installed_count
+                    )
                 } else if self.workflow.vendor_apps.is_empty() {
                     "No vendor-app recipes found.".into()
                 } else if self.workflow.vendor_visible.is_empty() {
@@ -739,14 +822,19 @@ impl Packages {
                                         } else {
                                             badge.to_string()
                                         };
-                                        let state = if row.installed {
-                                            match &row.version {
+                                        let check =
+                                            app.workflow.vendor_checks.get(&name).filter(|c| {
+                                                row.installed && c.status == VendorAppCheckStatus::Available
+                                            });
+                                        let state = match check {
+                                            Some(check) => update_label(check),
+                                            None if row.installed => match &row.version {
                                                 Some(v) => format!("Installed {v}"),
                                                 None => "Installed".into(),
-                                            }
-                                        } else {
-                                            "Available".into()
+                                            },
+                                            None => "Available".into(),
                                         };
+                                        let update_name = check.map(|_| name.clone());
                                         let action_label = if row.installed { "Remove…" } else { "Install" };
                                         let can_act = row.installed || row.source != "missing";
                                         let is_installed = row.installed;
@@ -784,6 +872,22 @@ impl Packages {
                                                     ),
                                             )
                                             .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(state))
+                                            .when_some(update_name, |row, update_name| {
+                                                row.child(app.workflow_button(
+                                                    format!("vendor-update-{name}-{i}"),
+                                                    "Update",
+                                                    !app.workflow.pending,
+                                                    w,
+                                                    cx,
+                                                    move |app, w, cx| {
+                                                        app.run_vendor_op(
+                                                            VendorOperation::Update(update_name.clone()),
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            })
                                             .child(app.workflow_button(
                                                 format!("vendor-details-{name}-{i}"),
                                                 "Details",
@@ -866,6 +970,17 @@ impl Packages {
                         } else {
                             "Available to install".into()
                         });
+                    if let Some(check) = self
+                        .workflow
+                        .vendor_checks
+                        .get(name.as_str())
+                        .filter(|c| details.installed && c.status == VendorAppCheckStatus::Available)
+                    {
+                        body = body.child(update_label(check));
+                        if !check.running.is_empty() {
+                            body = body.child(running_warning(name.as_str(), check));
+                        }
+                    }
                     if let Some(updates_itself) = details.updates_itself {
                         body = body.child(if updates_itself {
                             "Updates itself once installed."
@@ -963,5 +1078,60 @@ impl Packages {
             }
             Page::Installed => unreachable!(),
         }
+    }
+}
+
+/// What a row and the details say of an update available.
+fn update_label(check: &VendorAppCheckItem) -> String {
+    let release = check.release.as_deref().unwrap_or("A newer release");
+    let running = if check.running.is_empty() { "" } else { " · running" };
+    match &check.version {
+        Some(version) => format!("{release} available · {version} installed{running}"),
+        None => format!("{release} available{running}"),
+    }
+}
+
+/// What the details say of an app that runs while an update is available.
+fn running_warning(name: &str, check: &VendorAppCheckItem) -> String {
+    let pids: Vec<String> = check.running.iter().map(|p| p.pid.to_string()).collect();
+    format!(
+        "{name} is running now (process {}). Updating replaces its program; restart it afterwards.",
+        pids.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_actions::vendor_apps::VendorAppProcess;
+
+    fn check(version: Option<&str>, running: &[u32]) -> VendorAppCheckItem {
+        VendorAppCheckItem {
+            name: "codex".into(),
+            status: VendorAppCheckStatus::Available,
+            release: Some("rust-v0.2.0".into()),
+            version: version.map(str::to_string),
+            message: None,
+            running: running
+                .iter()
+                .map(|pid| VendorAppProcess {
+                    pid: *pid,
+                    command: "codex".into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn an_update_says_the_release_the_version_installed_and_whether_the_app_runs() {
+        assert_eq!(
+            update_label(&check(Some("codex-cli 0.1.0"), &[])),
+            "rust-v0.2.0 available · codex-cli 0.1.0 installed"
+        );
+        assert_eq!(update_label(&check(None, &[7])), "rust-v0.2.0 available · running");
+        assert_eq!(
+            running_warning("codex", &check(None, &[7, 9])),
+            "codex is running now (process 7, 9). Updating replaces its program; restart it afterwards."
+        );
     }
 }

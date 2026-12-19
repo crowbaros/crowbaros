@@ -275,6 +275,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/launcher"],
     },
     OutsideInterface {
+        name: "crowbar",
+        spelled_by: &[],
+        started_by: &["base/vendor-updates"],
+    },
+    OutsideInterface {
         name: "crowbaros-shell",
         spelled_by: &[],
         started_by: &["base/helpers"],

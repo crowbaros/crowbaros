@@ -41,8 +41,8 @@ use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, Spe
 use crate::theme::{self, ThemeValidateArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
-    VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs,
-    VendorAppsShowArgs, VendorAppsUpdateArgs,
+    VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort,
+    VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 #[cfg(test)]
 use crate::windows::SocketWindows;
@@ -659,6 +659,12 @@ pub fn run_json_streaming_in(
             let result = ctx
                 .vendor_apps
                 .update(ctx.root_helper_socket, &parsed.names, &mut on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsCheck => {
+            let parsed: VendorAppsCheckArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps check: {e}")))?;
+            let result = ctx.vendor_apps.check(&parsed.names)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
     };

@@ -16,8 +16,8 @@ use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
-    VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveResult,
-    VendorAppUpdateResult,
+    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
+    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
 };
 use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
@@ -692,7 +692,60 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::VendorAppsCheck => match serde_json::from_value::<VendorAppCheckResult>(output.clone()) {
+            Ok(res) => format_vendor_app_check(&res),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
     }
+}
+
+fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
+    if res.results.is_empty() {
+        return "No vendor apps are installed.".to_string();
+    }
+    res.results
+        .iter()
+        .map(|item| {
+            let name = printable(&item.name);
+            let mut line = match (item.status, &item.release) {
+                (VendorAppCheckStatus::Available, Some(release)) => match &item.version {
+                    Some(version) => format!(
+                        "{name}: {} is available; {} is installed.",
+                        printable(release),
+                        printable(version)
+                    ),
+                    None => format!("{name}: {} is available.", printable(release)),
+                },
+                (VendorAppCheckStatus::UpToDate, _) => format!("{name} is up to date."),
+                (VendorAppCheckStatus::UpdatesItself, _) => format!("{name} updates itself."),
+                (VendorAppCheckStatus::Unreachable, _) => format!(
+                    "{name}: its vendor could not be reached: {}",
+                    printable(item.message.as_deref().unwrap_or("no answer"))
+                ),
+                _ => format!(
+                    "{name}: not checked: {}",
+                    printable(
+                        item.message
+                            .as_deref()
+                            .unwrap_or("its latest release could not be looked up")
+                    )
+                ),
+            };
+            if !item.running.is_empty() {
+                let _ = write!(
+                    line,
+                    " It is running now (process {}).",
+                    item.running
+                        .iter()
+                        .map(|p| p.pid.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_close(answer: &WindowCloseAnswer) -> String {

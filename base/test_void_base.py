@@ -687,7 +687,7 @@ class Desktop(BuildFixture):
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
-            'crowbar-notify', 'crowbar', 'crowbar-transfer'])
+            'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-vendor-updates'])
         self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -1584,10 +1584,23 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-transfer'))
         self.assertFalse(self.passes(self.status(crowbar_transfer='down: {}: 12s')))
 
+    def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):
+        self.assertEqual(image.PROGRAMS['crowbar-vendor-updates'], 'base/vendor-updates')
+        run = (rootfs.HERE / 'desktop/vendor-updates-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('exec chpst -u "$PERSON:', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-vendor-updates'))
+        self.assertFalse(self.passes(self.status(crowbar_vendor_updates='down: {}: 12s')))
+
+    def test_packages_opens_on_vendor_apps_from_the_link_a_vendor_update_card_opens(self):
+        entry = (rootfs.ROOT / 'apps/software/packaging/com.crowbaros.Software.desktop').read_text()
+        self.assertIn('Exec=crowbaros-software %u', entry.splitlines())
+
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer vendor-updates; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -1595,7 +1608,8 @@ class DesktopServicesCheck(unittest.TestCase):
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
-                        'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer'):
+                        'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
+                        'crowbar-vendor-updates'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):
@@ -4387,6 +4401,35 @@ class VendorAppsChecks(unittest.TestCase):
             with self.subTest(check=name):
                 self.assertNotIn('crowbar-install', name)
                 self.assertNotIn('crowbar-install', command)
+
+    def test_the_vendor_app_update_check_offers_a_new_release_and_installs_nothing(self):
+        name = ("the vendor-app update check offers a stand-in tool's new release in a notification, "
+                "installing nothing")
+        command, ok, as_person = self.checks[name]
+        self.assertEqual(command, (rootfs.HERE / 'checks/vendor_updates_check.sh').read_text())
+        self.assertEqual(as_person, [])
+        good = ('install-rc 0\n'
+                'check crowbar-check-tool: v2.0.0 is available; crowbar-check-tool 1.0.0 is installed.\n'
+                'offered 1\n'
+                f'owner {image.PERSON_UID} 600\n'
+                'kept 1\nfetched 0\nrun crowbar-check-tool 1.0.0\nprocess 1\ndone\n')
+        self.assertTrue(ok(good))
+        for before, after in (
+                ('install-rc 0', 'install-rc 1'),
+                ('v2.0.0 is available', 'v1.0.0 is available'),
+                ('check crowbar-check-tool: v2.0.0', 'check crowbar-check-tool is up to date.\nx'),
+                ('offered 1', 'offered 0'),
+                ('offered 1', 'offered 2'),
+                (f'owner {image.PERSON_UID} 600', f'owner {image.PERSON_UID} 644'),
+                (f'owner {image.PERSON_UID} 600', 'owner 0 600'),
+                ('kept 1', 'kept 0'),
+                ('fetched 0', 'fetched 1'),
+                ('run crowbar-check-tool 1.0.0', 'run crowbar-check-tool 2.0.0'),
+                ('process 1', 'process 0'),
+                ('done\n', '')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, good)
+                self.assertFalse(ok(good.replace(before, after, 1)))
 
     def test_the_vendor_apps_check_replaces_the_old_installer_check(self):
         self.assertTrue((rootfs.HERE / 'checks/vendor_apps_check.sh').is_file())

@@ -9,6 +9,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Where Base installs the `crowbar` command, whose `describe` prints this
+/// catalog and whose actions the catalog names.
+pub const CROWBAR_PROGRAM: &str = "/usr/local/bin/crowbar";
+
 /// Version of the `crowbar describe` JSON document schema.
 pub const DESCRIPTION_SCHEMA_VERSION: u32 = 1;
 

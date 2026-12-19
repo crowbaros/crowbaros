@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
 //! `vendor-apps save`, `vendor-apps install`, `vendor-apps remove`,
-//! `vendor-apps update`): their arguments and answers, the recipe a person
+//! `vendor-apps update`, `vendor-apps check`): their arguments and answers, the recipe a person
 //! or the Agent saves, and the port the actions are carried out through.
 //!
 //! Nothing here downloads, checks, or unpacks. The engine that does is the
@@ -15,6 +15,10 @@ use recipe::{Recipe, RootCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// The link that opens Packages on Vendor apps, which a notification of
+/// vendor-app updates opens and Packages' launcher entry passes on.
+pub const PACKAGES_VENDOR_APPS_LINK: &str = "crowbar-packages://vendor-apps";
 
 /// Empty arguments object for `vendor-apps list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +63,14 @@ pub struct VendorAppsRemoveArgs {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorAppsUpdateArgs {
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// Arguments for `vendor-apps check`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppsCheckArgs {
     #[serde(default)]
     pub names: Vec<String>,
 }
@@ -218,7 +230,63 @@ pub struct VendorAppUpdateResult {
     pub results: Vec<VendorAppUpdateItem>,
 }
 
-/// What carries out the six `vendor-apps` actions. The engine in
+/// What `vendor-apps check` found for one installed app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VendorAppCheckStatus {
+    /// A release newer than the installed one is out, and `vendor-apps update` would install it.
+    Available,
+    /// The installed release is the latest.
+    UpToDate,
+    /// The app keeps itself up to date, so it was not looked up.
+    UpdatesItself,
+    /// Its vendor could not be reached: offline, or its server down.
+    Unreachable,
+    /// Its latest release was found and could not be used: its recipe is gone
+    /// or unsupported, or the release has no file for this machine.
+    Failed,
+}
+
+/// Per-app outcome in `vendor-apps check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppCheckItem {
+    pub name: String,
+    pub status: VendorAppCheckStatus,
+    /// The latest release's tag, where it was looked up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// The version the installed app reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// For an app with a release available, its own processes running now,
+    /// which an update would replace the program of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running: Vec<VendorAppProcess>,
+}
+
+/// Result returned by `vendor-apps check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppCheckResult {
+    pub results: Vec<VendorAppCheckItem>,
+}
+
+impl VendorAppCheckResult {
+    /// Each app with a release available, and that release.
+    pub fn available(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.results
+            .iter()
+            .filter_map(|item| match (item.status, &item.release) {
+                (VendorAppCheckStatus::Available, Some(release)) => Some((item.name.as_str(), release.as_str())),
+                _ => None,
+            })
+    }
+}
+
+/// What carries out the seven `vendor-apps` actions. The engine in
 /// `crowbar-vendor-apps` implements it, and a program that can install hands
 /// that engine to [`crate::dispatch::DispatchContext`].
 ///
@@ -258,4 +326,8 @@ pub trait VendorAppsPort {
         names: &[String],
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<VendorAppUpdateResult, ActionError>;
+
+    /// Looks up the latest release of installed vendor apps, or the named
+    /// ones, as `update` would, and installs nothing.
+    fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError>;
 }

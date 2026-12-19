@@ -188,10 +188,11 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 id.act()
             ))),
         },
-        ActionId::VendorAppsUpdate => {
+        ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => {
             if let Some(bad) = flags.iter().find(|f| f.starts_with('-')) {
                 return Err(ActionError::invalid_input(format!(
-                    "Unknown option '{bad}' for vendor-apps update."
+                    "Unknown option '{bad}' for vendor-apps {}.",
+                    id.act()
                 )));
             }
             Ok(json!({ "names": flags }))

@@ -66,6 +66,9 @@ impl VendorAppsPort for NoVendorApps {
     ) -> Result<crate::vendor_apps::VendorAppUpdateResult, ActionError> {
         Self::none()
     }
+    fn check(&self, _names: &[String]) -> Result<crate::vendor_apps::VendorAppCheckResult, ActionError> {
+        Self::none()
+    }
 }
 
 #[test]
@@ -365,6 +368,20 @@ impl VendorAppsPort for FakeVendorApps {
         on_output(OutputStream::Stdout, "Checking...\n");
         Ok(crate::vendor_apps::VendorAppUpdateResult { results: Vec::new() })
     }
+    fn check(&self, names: &[String]) -> Result<crate::vendor_apps::VendorAppCheckResult, ActionError> {
+        use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckResult, VendorAppCheckStatus};
+        self.called(format!("check {names:?}"));
+        Ok(VendorAppCheckResult {
+            results: vec![VendorAppCheckItem {
+                name: "tool".into(),
+                status: VendorAppCheckStatus::Available,
+                release: Some("v2".into()),
+                version: Some("tool 1".into()),
+                message: None,
+                running: Vec::new(),
+            }],
+        })
+    }
 }
 
 #[test]
@@ -421,6 +438,13 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     let (_, out) = run("update", json!({})).unwrap();
     assert_eq!(out, json!({"results": []}));
 
+    let (id, out) = run("check", json!({"names": ["tool"]})).unwrap();
+    assert_eq!(id, ActionId::VendorAppsCheck);
+    assert_eq!(
+        out,
+        json!({"results": [{"name": "tool", "status": "available", "release": "v2", "version": "tool 1"}]})
+    );
+
     for (act, args) in [
         ("list", json!({"extra": 1})),
         ("show", json!({})),
@@ -429,6 +453,8 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         ("install", json!({"name": "tool", "extra": true})),
         ("remove", json!({"name": 7})),
         ("update", json!({"names": "tool"})),
+        ("check", json!({"names": "tool"})),
+        ("check", json!({"extra": true})),
     ] {
         let err = run(act, args.clone()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "vendor-apps {act} {args}");
@@ -444,6 +470,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
             "remove tool /nonexistent/root-helper",
             "update [\"tool\", \"other\"] /nonexistent/root-helper",
             "update [] /nonexistent/root-helper",
+            "check [\"tool\"]",
         ]
     );
     assert_eq!(

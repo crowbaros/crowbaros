@@ -33,7 +33,7 @@ pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
 pub(crate) const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
 
 /// Default installed location of `crowbar` on Base.
-pub(crate) const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
+pub(crate) const DEFAULT_CROWBAR_BIN: &str = crowbar_protocol::describe::CROWBAR_PROGRAM;
 
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// Wait cap for one non-root OS action, aligned with [`IN_TURN_ROOT_WAIT`].

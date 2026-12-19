@@ -8,6 +8,7 @@ pub(super) enum Action {
     Install,
     Remove,
     Update,
+    Check,
 }
 
 fn vendor_app_name_schema() -> Value {
@@ -492,6 +493,63 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "root_acts_ran": { "type": "integer", "minimum": 0 }
                             },
                             "required": ["name", "status", "root_acts_ran"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["results"],
+                "additionalProperties": false
+            }),
+        },
+        Action::Check => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Check installed vendor apps for newer releases, installing nothing.".to_string(),
+            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
+            mutates: false,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": vendor_app_name_schema(),
+                        "description": "Optional list of installed vendor-app recipe names to check. Omit or pass [] to check all installed vendor apps."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["available", "up_to_date", "updates_itself", "unreachable", "failed"]
+                                },
+                                "release": { "type": "string" },
+                                "version": { "type": "string" },
+                                "message": { "type": "string" },
+                                "running": {
+                                    "type": "array",
+                                    "description": "For an app with a release available, its own processes running now.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "pid": { "type": "integer", "minimum": 1 },
+                                            "command": { "type": "string" }
+                                        },
+                                        "required": ["pid", "command"],
+                                        "additionalProperties": false
+                                    }
+                                }
+                            },
+                            "required": ["name", "status"],
                             "additionalProperties": false
                         }
                     }

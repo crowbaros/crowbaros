@@ -22,6 +22,7 @@ crowbar vendor-apps list                     # all known recipes, install state,
 crowbar vendor-apps show codex               # inspect a recipe, its origin, and any [root] acts
 crowbar vendor-apps install claude-code      # carry out a recipe (runs [root] behind one ask if declared)
 crowbar vendor-apps update [codex]           # update installed apps that do not update themselves
+crowbar vendor-apps check [codex]            # say which of them have a newer release, installing nothing
 crowbar vendor-apps remove codex             # remove the app (runs its step before removal, and recorded [root].remove behind one ask if any)
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
 ```
@@ -66,6 +67,13 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   app that updates itself is left to, and the command says so. An app
   removed, or installed again, by another run while its release was looked
   up is left as it then is.
+- **Check.** The same lookup and comparison as Update, for each installed
+  app that does not update itself, with nothing downloaded beyond the
+  release's metadata and published checksums and nothing installed. It says
+  whether a newer release is available, the app is up to date, or the lookup
+  failed, and names the app's own processes running now where a release is
+  available. Base's [vendor-app update check](../../../base/README.md#vendor-app-updates)
+  runs it every 6 hours and offers what it finds in one notification.
 - **Remove.** The app's folder and its links go, with what its vendor's
   install step made, and its launcher entry and icons. A recipe's
   `remove.before` runs first, as the person (after any `[[root.remove]]`

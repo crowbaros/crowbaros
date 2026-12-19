@@ -73,6 +73,7 @@ pub enum ActionId {
     VendorAppsInstall,
     VendorAppsRemove,
     VendorAppsUpdate,
+    VendorAppsCheck,
     DiagnosticsCore,
     ThemeValidate,
     AppearanceSync,
@@ -115,7 +116,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 75;
+    pub const COUNT: usize = 76;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -194,6 +195,7 @@ impl ActionId {
         Self::TransferSet,
         Self::TransferDevices,
         Self::TransferSend,
+        Self::VendorAppsCheck,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -274,6 +276,7 @@ impl ActionId {
             Self::TransferSet => 72,
             Self::TransferDevices => 73,
             Self::TransferSend => 74,
+            Self::VendorAppsCheck => 75,
         }
     }
 
@@ -315,7 +318,8 @@ impl ActionId {
             | Self::VendorAppsSave
             | Self::VendorAppsInstall
             | Self::VendorAppsRemove
-            | Self::VendorAppsUpdate => "vendor-apps",
+            | Self::VendorAppsUpdate
+            | Self::VendorAppsCheck => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
             Self::ThemeValidate
             | Self::ThemeList
@@ -373,6 +377,7 @@ impl ActionId {
             Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
+            Self::VendorAppsCheck => "check",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
@@ -491,6 +496,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsInstall => vendor_apps::describe(id, vendor_apps::Action::Install),
         ActionId::VendorAppsRemove => vendor_apps::describe(id, vendor_apps::Action::Remove),
         ActionId::VendorAppsUpdate => vendor_apps::describe(id, vendor_apps::Action::Update),
+        ActionId::VendorAppsCheck => vendor_apps::describe(id, vendor_apps::Action::Check),
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),

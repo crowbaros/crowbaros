@@ -47,9 +47,9 @@ fn notify(alias: &str) -> zbus::Result<()> {
     let hints = HashMap::<&str, Value<'_>>::new();
     let body = format!("Received a transfer from {alias}.");
     bus.call_method(
-        Some("org.freedesktop.Notifications"),
-        "/org/freedesktop/Notifications",
-        Some("org.freedesktop.Notifications"),
+        Some(crowbar_protocol::notifications::BUS_NAME),
+        crowbar_protocol::notifications::OBJECT_PATH,
+        Some(crowbar_protocol::notifications::BUS_NAME),
         "Notify",
         &(
             "Transfer",
