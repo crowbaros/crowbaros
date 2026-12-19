@@ -197,7 +197,7 @@ fn a_docked_answer_keeps_its_lines_as_it_streams_and_finishes(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn dragging_across_a_rendered_quote_copies_both_lines_and_their_formatting(cx: &mut TestAppContext) {
+fn dragging_across_rendered_quotes_and_list_items_copies_both_lines_and_their_formatting(cx: &mut TestAppContext) {
     use crate::drawer::selection::selection_rects;
     use gpui::MouseButton;
     let model = review_drawer(cx);
@@ -210,34 +210,37 @@ fn dragging_across_a_rendered_quote_copies_both_lines_and_their_formatting(cx: &
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
     win.simulate_resize(size(px(427.), px(760.)));
     win.run_until_parked();
-    let (start, end) = view.read_with(win, |v, _| {
-        let frame = v.quotes.last_frame.borrow();
-        let segments = frame.scope_segments("md-1");
-        let segment = segments[0];
-        assert_eq!(segment.layout.line_layouts().len(), 2);
-        let item = segments
-            .iter()
-            .find(|s| s.display_text == "First item\ncontinued")
-            .unwrap();
-        assert_eq!(item.layout.line_layouts().len(), 2);
-        let rects = selection_rects(&segment.layout, 0..segment.display_text.len());
-        assert_eq!(rects.len(), 2);
-        (
-            gpui::point(rects[0].left() + px(1.), rects[0].center().y),
-            gpui::point(rects[1].right(), rects[1].center().y),
-        )
-    });
-    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
-    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
-    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
-    win.run_until_parked();
-    next_frame(win);
-    view.update(win, |v, cx| {
-        for (markdown, expected) in [(false, "First line\nSecond line"), (true, quote)] {
-            assert!(v.copy_text_selection(markdown, cx));
-            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(expected));
-        }
-    });
+    for (plain, formatted) in [
+        ("First line\nSecond line", quote),
+        ("First item\ncontinued", "- First item\n  continued"),
+    ] {
+        let (start, end) = view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let segment = frame
+                .scope_segments("md-1")
+                .into_iter()
+                .find(|s| s.display_text == plain)
+                .unwrap();
+            assert_eq!(segment.layout.line_layouts().len(), 2);
+            let rects = selection_rects(&segment.layout, 0..segment.display_text.len());
+            assert_eq!(rects.len(), 2);
+            (
+                gpui::point(rects[0].left() + px(1.), rects[0].center().y),
+                gpui::point(rects[1].right(), rects[1].center().y),
+            )
+        });
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        next_frame(win);
+        view.update(win, |v, cx| {
+            for (markdown, expected) in [(false, plain), (true, formatted)] {
+                assert!(v.copy_text_selection(markdown, cx));
+                assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(expected));
+            }
+        });
+    }
 }
 
 #[gpui::test]

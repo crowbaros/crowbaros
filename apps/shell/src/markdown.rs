@@ -129,6 +129,9 @@ fn label_end(source: &str) -> Option<usize> {
     while let Some((index, ch)) = bytes.next() {
         match ch {
             b'\\' if code == 0 => {
+                if bytes.peek().is_some_and(|&(_, ch)| ch == b'\n') {
+                    return None;
+                }
                 bytes.next_if(|&(_, ch)| ch.is_ascii_punctuation());
             }
             b'`' => {
@@ -142,7 +145,7 @@ fn label_end(source: &str) -> Option<usize> {
                     code = 0;
                 }
             }
-            b'\n' | b'[' => return None,
+            b'[' => return None,
             b']' => return (code == 0 && source[index..].starts_with("](")).then_some(index),
             _ => {}
         }
@@ -622,6 +625,20 @@ mod tests {
                 assert_eq!(items[0].line.text, "nested\ncontinued");
                 assert_eq!(end.text, "back at the margin");
             }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_link_label_keeps_its_line_break_and_destination() {
+        for destination in ["https://example.org", "guide.md", "crowbar-thread://t-abc"] {
+            let source = format!("[the setup\nguide]({destination})");
+            let [Block::Paragraph(parsed)] = &blocks(&source)[..] else {
+                panic!("expected one paragraph");
+            };
+            assert_eq!(parsed.text, "the setup\nguide");
+            assert_eq!(parsed.spans.len(), 1);
+            assert_eq!(parsed.spans[0].look.link.as_deref(), Some(destination));
+            assert_eq!(parsed.spans[0].range, 0..parsed.text.len());
         }
     }
 

@@ -127,6 +127,33 @@ fn keyboard_focus_brings_an_earlier_thread_link_into_view(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn both_lines_of_a_wrapped_link_label_reach_the_same_destination(cx: &mut TestAppContext) {
+    let (view, win) = drawer(
+        cx,
+        "[the old\ntitle](crowbar-thread://t-abc)\n\n[Setup\nguide](https://example.org/help)",
+    );
+    check_links(win, &["Open thread Check the tables, Working"]);
+    assert!(shown(&view, win).contains("Setup\nguide (example.org/…)"));
+    let targets = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let link = frame.scope_segments("md-1")[1];
+        crate::drawer::selection::selection_rects(&link.layout, 0.."Setup\nguide".len())
+    });
+    assert_eq!(targets.len(), 2);
+    for row in targets {
+        win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("Before".into())));
+        win.simulate_click(row.center(), Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("https://example.org/help")
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn dragging_across_a_thread_link_selects_it_and_web_links_still_copy(cx: &mut TestAppContext) {
     let (view, win) = drawer(
         cx,
