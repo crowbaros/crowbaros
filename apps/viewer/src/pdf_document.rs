@@ -259,6 +259,10 @@ impl PdfDocument {
         })
     }
 
+    pub(crate) fn snapshot_path(&self) -> &Path {
+        self.snapshot.path()
+    }
+
     pub(crate) fn page_count(&self) -> usize {
         self.pages
     }
@@ -691,7 +695,7 @@ impl SearchResults {
     }
 }
 
-fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
     bounded_pdf_tool(program, args, output_limit, TOOL_TIMEOUT)?
         .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }

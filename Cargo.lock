@@ -1061,6 +1061,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "pure-rust-locales",
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
@@ -1984,11 +1985,13 @@ dependencies = [
 name = "crowbaros-viewer"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-markup",
  "crowbar-theme",
  "crowbar-ui",
+ "flate2",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -2000,6 +2003,8 @@ dependencies = [
  "resvg",
  "rustix",
  "serde_json",
+ "sha2 0.10.9",
+ "skrifa 0.44.0",
  "tempfile",
 ]
 
@@ -6277,6 +6282,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "pure-rust-locales"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "869675ad2d7541aea90c6d88c81f46a7f4ea9af8cd0395d38f11a95126998a0d"
 
 [[package]]
 name = "pxfm"

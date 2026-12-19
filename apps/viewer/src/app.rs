@@ -20,6 +20,7 @@ pub(crate) enum Document {
 pub(crate) enum Prompt {
     Find,
     Page,
+    FillText(usize, Option<usize>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageScale {
@@ -33,6 +34,7 @@ pub(crate) const FOOTER_HEIGHT: f32 = 32.;
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 
 pub(crate) struct Viewer {
+    pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
     pub(crate) field: Entity<InputState>,
@@ -97,6 +99,7 @@ impl Viewer {
             cx.notify();
         });
         let mut s = Self {
+            fill: Default::default(),
             wallpaper_source,
             focus: cx.focus_handle(),
             window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
@@ -271,6 +274,7 @@ impl Viewer {
     }
     fn replace_document(&mut self, path: PathBuf) {
         self.generation += 1;
+        self.fill.clear(&mut self.retired);
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
@@ -765,12 +769,14 @@ impl Viewer {
     pub(crate) fn move_match(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = view_model::next_search_match(Some(self.match_index), self.matches.len(), backwards) {
             self.show_match(index, cx);
-            self.focus_search_hit(w, cx);
+            if self.text {
+                self.focus_search_hit(w, cx);
+            }
         }
     }
 
     pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
+        if self.busy || self.prompt.is_some() || !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
         self.page_selection = None;
@@ -789,6 +795,14 @@ impl Viewer {
         };
         self.focus.focus(w, cx);
         match prompt {
+            Prompt::FillText(page, edit) => match self.fill.text(self.page_sizes.get(&page), page, edit, value) {
+                Ok(message) => self.status = message,
+                Err(error) => {
+                    self.status = error;
+                    self.prompt = Some(prompt);
+                    self.field.update(cx, |f, cx| f.focus(w, cx));
+                }
+            },
             Prompt::Page => {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {
@@ -857,6 +871,7 @@ impl Viewer {
 
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
+            self.fill.leave_page();
             self.page = page;
             self.text_page = None;
             self.page_text.clear();
@@ -1243,7 +1258,12 @@ impl Viewer {
         };
         let pane_h = view_model::pdf_pane_height(
             f32::from(self.viewport.height),
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT + scrollbar,
+            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT + scrollbar
+                + if self.fill.active {
+                    fill_sign::TOOLBAR_HEIGHT
+                } else {
+                    0.
+                },
             !self.matches.is_empty(),
             self.prompt.is_some(),
         );

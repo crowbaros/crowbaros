@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod app;
+mod fill_sign;
 mod image_document;
 mod markup;
 mod pdf_document;
@@ -53,6 +54,7 @@ actions!(
         PanDown,
         Find,
         GoTo,
+        FillSign,
         Thumbnails,
         Outline,
         Text,
@@ -93,11 +95,12 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
         KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
         KeyBinding::new("ctrl-shift-o", Outline, Some("Viewer")),
+        KeyBinding::new("ctrl-shift-s", FillSign, Some("Viewer && !Input")),
         KeyBinding::new("ctrl-t", Text, Some("Viewer")),
-        KeyBinding::new("left", Previous, Some("Viewer && !Input")),
-        KeyBinding::new("right", Next, Some("Viewer && !Input")),
-        KeyBinding::new("up", PanUp, Some("Viewer && !Input")),
-        KeyBinding::new("down", PanDown, Some("Viewer && !Input")),
+        KeyBinding::new("left", Previous, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("right", Next, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("up", PanUp, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("down", PanDown, Some("Viewer && !Input && !Signing")),
         KeyBinding::new("pageup", PreviousPage, Some("Viewer && !Input")),
         KeyBinding::new("pagedown", NextPage, Some("Viewer && !Input")),
         KeyBinding::new("f3", NextMatch, Some("Viewer")),
@@ -108,10 +111,10 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
         KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
         KeyBinding::new("ctrl-a", SelectAll, Some("Viewer && !Input")),
-        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input")),
-        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input")),
-        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input")),
-        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input")),
+        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input && !Signing")),
+        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input && !Signing")),
         KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
         KeyBinding::new("enter", Confirm, Some("ViewerOutline")),
         KeyBinding::new("escape", Dismiss, Some("Viewer")),

@@ -82,7 +82,7 @@ impl Viewer {
                 )
                 .child(self.button("find", "Find", Find, ready, w))
                 .child(
-                    self.button("text", "Select text", Text, true, w)
+                    self.button("text", "Select text", Text, !self.fill.active, w)
                         .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
                 )
             })
@@ -156,7 +156,8 @@ impl Render for Viewer {
             let active_match_bg = rgba((p.accent << 8) | 0x70);
             let active_match_border = rgb(p.focus);
             let selection_bg = rgba((p.accent << 8) | 0x4c);
-            let list = uniform_list("pages", count, move |range, _, _| {
+            let signing = self.fill.active;
+            let list = uniform_list("pages", count, move |range, _, cx| {
                 range
                     .map(|i| {
                         let row_child: AnyElement = if let Some((image, iw, ih)) = pages.get(&i) {
@@ -169,7 +170,7 @@ impl Render for Viewer {
                             let page_w = placement.page_w;
                             let page_h = placement.page_h;
                             let layout = page_layouts.get(&i).cloned();
-                            let selectable = layout.as_ref().is_some_and(|l| !l.is_empty());
+                            let selectable = !signing && layout.as_ref().is_some_and(|l| !l.is_empty());
                             let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
                             let paint_bounds = bounds.clone();
                             let mut surface = div()
@@ -242,6 +243,8 @@ impl Render for Viewer {
                                         }
                                     }
                                 }
+                            }
+                            if let Some(layout_ref) = layout.as_ref().filter(|_| !signing) {
                                 let down_bounds = bounds.clone();
                                 let down_entity = page_entity.clone();
                                 let down_dims = (layout_ref.width, layout_ref.height);
@@ -297,7 +300,13 @@ impl Render for Viewer {
                                 .absolute()
                                 .top(px(placement.top))
                                 .left(px(placement.left))
-                                .child(surface)
+                                .child(surface.child(page_entity.read(cx).fill_layer(
+                                    i,
+                                    page_w,
+                                    page_h,
+                                    page_entity.clone(),
+                                    bounds,
+                                )))
                                 .into_any_element()
                         } else {
                             let aspect = page_sizes
@@ -876,7 +885,12 @@ impl Render for Viewer {
             .text_color(rgb(p.text))
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
-            .key_context("Viewer")
+            .key_context(if self.fill.active { "Viewer Signing" } else { "Viewer" })
+            .on_action(cx.listener(Self::toggle_fill))
+            .capture_key_down(cx.listener(Self::fill_key))
+            .on_mouse_move(cx.listener(Self::fill_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
@@ -964,6 +978,9 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|s, _: &Text, w, cx| {
+                if s.fill.active {
+                    return;
+                }
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.text = !s.text;
@@ -982,7 +999,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
-                if s.prompt.take().is_none() {
+                if s.prompt.take().is_none() && !s.dismiss_fill(cx) {
                     s.page_selection = None;
                 }
                 s.focus.focus(w, cx);
@@ -999,6 +1016,9 @@ impl Render for Viewer {
                         .trailing(self.toolbar(pdf, w))
                 }),
             );
+        if self.fill.active {
+            root = root.child(self.fill_toolbar(w, cx));
+        }
         if let Some(hit) = self.matches.get(self.match_index) {
             root = root.child(
                 div()
@@ -1041,9 +1061,20 @@ impl Render for Viewer {
                     .child(match prompt {
                         Prompt::Find => "Find in document",
                         Prompt::Page => "Page number",
+                        Prompt::FillText(..) => "Text box",
                     })
                     .child(crowbar_ui::component_input(&self.field, w, cx))
-                    .child(self.button("confirm", "Go", Confirm, true, w))
+                    .child(self.button(
+                        "confirm",
+                        if matches!(prompt, Prompt::FillText(..)) {
+                            "Apply"
+                        } else {
+                            "Go"
+                        },
+                        Confirm,
+                        true,
+                        w,
+                    ))
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
@@ -1067,8 +1098,18 @@ impl Render for Viewer {
                         .bg(rgb(p.surface))
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
-                        .child(div().flex_1().min_w_0().overflow_hidden().child(footer_status))
-                        .when(has, |footer| {
+                        .child(
+                            div()
+                                .id("viewer-status")
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .when(self.fill.active && !footer_status.is_empty(), |d| {
+                                    d.role(gpui::Role::Status).aria_label(footer_status.clone())
+                                })
+                                .child(footer_status),
+                        )
+                        .when(has && !self.fill.active, |footer| {
                             let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
                             footer
                                 .child(
@@ -1097,6 +1138,17 @@ impl Render for Viewer {
                         .when(pdf, |footer| {
                             let (_, count) = self.position().unwrap_or_default();
                             footer
+                                .child(
+                                    self.button(
+                                        "fill-sign",
+                                        "Fill & Sign",
+                                        FillSign,
+                                        !self.busy && self.prompt.is_none(),
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Control+Shift+S")
+                                    .when(self.fill.active, |b| b.bg(rgb(p.surface_elevated))),
+                                )
                                 .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
                                 .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
                         })
