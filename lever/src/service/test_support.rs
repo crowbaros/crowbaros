@@ -376,6 +376,12 @@ impl Service {
         self.keyring_changed(log).into()
     }
 
+    /// As [`Service::frames_on_settings_changed`], whether or not the
+    /// settings watcher has woken.
+    pub fn on_settings_changed(&mut self, log: &mut Log) -> Effects {
+        self.settings_reloaded(log).into()
+    }
+
     /// As [`Service::frames_on_probe_ready`].
     pub fn on_probe_ready(&mut self, log: &mut Log) -> Effects {
         self.probe_ready(log).into()

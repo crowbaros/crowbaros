@@ -522,7 +522,7 @@ fn navigating_threads_and_listing_tool_names_never_reads_the_catalog() {
 
 #[test]
 fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_busy() {
-    use crowbar_lever::keyring::{Keyring, KeyringError, KeyringStatus};
+    use crowbar_lever::keyring::{Keyring, KeyringError, KeyringStatus, ProviderKey, SecretPresence};
     use crowbar_protocol::lever::SecretValue;
     use std::sync::{Arc, Mutex, mpsc};
 
@@ -553,6 +553,18 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
             panic!()
         }
         fn remove_instance(&self, _: &str) -> Result<(), KeyringError> {
+            panic!()
+        }
+        fn provider_secret_status(&self, _: &ProviderKey) -> SecretPresence {
+            SecretPresence::NotSet
+        }
+        fn read_provider_secret(&self, _: &ProviderKey) -> Result<Option<SecretValue>, KeyringError> {
+            panic!()
+        }
+        fn set_provider_secret(&self, _: &ProviderKey, _: &SecretValue) -> Result<(), KeyringError> {
+            panic!()
+        }
+        fn remove_provider_secrets(&self, _: &str) -> Result<(), KeyringError> {
             panic!()
         }
     }

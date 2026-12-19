@@ -9,8 +9,8 @@ use crowbar_lever::service::{
 };
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick, NewThreadStart, SecretValue,
-    TitleModel, TurnText,
+    CapabilitySettings, ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
+    NewThreadStart, ProviderConfig, ProviderKind, SecretValue, TitleModel, TurnText,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +105,13 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::CapabilityStatus
+        | ClientRequest::AddProvider { .. }
+        | ClientRequest::UpdateProvider { .. }
+        | ClientRequest::RemoveProvider { .. }
+        | ClientRequest::SetProviderSecret { .. }
+        | ClientRequest::RemoveProviderSecret { .. }
+        | ClientRequest::SetCapabilities { .. }
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
@@ -484,6 +491,47 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::SetTitleModel {
             titles: TitleModel::default(),
+        },
+        ClientRequest::CapabilityStatus,
+        ClientRequest::AddProvider {
+            provider: ProviderConfig {
+                id: "images".into(),
+                kind: ProviderKind::OpenaiImages,
+                name: "Images".into(),
+                base_url: Some("http://127.0.0.1:8080".into()),
+                api_key_secret: None,
+                default_model: None,
+                models: Vec::new(),
+                enabled: true,
+                allow_insecure_http: false,
+            },
+            api_key: None,
+        },
+        ClientRequest::UpdateProvider {
+            provider: ProviderConfig {
+                id: "no-such-provider".into(),
+                kind: ProviderKind::GoogleGemini,
+                name: "Gemini".into(),
+                base_url: None,
+                api_key_secret: None,
+                default_model: None,
+                models: Vec::new(),
+                enabled: true,
+                allow_insecure_http: false,
+            },
+        },
+        ClientRequest::RemoveProvider {
+            id: "no-such-provider".into(),
+        },
+        ClientRequest::SetProviderSecret {
+            provider: "no-such-provider".into(),
+            value: SecretValue::new("not-a-secret"),
+        },
+        ClientRequest::RemoveProviderSecret {
+            provider: "no-such-provider".into(),
+        },
+        ClientRequest::SetCapabilities {
+            capabilities: CapabilitySettings::default(),
         },
         ClientRequest::Waits {
             thread: None,

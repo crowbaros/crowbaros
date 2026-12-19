@@ -347,6 +347,11 @@ fn deliver_broadcasts(
                         };
                         peer.queue_event(&Service::instances_event_for_surface(instances), seq);
                     }
+                    EventFrame::Event(event)
+                        if matches!(event.as_ref(), WireEvent::CapabilityStatus(_)) && !peer.is_person() =>
+                    {
+                        continue;
+                    }
                     message => {
                         peer.queue_event(message, seq);
                     }

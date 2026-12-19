@@ -10,7 +10,7 @@ use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, TextName};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -120,6 +120,11 @@ impl Service {
         self.peers.request_sender = None;
         self.peers.request_process = None;
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
+        if outcome.broadcasts.iter().any(|broadcast| {
+            matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), WireEvent::Instances(_)))
+        }) {
+            outcome.broadcasts.extend(self.capability_broadcast_if_changed());
+        }
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
@@ -159,6 +164,13 @@ impl Service {
             }
         }
 
+        let capability_settings = capability_operation(op);
+        if capability_settings && self.request_from_thread() {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can read or change capability settings.",
+            );
+        }
         let request = decode::request(op, value);
         let writes_settings = match &request {
             Ok(request) => decode::writes_settings(request),
@@ -169,6 +181,12 @@ impl Service {
             && let Some(outcome) = self.refuse_if_settings_error(is_person)
         {
             return outcome;
+        }
+        if capability_settings && writes_settings && !self.settings_file_unchanged() {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Lever settings changed. Check the current settings before trying again.",
+            );
         }
         let outcome = match request {
             Ok(request) => self.handle(peer_id, is_person, request, value, log),
@@ -401,6 +419,23 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(peer_id),
+            ClientRequest::AddProvider { provider, api_key } => {
+                self.capabilities().handle_add_provider(peer_id, provider, api_key, log)
+            }
+            ClientRequest::UpdateProvider { provider } => {
+                self.capabilities().handle_update_provider(peer_id, provider, log)
+            }
+            ClientRequest::RemoveProvider { id } => self.capabilities().handle_remove_provider(peer_id, &id, log),
+            ClientRequest::SetProviderSecret { provider, value } => self
+                .capabilities()
+                .handle_set_provider_secret(peer_id, &provider, value),
+            ClientRequest::RemoveProviderSecret { provider } => {
+                self.capabilities().handle_remove_provider_secret(peer_id, &provider)
+            }
+            ClientRequest::SetCapabilities { capabilities } => {
+                self.capabilities().handle_set_capabilities(peer_id, capabilities, log)
+            }
             ClientRequest::MakeProject {
                 thread,
                 name,
@@ -644,11 +679,25 @@ impl Service {
     }
 }
 
+fn capability_operation(op: &str) -> bool {
+    matches!(
+        op,
+        "capability-status"
+            | "add-provider"
+            | "update-provider"
+            | "remove-provider"
+            | "set-provider-secret"
+            | "remove-provider-secret"
+            | "set-capabilities"
+    )
+}
+
 /// Whether Lever takes `op` from a client on the socket it came by: the
 /// surface socket, or the person socket when `is_person`. The tool socket's
 /// requests are taken from neither.
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
+        op if capability_operation(op) => is_person,
         "review"
         | "research"
         | "set-project-delegation"

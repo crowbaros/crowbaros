@@ -1237,6 +1237,8 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
+    /// Whether this kind generates images with a tool of its own.
+    pub native_image_generation: bool,
 }
 
 impl HarnessKindSpec {

@@ -907,6 +907,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         doc_ops,
         BTreeSet::from(
             [
+                "add-provider",
                 "answer",
                 "archive",
                 "cancel-project-copy",
@@ -938,6 +939,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "review-targets",
                 "tasks",
                 "send",
+                "set-capabilities",
                 "set-default-mode",
                 "set-effort",
                 "set-free-models",
@@ -1542,6 +1544,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let example = |op: &str| blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+    for op in ["add-provider", "set-capabilities"] {
+        let result = ask_lever(&mut person, example(op));
+        assert_eq!(result["reply"], "capability-status", "{result}");
+        assert_eq!(result["image_generation"]["resolved"]["provider"], "local");
+        assert_eq!(result["image_generation"]["resolved"]["model"], "illustrator");
+    }
     let mut update = example("update-project");
     update["project"] = opened["project"].clone();
     let saved = ask_lever(&mut person, update);

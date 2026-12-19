@@ -7,6 +7,7 @@
 #![expect(clippy::expect_used, reason = "integration test helpers")]
 
 mod common;
+mod providers;
 
 mod os_actions;
 mod root_asks;

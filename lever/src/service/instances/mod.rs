@@ -4,6 +4,9 @@
 
 mod ops;
 mod projects;
+mod providers;
+
+use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
@@ -20,7 +23,8 @@ use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
+    CapabilityStatus, ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
+    SecretValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -61,6 +65,8 @@ pub(super) struct InstanceCoordinator {
     /// Cached per-instance continuation keys refreshed whenever settings load
     /// or change so hot-path ownership checks avoid filesystem syscalls.
     continuation_keys: HashMap<String, String>,
+    provider_keys: ProviderKeys,
+    last_capabilities: Option<CapabilityStatus>,
 }
 
 fn compute_continuation_keys(settings: &LeverSettings) -> HashMap<String, String> {
@@ -113,6 +119,12 @@ impl InstanceCoordinator {
             }
         }
         let continuation_keys = compute_continuation_keys(settings.settings());
+        let mut provider_keys = ProviderKeys::default();
+        provider_keys.refresh(
+            probe_runner.as_ref().map(ProbeRunner::wake_sender),
+            Arc::clone(&keyring),
+            &settings.settings().providers,
+        );
         Self {
             settings,
             keyring,
@@ -132,11 +144,22 @@ impl InstanceCoordinator {
             dynamic_discovery,
             skills_sync: None,
             continuation_keys,
+            provider_keys,
+            last_capabilities: None,
         }
+    }
+
+    fn refresh_provider_keys(&mut self) {
+        self.provider_keys.refresh(
+            self.probe_runner.as_ref().map(ProbeRunner::wake_sender),
+            Arc::clone(&self.keyring),
+            &self.settings.settings().providers,
+        );
     }
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
+        self.provider_keys.forget(peer_id);
         for job in &mut self.projects {
             job.forget(peer_id);
         }
@@ -307,6 +330,31 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 }
 
 impl Service {
+    pub(super) fn capabilities(&mut self) -> Capabilities<'_> {
+        let states = self
+            .instances
+            .settings()
+            .instances
+            .iter()
+            .filter(|inst| inst.enabled && factory::describe(inst.kind).native_image_generation)
+            .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
+            .collect();
+        Capabilities::new(&mut self.instances, &self.store, states)
+    }
+
+    pub(super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
+        self.capabilities().capability_broadcast_if_changed()
+    }
+
+    pub(super) fn settings_file_unchanged(&self) -> bool {
+        !self.instances.provider_keys.writing() && self.instances.settings.backing_file_unchanged()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn settings_snapshot(&self) -> &LeverSettings {
+        self.instances.settings()
+    }
+
     pub(super) fn take_renamed_instances(&mut self) -> HashSet<String> {
         std::mem::take(&mut self.instances.changed_names)
     }
@@ -381,13 +429,19 @@ impl Service {
         if let Some(sig) = self.instances.keyring_signal.as_ref() {
             sig.drain();
         }
-        self.refresh_keyring_instances(log)
+        self.instances.refresh_provider_keys();
+        let mut effects = self.refresh_keyring_instances(log);
+        effects.broadcasts.extend(self.capability_broadcast_if_changed());
+        effects
     }
 
     /// Notes whether the desktop is locked, and says whether it was
     /// unlocked just now.
     pub(super) fn note_desktop_locked(&mut self, desktop_locked: bool) -> bool {
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
+        if self.instances.last_desktop_locked != desktop_locked {
+            self.instances.refresh_provider_keys();
+        }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
     }
@@ -463,18 +517,34 @@ impl Service {
     /// applies any changes without stopping active turns.
     pub(super) fn settings_changed(&mut self, log: &mut Log) -> Effects {
         let prev = self.instances.settings.settings().clone();
-        match self.instances.settings.on_watcher_readable() {
+        let outcome = self.instances.settings.on_watcher_readable();
+        self.apply_reload(&prev, outcome, log)
+    }
+
+    /// Re-reads Lever's settings file whether or not the watcher woke.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn settings_reloaded(&mut self, log: &mut Log) -> Effects {
+        let prev = self.instances.settings.settings().clone();
+        let outcome = self.instances.settings.reload_now();
+        self.apply_reload(&prev, outcome, log)
+    }
+
+    fn apply_reload(&mut self, prev: &LeverSettings, outcome: ReloadOutcome, log: &mut Log) -> Effects {
+        match outcome {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                let mut effects = self.apply_settings_diff(&prev, true, log);
+                let mut effects = self.apply_settings_diff(prev, true, log);
                 effects.broadcasts.extend(self.take_deferred_broadcasts());
+                effects.broadcasts.extend(self.capability_broadcast_if_changed());
                 effects
             }
             ReloadOutcome::Error(err) => {
                 let _ = log.write(Event::Error, &format!("settings reload failed: {err}"));
+                let mut broadcasts = vec![self.instances_broadcast()];
+                broadcasts.extend(self.capability_broadcast_if_changed());
                 Effects {
-                    broadcasts: vec![self.instances_broadcast()],
+                    broadcasts,
                     replies: Vec::new(),
                 }
             }
@@ -669,6 +739,21 @@ impl Service {
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
 
+        if clean_removed_secrets {
+            for old in prev.providers.iter().filter(|old| old.needs_secret()) {
+                let kept = next.provider(&old.id).is_some_and(|new| {
+                    new.api_key_secret == old.api_key_secret
+                        && new.kind == old.kind
+                        && new.effective_base_url() == old.effective_base_url()
+                });
+                if !kept {
+                    self.instances.provider_keys.defer_removal(&self.store, old.id.clone());
+                }
+            }
+        }
+        if prev.providers != next.providers {
+            self.instances.refresh_provider_keys();
+        }
         for old in &prev.instances {
             match next.instance(&old.id) {
                 None => {

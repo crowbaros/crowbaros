@@ -1304,6 +1304,53 @@ from what [Lever supports today](../lever/README.md#review).
   edits and a recovery point. Stop for a decision when attribution is
   uncertain. A filesystem restore cannot reverse an external effect.
 
+### Capabilities and specialized Models
+
+Design for [capabilities and specialized Models](VISION.md#capabilities-and-specialized-models).
+The [capabilities plan](development/lever-capabilities.md) and
+[delivery checks](development/lever-capabilities-issues.md) separate the
+proposed work from what Lever supports today.
+
+- **Separate Providers from Capability slots.** `lever.json` holds configured
+  **Providers** (protocol, `base_url`, optional Model list and keyring secret
+  reference) separately from **Capability** slots (starting with
+  `image_generation`, pointing to `auto`, a Harness instance, a Provider +
+  Model or `off`). Provider API keys live in `gnome-keyring` through Lever's
+  `SecretServiceKeyring` seam, never in `lever.json`, SQLite or logs.
+- **Explicit routing, no silent fallback.** An explicit default always wins.
+  `auto` resolves only when a single image-capable Harness or ready Provider
+  is available; multiple options report ambiguity and ask the person to pick.
+  Failures return the specific error without silently trying another Provider.
+- **Two execution paths behind one Lever operation.**
+  - Direct Providers (`openai-images` with configurable `base_url` and
+    `google-gemini`) run on a cancellable worker thread off Lever's event loop
+    using workspace `ureq` + `rustls`, with strict input and output image
+    validation and atomic private writes (`0700`/`0600`).
+  - Image-capable Harnesses (declared on `HarnessKindSpec`, starting with
+    verified Antigravity `image-generator`) run in an ephemeral, unsaved
+    headless session in a private staging directory (modeled on
+    [`titles.rs`](../lever/src/service/titles.rs)), writing no thread record
+    and tearing down on completion, timeout or Stop.
+- **In-thread native deferral.** When a thread's calling Harness instance is
+  the resolved `image_generation` target, Lever omits/defers `generate_image`
+  from that thread's MCP tool list so the harness uses its native generator
+  without double-spawning. When Lever's selected target is a different
+  Provider or Harness, Lever exposes `generate_image` on the MCP bridge.
+- **One operation across sockets, gated by mode and Stop.** Agent threads call
+  `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
+  Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,
+  `capability-status` and `cancel-capability` over Lever's person socket.
+  `generate_image` stays out of `AUTO_ALLOWED_BUILTIN_TOOLS` so `ask-first`
+  and `accept-edits` show the Provider/Harness, Model, prompt, any
+  `reference_images` and output path before running; read-only, review, Side
+  and `plan` threads are refused. Thread Stop, `Super+Escape` and caller
+  cancel abort in-flight work and discard late results.
+- **Shell isolation for inline previews.** Lever generates bounded PNG
+  thumbnails (≤240 px) and sends them over the surface socket on the thread
+  act/turn so `crowbar-shell` renders previews inline without reading personal
+  paths directly; opening the full image in Viewer goes through Base's
+  launcher.
+
 ## Hone
 
 [Hone](development/hone-plan.md) starts on the developer's side of the

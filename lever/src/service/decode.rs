@@ -213,6 +213,12 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::AddProvider { .. }
+        | ClientRequest::UpdateProvider { .. }
+        | ClientRequest::RemoveProvider { .. }
+        | ClientRequest::SetProviderSecret { .. }
+        | ClientRequest::RemoveProviderSecret { .. }
+        | ClientRequest::SetCapabilities { .. }
         | ClientRequest::SetNewThread { .. } => true,
         ClientRequest::Status
         | ClientRequest::Watch
@@ -274,6 +280,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
+        | ClientRequest::CapabilityStatus
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::SetLastPick { .. }
@@ -304,6 +311,12 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "reset-instance"
             | "set-instance-secret"
             | "remove-instance-secret"
+            | "add-provider"
+            | "update-provider"
+            | "remove-provider"
+            | "set-provider-secret"
+            | "remove-provider-secret"
+            | "set-capabilities"
             | "set-new-thread"
     )
 }
@@ -500,6 +513,59 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "watch" => ClientRequest::Watch,
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "capability-status" => ClientRequest::CapabilityStatus,
+        "add-provider" | "update-provider" => {
+            let provider = match value.get("provider").map(|raw| serde_json::from_value(raw.clone())) {
+                Some(Ok(provider)) => provider,
+                Some(Err(e)) => return refused(&format!("Invalid Provider: {e}")),
+                None => return refused("Expected a provider object."),
+            };
+            if op == "update-provider" {
+                if value.get("api_key").is_some() {
+                    return refused("Use set-provider-secret to replace a Provider's API key.");
+                }
+                ClientRequest::UpdateProvider { provider }
+            } else {
+                let api_key = match value.get("api_key") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(key)) => Some(SecretValue::new(key.as_str())),
+                    Some(_) => return refused("Expected api_key to be a string."),
+                };
+                ClientRequest::AddProvider { provider, api_key }
+            }
+        }
+        "remove-provider" => ClientRequest::RemoveProvider {
+            id: instance_id(value)?,
+        },
+        "set-provider-secret" => {
+            let Some(provider) = non_empty(value, "provider") else {
+                return refused("Expected a non-empty string provider field.");
+            };
+            let Some(secret) = value.get("value").and_then(Value::as_str) else {
+                return refused("Expected a string value field.");
+            };
+            ClientRequest::SetProviderSecret {
+                provider: provider.to_string(),
+                value: SecretValue::new(secret),
+            }
+        }
+        "remove-provider-secret" => {
+            let Some(provider) = non_empty(value, "provider") else {
+                return refused("Expected a non-empty string provider field.");
+            };
+            ClientRequest::RemoveProviderSecret {
+                provider: provider.to_string(),
+            }
+        }
+        "set-capabilities" => {
+            let Some(raw) = value.get("capabilities") else {
+                return refused("Expected a capabilities object.");
+            };
+            match serde_json::from_value(raw.clone()) {
+                Ok(capabilities) => ClientRequest::SetCapabilities { capabilities },
+                Err(e) => return refused(&format!("Invalid capabilities settings: {e}")),
+            }
+        }
         "list" => {
             for field in ["watch", "archived"] {
                 if value.get(field).is_some_and(|v| !v.is_boolean()) {
@@ -1296,8 +1362,9 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 mod tests {
     use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
-        AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
-        NewThreadStart, SecretValue, SendDocument, SendImage, SendShare, TitleModel, TurnText,
+        AddedModel, CapabilitySettings, CapabilityTarget, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind,
+        InstanceModelsConfig, LastPick, NewThreadStart, ProviderConfig, ProviderKind, SecretValue, SendDocument,
+        SendImage, SendShare, TitleModel, TurnText,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -1329,6 +1396,20 @@ mod tests {
                 }],
             },
             watch_paths: vec!["/tmp/a-harness/sessions".into()],
+        }
+    }
+
+    fn a_provider() -> ProviderConfig {
+        ProviderConfig {
+            id: "images".into(),
+            kind: ProviderKind::OpenaiImages,
+            name: "Images".into(),
+            base_url: Some("http://127.0.0.1:8080/v1".into()),
+            api_key_secret: Some("API_KEY".into()),
+            default_model: Some("gpt-image-1".into()),
+            models: vec!["gpt-image-1".into()],
+            enabled: false,
+            allow_insecure_http: true,
         }
     }
 
@@ -1882,6 +1963,55 @@ mod tests {
             ClientRequest::SetTitleModel {
                 titles: TitleModel::default(),
             },
+            ClientRequest::CapabilityStatus,
+            ClientRequest::AddProvider {
+                provider: a_provider(),
+                api_key: Some(SecretValue::new("not-a-secret")),
+            },
+            ClientRequest::AddProvider {
+                provider: ProviderConfig {
+                    base_url: None,
+                    api_key_secret: None,
+                    default_model: None,
+                    models: Vec::new(),
+                    enabled: true,
+                    allow_insecure_http: false,
+                    ..a_provider()
+                },
+                api_key: None,
+            },
+            ClientRequest::UpdateProvider { provider: a_provider() },
+            ClientRequest::RemoveProvider { id: "images".into() },
+            ClientRequest::SetProviderSecret {
+                provider: "images".into(),
+                value: SecretValue::new("not-a-secret"),
+            },
+            ClientRequest::RemoveProviderSecret {
+                provider: "images".into(),
+            },
+            ClientRequest::SetCapabilities {
+                capabilities: CapabilitySettings {
+                    image_generation: CapabilityTarget::Provider {
+                        provider: "images".into(),
+                        model: some("gpt-image-1"),
+                    },
+                },
+            },
+            ClientRequest::SetCapabilities {
+                capabilities: CapabilitySettings {
+                    image_generation: CapabilityTarget::Harness {
+                        instance: "builtin-antigravity".into(),
+                    },
+                },
+            },
+            ClientRequest::SetCapabilities {
+                capabilities: CapabilitySettings {
+                    image_generation: CapabilityTarget::Off,
+                },
+            },
+            ClientRequest::SetCapabilities {
+                capabilities: CapabilitySettings::default(),
+            },
             ClientRequest::Waits {
                 thread: some("t-1"),
                 watch: true,
@@ -2009,6 +2139,19 @@ mod tests {
     }
 
     #[test]
+    fn malformed_capability_choices_and_misplaced_keys_are_refused() {
+        for frame in [
+            json!({"op":"set-capabilities","capabilities":{"image_generaton":{"mode":"off"}}}),
+            json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"provider","provider":"art","modle":"paint"}}}),
+            json!({"op":"add-provider","provider":{"id":"art","kind":"openai-images","name":"Art","api_key":"example"}}),
+            json!({"op":"update-provider","provider":a_provider(),"api_key":"example"}),
+        ] {
+            let op = frame["op"].as_str().unwrap();
+            assert!(request(op, &frame).is_err(), "{op}");
+        }
+    }
+
+    #[test]
     fn a_read_text_that_does_not_name_its_text_whole_is_refused() {
         for frame in [
             json!({"op":"read-changes","thread":"t-1","turn":0}),
@@ -2051,18 +2194,24 @@ mod tests {
             writers.iter().map(String::as_str).collect::<Vec<_>>(),
             [
                 "add-instance",
+                "add-provider",
                 "remove-instance",
                 "remove-instance-secret",
+                "remove-provider",
+                "remove-provider-secret",
                 "reset-instance",
+                "set-capabilities",
                 "set-default-mode",
                 "set-delegation",
                 "set-free-models",
                 "set-instance-secret",
                 "set-new-thread",
                 "set-project-delegation",
+                "set-provider-secret",
                 "set-title-model",
                 "update-instance",
                 "update-instance-if-unchanged",
+                "update-provider",
             ]
         );
         assert!(!unread_frame_writes_settings("no-such-op"));

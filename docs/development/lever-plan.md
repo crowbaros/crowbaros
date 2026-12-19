@@ -16,6 +16,9 @@ scripted reviewers through a disconnect, a question and a partial return.
 [Projects in Lever](lever-projects.md) covers independent threads, Side,
 Fork, Branch from here and how to find work in the drawer. The two plans share
 [project identity, access checks and copies](lever-project-issues.md#how-this-fits-existing-work).
+[Capabilities in Lever](lever-capabilities.md) covers specialized Providers
+and harness-backed capabilities, starting with image generation
+([delivery checks](lever-capabilities-issues.md)).
 
 [Defaults](#defaults-for-building-lever) · [Where to start](#where-to-start) ·
 [Eight goals](#eight-goals) · [Merged work](#merged-work) ·

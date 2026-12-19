@@ -9,6 +9,7 @@ use crate::log::Log;
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
+        effects.extend(self.capabilities().collect(log));
         let mut answered = wire::Effects::default();
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
@@ -22,6 +23,7 @@ impl Service {
             }
         }
         effects.broadcasts.extend(self.take_deferred_broadcasts());
+        effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects.extend(answered);
         effects
     }

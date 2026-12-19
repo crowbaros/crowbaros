@@ -120,6 +120,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,
+    native_image_generation: false,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());
