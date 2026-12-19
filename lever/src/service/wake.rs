@@ -10,6 +10,12 @@ impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(self.capabilities().collect(log));
+        if !self.capabilities().provider_keys_busy() {
+            for (peer_id, request) in self.take_deferred_capability_requests() {
+                let outcome = self.handle_generate_image(peer_id, request);
+                effects.push_outcome(Some(peer_id), outcome);
+            }
+        }
         let mut answered = wire::Effects::default();
         if !self.checking_instances() {
             for (client, request) in self.take_saved_queries() {
@@ -163,6 +169,7 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
+        effects.replies.extend(self.pending_actions.drain_capability_replies());
         for (peer, run) in self.advance_project_scripts(&mut effects) {
             let outcome = self.launch_setup_update(peer, run);
             effects.push_outcome(Some(peer), outcome);
@@ -438,6 +445,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.pending_actions.shutdown_capabilities();
         self.pending_actions.shutdown_scripts();
         self.retry_stops(log);
         self.stop_capture_worker();

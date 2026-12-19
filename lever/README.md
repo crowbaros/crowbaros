@@ -1898,6 +1898,47 @@ continue to select Automatic. When editing by hand, use version 2 for
 project delegation alone and version 1 when neither feature is present.
 Lever rejects a version mismatch and keeps the last good settings.
 
+#### `generate-image` and `cancel-capability`
+
+The person socket accepts `generate-image` without creating a thread. Read
+`capability-status` first and show the person the Provider, Model and any
+references. To hold that choice, send the Provider ID in `provider`, the
+Model ID in `model` and its non-secret status entry in `expected_provider`.
+Lever refuses a mismatch. A Model alone overrides only the Model on the
+selected Provider. Off refuses every override. A failed call never retries
+on another Provider.
+
+- `prompt` takes up to 16 KiB of UTF-8 text. `reference_images` takes up to
+  four absolute local paths to PNG, JPEG or WebP files, at most 16 MiB each
+  and 32 MiB combined. Lever opens regular files without following symbolic
+  links and checks every image before sending the request.
+- `aspect_ratio` accepts `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`,
+  `21:9`, `4:5` or `5:4`. Combine it with `size` of `auto`, `1K`, `2K` or
+  `4K`. Alternatively, specify just `size` as `square`, `landscape`,
+  `portrait` or dimensions such as `1024x1024` (64–4096 per side).
+  OpenAI Images receives explicit dimensions or a square, landscape or
+  portrait preset. Gemini receives the closest supported ratio and a size
+  tier when specified. Model support varies.
+- `output_path` is an optional absolute path to a new file. Use plain path
+  components without symbolic links. Lever creates missing folders with
+  mode `0700` and publishes with mode `0600` without replacing another file.
+  Without a path Lever chooses a name in its private `generated-images`
+  folder. Images must decode within 8,192 pixels per side and 33,554,432
+  pixels in total. The decoder also has a 128 MiB allocation limit, so
+  a high bit depth image can exceed the budget below those dimensions.
+  Output is limited to 20 MiB.
+- To cancel from another connection, give the original call a unique
+  `request_id` of 1–64 ASCII letters, digits, underscores, hyphens or dots,
+  with no leading dot. Send `cancel-capability` with that ID. Disconnecting
+  the original client or stopping all work also cancels pending generation.
+  Once publication starts, cancellation cannot undo the save. A request
+  waiting for a Provider key status refresh times out after five seconds.
+
+The `generated-image` reply includes `request_id`, `path`, `mime_type`,
+`width`, `height`, `bytes`, `sha256`, `provider` and `model`. Lever accepts
+only inline image bytes from the configured endpoint and never follows
+a redirect or downloads a URL from a response.
+
 #### `tasks`
 
 `crowbar-agent tasks THREAD` reads a thread's assignments. The person and

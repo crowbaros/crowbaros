@@ -17,6 +17,7 @@ impl Service {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         self.cancel_launches(None, None);
+        self.cancel_all_capabilities();
         let mut broadcasts = self.cancel_thread_actions(log);
         self.stop_project_actions(None, None);
         self.cancel_saved_starts();

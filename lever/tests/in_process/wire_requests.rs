@@ -112,6 +112,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProviderSecret { .. }
         | ClientRequest::RemoveProviderSecret { .. }
         | ClientRequest::SetCapabilities { .. }
+        | ClientRequest::GenerateImage(_)
+        | ClientRequest::CancelCapability(_)
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
@@ -537,6 +539,20 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetCapabilities {
             capabilities: CapabilitySettings::default(),
         },
+        ClientRequest::GenerateImage(crowbar_protocol::lever::GenerateImageRequest {
+            request_id: Some("cap-test".into()),
+            prompt: "A blue square".into(),
+            reference_images: Vec::new(),
+            aspect_ratio: Some("1:1".into()),
+            size: None,
+            output_path: None,
+            provider: None,
+            expected_provider: None,
+            model: None,
+        }),
+        ClientRequest::CancelCapability(crowbar_protocol::lever::CancelCapabilityRequest {
+            request_id: "cap-missing".into(),
+        }),
         ClientRequest::Waits {
             thread: None,
             watch: false,

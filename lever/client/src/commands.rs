@@ -6,12 +6,290 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, Reply, ReviewMembers, ReviewRequest, ThreadState,
+    CancelCapabilityRequest, CapabilityAvailability, CapabilityResolvedTarget, CapabilityTarget, ClientRequest,
+    ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply, ReviewMembers, ReviewRequest,
+    ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct GenerateImageArgs {
+    pub(crate) prompt: String,
+    pub(crate) reference_images: Vec<String>,
+    pub(crate) aspect_ratio: Option<String>,
+    pub(crate) size: Option<String>,
+    pub(crate) output_path: Option<String>,
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) json: bool,
+}
+
+fn resolve_cli_path(raw: &str) -> Result<String> {
+    let path = std::path::Path::new(raw);
+    if raw.ends_with('/') || matches!(raw.rsplit('/').next(), Some("" | "." | "..")) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "An image path must name a file.",
+        ));
+    }
+    let absolute = std::path::absolute(path)?;
+    absolute
+        .into_os_string()
+        .into_string()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "An image path must be valid UTF-8."))
+}
+
+pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::CapabilityStatus)?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::CapabilityStatus(status) = reply else {
+        return Ok(Ended::Failed);
+    };
+    if json {
+        let rendered = serde_json::to_string_pretty(&status)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        println!("{rendered}");
+        return Ok(Ended::Done);
+    }
+    if let Some(err) = status.settings_error.as_deref() {
+        eprintln!("crowbar-agent: settings error: {}", plain(err));
+    }
+    let ig = &status.image_generation;
+    let state_word = match ig.state {
+        CapabilityAvailability::Ready => "ready",
+        CapabilityAvailability::Unavailable => "unavailable",
+        CapabilityAvailability::Ambiguous => "ambiguous",
+        CapabilityAvailability::Off => "off",
+    };
+    println!("Image generation: {state_word}");
+    if let Some(target) = ig.resolved.as_ref() {
+        match target {
+            CapabilityResolvedTarget::Provider {
+                provider,
+                provider_name,
+                model,
+            } => println!(
+                "  Target: {} ({}) · {}",
+                plain(provider_name),
+                plain(provider),
+                plain(model)
+            ),
+            CapabilityResolvedTarget::Harness { instance, name } => {
+                println!("  Target: {} ({})", plain(name), plain(instance));
+            }
+        }
+    }
+    if let Some(reason) = ig.reason.as_deref() {
+        println!("  Note:   {}", plain(reason));
+    }
+    if !ig.harnesses.is_empty() {
+        println!("Image-capable harnesses:");
+        for harness in &ig.harnesses {
+            let state = if harness.ready { "ready" } else { "not ready" };
+            println!("  {} ({}, {state})", plain(&harness.name), plain(&harness.instance));
+        }
+    }
+    if ig.providers.is_empty() {
+        println!("Providers: none configured.");
+    } else {
+        println!("Providers:");
+        for provider in &ig.providers {
+            let enabled = if provider.enabled { "on" } else { "off" };
+            let key = provider.key_status.label();
+            let http_note = if provider.insecure_http_warning {
+                " [plain HTTP]"
+            } else {
+                ""
+            };
+            println!(
+                "  {} ({}, {enabled}, {key}) · {} · {}{http_note}",
+                plain(&provider.id),
+                provider.kind.as_str(),
+                plain(&provider.default_model),
+                plain(&provider.base_url),
+            );
+        }
+    }
+    Ok(Ended::Done)
+}
+
+fn select_disclosed_target(
+    status: &crowbar_protocol::lever::CapabilityStatus,
+    provider_override: Option<&str>,
+    model_override: Option<&str>,
+) -> std::result::Result<(String, String, String), String> {
+    let ig = &status.image_generation;
+    if ig.state == CapabilityAvailability::Off {
+        return Err(ig
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Image generation is off. Turn it on in Lever Settings.".to_string()));
+    }
+    let explicit_model = match model_override {
+        Some(raw) => {
+            if !crowbar_protocol::lever::is_valid_model_id(raw) {
+                return Err("Enter a valid Model ID.".to_string());
+            }
+            Some(raw)
+        }
+        None => None,
+    };
+    if let Some(req_id) = provider_override {
+        let Some(provider) = ig.providers.iter().find(|p| p.id == req_id) else {
+            return Err(format!("There is no configured Provider '{req_id}'."));
+        };
+        if !provider.enabled {
+            return Err(format!("Provider {} is switched off.", provider.name));
+        }
+        match provider.key_status {
+            ProviderKeyStatus::Locked => {
+                return Err(format!(
+                    "The keyring is locked. Unlock the desktop to use Provider {} for image generation.",
+                    provider.name
+                ));
+            }
+            ProviderKeyStatus::NotSet => {
+                return Err(format!("Provider {} has no API key set in the keyring.", provider.name));
+            }
+            ProviderKeyStatus::Set | ProviderKeyStatus::NotRequired => {}
+        }
+        let pinned_model = match &ig.configured {
+            CapabilityTarget::Provider { provider: p, model } if p == req_id => model.as_deref(),
+            _ => None,
+        };
+        let model = explicit_model
+            .or(pinned_model)
+            .unwrap_or(&provider.default_model)
+            .to_string();
+        return Ok((provider.id.clone(), provider.name.clone(), model));
+    }
+
+    match ig.resolved.as_ref() {
+        Some(CapabilityResolvedTarget::Provider {
+            provider,
+            provider_name,
+            model,
+        }) => {
+            let chosen_model = explicit_model.unwrap_or(model).to_string();
+            Ok((provider.clone(), provider_name.clone(), chosen_model))
+        }
+        Some(CapabilityResolvedTarget::Harness { instance, name }) => Err(format!(
+            "Harness {name} ({instance}) cannot run this request. Choose a direct image Provider in Lever Settings."
+        )),
+        None => Err(ig
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Image generation is unavailable.".to_string())),
+    }
+}
+
+pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -> Result<Ended> {
+    let mut reference_images = Vec::with_capacity(args.reference_images.len());
+    for raw in &args.reference_images {
+        reference_images.push(resolve_cli_path(raw)?);
+    }
+    let output_path = args.output_path.as_deref().map(resolve_cli_path).transpose()?;
+
+    let status_reply = match lever.request(&ClientRequest::CapabilityStatus) {
+        Ok(reply) => reply,
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+            eprintln!("crowbar-agent: cancelled image generation.");
+            return Ok(Ended::Stopped);
+        }
+        Err(err) => return Err(err),
+    };
+    if refused(&status_reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::CapabilityStatus(status) = status_reply else {
+        return Ok(Ended::Failed);
+    };
+    let (chosen_provider, chosen_name, chosen_model) =
+        match select_disclosed_target(&status, args.provider.as_deref(), args.model.as_deref()) {
+            Ok(target) => target,
+            Err(why) => {
+                eprintln!("crowbar-agent: {}", plain(&why));
+                return Ok(Ended::Failed);
+            }
+        };
+
+    let Some(expected) = status
+        .image_generation
+        .providers
+        .into_iter()
+        .find(|provider| provider.id == chosen_provider)
+    else {
+        eprintln!("crowbar-agent: The selected Provider is no longer configured.");
+        return Ok(Ended::Failed);
+    };
+
+    eprintln!(
+        "Generating image via {} ({}) · {} · {}",
+        plain(&chosen_name),
+        plain(&chosen_provider),
+        plain(&chosen_model),
+        plain(&expected.base_url)
+    );
+    if !reference_images.is_empty() {
+        let refs: Vec<String> = reference_images.iter().map(|p| plain(p).into_owned()).collect();
+        eprintln!("  References: {}", refs.join(", "));
+    }
+    if let Some(out) = output_path.as_deref() {
+        eprintln!("  Output:     {}", plain(out));
+    }
+
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let request_id = format!("cli-{}-{stamp}", std::process::id());
+    let request = ClientRequest::GenerateImage(GenerateImageRequest {
+        request_id: Some(request_id.clone()),
+        prompt: args.prompt.clone(),
+        reference_images,
+        aspect_ratio: args.aspect_ratio.clone(),
+        size: args.size.clone(),
+        output_path,
+        provider: Some(chosen_provider),
+        expected_provider: Some(Box::new(expected)),
+        model: Some(chosen_model),
+    });
+
+    let reply = match lever.request(&request) {
+        Ok(reply) => reply,
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+            let _ = lever.send(&ClientRequest::CancelCapability(CancelCapabilityRequest { request_id }));
+            eprintln!("crowbar-agent: requested cancellation. The image may already have been saved.");
+            return Ok(Ended::Stopped);
+        }
+        Err(err) => return Err(err),
+    };
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::GeneratedImage(result) = reply else {
+        return Ok(Ended::Failed);
+    };
+    if args.json {
+        let rendered = serde_json::to_string_pretty(&result)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        println!("{rendered}");
+    } else {
+        println!("Generated image: {}", plain(&result.path));
+        println!(
+            "  Format:   {} ({}x{}, {} bytes)",
+            plain(&result.mime_type),
+            result.width,
+            result.height,
+            result.bytes
+        );
+        println!("  SHA-256:  {}", plain(&result.sha256));
+        println!("  Provider: {} ({})", plain(&result.provider), plain(&result.model));
+    }
+    Ok(Ended::Done)
+}
 
 fn build_set_model_request(thread: &str, instance: Option<&str>, model: &str) -> ClientRequest {
     ClientRequest::SetModel {
@@ -1293,5 +1571,75 @@ mod tests {
             drop(lever);
             handle.join().unwrap();
         }
+    }
+
+    #[test]
+    fn generate_image_queries_status_first_and_pins_disclosed_provider_and_model() {
+        let ready_status = r#"{
+            "reply":"capability-status",
+            "image_generation":{
+                "state":"ready",
+                "configured":{"mode":"auto"},
+                "resolved":{"kind":"provider","provider":"local-images","provider_name":"Local Images","model":"gpt-image-1"},
+                "providers":[{
+                    "id":"local-images",
+                    "kind":"openai-images",
+                    "name":"Local Images",
+                    "base_url":"http://127.0.0.1:8080",
+                    "default_model":"gpt-image-1",
+                    "enabled":true,
+                    "key_status":"not-required"
+                }]
+            }
+        }"#;
+        let generated = r#"{
+            "reply":"generated-image",
+            "path":"/tmp/out.png",
+            "mime_type":"image/png",
+            "width":64,
+            "height":64,
+            "sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "bytes":123,
+            "provider":"local-images",
+            "model":"dall-e-3"
+        }"#;
+        let (mut lever, handle, _quiet) =
+            crate::connection::mock_lever_turns(vec![ready_status.to_string(), generated.to_string()]);
+        let args = GenerateImageArgs {
+            prompt: "A red circle".into(),
+            reference_images: Vec::new(),
+            aspect_ratio: Some("1:1".into()),
+            size: None,
+            output_path: Some("/tmp/out.png".into()),
+            provider: None,
+            model: Some("dall-e-3".into()),
+            json: true,
+        };
+        assert_eq!(generate_image(&mut lever, &args).unwrap(), Ended::Done);
+        drop(lever);
+        let sent = handle.join().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], ClientRequest::CapabilityStatus);
+        let ClientRequest::GenerateImage(req) = &sent[1] else {
+            panic!("expected GenerateImage");
+        };
+        let payload = serde_json::to_value(req).unwrap();
+        assert_eq!(payload["expected_provider"]["base_url"], "http://127.0.0.1:8080");
+        assert_eq!(req.provider.as_deref(), Some("local-images"));
+        assert_eq!(req.model.as_deref(), Some("dall-e-3"));
+
+        let off_status = r#"{
+            "reply":"capability-status",
+            "image_generation":{
+                "state":"off",
+                "configured":{"mode":"off"},
+                "reason":"Image generation is off."
+            }
+        }"#;
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(1, vec![off_status.to_string()]);
+        assert_eq!(generate_image(&mut lever, &args).unwrap(), Ended::Failed);
+        drop(lever);
+        let sent = handle.join().unwrap();
+        assert_eq!(sent, vec![ClientRequest::CapabilityStatus]);
     }
 }

@@ -288,6 +288,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ReviewTargets { .. }
         | WireReply::TitleModel { .. }
         | WireReply::CapabilityStatus(_)
+        | WireReply::GeneratedImage(_)
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }
@@ -781,6 +782,15 @@ pub(super) fn frame_error_to_anyhow(err: FrameError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_socket_image_result_is_not_a_drawer_event() {
+        let result = br#"{"reply":"generated-image","path":"/images/sample.png","mime_type":"image/png","width":32,"height":24,"sha256":"digest","bytes":256,"provider":"local","model":"image"}"#;
+        let message = decode_server_message(result).unwrap().unwrap();
+        let reply = message.into_event().unwrap_err();
+        assert!(matches!(reply, WireReply::GeneratedImage(_)));
+        assert!(agent_event_of_reply(reply).is_none());
+    }
 
     #[test]
     fn a_text_lever_sent_cut_short_ends_with_an_ellipsis() {

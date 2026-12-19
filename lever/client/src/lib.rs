@@ -123,6 +123,8 @@ pub fn run() -> ExitCode {
         Command::Waits => commands::waits(&mut lever),
         Command::EndWait { wait } => commands::end_wait(&mut lever, wait),
         Command::FreeModels { instance, enabled } => commands::free_models(&mut lever, instance.as_deref(), *enabled),
+        Command::CapabilityStatus { json } => commands::capability_status(&mut lever, *json),
+        Command::GenerateImage(args) => commands::generate_image(&mut lever, args),
         Command::Status => commands::status(&mut lever),
         Command::Login { .. } | Command::Help | Command::Version => Ok(Ended::Done),
     };

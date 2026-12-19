@@ -63,6 +63,10 @@ crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE
                                        # show or set how new threads start
 crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
 crowbar-agent status                   # Lever's status, what works, and what waits
+crowbar-agent capability-status [--json]
+crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
+              [--size S] [--output PATH] [--provider ID] [--model M]
+              [--json] "<prompt>"
 ```
 
 - **Starting in a folder.** Run `crowbar-agent "List the files"` from
@@ -359,6 +363,28 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 | 2 | The command line asks for nothing the client does |
 | 75 | Lever let the client go for falling behind, and the turn goes on: `--resume ID` picks it up |
 | 130 | Ctrl-C stopped the turn or left while waiting on Lever |
+
+## Generating and editing images
+
+Use `crowbar-agent capability-status` (also `crowbar-agent capabilities`)
+to see the selected image generator,
+configured Providers and any reason generation is unavailable. Choose a
+Provider and Model in Lever Settings or pass `--provider` and `--model` for
+one request. Off blocks requests even with an override.
+
+```sh
+crowbar-agent generate-image --aspect-ratio 16:9 --output coast.png "A rocky coast at dusk"
+crowbar-agent generate-image --reference coast.png "Make it a snowy morning"
+```
+
+These commands run without a chat thread. Before sending, the terminal
+shows the destination and the reference paths. Each `--reference` shares
+one local image with that destination. Use up to four. `--output` must
+name a new file. Omit it to let Lever keep the image in private storage.
+Press Ctrl-C to request cancellation. The image may already be saved if
+publication has started. Use `--json` for machine-readable results on
+standard output. See [Lever's image contract](../README.md#generate-image-and-cancel-capability)
+for size presets, limits and result fields.
 
 ## Finding Lever
 

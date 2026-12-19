@@ -4078,3 +4078,307 @@ fn resuming_a_thread_read_in_parts_with_long_texts_shows_all_of_it_oldest_first(
     assert_eq!(shown, asked, "every turn, oldest first");
     assert_eq!(resumed.out.matches(long.as_str()).count(), TURNS, "every answer whole");
 }
+
+#[test]
+fn terminal_client_queries_capability_status_and_generates_image_without_starting_a_thread() {
+    use base64::Engine as _;
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+        image::ImageBuffer::from_fn(24, 16, |x, y| image::Rgb([x as u8, y as u8, 120]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png_bytes = png.into_inner();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 2048];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]);
+        let content_len = head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut have = raw.len().saturating_sub(header_end);
+        while have < content_len {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            have += n;
+        }
+        let body = serde_json::to_vec(&json!({ "data": [{ "b64_json": b64 }] })).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.write_all(&body);
+    });
+
+    let mut lab = Lab::empty();
+    let settings_path = lab.directory.join("lever-settings.json");
+    let settings = json!({
+        "version": 3,
+        "instances": [],
+        "providers": [{
+            "id": "local-images",
+            "kind": "openai-images",
+            "name": "Local Images",
+            "base_url": format!("http://127.0.0.1:{port}"),
+            "default_model": "gpt-image-1",
+            "enabled": true
+        }],
+        "capabilities": {
+            "image_generation": { "mode": "auto" }
+        }
+    });
+    fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    let mut lever = Command::new(LEVER);
+    lever
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
+        .arg("--state")
+        .arg(lab.state())
+        .arg("--surface-socket")
+        .arg(lab.directory.join("surface"))
+        .args(["--shell-uid", &uid().to_string()])
+        .arg("--person-socket")
+        .arg(lab.directory.join("runtime/crowbar-lever/person"))
+        .args(["--person-uid", &uid().to_string()])
+        .arg("--settings")
+        .arg(&settings_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    lab.children.push(lever.spawn().expect("start lever"));
+    wait_for("person socket", || {
+        lab.directory.join("runtime/crowbar-lever/person").exists()
+    });
+
+    let status_out = lab.run(&["capabilities", "--json"], "");
+    assert_eq!(status_out.status, 0, "{}", status_out.err);
+    let status_json: Value = serde_json::from_str(&status_out.out).unwrap();
+    assert_eq!(status_json["image_generation"]["state"], "ready");
+    assert_eq!(status_json["image_generation"]["resolved"]["provider"], "local-images");
+
+    let out_file = lab.directory.join("cli-generated.png");
+    let gen_out = lab.run(
+        &[
+            "generate-image",
+            "--output",
+            out_file.to_str().unwrap(),
+            "--aspect-ratio",
+            "16:9",
+            "--json",
+            "A sunny mountain",
+        ],
+        "",
+    );
+    server.join().unwrap();
+    assert_eq!(gen_out.status, 0, "{}", gen_out.err);
+    assert!(
+        gen_out.err.contains("Local Images")
+            && gen_out.err.contains("local-images")
+            && gen_out.err.contains("gpt-image-1"),
+        "expected target disclosure on stderr: {}",
+        gen_out.err
+    );
+    let gen_json: Value = serde_json::from_str(&gen_out.out).unwrap();
+    assert_eq!(gen_json["path"], out_file.to_str().unwrap());
+    assert_eq!(gen_json["mime_type"], "image/png");
+    assert_eq!(gen_json["width"], 24);
+    assert_eq!(gen_json["height"], 16);
+    assert_eq!(gen_json["provider"], "local-images");
+    assert_eq!(gen_json["model"], "gpt-image-1");
+    assert_eq!(fs::read(&out_file).unwrap(), png_bytes);
+    assert_eq!(fs::metadata(&out_file).unwrap().permissions().mode() & 0o777, 0o600);
+
+    let list_out = lab.run(&["--list"], "");
+    assert_eq!(list_out.status, 0, "{}", list_out.err);
+    assert!(!list_out.out.contains("t-"), "expected zero threads: {}", list_out.out);
+}
+
+#[test]
+fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_provider_status() {
+    use base64::Engine as _;
+    use image::{ImageBuffer, ImageFormat, Rgb};
+    use std::io::Cursor;
+    use std::net::TcpListener;
+    use std::sync::Condvar;
+
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_fn(16, 16, |x, y| Rgb([x as u8, y as u8, 220]));
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let gate_srv = Arc::clone(&gate);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]);
+        let content_len = head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut have = raw.len().saturating_sub(header_end);
+        while have < content_len {
+            let n = stream.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            have += n;
+        }
+        let (lock, cvar) = &*gate_srv;
+        let mut st = lock.lock().unwrap();
+        st.0 = true;
+        cvar.notify_all();
+        while !st.1 {
+            st = cvar.wait(st).unwrap();
+        }
+        drop(st);
+        let body = serde_json::to_vec(&json!({ "data": [{ "b64_json": b64 }] })).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.write_all(&body);
+    });
+
+    let mut lab = Lab::empty();
+    let settings_path = lab.directory.join("lever-settings.json");
+    let settings = json!({
+        "version": 3,
+        "instances": [],
+        "providers": [
+            {
+                "id": "local-slow",
+                "kind": "openai-images",
+                "name": "Local Slow",
+                "base_url": format!("http://127.0.0.1:{port}"),
+                "default_model": "gpt-image-1",
+                "enabled": true
+            },
+            {
+                "id": "hosted-openai",
+                "kind": "openai-images",
+                "name": "Hosted OpenAI",
+                "api_key_secret": "API_KEY",
+                "enabled": true
+            }
+        ],
+        "capabilities": {
+            "image_generation": { "mode": "provider", "provider": "local-slow" }
+        }
+    });
+    fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    let mut lever = Command::new(LEVER);
+    lever
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
+        .arg("--state")
+        .arg(lab.state())
+        .arg("--surface-socket")
+        .arg(lab.directory.join("surface"))
+        .args(["--shell-uid", &uid().to_string()])
+        .arg("--person-socket")
+        .arg(lab.directory.join("runtime/crowbar-lever/person"))
+        .args(["--person-uid", &uid().to_string()])
+        .arg("--settings")
+        .arg(&settings_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    lab.children.push(lever.spawn().expect("start lever"));
+    wait_for("person socket", || {
+        lab.directory.join("runtime/crowbar-lever/person").exists()
+    });
+
+    let status_out = lab.run(&["capabilities", "--json"], "");
+    assert_eq!(status_out.status, 0, "{}", status_out.err);
+    let status_json: Value = serde_json::from_str(&status_out.out).unwrap();
+    assert_eq!(status_json["image_generation"]["state"], "ready");
+    assert_eq!(status_json["image_generation"]["providers"][1]["id"], "hosted-openai");
+    assert_eq!(status_json["image_generation"]["providers"][1]["key_status"], "locked");
+
+    let locked_gen = lab.run(
+        &["generate-image", "--provider", "hosted-openai", "Should fail locked"],
+        "",
+    );
+    assert_ne!(locked_gen.status, 0);
+    assert!(
+        locked_gen.err.contains("keyring is locked"),
+        "expected locked refusal: {}",
+        locked_gen.err
+    );
+
+    let out_file = lab.directory.join("cancelled-cli.png");
+    let mut running =
+        Running::start(lab.agent(&["generate-image", "--output", out_file.to_str().unwrap(), "Slow sunrise"]));
+    running.wait_for_err("Local Slow (local-slow) · gpt-image-1");
+
+    let (lock, cvar) = &*gate;
+    let mut st = lock.lock().unwrap();
+    while !st.0 {
+        st = cvar.wait(st).unwrap();
+    }
+    drop(st);
+
+    running.signal(libc::SIGINT);
+    assert_eq!(running.ended(), 130);
+    let message = running.err.lock().unwrap().clone();
+    assert!(message.contains("requested cancellation"), "{message}");
+    assert!(message.contains("may already have been saved"), "{message}");
+
+    let mut st = lock.lock().unwrap();
+    st.1 = true;
+    cvar.notify_all();
+    drop(st);
+    server.join().unwrap();
+
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!out_file.exists(), "late HTTP response must not write output file");
+
+    let after_status = lab.run(&["capabilities", "--json"], "");
+    assert_eq!(after_status.status, 0, "{}", after_status.err);
+}

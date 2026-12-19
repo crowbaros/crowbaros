@@ -1753,9 +1753,11 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
 - **`deny.toml` restricts crates from outside the workspace.** Each
   `wrappers` list for `gpui-pre`, `ureq`, `backhand`, `liblzma` and `ruzstd`
   must match the direct workspace dependencies on that crate. Only
-  `crowbar-vendor-apps` and `crowbar-transfer` may use `ureq`. The installer
-  fetches releases. The LocalSend engine registers with a nearby device
-  over HTTPS, pins its certificate and disables proxies and redirects.
+  `crowbar-vendor-apps`, `crowbar-transfer` and `crowbar-lever` may use
+  `ureq`. The installer fetches releases. The LocalSend engine registers with
+  a nearby device over HTTPS, pins its certificate and disables proxies and
+  redirects. Lever calls configured direct Providers on cancellable workers
+  with redirects disabled. Only a worker reads the selected API key.
 - **Public Omarchy imports use Base's `curl`.** Only `crowbar-actions`
   starts it, for bounded HTTPS reads from GitHub's API and raw file
   host at one revision. The reader clears the environment, disables
@@ -1771,8 +1773,8 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   launcher, root helper and Lever cannot link the installer. The installer
   is a library. `crowbar vendor-apps` installs vendor apps at a terminal.
   The resolved graph check restricts the installer's three archive crates
-  to programs that link it and restricts `ureq` to those programs, the
-  transfer engine and its service. The `crowbar` command names the archive
+  to programs that link it and restricts `ureq` to those programs, Lever,
+  the transfer engine and its service. The `crowbar` command names the archive
   crates directly only in tests that pack releases to install from.
 
 ### The root helper's closure

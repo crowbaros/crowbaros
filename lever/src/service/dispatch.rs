@@ -280,6 +280,16 @@ impl Service {
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
         }
+        if matches!(
+            request,
+            ClientRequest::CapabilityStatus | ClientRequest::GenerateImage(_) | ClientRequest::CancelCapability(_)
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can invoke capability operations on this socket.",
+            );
+        }
         if matches!(request, ClientRequest::ForkThread(_))
             && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
@@ -442,6 +452,8 @@ impl Service {
             ClientRequest::SetCapabilities { capabilities } => {
                 self.capabilities().handle_set_capabilities(peer_id, capabilities, log)
             }
+            ClientRequest::GenerateImage(request) => self.handle_generate_image(peer_id, request),
+            ClientRequest::CancelCapability(request) => self.handle_cancel_capability(request),
             ClientRequest::MakeProject {
                 thread,
                 name,
@@ -710,6 +722,8 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-project-start"
         | "set-delegation"
         | "set-title-model"
+        | "generate-image"
+        | "cancel-capability"
         | "add-instance"
         | "update-instance"
         | "instance-revision"

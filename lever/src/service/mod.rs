@@ -3,6 +3,7 @@
 //! concurrent threads, discovery, catalog caching, and Lever's wire messages.
 
 mod action_worker;
+mod capabilities;
 mod captures;
 mod catalog;
 mod compaction;
@@ -1482,6 +1483,7 @@ impl Service {
         let root_ask_timeout = self.root_asks.next_timeout();
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         let title_timeout = self.titles.next_timeout();
+        let capability_timeout = self.pending_actions.next_capability_timeout();
         [
             retry,
             stop,
@@ -1493,6 +1495,7 @@ impl Service {
             root_ask_timeout,
             fulcrum_reconnect,
             title_timeout,
+            capability_timeout,
         ]
         .into_iter()
         .flatten()
@@ -1515,6 +1518,43 @@ impl Service {
     fn cancel_peer_work(&mut self, peer_id: u64, why: &str) {
         self.captures.cancel_for_peer(peer_id, why);
         self.pending_actions.cancel_peer(peer_id);
+    }
+
+    fn store_dir(&self) -> Option<PathBuf> {
+        self.store.path().parent().map(Path::to_path_buf)
+    }
+
+    fn defer_capability_request(
+        &mut self,
+        peer_id: u64,
+        request: crowbar_protocol::lever::GenerateImageRequest,
+    ) -> Result<(), crate::image_gen::ImageGenError> {
+        self.pending_actions.defer_capability(peer_id, request)
+    }
+
+    fn take_deferred_capability_requests(&mut self) -> Vec<(u64, crowbar_protocol::lever::GenerateImageRequest)> {
+        self.pending_actions.take_deferred_capabilities()
+    }
+
+    fn start_image_generation_worker(
+        &mut self,
+        job: action_worker::CapabilityJob,
+    ) -> Result<String, crate::image_gen::ImageGenError> {
+        self.pending_actions.start_image_generation(job)
+    }
+
+    fn cancel_capability_worker(&mut self, request_id: &str) -> bool {
+        if let Some(reply) = self.pending_actions.cancel_capability(request_id) {
+            self.peers.keep_reply(reply);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel_all_capabilities(&mut self) {
+        let replies = self.pending_actions.cancel_all_capabilities();
+        self.peers.keep_replies(replies);
     }
 
     fn disconnected_tools(&mut self) -> Vec<u64> {
