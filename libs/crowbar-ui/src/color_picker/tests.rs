@@ -135,6 +135,43 @@ fn gray_retains_hue_and_the_strip_accepts_fine_coarse_and_page_steps(cx: &mut Te
     assert!((edge.chroma - max_srgb_chroma(edge.lightness, 41.)).abs() < 1e-8);
 }
 
+#[test]
+fn syncing_display_primaries_places_the_cursor_inside_the_gamut_without_changing_rgb() {
+    use crowbar_theme::editing::{SrgbGamut, oklch_to_rgb};
+    for rgb in [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff] {
+        let c = Selection::default().sync(rgb);
+        assert!(SrgbGamut::new(c.lightness, c.hue).contains(c.chroma), "{rgb:06x}");
+        assert_eq!(oklch_to_rgb(c.lightness, c.chroma, c.hue).rgb, rgb);
+    }
+}
+
+#[test]
+fn blue_stays_selectable_beyond_the_first_edge_and_arrows_can_cross_the_gap() {
+    let step = |color: Selection, key| color.step(Part::Plane, key, Modifiers::none()).unwrap();
+    for rgb in [0x000080, 0x0000ff, 0x0022ff] {
+        let blue = Selection::default().sync(rgb);
+        let first = max_srgb_chroma(blue.lightness, blue.hue);
+        assert!(blue.chroma > first);
+        let edge = step(blue, "end");
+        assert_eq!(edge.rgb, rgb);
+        let darker = step(blue, "down");
+        assert!(darker.lightness < blue.lightness);
+        assert!((darker.chroma - blue.chroma).abs() < 0.01);
+        assert!((darker.hue - blue.hue).abs() < 1e-8);
+        let gray = step(blue, "home");
+        assert_eq!(step(gray, "end").rgb, rgb);
+        let mut cursor = gray;
+        for _ in 0..200 {
+            cursor = step(cursor, "right");
+        }
+        assert_eq!(cursor.rgb, rgb);
+        for _ in 0..200 {
+            cursor = step(cursor, "left");
+        }
+        assert!(cursor.chroma < 1e-8);
+    }
+}
+
 #[gpui::test]
 fn the_hue_rail_preserves_lightness_and_cancels_an_interrupted_drag(cx: &mut TestAppContext) {
     let (editor, cx) = fixture(cx);

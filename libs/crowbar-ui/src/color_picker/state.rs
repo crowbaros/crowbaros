@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::editing::{MAX_CHROMA, max_srgb_chroma, oklch_to_rgb, rgb_to_oklch};
+use crowbar_theme::editing::{MAX_CHROMA, SrgbGamut, oklch_to_rgb, rgb_to_oklch};
 use gpui::{Bounds, Modifiers, Pixels, Point};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,22 +26,23 @@ impl Selection {
         Self {
             rgb,
             lightness,
-            chroma,
+            chroma: SrgbGamut::new(lightness, hue).clamp(chroma),
             hue: if chroma < 1e-7 { self.hue } else { hue },
         }
     }
 
-    fn clamped(self) -> Self {
-        let hue = self.hue.clamp(0., 360.);
-        let lightness = self.lightness.clamp(0., 1.);
-        let chroma = self.chroma.clamp(0., max_srgb_chroma(lightness, hue));
-        let rgb = oklch_to_rgb(lightness, chroma, hue).rgb;
+    fn at_chroma(self, chroma: f64) -> Self {
         Self {
-            rgb,
-            lightness,
+            rgb: oklch_to_rgb(self.lightness, chroma, self.hue).rgb,
             chroma,
-            hue,
+            ..self
         }
+    }
+
+    fn clamped(mut self) -> Self {
+        self.hue = self.hue.clamp(0., 360.);
+        self.lightness = self.lightness.clamp(0., 1.);
+        self.at_chroma(SrgbGamut::new(self.lightness, self.hue).clamp(self.chroma))
     }
 
     pub(super) fn step(mut self, part: Part, key: &str, modifiers: Modifiers) -> Option<Self> {
@@ -50,8 +51,11 @@ impl Selection {
         }
         let step = if modifiers.shift { 10. } else { 1. };
         match (part, key) {
-            (Part::Plane, "left") => self.chroma -= 0.002 * step,
-            (Part::Plane, "right") => self.chroma += 0.002 * step,
+            (Part::Plane, "left" | "right") => {
+                let delta = if key == "left" { -0.002 } else { 0.002 };
+                let gamut = SrgbGamut::new(self.lightness, self.hue);
+                return Some(self.at_chroma(gamut.step(self.chroma, delta * step)));
+            }
             (Part::Plane, "down") => self.lightness -= 0.01 * step,
             (Part::Plane, "up") => self.lightness += 0.01 * step,
             (Part::Plane, "home") => self.chroma = 0.,

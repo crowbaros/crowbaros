@@ -284,7 +284,7 @@ impl ColorPlan {
 }
 
 /// Row-major sRGB pixels and masks. The top left is white, the bottom left black.
-/// Beyond the gamut edge each row repeats its last selectable color.
+/// Outside sRGB each row repeats the nearest selectable color.
 pub struct ColorPlane {
     pub rgba: Vec<u8>,
     pub in_gamut: Vec<bool>,
@@ -308,17 +308,27 @@ impl ColorPlane {
         let mut tints = HashMap::new();
         for y in 0..height {
             let lightness = 1. - y as f64 / height.saturating_sub(1).max(1) as f64;
-            let limit = hue.limit(lightness);
-            let edge = srgb(hue.linear(lightness, limit));
-            let edge_passes = targets.check(edge, &mut tints);
+            let gamut = hue.gamut(lightness);
+            let mut edge = None;
+            let mut sample = |c| {
+                let rgb = srgb(hue.linear(lightness, c));
+                (rgb, targets.check(rgb, &mut tints))
+            };
             for x in 0..width {
                 let chroma = MAX_CHROMA * x as f64 / width.saturating_sub(1).max(1) as f64;
-                let fits = chroma <= limit;
+                let fits = gamut.contains(chroma);
                 let (color, passes) = if fits {
-                    let rgb = srgb(hue.linear(lightness, chroma));
-                    (rgb, targets.check(rgb, &mut tints))
+                    sample(chroma)
                 } else {
-                    (edge, edge_passes)
+                    let c = gamut.clamp(chroma);
+                    match edge {
+                        Some((key, value)) if key == c.to_bits() => value,
+                        _ => {
+                            let value = sample(c);
+                            edge = Some((c.to_bits(), value));
+                            value
+                        }
+                    }
                 };
                 let (r, g, b) = rgb_components(color);
                 let i = plane.passes.len();

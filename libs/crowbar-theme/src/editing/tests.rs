@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorPlan, ColorPlane, ContrastTargets, MAX_CHROMA, Role, Vision, formats::Hue, max_srgb_chroma, measurements,
-    oklch_to_rgb, rgb_to_oklch,
+    ColorPlan, ColorPlane, ContrastTargets, MAX_CHROMA, Role, SrgbGamut, Vision, formats::Hue, max_srgb_chroma,
+    measurements, oklch_to_rgb, rgb_to_oklch,
 };
 use crate::{Appearance, builtin, color::Rgb, contrast_ratio, from_rgb};
 use proptest::prelude::*;
@@ -17,6 +17,8 @@ proptest! {
         let result = oklch_to_rgb(l, c, h);
         prop_assert_eq!(result.rgb, rgb);
         prop_assert!(!result.gamut_mapped);
+        let cursor = SrgbGamut::new(l, h).clamp(c);
+        prop_assert_eq!(oklch_to_rgb(l, cursor, h).rgb, rgb);
     }
 
     #[test]
@@ -50,12 +52,37 @@ proptest! {
         prop_assert!(fits(max * t));
         prop_assert!(fits(max));
         prop_assert!(!fits(max + 1e-8));
-        prop_assert_eq!(oklch_to_rgb(l, MAX_CHROMA, h).rgb, oklch_to_rgb(l, max, h).rgb);
+        let outer = SrgbGamut::new(l, h).clamp(MAX_CHROMA);
+        prop_assert!(outer >= max && fits(outer));
+        prop_assert!(!fits(outer + 1e-8));
+        let above = outer + 1e-8 + (MAX_CHROMA - outer) * t;
+        prop_assert!(!fits(above));
+        prop_assert_eq!(oklch_to_rgb(l, MAX_CHROMA, h).rgb, oklch_to_rgb(l, outer, h).rgb);
+    }
+
+    #[test]
+    fn clamping_preserves_every_valid_chroma_and_finds_the_nearest_edge(
+        l in 0.0001..0.9999f64, h in prop_oneof![0.0..360.0f64, 264.0..264.25f64],
+        c in 0.0..=MAX_CHROMA, t in 0.0..0.99999f64,
+    ) {
+        let gamut = SrgbGamut::new(l, h);
+        let hue = Hue::new(h);
+        let fits = |c| hue.linear(l, c).iter().all(|v| (0.0..=1.0).contains(v));
+        let nearest = gamut.clamp(c);
+        prop_assert_eq!(gamut.contains(c), fits(c));
+        prop_assert!(fits(nearest));
+        prop_assert_eq!(gamut.clamp(nearest).to_bits(), nearest.to_bits());
+        if fits(c) {
+            prop_assert_eq!(nearest.to_bits(), c.to_bits());
+        } else {
+            let closer = (nearest - c).abs() * t;
+            prop_assert!(!fits(c - closer) && !fits(c + closer));
+        }
     }
 }
 
 #[test]
-fn the_plane_stops_at_the_first_edge_near_saturated_blue() {
+fn the_first_edge_bounds_a_continuous_interval_near_saturated_blue() {
     for h in [264.05, 264.12, 264.2] {
         let hue = Hue::new(h);
         for y in 1..100 {
@@ -73,10 +100,34 @@ fn the_plane_stops_at_the_first_edge_near_saturated_blue() {
 }
 
 #[test]
+fn the_gamut_mask_includes_the_second_interval_near_blue() {
+    let degrees = 264.15;
+    let hue = Hue::new(degrees);
+    let plane = ColorPlane::render(401, 101, degrees, &ContrastTargets::default());
+    let mut beyond = 0;
+    for y in 1..100 {
+        let l = 1. - y as f64 / 100.;
+        let first = max_srgb_chroma(l, degrees);
+        for x in 0..401 {
+            let c = MAX_CHROMA * x as f64 / 400.;
+            let fits = hue.linear(l, c).iter().all(|v| (0.0..=1.0).contains(v));
+            let i = y * 401 + x;
+            assert_eq!(plane.in_gamut[i], fits, "{l} {c}");
+            if fits && c > first {
+                beyond += 1;
+                let [r, g, b, _] = plane.rgba.as_chunks::<4>().0[i];
+                assert_eq!(from_rgb(r, g, b), oklch_to_rgb(l, c, degrees).rgb);
+            }
+        }
+    }
+    assert!(beyond > 0);
+}
+
+#[test]
 fn each_plane_pixel_and_boundary_agree_with_wcag_in_both_directions() {
     let backgrounds = [(0x030508, 4.5), (0xf4f7f9, 3.)];
     for vision in Vision::ALL {
-        for hue in [0., 120., 230., 359.] {
+        for hue in [0., 120., 230., 264.15, 359.] {
             let targets = ContrastTargets::against(backgrounds, vision);
             let plane = ColorPlane::render(89, 77, hue, &targets);
             assert_eq!(plane.rgba.len(), 89 * 77 * 4);
@@ -85,11 +136,11 @@ fn each_plane_pixel_and_boundary_agree_with_wcag_in_both_directions() {
                 let (x, y) = (i % 89, i / 89);
                 let l = 1. - y as f64 / 76.;
                 let c = MAX_CHROMA * x as f64 / 88.;
-                let limit = max_srgb_chroma(l, hue);
+                let gamut = SrgbGamut::new(l, hue);
                 let rgb = from_rgb(r, g, b);
                 assert_eq!(alpha, 255);
-                assert_eq!(plane.in_gamut[i], c <= limit);
-                assert_eq!(rgb, oklch_to_rgb(l, c.min(limit), hue).rgb);
+                assert_eq!(plane.in_gamut[i], gamut.contains(c));
+                assert_eq!(rgb, oklch_to_rgb(l, gamut.clamp(c), hue).rgb);
                 assert_eq!(
                     plane.passes[i],
                     backgrounds

@@ -437,8 +437,10 @@ Right by group. Home and End go to the first and last roles. Press Enter
 to edit. A narrow window shows the list and editor one at a time.
 
 In the OKLCH plane, move up for more lightness and right for more chroma.
-The muted area lies outside sRGB. The cursor stops at its edge. The strip
-below sets hue, which the picker remembers even when you move to gray.
+The muted area lies outside sRGB. The cursor snaps to the nearest edge.
+Near saturated blue, the arrows can skip a narrow gap between two
+selectable ranges. The strip below sets hue, which the picker remembers
+even when you move to gray.
 The line separates colors that meet all of the role’s contrast targets
 from those that miss one or more. It follows **Vision**.
 

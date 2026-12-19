@@ -180,27 +180,48 @@ impl Hue {
         ]
     }
 
-    pub(super) fn limit(&self, lightness: f64) -> f64 {
+    pub(super) fn gamut(&self, lightness: f64) -> SrgbGamut {
         if lightness <= 0. || lightness >= 1. {
-            return 0.;
+            return SrgbGamut(vec![(0., 0.)]);
         }
-        let fits = |c| self.linear(lightness, c).iter().all(|v| (0.0..=1.0).contains(v));
-        let mut lo = 0.;
-        let mut hi = MAX_CHROMA;
-        for extremum in self.channel_extrema(lightness) {
-            if extremum > 0. && extremum < hi && !fits(extremum) {
-                hi = extremum;
-            }
-        }
-        for _ in 0..26 {
-            let mid = f64::midpoint(lo, hi);
-            if fits(mid) {
-                lo = mid;
+        let mut stops = vec![0., MAX_CHROMA];
+        stops.extend(self.channel_extrema(lightness).filter(|&c| c > 0. && c < MAX_CHROMA));
+        stops.sort_unstable_by(f64::total_cmp);
+        let mut ranges = Vec::new();
+        for &[lo, hi] in stops.array_windows() {
+            let Some((start, end)) = self.monotone_range(lightness, lo, hi) else {
+                continue;
+            };
+            if let Some((_, last)) = ranges.last_mut()
+                && start <= *last
+            {
+                *last = end;
             } else {
-                hi = mid;
+                ranges.push((start, end));
             }
         }
-        lo
+        SrgbGamut(ranges)
+    }
+
+    fn monotone_range(&self, lightness: f64, mut start: f64, mut end: f64) -> Option<(f64, f64)> {
+        for i in 0..3 {
+            let channel = |c| self.linear(lightness, c)[i];
+            let (low, high) = if channel(start) < channel(end) {
+                (&mut start, &mut end)
+            } else {
+                (&mut end, &mut start)
+            };
+            if channel(*low) > 1. || channel(*high) < 0. {
+                return None;
+            }
+            if channel(*low) < 0. {
+                *low = edge(*high, *low, |c| channel(c) >= 0.);
+            }
+            if channel(*high) > 1. {
+                *high = edge(*low, *high, |c| channel(c) <= 1.);
+            }
+        }
+        Some((start, end))
     }
 
     fn channel_extrema(&self, lightness: f64) -> impl Iterator<Item = f64> {
@@ -209,16 +230,68 @@ impl Hue {
         let linear = Self::channels(self.0);
         (0..3).flat_map(move |i| {
             let (a, b, c) = (cubic[i], square[i], linear[i]);
-            let root = (b * b - a * c).sqrt();
-            [lightness * (-b - root) / a, lightness * (-b + root) / a]
+            let q = -b - (b * b - a * c).sqrt().copysign(b);
+            [lightness * q / a, lightness * c / q]
         })
     }
 }
 
+fn edge(mut inside: f64, mut outside: f64, fits: impl Fn(f64) -> bool) -> f64 {
+    for _ in 0..40 {
+        let mid = f64::midpoint(inside, outside);
+        if fits(mid) {
+            inside = mid;
+        } else {
+            outside = mid;
+        }
+    }
+    inside
+}
+
+/// The selectable chroma intervals at one lightness and hue. Near blue, sRGB can
+/// include a second interval beyond a gap where the red channel is negative.
+pub struct SrgbGamut(Vec<(f64, f64)>);
+
+impl SrgbGamut {
+    pub fn new(lightness: f64, hue: f64) -> Self {
+        Hue::new(hue).gamut(lightness)
+    }
+
+    pub fn contains(&self, chroma: f64) -> bool {
+        self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&chroma))
+    }
+
+    fn neighbors(&self, chroma: f64) -> (f64, f64) {
+        let mut previous = 0.;
+        for &(start, end) in &self.0 {
+            if chroma < start {
+                return (previous, start);
+            }
+            if chroma <= end {
+                return (chroma, chroma);
+            }
+            previous = end;
+        }
+        (previous, previous)
+    }
+
+    /// The nearest displayable chroma, preserving both lightness and hue.
+    pub fn clamp(&self, chroma: f64) -> f64 {
+        let (lo, hi) = self.neighbors(chroma);
+        if chroma - lo <= hi - chroma { lo } else { hi }
+    }
+
+    /// Step across any gap in the direction of travel.
+    pub fn step(&self, chroma: f64, delta: f64) -> f64 {
+        let (lo, hi) = self.neighbors(chroma + delta);
+        if delta > 0. { hi } else { lo }
+    }
+}
+
 /// Chroma at the first sRGB edge from neutral for lightness in 0–1 and hue in degrees.
-/// A channel can cross zero twice near blue. Only the continuous interval is draggable.
+/// Use `SrgbGamut` to include disconnected colors near blue.
 pub fn max_srgb_chroma(lightness: f64, hue: f64) -> f64 {
-    Hue::new(hue).limit(lightness)
+    SrgbGamut::new(lightness, hue).0.first().map_or(0., |&(_, end)| end)
 }
 
 /// Convert OKLCH to sRGB, allowing for rounding of the editor's decimal channels.
@@ -230,7 +303,7 @@ pub fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
         rgb: srgb(if fits {
             linear
         } else {
-            hue.linear(lightness, hue.limit(lightness))
+            hue.linear(lightness, hue.gamut(lightness).neighbors(chroma).0)
         }),
         gamut_mapped: !fits,
     }
