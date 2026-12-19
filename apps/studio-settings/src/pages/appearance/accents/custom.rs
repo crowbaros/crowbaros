@@ -2,7 +2,6 @@
 
 use super::{AppearanceState, CUSTOM, Controls, Palette, Settings, Tools, swatches};
 use crowbar_theme::{
-    editing::ContrastTargets,
     personalization::{Accent, Accents},
     store::DesignKey,
 };
@@ -232,13 +231,10 @@ impl Custom {
                 )
             })
             .when_some(colors.filter(|_| !state.displayed().studio), |d, colors| {
-                d.child(self.picker.expanded(
-                    session.color.rgb(),
-                    ContrastTargets::accent(colors),
-                    p,
-                    window,
-                    cx.listener(Self::pick),
-                ))
+                d.child(
+                    self.picker
+                        .expanded(session.color.rgb(), Some(colors), p, window, cx.listener(Self::pick)),
+                )
             })
     }
 }

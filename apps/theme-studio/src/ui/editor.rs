@@ -8,7 +8,7 @@ use super::{
     StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
 };
 use crowbar_actions::appearance::drafts::{ImportReport, PICTURE_LIMIT};
-use crowbar_theme::editing::{ColorFormat, ContrastTargets, Link, Role as Ink};
+use crowbar_theme::editing::{ColorFormat, Link, Role as Ink, measurements};
 use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
@@ -19,6 +19,50 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
         .text_size(p.interface.px(15.))
         .font_weight(p.interface.emphasis())
         .child(text.into())
+}
+
+fn accent_result(p: UiPalette, colors: &crowbar_theme::ThemeColors) -> Option<Stateful<Div>> {
+    let worst = measurements(colors)
+        .into_iter()
+        .filter(|pair| pair.ink == Ink::Accent)
+        .map(|pair| pair.contrast)
+        .min_by(|a, b| a.ratio().total_cmp(&b.ratio()))?;
+    let hex = crowbar_theme::hex(colors.accent);
+    let ratio = (worst.ratio() * 100.).floor() / 100.;
+    let (status, badge) = if worst.passes() {
+        ("Passes contrast", p.icon(Icon::Check, compact::signal(p), 14.))
+    } else {
+        ("Below target", p.icon(Icon::Info, p.danger, 14.))
+    };
+    Some(
+        div()
+            .id("theme-accent-contrast")
+            .role(Role::Status)
+            .aria_label(format!("Theme accent {hex} · {ratio:.2}:1 · {status}"))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .text_size(p.interface.px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child("Theme accent")
+                    .child(compact::color_sample(p, colors.accent).size(px(14.)).rounded_full())
+                    .child(div().font(p.mono.font()).child(hex)),
+            )
+            .child(
+                div().flex().items_center().gap_1().child(badge).child(
+                    div()
+                        .font(p.mono.font())
+                        .child(format!("{ratio:.2}:1 / {:.1}:1", worst.minimum)),
+                ),
+            )
+            .tooltip(move |w, cx| Tooltip::new(worst.to_string()).build(w, cx)),
+    )
 }
 
 fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<Div> {
@@ -444,7 +488,9 @@ impl Studio {
                 )
             }),
         );
-        let result = draft.colors().accent;
+        let colors = draft.colors();
+        let result = if custom { draft.accent.rgb() } else { colors.accent };
+        let label = if custom { "Sample" } else { "Theme accent" };
         let linked = draft.plan.link(draft.variant, Ink::Accent) == Link::Linked;
         let edit = self
             .control(
@@ -486,32 +532,35 @@ impl Studio {
                     div()
                         .id("resulting-accent")
                         .role(Role::Status)
-                        .aria_label(format!("Theme accent {}", crowbar_theme::hex(result)))
+                        .aria_label(format!("{label} {}", crowbar_theme::hex(result)))
                         .flex()
                         .gap_1()
                         .items_center()
+                        .when(custom && !narrow, |d| d.child("Sample"))
                         .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
                         .font(p.mono.font())
                         .text_size(p.mono.px(12.))
                         .text_color(rgb(p.muted))
                         .child(crowbar_theme::hex(result))
-                        .tooltip(|w, cx| Tooltip::new("Accent used by the theme").build(w, cx)),
+                        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx)),
                 ),
             )
             .child(accents)
             .when(custom && self.interactive(), |d| {
+                let surfaces = self.design.as_ref().filter(|_| linked).map(Draft::colors);
                 d.child(
                     self.colors
                         .picker
                         .expanded(
                             draft.accent.rgb(),
-                            ContrastTargets::accent(&draft.colors()),
+                            surfaces.as_ref(),
                             p,
                             w,
                             cx.listener(Studio::pick_color),
                         )
                         .key_context("ThemeStudioColors"),
                 )
+                .children(accent_result(p, &colors))
             })
             .when(!linked, |d| {
                 d.child(

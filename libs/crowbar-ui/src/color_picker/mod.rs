@@ -9,7 +9,7 @@ use self::{
     state::{Drag, Part, Selection},
 };
 use crate::{Icon, UiPalette, scroll};
-use crowbar_theme::{editing::ContrastTargets, hex};
+use crowbar_theme::{ThemeColors, editing::ContrastTargets, hex};
 use gpui::{
     App, CursorStyle, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Role, Stateful, Window, canvas, div, prelude::*, px, rgb, transparent_black,
@@ -28,6 +28,11 @@ pub enum ColorPick {
 }
 
 type Listener = Rc<dyn Fn(&ColorPick, &mut Window, &mut App)>;
+
+enum Guide<'a> {
+    Role(ContrastTargets),
+    Sample(Option<&'a ThemeColors>),
+}
 
 struct Controls {
     plane: FocusHandle,
@@ -82,13 +87,40 @@ impl ColorPicker {
         window: &Window,
         on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
     ) -> Div {
+        self.controls(color, Guide::Role(targets), p, window, Rc::new(on_pick))
+    }
+
+    /// Compare the sample with the active surfaces. Pass None when the accent is set separately.
+    pub fn expanded(
+        &self,
+        color: u32,
+        surfaces: Option<&ThemeColors>,
+        p: UiPalette,
+        window: &Window,
+        on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        self.controls(color, Guide::Sample(surfaces), p, window, Rc::new(on_pick))
+            .id("custom-accent-picker")
+            .role(Role::Group)
+            .aria_label("Custom accent")
+            .max_w(px(448.))
+    }
+
+    fn controls(&self, color: u32, guide: Guide<'_>, p: UiPalette, window: &Window, listener: Listener) -> Div {
         if !self.dragging() {
             self.0.selection.set(self.0.selection.get().sync(color));
         }
         let selection = self.0.selection.get();
-        let listener: Listener = Rc::new(on_pick);
+        let (targets, labels) = match guide {
+            Guide::Role(targets) => (targets, Some(("Passes contrast", "Below target"))),
+            Guide::Sample(Some(colors)) => (
+                ContrastTargets::accent(colors),
+                Some(("Sample meets 4.5:1", "Sample below 4.5:1")),
+            ),
+            Guide::Sample(None) => (ContrastTargets::default(), None),
+        };
         let pass = targets.passes(selection.rgb);
-        let status = if pass { "Passes contrast" } else { "Below target" };
+        let status = labels.map(|(yes, no)| if pass { yes } else { no });
         let value = format!(
             "L {:.0}%  C {:.3}  H {:.0}°",
             selection.lightness * 100.,
@@ -98,7 +130,7 @@ impl ColorPicker {
         let readout = div()
             .id("picker-readout")
             .role(Role::Status)
-            .aria_label(format!("{value} · {status}"))
+            .aria_label(status.map_or_else(|| value.clone(), |label| format!("{value} · {label}")))
             .flex()
             .flex_wrap()
             .gap_x_2()
@@ -107,18 +139,20 @@ impl ColorPicker {
             .text_color(rgb(p.muted))
             .text_size(p.interface.px(12.))
             .child(div().font(p.mono.font()).text_size(p.mono.px(11.)).child(value))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(if pass {
-                        p.icon(Icon::Check, p.text, 13.)
-                    } else {
-                        p.icon(Icon::Info, p.danger, 13.)
-                    })
-                    .child(status),
-            );
+            .when_some(status, |d, status| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(if pass {
+                            p.icon(Icon::Check, p.text, 13.)
+                        } else {
+                            p.icon(Icon::Info, p.danger, 13.)
+                        })
+                        .child(status),
+                )
+            });
         div()
             .w_full()
             .min_w_0()
@@ -129,22 +163,6 @@ impl ColorPicker {
             .child(self.slider(Part::Plane, targets, p, window, listener.clone()))
             .child(self.slider(Part::Hue, ContrastTargets::default(), p, window, listener))
             .child(readout)
-    }
-
-    /// An expandable custom accent panel, constrained on wide Settings pages.
-    pub fn expanded(
-        &self,
-        color: u32,
-        targets: ContrastTargets,
-        p: UiPalette,
-        window: &Window,
-        on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        self.inline(color, targets, p, window, on_pick)
-            .id("custom-accent-picker")
-            .role(Role::Group)
-            .aria_label("Custom accent")
-            .max_w(px(448.))
     }
 
     fn slider(
@@ -161,7 +179,7 @@ impl ColorPicker {
             Part::Plane => (
                 "picker-plane",
                 "Lightness and chroma",
-                "Up and down change lightness. Left and right change chroma. Shift takes larger steps. Home selects gray, End the sRGB edge. The line marks the contrast target.",
+                "Up and down change lightness. Left and right change chroma. Shift takes larger steps. Home selects gray, End the sRGB edge. A line, when present, marks the contrast target.",
                 self.0.plane.clone(),
                 height,
                 format!(

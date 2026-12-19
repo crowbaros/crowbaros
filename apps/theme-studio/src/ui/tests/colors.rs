@@ -937,6 +937,80 @@ fn typed_colors_tones_and_keyboard_picks_share_the_active_format_and_cursor(cx: 
 }
 
 #[gpui::test]
+fn dragging_a_sample_keeps_the_guide_still_and_measures_the_theme_accent(cx: &mut TestAppContext) {
+    use crowbar_theme::editing::{ContrastTargets, measurements};
+    use gpui::MouseButton::Left;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n ctrl-l");
+    click(cx, "Custom…");
+    let center = slider(cx, "Lightness and chroma");
+    let plane = |cx: &VisualTestContext| cx.read(|cx| studio.read(cx).colors.picker.plane_for_test().unwrap());
+    let original = plane(cx);
+    let draft = cx.read(|cx| studio.read(cx).design.clone().unwrap());
+    assert_eq!(draft.variant, Appearance::Light);
+    let targets = ContrastTargets::accent(&draft.colors());
+    let mut previous = targets.clone();
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    for (x, offset) in [(-300., -40.), (0., 44.)] {
+        cx.simulate_mouse_move(center + point(px(x), px(offset)), Left, Modifiers::none());
+        cx.run_until_parked();
+        let mut preview = draft.clone();
+        preview.accent = cx.read(|cx| studio.read(cx).colors.starting_preview().unwrap());
+        let colors = preview.colors();
+        let current = ContrastTargets::accent(&colors);
+        assert_ne!(current, previous);
+        previous = current;
+        assert!(Arc::ptr_eq(&original, &plane(cx)));
+        let tree = assert_window_tree(cx);
+        let passes = targets.passes(preview.accent.rgb());
+        assert_eq!(passes, offset > 0.);
+        let sample = if passes {
+            "Sample meets 4.5:1"
+        } else {
+            "Sample below 4.5:1"
+        };
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.ends_with(sample))
+        );
+        let ratio = measurements(&colors)
+            .into_iter()
+            .filter(|pair| pair.ink == Ink::Accent)
+            .map(|pair| pair.contrast.ratio())
+            .reduce(f64::min)
+            .unwrap();
+        assert!(ratio >= 4.5);
+        let result = format!(
+            "Theme accent {} · {:.2}:1 · Passes contrast",
+            crowbar_theme::hex(colors.accent),
+            (ratio * 100.).floor() / 100.
+        );
+        assert!(tree.find(Role::Status, &result).is_some(), "{result}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(center, Left, Modifiers::none());
+    assert_eq!(
+        cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent),
+        draft.accent
+    );
+    cx.simulate_keystrokes("escape ctrl-e ctrl-a");
+    cx.simulate_input("#ffffff");
+    cx.simulate_keystrokes("enter escape");
+    click(cx, "Custom…");
+    assert!(assert_window_tree(cx).controls.iter().any(|c| {
+        c.role == Role::Status && c.name.starts_with("Theme accent #ffffff") && c.name.ends_with("Below target")
+    }));
+}
+
+#[gpui::test]
 fn a_custom_starting_accent_can_be_cancelled_or_undone_without_overwriting_a_locked_role(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let dir = tempfile::tempdir().unwrap();
@@ -954,6 +1028,18 @@ fn a_custom_starting_accent_can_be_cancelled_or_undone_without_overwriting_a_loc
     let locked = draft(cx);
     click(cx, "Custom…");
     let center = slider(cx, "Lightness and chroma");
+    let tree = assert_window_tree(cx);
+    let readout = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.starts_with("L "))
+        .unwrap();
+    assert!(!readout.name.contains('·'), "{}", readout.name);
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.starts_with("Theme accent ") && c.name.contains(":1"))
+    );
     cx.simulate_mouse_down(center, Left, Modifiers::none());
     assert_eq!(draft(cx).accent, locked.accent);
     cx.run_until_parked();

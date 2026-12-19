@@ -53,6 +53,13 @@ pub(super) struct Images {
     strip: Option<Arc<RenderImage>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl super::ColorPicker {
+    pub fn plane_for_test(&self) -> Option<Arc<RenderImage>> {
+        self.0.images.borrow().plane.as_ref().map(|(_, image)| image.clone())
+    }
+}
+
 impl Images {
     fn plane(&mut self, key: PlaneKey, window: &mut Window) -> Option<Arc<RenderImage>> {
         if let Some((last, image)) = &self.plane

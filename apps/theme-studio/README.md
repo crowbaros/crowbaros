@@ -46,9 +46,13 @@ or a GitHub import, desktop preview starts with your first visual edit.
 
 Choose a starting color from the circles below **Edit colors** or open
 **Custom…** for the [OKLCH picker](#edit-colors). Choose **Done** to keep
-the picks or press Escape to return to the starting color. The chip and
-hex value show the resulting accent. If you set or lock the accent, the
-starting color still changes the study and leaves that accent alone.
+the picks or press Escape to return to the starting color. The line
+shows where the sample meets 4.5:1 on all three draft surfaces. It uses
+the surfaces from the start of the drag. The study can lighten or darken
+that sample. **Theme accent** shows the result and its lowest contrast
+on the three preview surfaces as you drag. If you set or lock the accent,
+the line disappears. The starting color still changes the study and
+leaves that accent alone.
 Try **Natural** for the picture's colors, **Muted** for less
 saturation, **Vivid** for a stronger accent or **Monochrome** for shades
 of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
@@ -436,8 +440,7 @@ In the OKLCH plane, move up for more lightness and right for more chroma.
 The muted area lies outside sRGB. The cursor stops at its edge. The strip
 below sets hue, which the picker remembers even when you move to gray.
 The line separates colors that meet all of the role’s contrast targets
-from those that miss one or more. It follows **Vision**. The starting
-accent uses 4.5:1 against the draft’s three surfaces.
+from those that miss one or more. It follows **Vision**.
 
 Drag to see the color, measurements and example together. Release to
 update **Desktop preview** and add one Undo step. Escape cancels a drag.
