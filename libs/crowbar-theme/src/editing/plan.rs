@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ContrastTargets, Role, Vision, formats::retone};
+use super::{Role, formats::retone};
 use crate::extract::Study;
 use crate::{Appearance, ThemeColors, color::Rgb, contrast_ratio, ensure_contrast, mix};
 use serde::{Deserialize, Serialize};
@@ -129,29 +129,9 @@ impl ColorPlan {
         }
     }
 
-    fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
+    pub(super) fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
         let (primary, companion) = self.pair()?;
         (tone == companion && (role == Role::Accent || self.link(primary, role) == Link::Custom)).then_some(primary)
-    }
-
-    /// Measure a pick against the colors the plan will use, including automatically chosen button text.
-    pub fn contrast_targets(
-        &self,
-        tone: Appearance,
-        role: Role,
-        vision: Vision,
-        resolve: impl FnOnce(&Self) -> ThemeColors,
-    ) -> ContrastTargets {
-        if role == Role::Accent
-            && self.link(tone, Role::OnAccent) == Link::Linked
-            && self.companion_source(tone, Role::OnAccent).is_none()
-        {
-            let mut source = self.clone();
-            if source.relink(tone, role).is_ok() {
-                return ContrastTargets::linked_accent(&resolve(&source), vision);
-            }
-        }
-        ContrastTargets::role(&resolve(self), role, vision)
     }
 
     /// The role or companion source that an automatic color follows.

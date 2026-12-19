@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Role, Vision,
+    ColorPlan, Link, Role, Vision,
     formats::{Hue, MAX_CHROMA, srgb},
     measurements,
 };
 use crate::{
-    ThemeColors,
+    Appearance, ThemeColors,
     color::{Rgb, luminance_ratio, selection_background},
     personalization::{ACCENT_MINIMUM, accent_surfaces},
     relative_luminance, rgb_components,
@@ -112,10 +112,6 @@ impl ContrastTargets {
         Self::role_pairs(colors, role, vision, false)
     }
 
-    pub(super) fn linked_accent(colors: &ThemeColors, vision: Vision) -> Self {
-        Self::role_pairs(colors, Role::Accent, vision, true)
-    }
-
     fn role_pairs(colors: &ThemeColors, role: Role, vision: Vision, linked_ink: bool) -> Self {
         let partner = |other, rgb| Sample::partner(colors, role, other, rgb, vision);
         let tint = role == Role::Selection || (role == Role::Focus && colors.details.selection.is_none());
@@ -163,6 +159,28 @@ impl ContrastTargets {
                 .iter()
                 .all(|(ink, minimum)| luminance_ratio(luma(ink), ground) >= *minimum)
         })
+    }
+}
+
+impl ColorPlan {
+    /// Measure a pick against the colors the plan will use, including automatically chosen button text.
+    pub fn contrast_targets(
+        &self,
+        tone: Appearance,
+        role: Role,
+        vision: Vision,
+        resolve: impl FnOnce(&Self) -> ThemeColors,
+    ) -> ContrastTargets {
+        if role == Role::Accent
+            && self.link(tone, Role::OnAccent) == Link::Linked
+            && self.companion_source(tone, Role::OnAccent).is_none()
+        {
+            let mut source = self.clone();
+            if source.relink(tone, role).is_ok() {
+                return ContrastTargets::role_pairs(&resolve(&source), role, vision, true);
+            }
+        }
+        ContrastTargets::role(&resolve(self), role, vision)
     }
 }
 
