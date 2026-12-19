@@ -403,27 +403,27 @@ pub(crate) fn visible_page_norm_rect(
         viewport.pane_width,
         viewport.scroll_offset_x,
     );
-    let view_top = (-viewport.scroll_offset_y).max(0.0);
-    let view_bottom = view_top + viewport.pane_height;
-    let img_top = page as f32 * viewport.row_height + placement.top;
-    let img_bottom = img_top + placement.page_h;
+    let view_top = (-f64::from(viewport.scroll_offset_y)).max(0.0);
+    let view_bottom = view_top + f64::from(viewport.pane_height);
+    let img_top = page as f64 * f64::from(viewport.row_height) + f64::from(placement.top);
+    let img_bottom = img_top + f64::from(placement.page_h);
     let iy0 = view_top.max(img_top);
     let iy1 = view_bottom.min(img_bottom);
     if iy1 <= iy0 {
         return None;
     }
-    let y_min = ((iy0 - img_top) / placement.page_h).clamp(0.0, 1.0);
-    let y_max = ((iy1 - img_top) / placement.page_h).clamp(0.0, 1.0);
+    let y_min = ((iy0 - img_top) / f64::from(placement.page_h)).clamp(0.0, 1.0) as f32;
+    let y_max = ((iy1 - img_top) / f64::from(placement.page_h)).clamp(0.0, 1.0) as f32;
 
-    let img_left = placement.left;
-    let img_right = placement.left + placement.page_w;
-    let ix0 = 0.0_f32.max(img_left);
-    let ix1 = viewport.pane_width.min(img_right);
+    let img_left = f64::from(placement.left);
+    let img_right = img_left + f64::from(placement.page_w);
+    let ix0 = 0.0_f64.max(img_left);
+    let ix1 = f64::from(viewport.pane_width).min(img_right);
     if ix1 <= ix0 {
         return None;
     }
-    let x_min = ((ix0 - img_left) / placement.page_w).clamp(0.0, 1.0);
-    let x_max = ((ix1 - img_left) / placement.page_w).clamp(0.0, 1.0);
+    let x_min = ((ix0 - img_left) / f64::from(placement.page_w)).clamp(0.0, 1.0) as f32;
+    let x_max = ((ix1 - img_left) / f64::from(placement.page_w)).clamp(0.0, 1.0) as f32;
     (x_max > x_min && y_max > y_min).then_some((x_min, y_min, x_max, y_max))
 }
 
@@ -534,7 +534,245 @@ pub(crate) fn parse_open_path(value: &OsStr) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdf_document::{
+        MAX_CACHED_TILES, MAX_RENDER_DPI, MAX_TILES_PER_VIEWPORT, MAX_VIRTUAL_EDGE, MIN_RENDER_DPI, TILE_SIZE,
+        needs_tiling, page_pixel_size, viewport_dpi, visible_pdf_tiles,
+    };
+    use proptest::prelude::*;
     use std::os::unix::ffi::OsStrExt;
+
+    #[derive(Clone, Debug)]
+    enum CacheOp {
+        SetWanted(Vec<u8>),
+        Request(usize),
+        FinishActive,
+        FinishStale(usize),
+        Insert(u8, u16),
+        Fail(u8),
+        Reset,
+    }
+
+    fn cache_op_strategy() -> impl Strategy<Value = CacheOp> {
+        prop_oneof![
+            prop::collection::vec(0u8..24, 0..16).prop_map(CacheOp::SetWanted),
+            (0usize..6).prop_map(CacheOp::Request),
+            Just(CacheOp::FinishActive),
+            (0usize..4).prop_map(CacheOp::FinishStale),
+            (0u8..24, any::<u16>()).prop_map(|(k, v)| CacheOp::Insert(k, v)),
+            (0u8..24).prop_map(CacheOp::Fail),
+            Just(CacheOp::Reset),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn full_viewport_mapping_reaches_all_four_edges_across_offsets_resizes_rotations_and_zoom(
+            raw_w in 200.0_f32..1400.0,
+            raw_h in 200.0_f32..1400.0,
+            quarter_rot in 0u8..4,
+            viewport_w in 720.0_f32..2560.0,
+            viewport_h in 480.0_f32..1600.0,
+            zoom in 1.0_f32..4.5,
+            scale_factor in 1.0_f32..3.0,
+            thumbnails in any::<bool>(),
+            outline in any::<bool>(),
+            text in any::<bool>(),
+            page in 0usize..12,
+            pan_x_frac in 0.0_f32..=1.0,
+            pan_y_frac in 0.0_f32..=1.0,
+        ) {
+            let page_size = if quarter_rot % 2 == 1 {
+                (raw_h, raw_w)
+            } else {
+                (raw_w, raw_h)
+            };
+            let aspect = page_size.0 / page_size.1;
+            let (layout_width, row_height) = pdf_layout(viewport_w, zoom, thumbnails, outline, text);
+            let pane_width = pdf_pane_width(viewport_w, thumbnails, outline, text);
+            let pane_height = pdf_pane_height(viewport_h, 72.0, false, false);
+
+            let base_placement = compute_page_placement(aspect, layout_width, row_height, pane_width, 0.0);
+            prop_assert!(base_placement.page_w.is_finite() && base_placement.page_w >= 1.0);
+            prop_assert!(base_placement.page_h.is_finite() && base_placement.page_h >= 1.0);
+            prop_assert!(base_placement.page_h <= row_height - PDF_PAGE_PADDING * 2.0 + 1e-2);
+            let actual_aspect = base_placement.page_w / base_placement.page_h;
+            prop_assert!((actual_aspect - aspect).abs() <= aspect * 0.02 + 1e-2);
+
+            let page_top_scroll = -(page as f32 * row_height);
+            let page_bottom_scroll = -(page as f32 * row_height + base_placement.top + base_placement.page_h + PDF_PAGE_PADDING - pane_height).max(0.0);
+            let scroll_x = base_placement.max_scroll_x * pan_x_frac;
+            let scroll_y = page_top_scroll + (page_bottom_scroll - page_top_scroll) * pan_y_frac;
+
+            let viewport = PdfViewport {
+                scroll_offset_x: scroll_x,
+                scroll_offset_y: scroll_y,
+                pane_width,
+                pane_height,
+                layout_width,
+                row_height,
+            };
+            let rect = visible_page_norm_rect(page, aspect, viewport);
+            prop_assert!(rect.is_some());
+            let (x0, y0, x1, y1) = rect.unwrap();
+            prop_assert!(x0 >= 0.0 && x0 < x1 && x1 <= 1.0);
+            prop_assert!(y0 >= 0.0 && y0 < y1 && y1 <= 1.0);
+
+            let dpi = viewport_dpi(page_size, base_placement.page_w, scale_factor);
+            prop_assert!((MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&dpi));
+            let (full_w, full_h) = page_pixel_size(page_size, dpi);
+            prop_assert!((1..=MAX_VIRTUAL_EDGE).contains(&full_w));
+            prop_assert!((1..=MAX_VIRTUAL_EDGE).contains(&full_h));
+
+            let tiles = visible_pdf_tiles(page, page_size, dpi, (x0, y0, x1, y1));
+            prop_assert!(tiles.len() <= MAX_TILES_PER_VIEWPORT);
+            for tile in &tiles {
+                prop_assert_eq!(tile.page, page);
+                prop_assert_eq!(tile.dpi, dpi);
+                prop_assert!((1..=TILE_SIZE).contains(&tile.width));
+                prop_assert!((1..=TILE_SIZE).contains(&tile.height));
+                prop_assert!(tile.x + tile.width <= full_w);
+                prop_assert!(tile.y + tile.height <= full_h);
+                let (nx, ny, nw, nh) = tile.normalized_rect();
+                prop_assert!((0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny));
+                prop_assert!(nw > 0.0 && nh > 0.0 && nx + nw <= 1.0001 && ny + nh <= 1.0001);
+            }
+            if needs_tiling(page_size, dpi) {
+                prop_assert!(!tiles.is_empty());
+                if tiles.len() < MAX_TILES_PER_VIEWPORT {
+                    let min_tx = tiles.iter().map(|t| t.x).min().unwrap();
+                    let max_tx = tiles.iter().map(|t| t.x + t.width).max().unwrap();
+                    let min_ty = tiles.iter().map(|t| t.y).min().unwrap();
+                    let max_ty = tiles.iter().map(|t| t.y + t.height).max().unwrap();
+                    let px0 = (x0 * full_w as f32).floor() as u32;
+                    let py0 = (y0 * full_h as f32).floor() as u32;
+                    let px1 = ((x1 * full_w as f32).ceil() as u32).clamp(px0.saturating_add(1), full_w);
+                    let py1 = ((y1 * full_h as f32).ceil() as u32).clamp(py0.saturating_add(1), full_h);
+                    prop_assert!(min_tx <= px0 && max_tx >= px1);
+                    prop_assert!(min_ty <= py0 && max_ty >= py1);
+                }
+            }
+
+            let left_rect = visible_page_norm_rect(
+                page,
+                aspect,
+                PdfViewport {
+                    scroll_offset_x: 0.0,
+                    scroll_offset_y: page_top_scroll,
+                    ..viewport
+                },
+            )
+            .unwrap();
+            prop_assert!(left_rect.0 <= 1e-4);
+            prop_assert!(left_rect.1 <= 1e-4);
+
+            let right_bottom_rect = visible_page_norm_rect(
+                page,
+                aspect,
+                PdfViewport {
+                    scroll_offset_x: base_placement.max_scroll_x,
+                    scroll_offset_y: page_bottom_scroll,
+                    ..viewport
+                },
+            )
+            .unwrap();
+            prop_assert!((right_bottom_rect.2 - 1.0).abs() <= 1e-4);
+            prop_assert!((right_bottom_rect.3 - 1.0).abs() <= 1e-4);
+            if needs_tiling(page_size, dpi) {
+                let left_top_tiles = visible_pdf_tiles(page, page_size, dpi, left_rect);
+                prop_assert!(!left_top_tiles.is_empty() && left_top_tiles.len() <= MAX_TILES_PER_VIEWPORT);
+                if left_top_tiles.len() < MAX_TILES_PER_VIEWPORT {
+                    prop_assert!(left_top_tiles.iter().any(|t| t.x == 0 && t.y == 0));
+                }
+                let right_bottom_tiles = visible_pdf_tiles(page, page_size, dpi, right_bottom_rect);
+                prop_assert!(!right_bottom_tiles.is_empty() && right_bottom_tiles.len() <= MAX_TILES_PER_VIEWPORT);
+                if right_bottom_tiles.len() < MAX_TILES_PER_VIEWPORT {
+                    prop_assert!(
+                        right_bottom_tiles
+                            .iter()
+                            .any(|t| t.x + t.width == full_w && t.y + t.height == full_h)
+                    );
+                }
+            }
+
+            let panned = compute_page_placement(aspect, layout_width, row_height, pane_width, scroll_x);
+            let center = horizontal_center_norm(panned, pane_width);
+            prop_assert!((0.0..=1.0).contains(&center));
+            let round_trip = scroll_x_for_center_norm(panned.page_w, pane_width, center);
+            prop_assert!((0.0..=panned.max_scroll_x + 1e-3).contains(&round_trip));
+            if panned.max_scroll_x > 0.0 {
+                prop_assert!((round_trip - panned.scroll_x).abs() <= 1.0);
+            }
+        }
+
+        #[test]
+        fn tile_cache_bounded_under_random_zoom_pan_switch_and_stale_completions(
+            max_entries in 1usize..=MAX_CACHED_TILES,
+            ops in prop::collection::vec(cache_op_strategy(), 1..80),
+        ) {
+            let mut cache = TileCache::<u8, u16>::new(max_entries);
+            let mut active: Option<TileRequest<u8>> = None;
+            let mut history: Vec<TileRequest<u8>> = Vec::new();
+            let mut expected_wanted: BTreeSet<u8> = BTreeSet::new();
+
+            for op in ops {
+                match op {
+                    CacheOp::SetWanted(keys) => {
+                        expected_wanted.clear();
+                        let mut capped = Vec::new();
+                        for key in &keys {
+                            if capped.len() >= max_entries {
+                                break;
+                            }
+                            if expected_wanted.insert(*key) {
+                                capped.push(*key);
+                            }
+                        }
+                        let _dropped = cache.set_wanted(&keys);
+                    }
+                    CacheOp::Request(batch) => {
+                        let req = cache.request(batch);
+                        if active.is_some() {
+                            prop_assert!(req.is_none());
+                        } else if let Some(req) = req {
+                            prop_assert!(req.keys.len() <= batch);
+                            prop_assert!(req.keys.iter().all(|k| expected_wanted.contains(k)));
+                            active = Some(req.clone());
+                            history.push(req);
+                        }
+                    }
+                    CacheOp::FinishActive => {
+                        if let Some(req) = active.take() {
+                            let _valid = cache.finish(&req);
+                            prop_assert!(!cache.finish(&req));
+                        }
+                    }
+                    CacheOp::FinishStale(idx) => {
+                        if !history.is_empty() {
+                            let req = &history[idx % history.len()];
+                            if active.as_ref() != Some(req) {
+                                prop_assert!(!cache.finish(req));
+                            }
+                        }
+                    }
+                    CacheOp::Insert(key, value) => {
+                        let rejected = cache.insert(key, value);
+                        if !expected_wanted.contains(&key) {
+                            prop_assert_eq!(rejected, Some(value));
+                        }
+                    }
+                    CacheOp::Fail(key) => {
+                        cache.fail(key);
+                    }
+                    CacheOp::Reset => {
+                        let _ = cache.reset();
+                        expected_wanted.clear();
+                    }
+                }
+                prop_assert!(cache.entries().len() <= max_entries);
+                prop_assert!(cache.entries().keys().all(|k| expected_wanted.contains(k)));
+            }
+        }
+    }
 
     #[test]
     fn thumbnail_requests_follow_the_rail_without_loading_document_pages() {

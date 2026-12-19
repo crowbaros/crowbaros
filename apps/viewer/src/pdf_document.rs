@@ -1199,6 +1199,391 @@ mod tests {
         win.update(|_, cx| assert!(!view.read(cx).outline_open));
     }
 
+    fn fixture_rotated(media_w: u32, media_h: u32, rot: i32, stream: &str) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
+            ),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            write!(bytes, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+        }
+        let xref = bytes.len();
+        write!(bytes, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            bytes,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+
+    fn fixture_corner_outlines() -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        let stream = concat!(
+            "BT /F1 18 Tf 36 740 Td (LeftTop) Tj ET\n",
+            "BT /F1 18 Tf 470 740 Td (RightTop) Tj ET\n",
+            "BT /F1 18 Tf 36 48 Td (LeftBottom) Tj ET\n",
+            "BT /F1 18 Tf 450 48 Td (RightBottom) Tj ET",
+        );
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Outlines /First 9 0 R /Last 11 0 R /Count 3 >>".to_string(),
+            "<< /Title (Start) /Parent 8 0 R /Next 10 0 R /Dest [5 0 R /Fit] >>".to_string(),
+            "<< /Title (Middle) /Parent 8 0 R /Prev 9 0 R /Next 11 0 R /Dest [6 0 R /Fit] >>".to_string(),
+            "<< /Title (End) /Parent 8 0 R /Prev 10 0 R /Dest [7 0 R /Fit] >>".to_string(),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            write!(bytes, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+        }
+        let xref = bytes.len();
+        write!(bytes, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            bytes,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+
+    fn ink_bounds(rendered: &RenderedPage) -> Option<(u32, u32, u32, u32)> {
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..rendered.height {
+            for x in 0..rendered.width {
+                let idx = ((y * rendered.width + x) * 4) as usize;
+                if rendered.rgba[idx] < 200 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (min_x <= max_x && min_y <= max_y).then_some((min_x, min_y, max_x, max_y))
+    }
+
+    #[test]
+    fn poppler_rotated_portrait_and_landscape_pages_align_text_and_300_percent_tiles_with_ink() {
+        for (media_w, media_h) in [(612u32, 792u32), (792u32, 612u32)] {
+            let stream = format!("BT /F1 18 Tf 50 {} Td (Rotated Ink) Tj ET", media_h - 90);
+            for rot in [0, 90, 180, 270] {
+                let file = fixture_rotated(media_w, media_h, rot, &stream);
+                let doc = PdfDocument::open(file.path()).unwrap();
+                let expected = if rot % 180 == 90 {
+                    (media_h as f32, media_w as f32)
+                } else {
+                    (media_w as f32, media_h as f32)
+                };
+                assert_eq!(doc.page_size(0).unwrap(), expected);
+
+                let layout = doc.page_text_layout(0).unwrap();
+                assert_eq!((layout.width, layout.height), expected);
+                assert_eq!(layout.words.len(), 2);
+                assert_eq!(layout.plain_text, "Rotated Ink");
+                let highlights = layout.search_highlights("ink");
+                assert_eq!(highlights.len(), 1);
+
+                let word_union = layout.words[0].bounds.union(layout.words[1].bounds);
+                let (nx, ny, nw, nh) = word_union.normalized(layout.width, layout.height).unwrap();
+
+                let rendered = doc.render_page_at_dpi(0, 72).unwrap();
+                assert_eq!(
+                    (rendered.width, rendered.height),
+                    (expected.0 as u32, expected.1 as u32)
+                );
+                let (ix0, iy0, ix1, iy1) = ink_bounds(&rendered).unwrap();
+                let bx0 = nx * rendered.width as f32;
+                let by0 = ny * rendered.height as f32;
+                let bx1 = (nx + nw) * rendered.width as f32;
+                let by1 = (ny + nh) * rendered.height as f32;
+                assert!(
+                    (ix0 as f32) >= bx0 - 4.0
+                        && (iy0 as f32) >= by0 - 4.0
+                        && (ix1 as f32) <= bx1 + 4.0
+                        && (iy1 as f32) <= by1 + 4.0,
+                    "rot={rot} media={media_w}x{media_h}: ink=({ix0},{iy0},{ix1},{iy1}) bbox=({bx0:.1},{by0:.1},{bx1:.1},{by1:.1})"
+                );
+
+                let dpi = viewport_dpi(expected, 2400.0, 1.0);
+                assert!(needs_tiling(expected, dpi));
+                let tiles = visible_pdf_tiles(0, expected, dpi, (nx, ny, nx + nw, ny + nh));
+                assert!(!tiles.is_empty());
+                let tile_results = doc.render_tiles(&tiles);
+                let has_ink = tile_results
+                    .iter()
+                    .any(|(_, res)| ink_bounds(res.as_ref().unwrap()).is_some());
+                assert!(has_ink, "300% zoom tiles covering text had no ink for rot={rot}");
+
+                let hit = layout.hit_test(
+                    f32::midpoint(layout.words[0].bounds.x_min, layout.words[0].bounds.x_max),
+                    f32::midpoint(layout.words[0].bounds.y_min, layout.words[0].bounds.y_max),
+                );
+                assert_eq!(hit, Some(0));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn zoomed_300_percent_pdf_reaches_all_four_edges_keeps_tiles_selection_and_outline_aligned(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crowbar_ui::quote::QuoteRequest;
+
+        let file = fixture_corner_outlines();
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+
+        for _ in 0..7 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+
+        let (max_x, aspect) = win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.view.zoom >= 3.0);
+            let max_x = viewer.pdf_max_scroll_x();
+            assert!(max_x > 400.0);
+            (max_x, viewer.pdf_page_aspect(0))
+        });
+
+        for _ in 0..20 {
+            win.simulate_keystrokes("left");
+        }
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.pdf_scroll_x, 0.0);
+            let (layout_width, row_height) = viewer.pdf_layout();
+            let (pane_width, pane_height) = viewer.pdf_pane_size();
+            let scroll_y = f32::from(viewer.scroll.0.borrow().base_handle.offset().y);
+            let rect = crate::view_model::visible_page_norm_rect(
+                0,
+                aspect,
+                crate::view_model::PdfViewport {
+                    scroll_offset_x: viewer.pdf_scroll_x,
+                    scroll_offset_y: scroll_y,
+                    pane_width,
+                    pane_height,
+                    layout_width,
+                    row_height,
+                },
+            )
+            .unwrap();
+            assert_eq!(rect.0, 0.0);
+            assert_eq!(rect.1, 0.0);
+            assert!(
+                viewer
+                    .tile_cache
+                    .entries()
+                    .keys()
+                    .any(|t| t.page == 0 && t.x == 0 && t.y == 0)
+            );
+        });
+
+        for _ in 0..20 {
+            win.simulate_keystrokes("right");
+        }
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!((viewer.pdf_scroll_x - max_x).abs() <= 0.5);
+            let (layout_width, row_height) = viewer.pdf_layout();
+            let (pane_width, pane_height) = viewer.pdf_pane_size();
+            let scroll_y = f32::from(viewer.scroll.0.borrow().base_handle.offset().y);
+            let rect = crate::view_model::visible_page_norm_rect(
+                0,
+                aspect,
+                crate::view_model::PdfViewport {
+                    scroll_offset_x: viewer.pdf_scroll_x,
+                    scroll_offset_y: scroll_y,
+                    pane_width,
+                    pane_height,
+                    layout_width,
+                    row_height,
+                },
+            )
+            .unwrap();
+            assert_eq!(rect.2, 1.0);
+            assert!(
+                viewer
+                    .tile_cache
+                    .entries()
+                    .keys()
+                    .any(|t| t.page == 0 && t.x + t.width == t.full_width)
+            );
+        });
+
+        win.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                let placement = s.pdf_page_placement(0);
+                let (_, pane_h) = s.pdf_pane_size();
+                let bottom_delta =
+                    (placement.top + placement.page_h + crate::view_model::PDF_PAGE_PADDING - pane_h).max(0.0);
+                s.pan_pdf_vertical(bottom_delta, cx);
+            });
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 0);
+            let (layout_width, row_height) = viewer.pdf_layout();
+            let (pane_width, pane_height) = viewer.pdf_pane_size();
+            let scroll_y = f32::from(viewer.scroll.0.borrow().base_handle.offset().y);
+            let rect = crate::view_model::visible_page_norm_rect(
+                0,
+                aspect,
+                crate::view_model::PdfViewport {
+                    scroll_offset_x: viewer.pdf_scroll_x,
+                    scroll_offset_y: scroll_y,
+                    pane_width,
+                    pane_height,
+                    layout_width,
+                    row_height,
+                },
+            )
+            .unwrap();
+            assert_eq!(rect.2, 1.0);
+            assert_eq!(rect.3, 1.0);
+            assert!(
+                viewer
+                    .tile_cache
+                    .entries()
+                    .keys()
+                    .any(|t| t.page == 0 && t.x + t.width == t.full_width && t.y + t.height == t.full_height)
+            );
+            assert!(viewer.tile_cache.entries().len() <= MAX_CACHED_TILES);
+        });
+
+        win.simulate_keystrokes("ctrl-a");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            let selected = viewer.selected_page_text().unwrap();
+            assert!(selected.contains("LeftTop") && selected.contains("RightBottom"));
+            let QuoteRequest::Submit { text, metadata, .. } = viewer.quote(cx).unwrap();
+            assert!(text.unwrap().contains("RightBottom"));
+            assert_eq!(metadata.page, Some(1));
+        });
+
+        win.simulate_keystrokes("ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.outline_open);
+            assert!(viewer.pdf_scroll_x <= viewer.pdf_max_scroll_x());
+            view.update(cx, |s, cx| {
+                let target = s.outline[2].page.unwrap();
+                s.select_page(target, cx);
+            });
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2);
+            assert_eq!(
+                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                Some(2)
+            );
+            assert!(viewer.tile_cache.entries().len() <= MAX_CACHED_TILES);
+        });
+    }
+
+    #[gpui::test]
+    fn horizontal_panning_via_wheel_shift_wheel_and_layout_failure_guard(cx: &mut gpui::TestAppContext) {
+        let file = fixture_corner_outlines();
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        for _ in 0..7 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+
+        win.update(|_, cx| {
+            view.update(cx, |s, cx| s.set_pdf_scroll_x(0.0, cx));
+        });
+        win.run_until_parked();
+
+        let target_point = win.update(|w, _| {
+            let size = w.viewport_size();
+            gpui::Point::new(size.width * 0.5, size.height * 0.5)
+        });
+        win.simulate_event(gpui::ScrollEvent {
+            position: target_point,
+            delta: gpui::ScrollDelta::Pixels(gpui::Point::new(gpui::px(-180.0), gpui::px(0.0))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::default(),
+        });
+        win.run_until_parked();
+        let after_wheel_x = win.update(|_, cx| {
+            let x = view.read(cx).pdf_scroll_x;
+            assert!(x >= 179.0);
+            x
+        });
+
+        win.simulate_event(gpui::ScrollEvent {
+            position: target_point,
+            delta: gpui::ScrollDelta::Pixels(gpui::Point::new(gpui::px(0.0), gpui::px(-120.0))),
+            modifiers: gpui::Modifiers::shift(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::default(),
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.pdf_scroll_x >= after_wheel_x + 119.0);
+            assert!(viewer.pdf_scroll_x <= viewer.pdf_max_scroll_x());
+        });
+
+        win.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                s.page_layouts.remove(&0);
+                s.page_layout_failures.insert(0);
+                s.fetch_pages(cx);
+            });
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.page_layout_failures.contains(&0));
+            assert!(!viewer.page_layouts.contains_key(&0));
+        });
+    }
+
     #[gpui::test]
     fn viewer_quotes_only_selected_page_text_or_the_path_of_the_displayed_document(cx: &mut gpui::TestAppContext) {
         use crowbar_ui::quote::QuoteRequest;
