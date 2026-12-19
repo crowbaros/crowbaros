@@ -4,6 +4,7 @@ mod image_document;
 mod markup;
 mod pdf_document;
 mod pdf_layout;
+mod pdf_outline;
 mod render;
 mod view_model;
 mod wallpaper;
@@ -49,6 +50,7 @@ actions!(
         Find,
         GoTo,
         Thumbnails,
+        Outline,
         Text,
         CopyImage,
         SetWallpaper,
@@ -86,6 +88,7 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
         KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
         KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
+        KeyBinding::new("ctrl-shift-o", Outline, Some("Viewer")),
         KeyBinding::new("ctrl-t", Text, Some("Viewer")),
         KeyBinding::new("left", Previous, Some("Viewer && !Input")),
         KeyBinding::new("right", Next, Some("Viewer && !Input")),

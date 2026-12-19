@@ -63,9 +63,18 @@ impl Viewer {
                     .child(self.symbol("plus", Icon::Plus, "Zoom in", ZoomIn, true, w)),
             )
             .when(pdf, |d| {
-                d.child(self.button("thumbs", "Pages", Thumbnails, true, w))
-                    .child(self.button("find", "Find", Find, ready, w))
-                    .child(self.button("text", "Select text", Text, true, w))
+                d.child(
+                    self.button("thumbs", "Pages", Thumbnails, true, w)
+                        .when(self.thumbnails, |button| button.bg(rgb(self.palette.surface_elevated))),
+                )
+                .child(
+                    self.button("outline", "Outline", Outline, true, w)
+                        .when(self.outline_open, |button| {
+                            button.bg(rgb(self.palette.surface_elevated))
+                        }),
+                )
+                .child(self.button("find", "Find", Find, ready, w))
+                .child(self.button("text", "Select text", Text, true, w))
             })
             .when(!pdf, |d| {
                 d.child(self.button("rotate", "Rotate", Rotate, ready, w)).child(
@@ -392,6 +401,105 @@ impl Render for Viewer {
                         ),
                 );
             }
+            if self.outline_open {
+                let outline_items = self.outline.clone();
+                let active_outline = pdf_outline::active_outline_index(&outline_items, self.page);
+                let entity = cx.entity();
+                row = row.child(
+                    div()
+                        .id("outline-rail")
+                        .w(px(220.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(rgb(p.surface))
+                        .border_r_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(rgb(p.line))
+                                .text_size(p.interface.px(12.))
+                                .font_weight(p.interface.emphasis())
+                                .text_color(rgb(p.muted))
+                                .child("Outline"),
+                        )
+                        .child(if outline_items.is_empty() {
+                            div()
+                                .p_3()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child("No outline in this document.")
+                                .into_any_element()
+                        } else {
+                            uniform_list("outline-list", outline_items.len(), move |range, _, _| {
+                                range
+                                    .map(|idx| {
+                                        let item = &outline_items[idx];
+                                        let is_active = active_outline == Some(idx);
+                                        let indent = 10.0 + (item.depth.min(6) as f32) * 12.0;
+                                        let target_page = item.page;
+                                        let entity = entity.clone();
+                                        let title = item.title.clone();
+                                        let page_badge = target_page.map(|pg| format!("{}", pg + 1));
+                                        div()
+                                            .id(("outline-item", idx))
+                                            .h(px(30.))
+                                            .w_full()
+                                            .pl(px(indent))
+                                            .pr_2()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .border_l_2()
+                                            .border_color(rgb(if is_active { p.focus } else { p.surface }))
+                                            .when(is_active, |d| d.bg(rgba(p.selection_bg())))
+                                            .when(target_page.is_some(), gpui::Styled::cursor_pointer)
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_size(p.interface.px(12.))
+                                                    .text_color(rgb(if target_page.is_some() {
+                                                        p.text
+                                                    } else {
+                                                        p.muted
+                                                    }))
+                                                    .when(is_active, |d| d.font_weight(p.interface.emphasis()))
+                                                    .child(title),
+                                            )
+                                            .when_some(page_badge, |d, badge| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .font(p.mono.font())
+                                                        .text_size(p.mono.px(11.))
+                                                        .text_color(rgb(p.muted))
+                                                        .child(badge),
+                                                )
+                                            })
+                                            .when_some(target_page, move |d, pg| {
+                                                d.on_click(move |_, _, cx| {
+                                                    entity.update(cx, |s, cx| s.select_page(pg, cx));
+                                                })
+                                            })
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .track_scroll(&self.outline_scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .into_any_element()
+                        }),
+                );
+            }
             row = row.child(
                 div()
                     .id("page-scroll")
@@ -666,6 +774,11 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|s, _: &Thumbnails, _, cx| {
                 s.thumbnails = !s.thumbnails;
+                s.refresh_pdf_layout(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &Outline, _, cx| {
+                s.outline_open = !s.outline_open;
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }))

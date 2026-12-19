@@ -9,13 +9,14 @@ Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
-Copy image, wallpaper actions and image metadata. PDF pages
-use Poppler's `pdfinfo`, `pdftoppm`, and `pdftotext` utilities, supplied by
-Void's `poppler` package.
-Rendering and file reads run away from the UI thread. PDFs offer page
-navigation, independently rendered thumbnails, text search, and a selectable
-text panel. Search moves through individual occurrences, including several
-on the same page, and shows the current result with surrounding text.
+Copy image, wallpaper actions and image metadata. PDF pages use Poppler's `pdfinfo`, `pdftoppm`, and `pdftotext` utilities and
+`qpdf` for outlines, supplied by Void's `poppler` and `qpdf` packages.
+Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI
+tiled rendering, page navigation, independently rendered thumbnails, a
+toggleable outline rail, text search with inline on-page match highlights,
+on-page text selection, and a selectable text panel. Search moves through
+individual occurrences, including several on the same page, and shows the
+current result with surrounding text.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
@@ -63,7 +64,9 @@ discarding unsaved edits.
 | Ctrl+F | Find text in a PDF |
 | F3 / Shift+F3 | Next / previous text match |
 | Ctrl+B | Toggle PDF thumbnails |
+| Ctrl+Shift+O | Toggle PDF outline |
 | Ctrl+T | Toggle PDF text; opening it focuses keyboard selection |
+| Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |
 | Escape | Dismiss a prompt |
 | Ctrl+Q | Quit |

@@ -17,6 +17,7 @@ use tempfile::NamedTempFile;
 const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAGES: usize = 2_000;
 const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OUTLINE_JSON_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 const MAX_SEARCH_HITS: usize = 1000;
@@ -457,6 +458,23 @@ impl PdfDocument {
         crate::pdf_layout::parse_bbox_layout(&xml)
     }
 
+    /// Parse document bookmarks/outlines via `qpdf --json --json-key=outlines`.
+    pub(crate) fn outline(&self) -> Result<Vec<crate::pdf_outline::OutlineItem>, String> {
+        let bytes = run_poppler(
+            "qpdf",
+            &[
+                "--json".into(),
+                "--json-key=outlines".into(),
+                "--warning-exit-0".into(),
+                "--no-warn".into(),
+                self.snapshot.path().as_os_str().into(),
+            ],
+            MAX_OUTLINE_JSON_BYTES,
+        )?;
+        let json = String::from_utf8(bytes).map_err(|_| "The PDF outline JSON is not valid UTF-8.".to_string())?;
+        crate::pdf_outline::parse_qpdf_outlines_json(&json, self.pages)
+    }
+
     /// A malformed neighboring page must not discard readable pages in a
     /// viewport batch. Keep each failure attached to its own page.
     pub(crate) fn render_pages(&self, pages: &[usize], width: u32) -> Vec<(usize, Result<RenderedPage, String>)> {
@@ -652,7 +670,7 @@ fn run_poppler(program: &str, args: &[OsString], output_limit: u64) -> Result<Ve
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("Cannot start {program}; Viewer needs the Poppler tools: {error}"))?;
+        .map_err(|error| format!("Cannot start {program}; Viewer needs the PDF tools: {error}"))?;
     let deadline = Instant::now() + TOOL_TIMEOUT;
     loop {
         match child.try_wait() {
@@ -1070,6 +1088,113 @@ mod tests {
         win.update(|_, cx| {
             assert!(view.read(cx).status.contains("scanned"));
         });
+    }
+
+    fn fixture_with_outlines() -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        let stream = "BT /F1 18 Tf 40 240 Td (Outlined Page) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>".to_string(),
+            "<< /Type /Outlines /First 9 0 R /Last 11 0 R /Count 3 >>".to_string(),
+            "<< /Title (Chapter 1) /Parent 8 0 R /Next 11 0 R /First 10 0 R /Last 10 0 R /Count 1 /Dest [5 0 R /XYZ 0 300 null] >>".to_string(),
+            "<< /Title (Section 1.1) /Parent 9 0 R /Dest [6 0 R /Fit] >>".to_string(),
+            "<< /Title (Chapter 2) /Parent 8 0 R /Prev 9 0 R /A << /S /GoTo /D [7 0 R /Fit] >> >>".to_string(),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            write!(bytes, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+        }
+        let xref = bytes.len();
+        write!(bytes, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            bytes,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+
+    #[test]
+    fn qpdf_parses_nested_outlines_and_handles_documents_without_outlines() {
+        let outlined = fixture_with_outlines();
+        let doc = PdfDocument::open(outlined.path()).unwrap();
+        let items = doc.outline().unwrap();
+        assert_eq!(
+            items,
+            vec![
+                crate::pdf_outline::OutlineItem {
+                    title: "Chapter 1".into(),
+                    page: Some(0),
+                    depth: 0,
+                },
+                crate::pdf_outline::OutlineItem {
+                    title: "Section 1.1".into(),
+                    page: Some(1),
+                    depth: 1,
+                },
+                crate::pdf_outline::OutlineItem {
+                    title: "Chapter 2".into(),
+                    page: Some(2),
+                    depth: 0,
+                },
+            ]
+        );
+
+        let plain = fixture();
+        let plain_doc = PdfDocument::open(plain.path()).unwrap();
+        assert!(plain_doc.outline().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn outline_rail_loads_bookmarks_toggles_and_jumps_to_target_page(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.outline_open);
+            assert_eq!(viewer.outline.len(), 3);
+            assert_eq!(
+                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                Some(0)
+            );
+        });
+        win.simulate_keystrokes("ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert!(view.read(cx).outline_open);
+            view.update(cx, |s, cx| {
+                let target = s.outline[2].page.unwrap();
+                s.select_page(target, cx);
+            });
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page, 2);
+            assert_eq!(
+                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                Some(2)
+            );
+        });
+        win.simulate_keystrokes("ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|_, cx| assert!(!view.read(cx).outline_open));
     }
 
     #[gpui::test]

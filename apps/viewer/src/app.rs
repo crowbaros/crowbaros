@@ -54,6 +54,9 @@ pub(crate) struct Viewer {
     pub(crate) thumbnail_cache: view_model::PageCache<Raster>,
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
+    pub(crate) outline: Vec<pdf_outline::OutlineItem>,
+    pub(crate) outline_open: bool,
+    pub(crate) outline_scroll: UniformListScrollHandle,
     pub(crate) view: ViewState,
     pub(crate) scale: ImageScale,
     pub(crate) page: usize,
@@ -111,6 +114,9 @@ impl Viewer {
             thumbnail_cache: view_model::PageCache::new(),
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
+            outline: Vec::new(),
+            outline_open: false,
+            outline_scroll: UniformListScrollHandle::new(),
             view: ViewState::default(),
             scale: ImageScale::ShrinkToFit,
             page: 0,
@@ -168,8 +174,13 @@ impl Viewer {
         self.busy = true;
         self.status = "Opening…".into();
         let opening = path.clone();
-        let (display_width, _) =
-            view_model::pdf_layout(f32::from(self.viewport.width), 1.0, self.thumbnails, self.text);
+        let (display_width, _) = view_model::pdf_layout(
+            f32::from(self.viewport.width),
+            1.0,
+            self.thumbnails,
+            self.outline_open,
+            self.text,
+        );
         let scale_factor = self.window_scale_factor;
         let initial_width = pdf_document::base_render_width(display_width, scale_factor);
         let task = cx.background_executor().spawn(async move {
@@ -179,9 +190,15 @@ impl Viewer {
                 let page = doc.render_page_viewport(0, display_width, scale_factor)?;
                 let text = readable_pdf_text(doc.page_text(0));
                 let layout = doc.page_text_layout(0).ok().map(Arc::new);
+                let outline = doc.outline().unwrap_or_default();
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width, layout))))
+                Ok::<_, String>((
+                    Document::Pdf(doc),
+                    raster,
+                    text,
+                    Some((size, initial_width, layout, outline)),
+                ))
             } else {
                 let loaded = image_document::load_image(&path)?;
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
@@ -200,12 +217,13 @@ impl Viewer {
                         let pdf = matches!(doc, Document::Pdf(_));
                         if pdf {
                             s.pages.insert(0, raster);
-                            if let Some((size, width, layout)) = pdf_page0 {
+                            if let Some((size, width, layout, outline)) = pdf_page0 {
                                 s.page_sizes.insert(0, size);
                                 s.page_render_widths.insert(0, width);
                                 if let Some(layout) = layout {
                                     s.page_layouts.insert(0, layout);
                                 }
+                                s.outline = outline;
                             }
                         } else {
                             s.raster = Some(raster);
@@ -242,6 +260,8 @@ impl Viewer {
         self.image_scroll = ScrollHandle::new();
         self.thumbnail_scroll = UniformListScrollHandle::new();
         self.thumbnail_top = 0;
+        self.outline.clear();
+        self.outline_scroll = UniformListScrollHandle::new();
         for raster in self.thumbnail_cache.reset() {
             self.retired.push(raster.image);
         }
@@ -438,6 +458,7 @@ impl Viewer {
                 page_width,
                 row_height,
                 thumbnails: self.thumbnails,
+                outline: self.outline_open,
                 text: self.text,
             };
             let Some(rect) = view_model::visible_page_norm_rect(index, page_height, viewport) else {
@@ -1012,6 +1033,7 @@ impl Viewer {
             f32::from(self.viewport.width),
             self.view.zoom,
             self.thumbnails,
+            self.outline_open,
             self.text,
         )
     }

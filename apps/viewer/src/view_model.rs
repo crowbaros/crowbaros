@@ -263,6 +263,7 @@ pub(crate) struct PdfViewport {
     pub(crate) page_width: f32,
     pub(crate) row_height: f32,
     pub(crate) thumbnails: bool,
+    pub(crate) outline: bool,
     pub(crate) text: bool,
 }
 
@@ -299,6 +300,7 @@ pub(crate) fn visible_page_norm_rect(
     let y_max = ((iy1 - img_top) / page_height).clamp(0.0, 1.0);
     let content_width = (viewport.viewport_width
         - if viewport.thumbnails { 192.0 } else { 40.0 }
+        - if viewport.outline { 220.0 } else { 0.0 }
         - if viewport.text { 320.0 } else { 0.0 })
     .max(200.0);
     let (x_min, x_max) = if viewport.page_width <= content_width {
@@ -335,9 +337,13 @@ pub(crate) fn page_from_scroll(offset_y: f32, row_height: f32, count: usize) -> 
     ((-offset_y / row_height).floor().max(0.0) as usize).min(count.saturating_sub(1))
 }
 
-pub(crate) fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, text: bool) -> (f32, f32) {
-    let width =
-        (viewport_width - if thumbnails { 192.0 } else { 40.0 } - if text { 320.0 } else { 0.0 }).max(200.0) * zoom;
+pub(crate) fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, outline: bool, text: bool) -> (f32, f32) {
+    let width = (viewport_width
+        - if thumbnails { 192.0 } else { 40.0 }
+        - if outline { 220.0 } else { 0.0 }
+        - if text { 320.0 } else { 0.0 })
+    .max(200.0)
+        * zoom;
     (width, width * 1.414 + 32.0)
 }
 
@@ -510,11 +516,13 @@ mod tests {
         let page = 17;
         for zoom in [0.1, 0.5, 1.0, 3.0] {
             for thumbnails in [false, true] {
-                for text in [false, true] {
-                    let (_, height) = pdf_layout(1000.0, zoom, thumbnails, text);
-                    // GPUI's strict item scroll resolves this logical page directly in the new layout.
-                    let anchored_offset = -(page as f32 * height);
-                    assert_eq!(page_from_scroll(anchored_offset, height, 100), page);
+                for outline in [false, true] {
+                    for text in [false, true] {
+                        let (_, height) = pdf_layout(1000.0, zoom, thumbnails, outline, text);
+                        // GPUI's strict item scroll resolves this logical page directly in the new layout.
+                        let anchored_offset = -(page as f32 * height);
+                        assert_eq!(page_from_scroll(anchored_offset, height, 100), page);
+                    }
                 }
             }
         }
@@ -662,6 +670,7 @@ mod tests {
             page_width: 800.0,
             row_height: 1164.0,
             thumbnails: true,
+            outline: false,
             text: false,
         };
         let rect = visible_page_norm_rect(0, 1132.0, vp).unwrap();

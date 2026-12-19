@@ -68,6 +68,7 @@
     "bluez",
     "mpv",
     "poppler",
+    "qpdf",
     "xdg-utils",
     "perl-File-MimeInfo",
     "ripgrep",
@@ -134,6 +135,7 @@
     "patch",
     "libxcrypt-devel",
     "poppler",
+    "qpdf",
     "dejavu-fonts-ttf"
   ],
   "kernel_args": ["nvidia-drm.modeset=1", "nvidia-drm.fbdev=1", "efi_pstore.pstore_disable=0"],
