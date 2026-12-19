@@ -5,7 +5,7 @@ use crate::ActionError;
 use crowbar_theme::{
     Appearance,
     color::Rgb,
-    editing::{ColorPlan, Link, Role, measurements},
+    editing::{ColorPlan, ContrastTargets, Link, Role, Vision, measurements},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,6 +23,18 @@ pub enum ColorChange {
 }
 
 impl Draft {
+    /// Contrast constraints for the role being edited in the active tone.
+    pub fn contrast_targets(&self, role: Role, vision: Vision) -> ContrastTargets {
+        self.plan.contrast_targets(
+            self.variant,
+            role,
+            vision,
+            self.study,
+            self.accent,
+            self.original.as_ref().map(Original::palette),
+        )
+    }
+
     pub fn correction(&self) -> Option<ColorPlan> {
         self.plan
             .correction(self.variant, |plan| self.colors_with(self.variant, plan))

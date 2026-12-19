@@ -2,6 +2,7 @@
 //! Color conversion, hex serialization, and WCAG 2.1 contrast utilities.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use std::sync::LazyLock;
 
 /// A 24-bit sRGB color serialized as a six-digit hex color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,16 +161,21 @@ pub fn selection_background(ground: u32, focus: u32) -> u32 {
     mix(ground, focus, f64::from(SELECTION_ALPHA) / 255.)
 }
 
-pub(crate) fn linear_rgb(color: u32) -> [f64; 3] {
-    let (r, g, b) = rgb_components(color);
-    [r, g, b].map(|c| {
-        let s = f64::from(c) / 255.0;
+static LINEAR_CHANNELS: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|channel| {
+        let s = channel as f64 / 255.;
         if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
     })
+});
+
+pub(crate) fn linear_rgb(color: u32) -> [f64; 3] {
+    let (r, g, b) = rgb_components(color);
+    let channels = &*LINEAR_CHANNELS;
+    [r, g, b].map(|c| channels[usize::from(c)])
 }
 
 /// Compute WCAG 2.1 relative luminance in `[0.0, 1.0]`.
@@ -188,8 +194,10 @@ pub fn contrast_fg(bg: u32) -> u32 {
 
 /// Compute WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
 pub fn contrast_ratio(a: u32, b: u32) -> f64 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
+    luminance_ratio(relative_luminance(a), relative_luminance(b))
+}
+
+pub(crate) fn luminance_ratio(la: f64, lb: f64) -> f64 {
     let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
     (lighter + 0.05) / (darker + 0.05)
 }

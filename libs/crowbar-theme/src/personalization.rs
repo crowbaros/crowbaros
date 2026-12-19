@@ -124,6 +124,12 @@ impl<T: Clone> Field<T> {
 
 pub use crate::color::Rgb as Accent;
 
+pub(crate) const ACCENT_MINIMUM: f64 = 4.5;
+
+pub(crate) fn accent_surfaces(colors: &crate::ThemeColors) -> [u32; 3] {
+    [colors.canvas, colors.surface, colors.surface_elevated]
+}
+
 impl Accent {
     pub fn adjustment_label(adjustment: Option<Self>) -> String {
         let color = adjustment.map_or_else(|| "Inherited".to_owned(), |value| value.to_string());
@@ -131,7 +137,7 @@ impl Accent {
     }
 
     pub(crate) fn readable(self, colors: &crate::ThemeColors) -> Self {
-        let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
+        let surfaces = accent_surfaces(colors);
         let contrast = |ink| {
             surfaces
                 .into_iter()
@@ -140,17 +146,17 @@ impl Accent {
         };
         let mut best = self.rgb();
         let mut minimum = contrast(best);
-        if minimum >= 4.5 {
+        if minimum >= ACCENT_MINIMUM {
             return self;
         }
         let repairs = surfaces
             .into_iter()
-            .map(|bg| crate::ensure_contrast(self.rgb(), bg, 4.5))
+            .map(|bg| crate::ensure_contrast(self.rgb(), bg, ACCENT_MINIMUM))
             .chain([colors.accent]);
         let grays = (0..=255).map(|v| crate::from_rgb(v, v, v));
         for ink in repairs.chain(grays) {
             let score = contrast(ink);
-            if score >= 4.5 {
+            if score >= ACCENT_MINIMUM {
                 return Self::from_color(ink);
             }
             if score > minimum {

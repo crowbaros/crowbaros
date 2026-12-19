@@ -29,7 +29,7 @@ use crowbar_theme::{
     preferences::AppearancePreferences,
 };
 use crowbar_ui::{
-    ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
+    ButtonLabel, ButtonVariant, ColorPick, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
     bootstrap_component_app, watch_component_theme,
 };
 use export::Command as ExportCommand;
@@ -443,6 +443,14 @@ impl Studio {
 
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
+        let mut preview;
+        let draft = if let Some(accent) = self.colors.starting_preview() {
+            preview = draft.clone();
+            preview.accent = accent;
+            &preview
+        } else {
+            draft
+        };
         UiPalette {
             interface: self.palette.interface,
             mono: self.palette.mono,
@@ -871,6 +879,7 @@ impl Studio {
         if self.busy {
             return false;
         }
+        self.cancel_color_drag(w, cx);
         self.import = None;
         self.comparison = None;
         if self
@@ -913,6 +922,21 @@ impl Studio {
             cx.stop_propagation();
             self.execute(Action::Color(command), w, cx);
         }
+    }
+
+    fn pick_color(&mut self, event: &ColorPick, w: &mut Window, cx: &mut Context<Self>) {
+        if self.interactive() || *event == ColorPick::Cancel {
+            self.browsing = false;
+            self.with_colors(|e| e.pick(*event, w, cx));
+        }
+    }
+
+    fn cancel_color_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.colors.picker.cancel_drag() {
+            return false;
+        }
+        self.pick_color(&ColorPick::Cancel, w, cx);
+        true
     }
 
     fn with_colors<R>(&mut self, update: impl FnOnce(&mut colors::Editor<'_>) -> R) -> Option<R> {
@@ -1083,6 +1107,12 @@ impl Studio {
     }
 
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_color_drag(w, cx) && matches!(action, Action::Color(ColorCommand::Back)) {
+            return;
+        }
+        if !matches!(action, Action::Color(ColorCommand::Custom | ColorCommand::Back)) {
+            self.colors.finish_starting();
+        }
         if self.busy {
             return;
         }

@@ -222,6 +222,8 @@ impl Studio {
                 self.message.clone()
             } else if stale {
                 "Draft changed elsewhere.".into()
+            } else if self.colors.picker.dragging() {
+                "Theme Studio preview".into()
             } else if self.reviewing_artwork() && clean {
                 "Review artwork · Keep saves a private draft.".into()
             } else if suggestion {
@@ -270,7 +272,9 @@ impl Studio {
                         })
                         .when(compact_artwork && clean && !warning, |d| d.child("Trial"))
                         .when(small && has_draft && !clean && !warning, |d| {
-                            d.child(if self.desktop.showing() {
+                            d.child(if self.colors.picker.dragging() {
+                                "Local"
+                            } else if self.desktop.showing() {
                                 "Live"
                             } else if self.draft.is_dirty() {
                                 "Unsaved"

@@ -275,6 +275,17 @@ impl super::Editor<'_> {
             )
     }
 
+    fn color_usage(&self) -> Stateful<Div> {
+        let role = self.colors.role;
+        div()
+            .id("color-usage")
+            .role(Role::Status)
+            .aria_label(format!("{} · {}", role.label(), role.usage()))
+            .text_color(rgb(self.palette.muted))
+            .tooltip(move |w, cx| Tooltip::new(role.usage()).build(w, cx))
+            .child(role.usage())
+    }
+
     fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let tight = small_entry(w);
@@ -316,8 +327,28 @@ impl super::Editor<'_> {
             Ok(swatch) if pending && swatch.gamut_mapped || self.colors.session.mapped => {
                 Some(("Chroma reduced to fit sRGB.", "Chroma reduced for sRGB", p.muted))
             }
-            Ok(_) if pending => Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted)),
+            Ok(_) if pending && !self.colors.picker.dragging() => {
+                Some(("Enter to set · Esc to cancel", "Enter sets · Esc cancels", p.muted))
+            }
             _ => None,
+        };
+        let feedback = match message {
+            Some((text, brief, color)) => div()
+                .id("color-input-notice")
+                .role(Role::Status)
+                .aria_label(text)
+                .text_color(rgb(color))
+                .tooltip(move |w, cx| Tooltip::new(text).build(w, cx))
+                .child(if tight || narrow { brief } else { text }),
+            None => self.color_usage(),
+        }
+        .text_size(p.interface.px(if tight { 11. } else { 12. }))
+        .when(tight, |d| d.line_height(px(17.)))
+        .truncate();
+        let (under_field, under_ramp) = if tight && message.is_none() {
+            (None, Some(feedback))
+        } else {
+            (Some(feedback), None)
         };
         let entry = div()
             .flex()
@@ -325,21 +356,7 @@ impl super::Editor<'_> {
             .gap(px(if tight { 2. } else { 4. }))
             .when(tight, |d| d.child(self.small_entry_heading(rgb_value, w, cx)))
             .child(field)
-            .when_some(message, |d, (text, brief, color)| {
-                d.child(
-                    div()
-                        .id("color-input-notice")
-                        .role(Role::Status)
-                        .aria_label(text)
-                        .text_color(rgb(color))
-                        .text_size(p.interface.px(if tight { 11. } else { 12. }))
-                        .when(tight, |d| {
-                            d.line_height(px(17.))
-                                .tooltip(move |w, cx| Tooltip::new(text).build(w, cx))
-                        })
-                        .child(if tight { brief } else { text }),
-                )
-            });
+            .children(under_field);
         div()
             .flex()
             .flex_col()
@@ -347,6 +364,7 @@ impl super::Editor<'_> {
             .when(!tight, |d| d.child(self.color_formats(narrow, w, cx)))
             .child(scroll::target(entry, focused))
             .child(self.color_ramp(rgb_value, w, cx))
+            .children(under_ramp)
     }
 
     fn color_detail(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -439,18 +457,9 @@ impl super::Editor<'_> {
         } else {
             "Generate dark".into()
         };
-        let usage = div()
-            .id("color-usage")
-            .role(Role::Status)
-            .aria_label(format!("{} · {}", role.label(), role.usage()))
-            .text_color(rgb(p.muted))
-            .child(role.usage());
         let detail = div().flex().flex_col().w(px(width)).gap_2();
         let detail = if tight {
-            detail
-                .child(self.color_entry(color, width, w, cx))
-                .child(usage)
-                .child(states)
+            detail.child(self.color_entry(color, width, w, cx)).child(states)
         } else if locked {
             let focused = self
                 .controls
@@ -461,15 +470,22 @@ impl super::Editor<'_> {
                     div().flex().flex_col().gap_1().child(heading).child(states),
                     focused,
                 ))
-                .child(usage)
+                .child(self.color_usage())
         } else {
             detail
                 .child(heading)
-                .child(usage)
                 .child(states)
                 .child(self.color_entry(color, width, w, cx))
         };
         detail
+            .when(!locked, |d| {
+                let targets = draft.contrast_targets(role, self.colors.session.vision);
+                d.child(
+                    self.colors
+                        .picker
+                        .inline(color, targets, p, w, cx.listener(Studio::pick_color)),
+                )
+            })
             .when(locked, |d| {
                 d.child(
                     div()

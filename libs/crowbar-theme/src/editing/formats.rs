@@ -81,7 +81,7 @@ impl ColorFormat {
             Self::Oklch => {
                 let [l, c, h] = triple()?;
                 let l = if l.ends_with('%') { percent(l)? } else { number(l, 1.)? };
-                return Ok(from_oklch(l, number(c, 0.4)?, number(h, 360.)?));
+                return Ok(from_oklch(l, number(c, MAX_CHROMA)?, number(h, 360.)?));
             }
         };
         Ok(Swatch {
@@ -136,7 +136,8 @@ pub(super) fn srgb(linear: [f64; 3]) -> u32 {
     from_rgb(r, g, b)
 }
 
-pub(super) fn oklch(rgb: u32) -> [f64; 3] {
+/// OKLCH lightness, chroma and hue in degrees. Gray has no hue and returns zero.
+pub fn oklch(rgb: u32) -> [f64; 3] {
     let [r, g, b] = linear_rgb(rgb);
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
@@ -152,36 +153,165 @@ pub(super) fn oklch(rgb: u32) -> [f64; 3] {
     }
 }
 
-pub(super) fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
-    let (sin, cos) = hue.to_radians().sin_cos();
-    let linear = |c: f64| {
-        let (a, b) = (c * cos, c * sin);
-        let l = (lightness + 0.3963377774 * a + 0.2158037573 * b).powi(3);
-        let m = (lightness - 0.1055613458 * a - 0.0638541728 * b).powi(3);
-        let s = (lightness - 0.0894841775 * a - 1.291485548 * b).powi(3);
+/// The horizontal extent of the OKLCH editor.
+pub const MAX_CHROMA: f64 = 0.4;
+
+pub(super) struct Hue([f64; 3]);
+
+impl Hue {
+    pub(super) fn new(degrees: f64) -> Self {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Self([
+            0.3963377774 * cos + 0.2158037573 * sin,
+            -0.1055613458 * cos - 0.0638541728 * sin,
+            -0.0894841775 * cos - 1.291485548 * sin,
+        ])
+    }
+
+    pub(super) fn linear(&self, lightness: f64, chroma: f64) -> [f64; 3] {
+        Self::channels(self.0.map(|slope| (lightness + chroma * slope).powi(3)))
+    }
+
+    fn channels([l, m, s]: [f64; 3]) -> [f64; 3] {
         [
             4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
             -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
             -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
         ]
-    };
-    let fits = |c| linear(c).iter().all(|v| (-0.00004..=1.00004).contains(v));
-    let gamut_mapped = !fits(chroma);
-    let mut lo = 0.;
-    let mut hi = chroma;
-    if gamut_mapped {
-        for _ in 0..24 {
-            let mid = f64::midpoint(lo, hi);
-            if fits(mid) {
-                lo = mid;
+    }
+
+    pub(super) fn gamut(&self, lightness: f64) -> SrgbGamut {
+        if lightness <= 0. || lightness >= 1. {
+            return SrgbGamut(vec![(0., 0.)]);
+        }
+        let mut stops = vec![0., MAX_CHROMA];
+        stops.extend(self.channel_extrema(lightness).filter(|&c| c > 0. && c < MAX_CHROMA));
+        stops.sort_unstable_by(f64::total_cmp);
+        let mut ranges = Vec::new();
+        for &[lo, hi] in stops.array_windows() {
+            let Some((start, end)) = self.monotone_range(lightness, lo, hi) else {
+                continue;
+            };
+            if let Some((_, last)) = ranges.last_mut()
+                && start <= *last
+            {
+                *last = end;
             } else {
-                hi = mid;
+                ranges.push((start, end));
             }
         }
+        SrgbGamut(ranges)
     }
+
+    fn monotone_range(&self, lightness: f64, mut start: f64, mut end: f64) -> Option<(f64, f64)> {
+        for i in 0..3 {
+            let channel = |c| self.linear(lightness, c)[i];
+            let (low, high) = if channel(start) < channel(end) {
+                (&mut start, &mut end)
+            } else {
+                (&mut end, &mut start)
+            };
+            if channel(*low) > 1. || channel(*high) < 0. {
+                return None;
+            }
+            if channel(*low) < 0. {
+                *low = edge(*high, *low, |c| channel(c) >= 0.);
+            }
+            if channel(*high) > 1. {
+                *high = edge(*low, *high, |c| channel(c) <= 1.);
+            }
+        }
+        Some((start, end))
+    }
+
+    fn channel_extrema(&self, lightness: f64) -> impl Iterator<Item = f64> {
+        let cubic = Self::channels(self.0.map(|s| s.powi(3)));
+        let square = Self::channels(self.0.map(|s| s * s));
+        let linear = Self::channels(self.0);
+        (0..3).flat_map(move |i| {
+            let (a, b, c) = (cubic[i], square[i], linear[i]);
+            let q = -b - (b * b - a * c).sqrt().copysign(b);
+            [lightness * q / a, lightness * c / q]
+        })
+    }
+}
+
+fn edge(mut inside: f64, mut outside: f64, fits: impl Fn(f64) -> bool) -> f64 {
+    for _ in 0..40 {
+        let mid = f64::midpoint(inside, outside);
+        if fits(mid) {
+            inside = mid;
+        } else {
+            outside = mid;
+        }
+    }
+    inside
+}
+
+/// The selectable chroma intervals at one lightness and hue. Near blue, sRGB can
+/// include a second interval beyond a gap where the red channel is negative.
+pub struct SrgbGamut(Vec<(f64, f64)>);
+
+impl SrgbGamut {
+    pub fn new(lightness: f64, hue: f64) -> Self {
+        Hue::new(hue).gamut(lightness)
+    }
+
+    pub fn contains(&self, chroma: f64) -> bool {
+        self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&chroma))
+    }
+
+    pub(super) fn second_interval_center(&self, width: usize) -> Option<usize> {
+        let &(lo, hi) = self.0.get(1)?;
+        let scale = width.checked_sub(1)? as f64 / MAX_CHROMA;
+        Some((f64::midpoint(lo, hi) * scale).round() as usize)
+    }
+
+    fn neighbors(&self, chroma: f64) -> (f64, f64) {
+        let mut previous = 0.;
+        for &(start, end) in &self.0 {
+            if chroma < start {
+                return (previous, start);
+            }
+            if chroma <= end {
+                return (chroma, chroma);
+            }
+            previous = end;
+        }
+        (previous, previous)
+    }
+
+    /// The nearest displayable chroma, preserving both lightness and hue.
+    pub fn clamp(&self, chroma: f64) -> f64 {
+        let (lo, hi) = self.neighbors(chroma);
+        if chroma - lo <= hi - chroma { lo } else { hi }
+    }
+
+    /// Step across any gap in the direction of travel.
+    pub fn step(&self, chroma: f64, delta: f64) -> f64 {
+        let (lo, hi) = self.neighbors(chroma + delta);
+        if delta > 0. { hi } else { lo }
+    }
+}
+
+/// Chroma at the first sRGB edge from neutral for lightness in 0–1 and hue in degrees.
+/// Use `SrgbGamut` to include disconnected colors near blue.
+pub fn max_srgb_chroma(lightness: f64, hue: f64) -> f64 {
+    SrgbGamut::new(lightness, hue).0.first().map_or(0., |&(_, end)| end)
+}
+
+/// Convert OKLCH to sRGB, allowing for rounding of the editor's decimal channels.
+pub fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
+    let hue = Hue::new(hue);
+    let linear = hue.linear(lightness, chroma);
+    let fits = linear.iter().all(|v| (-0.00004..=1.00004).contains(v));
     Swatch {
-        rgb: srgb(linear(if gamut_mapped { lo } else { chroma })),
-        gamut_mapped,
+        rgb: srgb(if fits {
+            linear
+        } else {
+            hue.linear(lightness, hue.gamut(lightness).neighbors(chroma).0)
+        }),
+        gamut_mapped: !fits,
     }
 }
 

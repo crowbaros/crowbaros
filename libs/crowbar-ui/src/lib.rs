@@ -6,6 +6,7 @@
 
 pub use crowbar_theme;
 
+pub mod color_picker;
 pub mod compact;
 #[cfg(feature = "gpui-component")]
 pub mod component_input;
@@ -26,6 +27,7 @@ pub mod theme;
 pub mod tree_check;
 mod typography;
 
+pub use color_picker::{AccentGuide, ColorPick, ColorPicker};
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
 pub use components::{

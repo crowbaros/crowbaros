@@ -8,8 +8,10 @@ use super::{
     StartBlank, Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
 };
 use crowbar_actions::appearance::drafts::{ImportReport, PICTURE_LIMIT};
-use crowbar_theme::editing::{ColorFormat, Link, Role as Ink};
-use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
+use crowbar_theme::editing::{ColorFormat, Link, Role as Ink, measurements};
+use crowbar_ui::{
+    AccentGuide, ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls,
+};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use library::WIDTH as LIBRARY_WIDTH;
@@ -19,6 +21,50 @@ fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
         .text_size(p.interface.px(15.))
         .font_weight(p.interface.emphasis())
         .child(text.into())
+}
+
+fn accent_result(p: UiPalette, colors: &crowbar_theme::ThemeColors) -> Option<Stateful<Div>> {
+    let worst = measurements(colors)
+        .into_iter()
+        .filter(|pair| pair.ink == Ink::Accent)
+        .map(|pair| pair.contrast)
+        .min_by(|a, b| a.ratio().total_cmp(&b.ratio()))?;
+    let hex = crowbar_theme::hex(colors.accent);
+    let ratio = (worst.ratio() * 100.).floor() / 100.;
+    let (status, badge) = if worst.passes() {
+        ("Passes contrast", p.icon(Icon::Check, compact::signal(p), 14.))
+    } else {
+        ("Below target", p.icon(Icon::Info, p.danger, 14.))
+    };
+    Some(
+        div()
+            .id("theme-accent-contrast")
+            .role(Role::Status)
+            .aria_label(format!("Theme accent {hex} · {ratio:.2}:1 · {status}"))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .text_size(p.interface.px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child("Theme accent")
+                    .child(compact::color_sample(p, colors.accent).size(px(14.)).rounded_full())
+                    .child(div().font(p.mono.font()).child(hex)),
+            )
+            .child(
+                div().flex().items_center().gap_1().child(badge).child(
+                    div()
+                        .font(p.mono.font())
+                        .child(format!("{ratio:.2}:1 / {:.1}:1", worst.minimum)),
+                ),
+            )
+            .tooltip(move |w, cx| Tooltip::new(worst.to_string()).build(w, cx)),
+    )
 }
 
 fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<Div> {
@@ -371,11 +417,9 @@ impl Studio {
             );
         }
         let mut accents = div().flex().flex_wrap().gap(px(3.));
-        let mut samples = draft.samples().to_vec();
-        if !samples.contains(&draft.accent) {
-            samples.insert(0, draft.accent);
-        }
-        for (i, accent) in samples.into_iter().enumerate() {
+        let custom = self.colors.customizing();
+        let samples = draft.samples();
+        for (i, &accent) in samples.iter().enumerate() {
             let color = accent.rgb();
             let enabled = self.interactive();
             let handle = self.controls.handle(Control::Accent(color), cx).tab_stop(enabled);
@@ -420,7 +464,35 @@ impl Studio {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Accent(accent), w, cx));
             }));
         }
-        let result = draft.colors().accent;
+        accents = accents.child(
+            self.control(
+                ControlSpec::new(
+                    "custom-accent",
+                    Control::Color(ColorCommand::Custom),
+                    if custom { "Done" } else { "Custom…" },
+                    Action::Color(ColorCommand::Custom),
+                ),
+                w,
+                cx,
+            )
+            .h(px(28.))
+            .px_2()
+            .gap_1()
+            .key_context("ThemeStudioColors")
+            .aria_expanded(custom)
+            .aria_description("Choose a starting accent for this study")
+            .aria_value(crowbar_theme::hex(draft.accent.rgb()))
+            .when(custom || !samples.contains(&draft.accent), |button| {
+                button.child(
+                    compact::color_sample(p, draft.accent.rgb())
+                        .size(px(14.))
+                        .rounded_full(),
+                )
+            }),
+        );
+        let colors = draft.colors();
+        let result = if custom { draft.accent.rgb() } else { colors.accent };
+        let label = if custom { "Sample" } else { "Theme accent" };
         let linked = draft.plan.link(draft.variant, Ink::Accent) == Link::Linked;
         let edit = self
             .control(
@@ -462,19 +534,36 @@ impl Studio {
                     div()
                         .id("resulting-accent")
                         .role(Role::Status)
-                        .aria_label(format!("Theme accent {}", crowbar_theme::hex(result)))
+                        .aria_label(format!("{label} {}", crowbar_theme::hex(result)))
                         .flex()
                         .gap_1()
                         .items_center()
+                        .when(custom && !narrow, |d| d.child("Sample"))
                         .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
                         .font(p.mono.font())
                         .text_size(p.mono.px(12.))
                         .text_color(rgb(p.muted))
                         .child(crowbar_theme::hex(result))
-                        .tooltip(|w, cx| Tooltip::new("Accent used by the theme").build(w, cx)),
+                        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx)),
                 ),
             )
             .child(accents)
+            .when(custom && self.interactive(), |d| {
+                let surfaces = self.design.as_ref().filter(|_| linked).map(Draft::colors);
+                d.child(
+                    self.colors
+                        .picker
+                        .expanded(
+                            draft.accent.rgb(),
+                            surfaces.as_ref().map(AccentGuide::Sample),
+                            p,
+                            w,
+                            cx.listener(Studio::pick_color),
+                        )
+                        .key_context("ThemeStudioColors"),
+                )
+                .children(accent_result(p, &colors))
+            })
             .when(!linked, |d| {
                 d.child(
                     div()
@@ -879,7 +968,10 @@ impl Studio {
                 d.child(self.library_view(w, cx))
             })
             .when(!self.library.standalone(), |d| {
-                let content = if let Some(draft) = self.design.clone() {
+                let content = if let Some(mut draft) = self.design.clone() {
+                    if let Some(accent) = self.colors.starting_preview() {
+                        draft.accent = accent;
+                    }
                     self.draft_editor(&draft, w, cx)
                 } else {
                     self.start(w, cx)
@@ -915,12 +1007,18 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let edit = self.live_edit(cx);
-        self.desktop.update(&self.paths, edit);
+        let single = Self::single_row_only(w);
+        if single {
+            self.cancel_color_drag(w, cx);
+        }
+        let picking = self.colors.picker.dragging();
+        if !picking {
+            let edit = self.live_edit(cx);
+            self.desktop.update(&self.paths, edit);
+        }
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);
-        let single = Self::single_row_only(w);
         if !single && let Some(focus) = self.compact_focus.take() {
             focus.focus(w, cx);
         }
@@ -1035,17 +1133,14 @@ impl Render for Studio {
             None
         };
         let mut workspace_panel = None;
-        let live_panel = self.desktop.showing() && (editing_colors || generating);
+        let preview_panel = (picking && editing_colors) || (self.desktop.showing() && (editing_colors || generating));
         if let Some((title, (bar, panel))) = page {
             toolbar = bar;
-            let title = if live_panel {
-                if generating {
-                    "Desktop preview · Wallpaper"
-                } else {
-                    "Desktop preview · Colors"
-                }
-            } else {
-                title
+            let title = match (preview_panel, picking, generating) {
+                (true, true, _) => "Theme Studio preview · Colors",
+                (true, _, true) => "Desktop preview · Wallpaper",
+                (true, _, _) => "Desktop preview · Colors",
+                _ => title,
             };
             workspace_panel = Some((title, panel));
         } else if !back && !workspace {
@@ -1192,7 +1287,7 @@ impl Render for Studio {
                     s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
                     s.execute(Action::Artwork(ArtCommand::Back), w, cx);
-                } else if s.colors.open() {
+                } else if s.colors.open() || s.colors.customizing() {
                     s.execute(Action::Color(ColorCommand::Back), w, cx);
                 } else if s.comparison.is_some() {
                     s.execute(Action::Compare(CompareCommand::Back), w, cx);
@@ -1291,7 +1386,13 @@ impl Render for Studio {
                         .aria_label(title.clone())
                         .min_w_0()
                         .truncate()
-                        .child(if width < px(500.) { "Live".into() } else { title.clone() })
+                        .child(if width >= px(500.) {
+                            title.clone()
+                        } else if picking {
+                            "Local".into()
+                        } else {
+                            "Live".into()
+                        })
                 };
                 if short || width < px(330.) {
                     root.child(
@@ -1303,7 +1404,7 @@ impl Render for Studio {
                             .px_1()
                             .bg(rgb(p.surface))
                             .when(width >= px(300.), |d| {
-                                if live_panel {
+                                if preview_panel {
                                     d.child(preview_title())
                                 } else {
                                     d.child(div().flex_1().min_w_0().truncate().child(title.clone()))
@@ -1313,7 +1414,7 @@ impl Render for Studio {
                     )
                 } else {
                     let bar = crowbar_ui::titlebar(title.clone(), controls, p).trailing(toolbar);
-                    root.child(if live_panel {
+                    root.child(if preview_panel {
                         bar.title_content(preview_title())
                     } else {
                         bar

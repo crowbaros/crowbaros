@@ -314,17 +314,7 @@ impl Settings {
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.any_save_busy() {
-            return;
-        }
-        if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            window.focus(&self.keep_editing_focus, cx);
-            cx.notify();
-        } else if !self.pages.displays.revert_pending_mode_sync() {
-            self.page = PageId::Displays;
-            self.pages.displays.focus_revert(window, cx);
-            cx.notify();
-        } else {
+        if self.request_window_close(window, cx) {
             cx.quit();
         }
     }
@@ -333,6 +323,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
+        self.pages.appearance.cancel_accent_drag(cx);
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
@@ -528,6 +519,9 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::fit(window);
         self.prepare_frame(layout, window, cx);
+        if layout == Layout::SingleRow || self.navigation.panel.is_some() {
+            self.pages.appearance.cancel_accent_drag(cx);
+        }
         let compact = layout != Layout::Sidebar;
         let (p, preview) = self.pages.appearance.palettes(&FontBook::current(cx));
         let content_palette = if self.page == PageId::Appearance { preview } else { p };

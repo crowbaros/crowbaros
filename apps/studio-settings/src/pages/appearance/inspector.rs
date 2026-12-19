@@ -50,6 +50,10 @@ impl Inspector {
         self.view != View::Closed
     }
 
+    pub(super) fn showing_details(&self) -> bool {
+        self.view == View::Details
+    }
+
     fn editing(&self) -> bool {
         matches!(self.view, View::Editing(_))
     }
@@ -110,9 +114,9 @@ impl Inspector {
             .any(|focus| focus.is_focused(window))
     }
 
-    pub(super) fn new(start_app: AppStarter, cx: &mut Context<Settings>) -> Self {
+    pub(super) fn new(start_app: AppStarter, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         Self {
-            accents: accents::Controls::new(cx),
+            accents: accents::Controls::new(window, cx),
             styles: super::styles::Controls::new(cx),
             typography: super::typography::Controls::new(cx),
             icons: super::icons::Controls::new(cx),
@@ -596,13 +600,16 @@ impl AppearancePage {
         let available = super::content_width(window);
         let compact = available < 456.;
         let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
+        let short_scope = stack && sidebar && self.inspector.accents.custom_open();
+        let stack_status = stack && !short_scope;
         let caption = if available < 336. && ready && !state.load_error && !changed {
             label.clone()
         } else {
             detail.clone()
         };
         let notice = p.contrast.notice().filter(|_| ready && !state.load_error);
-        let show_context = !compact && changed && ready && !state.load_error && notice.is_none() && !neutral;
+        let show_context =
+            !compact && !short_scope && changed && ready && !state.load_error && notice.is_none() && !neutral;
         let tight = compact && super::compact_content_height(state, window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
@@ -637,20 +644,26 @@ impl AppearancePage {
                     .items_center()
                     .gap_2()
                     .min_h(px(if tight { 16. } else { 22. }))
-                    .when(stack, |d| d.flex_col().items_start().gap_1())
+                    .when(stack_status, |d| d.flex_col().items_start().gap_1())
                     .when_some(state.preview_scope().filter(|_| sidebar), |d, preview| {
                         let scope = preview.label();
+                        let text = if short_scope { preview.short() } else { scope };
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
-                            status(p, "appearance-unsaved", scope, signal)
+                            status(p, "appearance-unsaved", text, signal)
                                 .truncate()
+                                .line_height(px(18.))
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()
                                 .py(px(2.))
                                 .flex_shrink_0()
                                 .font_weight(p.interface.emphasis())
-                                .aria_label("Unsaved changes")
+                                .aria_label(if state.accent_preview.is_some() {
+                                    scope
+                                } else {
+                                    "Unsaved changes"
+                                })
                                 .aria_description(scope),
                         )
                     })
@@ -669,8 +682,8 @@ impl AppearancePage {
                                 .items_center()
                                 .gap_3()
                                 .min_w_0()
-                                .when(stack, gpui::Styled::w_full)
-                                .when(!stack, gpui::Styled::flex_1)
+                                .when(stack_status, gpui::Styled::w_full)
+                                .when(!stack_status, gpui::Styled::flex_1)
                                 .when(show_context, |row| {
                                     row.child(
                                         status(p, "preview-context", context.clone(), p.muted)

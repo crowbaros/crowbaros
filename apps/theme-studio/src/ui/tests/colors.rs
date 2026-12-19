@@ -248,6 +248,12 @@ fn the_eyedropper_samples_only_the_visible_draft_picture_with_the_keyboard_or_po
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(accent(cx), mixed, "{width}");
+        let hue = assert_window_tree(cx)
+            .find(Role::Slider, "Hue")
+            .unwrap()
+            .numeric_value
+            .unwrap();
+        assert!((hue - crowbar_theme::editing::rgb_to_oklch(mixed)[2]).abs() < 1e-6);
         cx.simulate_keystrokes("ctrl-z");
         assert_eq!(accent(cx), original);
     }
@@ -491,7 +497,7 @@ fn the_tone_ramp_is_one_tab_stop_with_arrow_navigation(cx: &mut TestAppContext) 
         cx.run_until_parked();
         assert_eq!(accent(cx), initial);
     }
-    cx.simulate_keystrokes("tab tab left tab enter");
+    cx.simulate_keystrokes("tab tab left tab tab tab enter");
     cx.run_until_parked();
     cx.update(|_, cx| {
         let draft = studio.read(cx).design.as_ref().unwrap();
@@ -669,7 +675,7 @@ fn a_correction_keeps_the_display_notice_with_cancel_and_apply_at_minimum_size(c
     cx.simulate_resize(gpui::size(px(213.), px(133.)));
     cx.simulate_keystrokes("ctrl-n ctrl-e ctrl-g home right enter ctrl-a");
     cx.simulate_input("#000000");
-    cx.simulate_keystrokes("enter tab tab tab tab tab tab tab");
+    cx.simulate_keystrokes("enter tab tab tab tab tab tab tab tab tab");
     cx.run_until_parked();
     click(cx, "Preview correction");
     cx.simulate_keystrokes("end");
@@ -780,4 +786,549 @@ async fn a_valid_color_previews_before_enter_and_undo_or_saving_a_draft_releases
     shown.assert_released();
     assert_eq!(open_draft(&paths, "bay").unwrap().colors().accent, 0xabcdef);
     assert!(store.saved_appearance().unwrap().is_none());
+}
+
+fn slider(cx: &mut VisualTestContext, name: &str) -> gpui::Point<gpui::Pixels> {
+    cx.run_until_parked();
+    let scale = cx.update(|w, _| w.scale_factor());
+    assert_window_tree(cx)
+        .find(Role::Slider, name)
+        .unwrap()
+        .center_logical(scale)
+        .unwrap()
+}
+
+fn color_value(cx: &mut VisualTestContext) -> String {
+    assert_window_tree(cx)
+        .find(Role::TextInput, "Color value")
+        .unwrap()
+        .value
+        .clone()
+        .unwrap()
+}
+
+#[gpui::test]
+async fn dragging_previews_the_measured_role_locally_and_releases_one_desktop_edit(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    use crowbar_theme::editing::{Vision, measurements};
+    use gpui::MouseButton::Left;
+    use std::os::unix::net::UnixListener;
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let paths = AppearancePaths::from(&store).with_launcher_socket(socket);
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths));
+    cx.simulate_keystrokes("ctrl-n b a y ctrl-s");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-e");
+    let original = color_value(cx);
+    let before = cx.read(|cx| studio.read(cx).design.clone().unwrap());
+    click(cx, "Vision · Original");
+    let center = slider(cx, "Lightness and chroma");
+    let next = center + point(px(-49.), px(-20.));
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    let first = color_value(cx);
+    cx.simulate_mouse_move(next, Left, Modifiers::none());
+    cx.run_until_parked();
+    let second = color_value(cx);
+    assert_ne!(first, second);
+    let working = cx.read(|cx| {
+        let s = studio.read(cx);
+        assert!(!s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().plan, before.plan);
+        s.colors.preview(&before, cx).colors()
+    });
+    assert_eq!(crowbar_theme::hex(working.accent), second);
+    let tree = assert_window_tree(cx);
+    for pair in measurements(&working).into_iter().filter(|pair| pair.uses(Ink::Accent)) {
+        let label = pair.simulate(Vision::Protanopia).to_string();
+        assert!(tree.find(Role::Status, &label).is_some(), "{label}");
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(next, Left, Modifiers::none());
+    assert_eq!(color_value(cx), original);
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    cx.simulate_mouse_move(next, Left, Modifiers::none());
+    cx.run_until_parked();
+    let chosen = color_value(cx);
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    listener.set_nonblocking(false).unwrap();
+    let preview = preview_fixture::receive(&listener);
+    cx.simulate_mouse_up(next, Left, Modifiers::none());
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = preview.join().unwrap();
+    assert_eq!(crowbar_theme::hex(shown.edit.active.colors.accent), chosen);
+    assert_eq!(color_value(cx), chosen);
+    let rail = slider(cx, "Hue");
+    cx.simulate_mouse_down(rail, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Theme Studio preview · Colors")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(rail, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Desktop preview · Colors")
+            .is_some()
+    );
+    assert_eq!(color_value(cx), chosen);
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    shown.assert_released();
+    assert_eq!(color_value(cx), original);
+    cx.read(|cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().unwrap().plan, before.plan);
+        assert!(!s.draft.is_dirty());
+    });
+}
+
+#[gpui::test]
+fn a_window_close_checks_the_draft_without_the_drag_preview(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    let close = |cx: &mut VisualTestContext, clean| {
+        let center = slider(cx, "Hue");
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        let allowed = cx.update(|w, cx| studio.update(cx, |s, cx| s.can_leave(None, w, cx)));
+        assert_eq!(allowed, clean);
+        assert!(!cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        cx.simulate_mouse_up(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        if !allowed {
+            click(cx, "Keep editing");
+        }
+    };
+    cx.simulate_keystrokes("ctrl-n b a y ctrl-s");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-e");
+    let original = color_value(cx);
+    close(cx, true);
+    assert_eq!(color_value(cx), original);
+    click(cx, "HEX");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("#ab");
+    close(cx, false);
+    assert_eq!(color_value(cx), "#ab");
+    cx.simulate_keystrokes("escape escape");
+    click(cx, "Custom…");
+    cx.simulate_keystrokes("shift-down");
+    let committed = cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent);
+    close(cx, false);
+    assert_eq!(cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent), committed);
+    assert!(cx.read(|cx| studio.read(cx).colors.starting_preview().is_none()));
+}
+
+#[gpui::test]
+fn shrinking_to_one_row_during_a_pick_restores_the_sample_or_unfinished_entry(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n");
+    let size = cx.update(|w, _| w.viewport_size());
+    let interrupt = |cx: &mut VisualTestContext| {
+        let point = slider(cx, "Lightness and chroma");
+        cx.simulate_mouse_down(point, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        cx.simulate_resize(gpui::size(size.width, px(60.)));
+        cx.run_until_parked();
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Slider, "Lightness and chroma")
+                .is_none()
+        );
+        cx.simulate_mouse_up(point, Left, Modifiers::none());
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+    };
+    click(cx, "Custom…");
+    interrupt(cx);
+    assert!(cx.read(|cx| studio.read(cx).colors.starting_preview().is_none()));
+    cx.simulate_keystrokes("escape ctrl-e ctrl-a");
+    cx.simulate_input("#ab");
+    interrupt(cx);
+    assert_eq!(color_value(cx), "#ab");
+}
+
+#[gpui::test]
+fn dragging_over_pending_or_invalid_text_keeps_the_plane_under_the_pointer(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (_, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    for text in ["#91cdee", "#abc"] {
+        click(cx, "HEX");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(text);
+        let center = slider(cx, "Lightness and chroma");
+        for cancel in [true, false] {
+            cx.simulate_mouse_down(center, Left, Modifiers::none());
+            let moved = slider(cx, "Lightness and chroma");
+            assert!((moved.y - center.y).abs() <= px(1.), "{center:?} to {moved:?}");
+            let value = assert_window_tree(cx)
+                .find(Role::Slider, "Lightness and chroma")
+                .unwrap()
+                .numeric_value
+                .unwrap();
+            assert!((value - 50.).abs() < 1., "{value}");
+            if cancel {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.simulate_mouse_up(center, Left, Modifiers::none());
+            let after = slider(cx, "Lightness and chroma");
+            assert!((after.y - center.y).abs() <= px(1.), "{center:?} to {after:?}");
+            if cancel {
+                assert_eq!(color_value(cx), text);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn typed_colors_tones_and_keyboard_picks_share_the_active_format_and_cursor(cx: &mut TestAppContext) {
+    use crowbar_theme::editing::{ramp, rgb_to_oklch};
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    let hue = |cx: &mut VisualTestContext| {
+        assert_window_tree(cx)
+            .find(Role::Slider, "Hue")
+            .unwrap()
+            .numeric_value
+            .unwrap()
+    };
+    for (format, rgb) in ColorFormat::ALL
+        .into_iter()
+        .zip([0xff8800, 0x42aa61, 0x8222bc, 0x33ccff])
+    {
+        click(cx, format.label());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(&format.format(rgb));
+        cx.run_until_parked();
+        assert!((hue(cx) - rgb_to_oklch(rgb)[2]).abs() < 1e-6);
+        cx.simulate_keystrokes("enter tab tab right enter");
+        cx.run_until_parked();
+        let tone = ramp(rgb)[5];
+        assert_eq!(color_value(cx), format.format(tone));
+        assert!((hue(cx) - rgb_to_oklch(tone)[2]).abs() < 1e-6);
+        cx.simulate_keystrokes("tab tab tab shift-down");
+        cx.run_until_parked();
+        let picked = cx.read(|cx| studio.read(cx).design.as_ref().unwrap().colors().accent);
+        assert_ne!(picked, tone);
+        assert_eq!(color_value(cx), format.format(picked));
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(color_value(cx), format.format(tone));
+    }
+}
+
+#[gpui::test]
+fn one_undo_reverts_a_held_picker_key_but_separate_presses_stay_distinct(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n");
+    for starting in [true, false] {
+        if starting {
+            click(cx, "Custom…");
+        } else {
+            cx.simulate_keystrokes("ctrl-e tab tab tab");
+        }
+        let current = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let draft = studio.read(cx).design.as_ref().unwrap();
+                if starting {
+                    draft.accent.rgb()
+                } else {
+                    draft.colors().accent
+                }
+            })
+        };
+        let original = current(cx);
+        cx.simulate_keystrokes("down");
+        let single = current(cx);
+        assert_ne!(original, single);
+        let down = gpui::Keystroke::parse("down").unwrap();
+        for is_held in [false, true, true, true] {
+            let before = current(cx);
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: down.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.run_until_parked();
+            assert_ne!(current(cx), before);
+        }
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: down });
+        let end = current(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(current(cx), single);
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(current(cx), end);
+        cx.simulate_keystrokes("ctrl-z ctrl-z");
+        assert_eq!(current(cx), original);
+    }
+    let center = slider(cx, "Lightness and chroma");
+    let before = color_value(cx);
+    cx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Left, Modifiers::none());
+    let clicked = color_value(cx);
+    assert_ne!(before, clicked);
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("down").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert_ne!(color_value(cx), clicked);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(color_value(cx), clicked);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(color_value(cx), before);
+}
+
+#[gpui::test]
+fn dragging_a_sample_keeps_the_guide_still_and_measures_the_theme_accent(cx: &mut TestAppContext) {
+    use crowbar_theme::editing::{ContrastTargets, measurements};
+    use gpui::MouseButton::Left;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n ctrl-l");
+    click(cx, "Custom…");
+    let center = slider(cx, "Lightness and chroma");
+    let plane = |cx: &VisualTestContext| cx.read(|cx| studio.read(cx).colors.picker.plane_for_test().unwrap());
+    let original = plane(cx);
+    let draft = cx.read(|cx| studio.read(cx).design.clone().unwrap());
+    assert_eq!(draft.variant, Appearance::Light);
+    let targets = ContrastTargets::accent(&draft.colors());
+    let mut previous = targets.clone();
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    for (x, offset) in [(-300., -40.), (0., 44.)] {
+        cx.simulate_mouse_move(center + point(px(x), px(offset)), Left, Modifiers::none());
+        cx.run_until_parked();
+        let mut preview = draft.clone();
+        preview.accent = cx.read(|cx| studio.read(cx).colors.starting_preview().unwrap());
+        let colors = preview.colors();
+        let current = ContrastTargets::accent(&colors);
+        assert_ne!(current, previous);
+        previous = current;
+        assert!(Arc::ptr_eq(&original, &plane(cx)));
+        let tree = assert_window_tree(cx);
+        let passes = targets.passes(preview.accent.rgb());
+        assert_eq!(passes, offset > 0.);
+        let sample = if passes {
+            "Sample meets 4.5:1"
+        } else {
+            "Sample below 4.5:1"
+        };
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.ends_with(sample))
+        );
+        let ratio = measurements(&colors)
+            .into_iter()
+            .filter(|pair| pair.ink == Ink::Accent)
+            .map(|pair| pair.contrast.ratio())
+            .reduce(f64::min)
+            .unwrap();
+        assert!(ratio >= 4.5);
+        let result = format!(
+            "Theme accent {} · {:.2}:1 · Passes contrast",
+            crowbar_theme::hex(colors.accent),
+            (ratio * 100.).floor() / 100.
+        );
+        assert!(tree.find(Role::Status, &result).is_some(), "{result}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(center, Left, Modifiers::none());
+    assert_eq!(
+        cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent),
+        draft.accent
+    );
+    cx.simulate_keystrokes("escape ctrl-e ctrl-a");
+    cx.simulate_input("#ffffff");
+    cx.simulate_keystrokes("enter escape");
+    click(cx, "Custom…");
+    assert!(assert_window_tree(cx).controls.iter().any(|c| {
+        c.role == Role::Status && c.name.starts_with("Theme accent #ffffff") && c.name.ends_with("Below target")
+    }));
+}
+
+#[gpui::test]
+fn a_custom_starting_accent_can_be_cancelled_or_undone_without_overwriting_a_locked_role(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    let draft = |cx: &VisualTestContext| cx.read(|cx| studio.read(cx).design.clone().unwrap());
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    click(cx, "Lock");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    cx.simulate_keystrokes("escape");
+    let locked = draft(cx);
+    click(cx, "Custom…");
+    let center = slider(cx, "Lightness and chroma");
+    let tree = assert_window_tree(cx);
+    let readout = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.starts_with("L "))
+        .unwrap();
+    assert!(!readout.name.contains('·'), "{}", readout.name);
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.starts_with("Theme accent ") && c.name.contains(":1"))
+    );
+    cx.simulate_mouse_down(center, Left, Modifiers::none());
+    assert_eq!(draft(cx).accent, locked.accent);
+    cx.run_until_parked();
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Theme Studio preview")
+            .is_some()
+    );
+    assert_ne!(
+        cx.read(|cx| studio.read(cx).colors.starting_preview()),
+        Some(locked.accent)
+    );
+    cx.simulate_mouse_move(center + point(px(-12.), px(-4.)), Left, Modifiers::none());
+    cx.simulate_mouse_up(center, Left, Modifiers::none());
+    assert_ne!(draft(cx).accent, locked.accent);
+    assert_eq!(draft(cx).colors().accent, locked.colors().accent);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(draft(cx).accent, locked.accent);
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
+    click(cx, "Custom…");
+    cx.simulate_keystrokes("shift-down");
+    assert_ne!(draft(cx).accent, locked.accent);
+    click(cx, "Done");
+    let edited = draft(cx);
+    let tree = assert_window_tree(cx);
+    let trigger = tree.find(Role::Button, "Custom…").unwrap();
+    assert_eq!(trigger.value.as_deref(), Some(edited.accent.to_string().as_str()));
+    let circles = tree
+        .controls
+        .iter()
+        .filter(|node| node.role == Role::Button && node.name.starts_with("Accent #"))
+        .count();
+    assert_eq!(circles, edited.samples().len());
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(draft(cx).accent, locked.accent);
+    assert_eq!(draft(cx).plan, locked.plan);
+    cx.simulate_keystrokes("ctrl-e ctrl-z");
+    assert_eq!(draft(cx).plan.link(locked.variant, Ink::Accent), Link::Linked);
+}
+
+#[gpui::test]
+fn compact_color_navigation_reveals_both_picker_axes_and_returns_to_the_field_at_triple_scale(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    cx.simulate_scale_factor_change(3.);
+    cx.simulate_resize(gpui::size(px(213.), px(133.)));
+    for (keys, role, name) in [
+        ("tab tab tab tab", Role::Slider, "Lightness and chroma"),
+        ("tab", Role::Slider, "Hue"),
+        (
+            "shift-tab shift-tab shift-tab shift-tab shift-tab",
+            Role::TextInput,
+            "Color value",
+        ),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let control = report.find(role, name).unwrap();
+        assert_eq!(control.id, tree.focus, "{name}");
+        let rect = control.bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            rect.x0 >= 0. && rect.x1 <= 213. * scale && rect.y0 >= 28. * scale && rect.y1 <= 133. * scale,
+            "{name} {rect:?}"
+        );
+        assert!(rect.height() >= 18. * scale);
+    }
+}
+
+#[gpui::test]
+fn the_starting_accent_picker_is_reachable_by_keyboard_at_triple_scale(cx: &mut TestAppContext) {
+    let cx = compact_colors(cx);
+    cx.simulate_scale_factor_change(3.);
+    cx.simulate_resize(gpui::size(px(213.), px(133.)));
+    cx.simulate_keystrokes("escape");
+    let focused = |cx: &mut VisualTestContext, role, label| {
+        cx.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let ctrl = report.find(role, label).unwrap();
+        if ctrl.id != tree.focus {
+            return false;
+        }
+        let bounds = ctrl.bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            bounds.x0 >= 0. && bounds.x1 <= 213. * scale && bounds.y0 >= 28. * scale && bounds.y1 <= 133. * scale,
+            "{label} {bounds:?}"
+        );
+        true
+    };
+    assert!((0..20).any(|_| {
+        cx.simulate_keystrokes("tab");
+        focused(cx, Role::Button, "Custom…")
+    }));
+    cx.simulate_keystrokes("enter");
+    assert!(focused(cx, Role::Slider, "Lightness and chroma"));
+    cx.simulate_keystrokes("shift-down tab");
+    assert!(focused(cx, Role::Slider, "Hue"));
+    cx.simulate_keystrokes("pageup escape");
+    assert!(focused(cx, Role::Button, "Custom…"));
 }
