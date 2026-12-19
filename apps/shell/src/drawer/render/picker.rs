@@ -1199,6 +1199,7 @@ impl AgentSurface {
         let height = f32::from(window.viewport_size().height);
         let short = height < 580.;
         let lists_room = picker_lists_room(height);
+        let panel_height = lists_room + 200.;
         let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
@@ -1721,6 +1722,7 @@ impl AgentSurface {
             );
         div()
             .id("agent-picker")
+            .h(px(panel_height))
             .track_scroll(&panel_scroll)
             .w_full()
             .min_h_0()
@@ -1738,9 +1740,9 @@ impl AgentSurface {
                 div()
                     .id("agent-picker-lists")
                     .track_scroll(&lists_scroll)
+                    .flex_1()
                     .min_h(px(min_lists))
                     .w_full()
-                    .max_h(px(lists_room.max(min_lists)))
                     .overflow_y_scroll()
                     .px(px(8.))
                     .py(px(if short {

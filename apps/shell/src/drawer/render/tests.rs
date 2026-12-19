@@ -1566,6 +1566,90 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
 }
 
 #[gpui::test]
+fn a_harness_stays_under_the_pointer_when_its_neighbors_models_arrive(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, Toggled, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    for (width, height) in [(427., 960.), (360., 480.), (800., 760.)] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            let ctrl = &mut m.agent;
+            ctrl.handle_event(AgentEvent::Instances(
+                serde_json::from_value(json!({"instances":[
+                    {"id":"work","name":"First","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                    {"id":"second","name":"Second","kind":"codex","program":"codex","enabled":true,"state":"signed-in"}
+                ], "new_thread":{"instance":"work", "model":"default"}}))
+                .unwrap(),
+            ));
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        click_drawer_control(&view, win, "picker");
+        let second = |win: &mut gpui::VisualTestContext| {
+            view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == "picker-harness:second")
+                    .unwrap()
+                    .1
+            })
+        };
+        let target = second(win);
+        assert!(target.top() >= px(0.) && target.bottom() <= px(height));
+        win.simulate_mouse_move(target.center(), None, Default::default());
+        win.run_until_parked();
+        let remembered = view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            assert_eq!(state.active_instance(), Some("work"));
+            assert!(state.pending_model().is_none());
+            assert!(state.offer_models("work").is_none());
+            state.last_model().map(str::to_owned)
+        });
+        let models = std::iter::once(json!({"id":"default","name":"Default","default":true}))
+            .chain((1..=10).map(|i| json!({"id":format!("example-{i}"), "name":format!("Example {i}")})))
+            .collect::<Vec<_>>();
+        win.update(|w, cx| {
+            let effects = view.read(cx).model.clone().update(cx, |m, _| {
+                m.agent.handle_event(parse_agent_event(&json!({
+                    "reply":"models","instance":"work","supported":true,"models":models,
+                    "modes":[{"id":"read-only","name":"Read only"},{"id":"workspace-write","name":"Workspace write"}]
+                })).unwrap())
+            });
+            view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+            w.refresh();
+        });
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        assert_eq!(second(win), target, "{width} × {height}");
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().models().len(), 11);
+        });
+        win.simulate_click(target.center(), Default::default());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| node.role() == Role::Button
+            && node.label() == Some("Second")
+            && node.toggled() == Some(Toggled::True)));
+        view.read_with(win, |v, cx| {
+            assert!(v.picker_open);
+            assert_eq!(v.picker_harness.id.as_deref(), Some("second"));
+            let state = v.model.read(cx).agent.state();
+            assert_eq!(state.active_instance(), Some("work"));
+            assert_eq!(state.last_model(), remembered.as_deref());
+            assert!(state.pending_model().is_none());
+            assert!(state.turns().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn the_provider_and_current_settings_reset_together_when_switching_harnesses(cx: &mut gpui::TestAppContext) {
     use gpui::{Role, Toggled, px, size};
 

@@ -724,7 +724,9 @@ historical behavior evidence, not a current Fedora workflow.
   of that kind, and a harness with no mark shows its letters on its accent.
   Each thread's details show the same icon. A pick in the picker sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
-  click anywhere else puts the picker away. Tab moves through its
+  click anywhere else puts the picker away. The picker reserves space for
+  the list so the harnesses stay under the pointer as Models arrive.
+  Tab moves through its
   harnesses, providers, Models, current settings, the free hosted
   Models switch when available, and Lever Settings. The focused item
   scrolls into view. Enter picks it. The picker shows over a list a slash in the
