@@ -49,7 +49,7 @@ publish() {
 }
 
 person mkdir -p "$RECIPES"
-person sh -c "cat > '$RECIPES/$NAME.toml'" <<RECIPE
+cat > "$RECIPES/$NAME.toml" <<RECIPE
 description = "A stand-in tool for Base's boot check"
 format = "tarball"
 updates_itself = false
@@ -68,6 +68,7 @@ source = "github-digest"
 [links]
 $NAME = "tool"
 RECIPE
+chown "$u:" "$RECIPES/$NAME.toml"
 
 publish 1.0.0
 person "$PROGRAM" vendor-apps install "$NAME" >/dev/null 2>&1
