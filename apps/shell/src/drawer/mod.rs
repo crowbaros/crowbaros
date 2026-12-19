@@ -1953,10 +1953,23 @@ impl AgentSurface {
         b64: &str,
         cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<RenderImage>> {
+        self.cached_preview(
+            cache_key,
+            || selection::decode_png_thumbnail_base64(b64).map(|(_, _, render)| render),
+            cx,
+        )
+    }
+
+    fn cached_preview(
+        &self,
+        cache_key: &str,
+        decode: impl FnOnce() -> Option<std::sync::Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<RenderImage>> {
         if let Some(img) = self.quotes.thumb_cache.borrow().get(cache_key) {
             return Some(img.clone());
         }
-        let (_, _, render) = selection::decode_png_thumbnail_base64(b64)?;
+        let render = decode()?;
         let mut cache = self.quotes.thumb_cache.borrow_mut();
         if cache.len() >= 128 {
             for (_, old) in cache.drain() {
@@ -1977,18 +1990,11 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<RenderImage>> {
         let key = format!("{id}-{}x{}", width.round(), height.round());
-        if let Some(img) = self.quotes.thumb_cache.borrow().get(&key) {
-            return Some(img.clone());
-        }
-        let render = selection::decode_png_thumbnail_shaped(data_base64, width / height)?;
-        let mut cache = self.quotes.thumb_cache.borrow_mut();
-        if cache.len() >= 128 {
-            for (_, old) in cache.drain() {
-                cx.drop_image(old, None);
-            }
-        }
-        cache.insert(key, render.clone());
-        Some(render)
+        self.cached_preview(
+            &key,
+            || selection::decode_png_thumbnail_shaped(data_base64, width / height),
+            cx,
+        )
     }
 
     fn drop_lightbox_image(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {

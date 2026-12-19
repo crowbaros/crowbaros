@@ -1,3 +1,5 @@
+mod inline;
+
 use super::*;
 use crate::service_in_process as sessions;
 use crowbar_lever::harness::HarnessEvent;

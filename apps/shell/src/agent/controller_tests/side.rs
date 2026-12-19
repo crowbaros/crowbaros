@@ -583,3 +583,58 @@ fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_projec
         );
     }
 }
+
+#[test]
+fn generated_image_launch_feedback_stays_with_the_parent_beside_a_side_draft() {
+    use crate::agent::types::ImageLaunch;
+    use crowbar_protocol::lever::{GeneratedImageLaunchStatus, GeneratedImageTarget, OpenGeneratedImage};
+
+    let mut ctrl = with_parent(None);
+    start(&mut ctrl, None);
+    let mut record = parent();
+    record["turns"][0]["acts"] = json!([{
+        "act":"act-image","kind":"generate_image","title":"Generate image","state":"done",
+        "generated_image":{"id":"image-sky","mime_type":"image/png","width":20,"height":10,
+            "source":{"provider":"Studio"},"model":"artist","thumbnail_base64":"cG5n"}
+    }]);
+    receive(
+        &mut ctrl,
+        json!({"reply":"review-parent","thread":"source","parent":record}),
+    );
+    let open = |name: &str| {
+        ThreadAction::OpenGeneratedImage(OpenGeneratedImage {
+            thread: name.into(),
+            id: "image-sky".into(),
+            target: GeneratedImageTarget::Viewer,
+        })
+    };
+    let other = act(&mut ctrl, open("other"));
+    assert!(!has_command(&other, |cmd| matches!(
+        cmd,
+        AgentCommand::OpenGeneratedImage { .. }
+    )));
+    let effects = act(&mut ctrl, open("source"));
+    let started = effects
+        .iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::OpenGeneratedImage { request, started })
+                if request.thread == "source" =>
+            {
+                Some(*started)
+            }
+            _ => None,
+        })
+        .unwrap();
+    ctrl.handle_event(AgentEvent::GeneratedImageLaunch {
+        thread: "source".into(),
+        id: "image-sky".into(),
+        started,
+        status: GeneratedImageLaunchStatus::Missing,
+    });
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.state.thread(), None);
+    assert!(snapshot.state.error().is_none());
+    let parent = snapshot.review_parent.unwrap();
+    let card = parent.turns()[0].acts[0].generated_image.as_ref().unwrap();
+    assert_eq!(card.launch, ImageLaunch::Missing);
+}

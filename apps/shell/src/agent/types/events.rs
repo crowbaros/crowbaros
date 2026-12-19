@@ -213,6 +213,12 @@ pub(crate) enum AgentEvent {
         turn: u64,
         act: Act,
     },
+    GeneratedImageLaunch {
+        thread: String,
+        id: String,
+        started: std::time::Instant,
+        status: crowbar_protocol::lever::GeneratedImageLaunchStatus,
+    },
     ActOutput {
         thread: String,
         turn: u64,
@@ -404,6 +410,10 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    OpenGeneratedImage {
+        request: crowbar_protocol::lever::OpenGeneratedImage,
+        started: std::time::Instant,
+    },
     AskSide(Box<crowbar_protocol::lever::AskSide>),
     SideParent {
         thread: String,
@@ -652,6 +662,7 @@ impl AgentEvent {
             | Self::TurnChanges { thread, .. }
             | Self::Text { thread, .. }
             | Self::Act { thread, .. }
+            | Self::GeneratedImageLaunch { thread, .. }
             | Self::ActOutput { thread, .. }
             | Self::Thought { thread, .. }
             | Self::Compaction { thread, .. }

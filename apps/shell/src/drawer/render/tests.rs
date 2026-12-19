@@ -10,6 +10,7 @@ use crate::drawer::style::Layout;
 
 mod changes;
 mod forks;
+mod generated_image;
 mod side;
 mod thread_links;
 mod visible_turns;
@@ -100,6 +101,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         documents: Vec::new(),
         delegate: None,
         acts: vec![Act {
+            generated_image: None,
             id: "a1".into(),
             kind: "command".into(),
             title: "ls".into(),
@@ -329,6 +331,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     .to_string();
 
     let done_act = Act {
+        generated_image: None,
         id: "a-ctx".into(),
         kind: "other".into(),
         title: "crowbar_desktop_context".into(),
@@ -348,6 +351,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert!(formatted.contains("Displays: DP-1 1920x1080"), "{formatted}");
 
     let working_act = Act {
+        generated_image: None,
         id: "a-ctx-2".into(),
         kind: "other".into(),
         title: "desktop_context".into(),
@@ -361,6 +365,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert_eq!(working_act.display_title(), "Checking desktop context");
 
     let file_read = Act {
+        generated_image: None,
         id: "a-read".into(),
         kind: "read".into(),
         title: "/home/crowbar/docs/desktop_context".into(),
@@ -375,6 +380,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert_eq!(file_read.display_title(), "/home/crowbar/docs/desktop_context");
 
     let shell_cmd = Act {
+        generated_image: None,
         id: "a-cmd".into(),
         kind: "command".into(),
         title: "cat /tmp/desktop_context".into(),
@@ -388,6 +394,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert_eq!(shell_cmd.display_kind_label(), "Command");
 
     let read_mcp = Act {
+        generated_image: None,
         id: "a-mcp-read".into(),
         kind: "read".into(),
         title: "crowbar_desktop_context".into(),
@@ -402,6 +409,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert_eq!(read_mcp.display_title(), "Check desktop context");
 
     let plain_read = Act {
+        generated_image: None,
         id: "a-plain-read".into(),
         kind: "read".into(),
         title: "desktop_context".into(),
@@ -414,6 +422,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
     assert!(!plain_read.is_desktop_context());
 
     let repo_path_read = Act {
+        generated_image: None,
         id: "a-repo-read".into(),
         kind: "read".into(),
         title: "crowbaros/notes/desktop_context".into(),
@@ -429,6 +438,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 #[test]
 fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     let clip_act = Act {
+        generated_image: None,
         id: "a-clip".into(),
         kind: "read".into(),
         title: "crowbar_read_clipboard".into(),
@@ -450,6 +460,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     );
 
     let sel_act = Act {
+        generated_image: None,
         id: "a-sel".into(),
         kind: "other".into(),
         title: "read_selection".into(),
@@ -479,6 +490,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     );
 
     let win_act = crate::agent::Act {
+        generated_image: None,
         id: "cap-w1".into(),
         kind: "read".into(),
         title: "crowbar_capture_window".into(),
@@ -501,6 +513,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     );
 
     let disp_act = crate::agent::Act {
+        generated_image: None,
         id: "cap-d1".into(),
         kind: "read".into(),
         title: "crowbar_capture_display".into(),

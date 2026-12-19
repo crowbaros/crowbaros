@@ -45,12 +45,17 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, kind, title, state, detail, at, seq FROM subagent_acts WHERE subagent_id = ?1 ORDER BY seq ASC",
+                "SELECT a.id, a.kind, a.title, a.state,
+                        CASE WHEN a.kind='generate_image' AND a.state='done' THEN NULL ELSE a.detail END, a.at, a.seq,
+                        g.id, g.mime_type, g.width, g.height, g.provider, g.harness, g.model, g.thread_id, g.thumbnail_sha256
+                 FROM subagent_acts a LEFT JOIN generated_images g ON g.subagent_act_id = a.id
+                 WHERE a.subagent_id = ?1 ORDER BY a.seq ASC",
             )
             .map_err(|e| format!("could not prepare subagent acts query: {e}"))?;
         let rows = stmt
             .query_map(params![subagent_id], |r| {
                 Ok(ActRecord {
+                    generated_image: super::generated_image(self, r, 7)?,
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     title: r.get(2)?,
@@ -393,7 +398,11 @@ impl Store {
         })
     }
 
-    fn upsert_subagent_act_unguarded(&self, patch: &SubagentActPatch<'_>, now: i64) -> Result<ActRecord, String> {
+    pub(super) fn upsert_subagent_act_unguarded(
+        &self,
+        patch: &SubagentActPatch<'_>,
+        now: i64,
+    ) -> Result<ActRecord, String> {
         let existing: Option<ExistingSubagentAct> = self
             .conn
             .query_row(
@@ -440,6 +449,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not update subagent act: {e}"))?;
             ActRecord {
+                generated_image: None,
                 id,
                 kind: new_kind,
                 title: new_title,
@@ -482,6 +492,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not insert subagent act: {e}"))?;
             ActRecord {
+                generated_image: None,
                 id,
                 kind: new_kind,
                 title: new_title,

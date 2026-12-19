@@ -289,6 +289,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::TitleModel { .. }
         | WireReply::CapabilityStatus(_)
         | WireReply::GeneratedImage(_)
+        | WireReply::GeneratedImageLaunch { .. }
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }
@@ -547,7 +548,15 @@ fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
         WireActState::Failed => ActState::Failed,
         WireActState::Pending | WireActState::Other(_) => ActState::Pending,
     };
+    let generated_image = a
+        .generated_image
+        .filter(|_| state == ActState::Done && a.kind == crowbar_protocol::lever::TOOL_GENERATE_IMAGE)
+        .map(|image| super::types::GeneratedImageCard {
+            image: image.into(),
+            launch: super::types::ImageLaunch::Ready,
+        });
     Act {
+        generated_image,
         id: a.id,
         kind: a.kind,
         title: a.title,

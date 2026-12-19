@@ -161,6 +161,7 @@ pub(super) fn desktop_context_tool_detail() -> String {
 
 pub(super) fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>) -> Act {
     Act {
+        generated_image: None,
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -277,6 +278,54 @@ pub(super) fn after(said: &str, acts: Vec<Act>) -> Vec<Act> {
             ..act
         })
         .collect()
+}
+
+pub(super) fn generated_image_thread(missing: bool) -> ResumedThread {
+    use crate::agent::types::{GeneratedImageCard, ImageLaunch};
+    use crowbar_protocol::lever::{GeneratedImageSource, GeneratedImageWire, TOOL_GENERATE_IMAGE};
+    let mut landscape = turn(
+        1,
+        "Draw a sunset over the mountains for a postcard.",
+        "I used warm colors for the sky and left the ridgeline in shadow.",
+        TurnState::Done,
+        (52, 24),
+    );
+    let mut completed = act(
+        "act-sunset",
+        TOOL_GENERATE_IMAGE,
+        "Generate image",
+        ActState::Done,
+        None,
+    );
+    completed.at = Some(0);
+    completed.seq = Some(1);
+    let (height, thumb_width, thumb_height) = if missing { (1536, 160, 240) } else { (768, 240, 180) };
+    completed.generated_image = Some(GeneratedImageCard {
+        image: std::sync::Arc::new(GeneratedImageWire {
+            id: "image-sunset".into(),
+            mime_type: "image/png".into(),
+            width: 1024,
+            height,
+            source: if missing {
+                GeneratedImageSource::Harness("Studio".into())
+            } else {
+                GeneratedImageSource::Provider("OpenAI Images".into())
+            },
+            model: if missing {
+                "studio/illustrator-portrait-v2".into()
+            } else {
+                "gpt-image-1".into()
+            },
+            thumbnail_base64: picture_sized("dusk", thumb_width, thumb_height).data_base64.to_string(),
+        }),
+        launch: if missing {
+            ImageLaunch::Missing
+        } else {
+            ImageLaunch::Ready
+        },
+    });
+    landscape.acts.push(completed);
+    resumed("t-sunset", "Sunset postcard", HOME, vec![landscape])
 }
 
 pub(super) fn chrome_thread() -> ResumedThread {
@@ -1401,9 +1450,11 @@ pub(super) fn moved_thread() -> ResumedThread {
 
 /// A picture drawn from arithmetic, so the gallery ships no image files.
 pub(super) fn picture(kind: &str) -> StagedImage {
+    picture_sized(kind, 320, 240)
+}
+
+fn picture_sized(kind: &str, width: u32, height: u32) -> StagedImage {
     use base64::Engine as _;
-    const W: u32 = 320;
-    const H: u32 = 240;
     const BARS: [u32; 6] = [62, 94, 80, 128, 108, 155];
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
         let t = t.clamp(0., 1.);
@@ -1413,12 +1464,13 @@ pub(super) fn picture(kind: &str) -> StagedImage {
             a[2] + (b[2] - a[2]) * t,
         ]
     };
-    let frame = image::RgbaImage::from_fn(W, H, |x, y| {
-        let (u, v) = (x as f32 / W as f32, y as f32 / H as f32);
+    let frame = image::RgbaImage::from_fn(width, height, |x, y| {
+        let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
         let rgb = match kind {
             "dusk" => {
                 let sky = mix([250., 176., 92.], [92., 62., 138.], 1. - v * 1.25);
-                let sun = ((u - 0.68).powi(2) + ((v - 0.58) * 0.75).powi(2)).sqrt();
+                let aspect = height as f32 / width as f32;
+                let sun = ((u - 0.68).powi(2) + ((v - 0.58) * aspect).powi(2)).sqrt();
                 let lit = mix([255., 236., 190.], sky, (sun - 0.09) * 40.);
                 let ridge = 0.72 + 0.07 * (u * 9.).sin() + 0.03 * (u * 23.).cos();
                 if v > ridge { [38., 34., 58.] } else { lit }
@@ -1467,8 +1519,8 @@ pub(super) fn picture(kind: &str) -> StagedImage {
     StagedImage {
         id: 0,
         mime_type: "image/png".into(),
-        width: W,
-        height: H,
+        width,
+        height,
         label: None,
         data_base64: base64::engine::general_purpose::STANDARD.encode(png).into(),
         source_path: None,

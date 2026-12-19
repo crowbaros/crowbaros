@@ -34,6 +34,8 @@ pub use trial::{
 
 /// Single-use invitation sent only to the editor started by Customize.
 pub const TRIAL_INVITATION_ENV: &str = "CROWBAR_THEME_INVITATION";
+pub const VIEWER_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Viewer.desktop";
+pub const FILES_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Files.desktop";
 pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
 
 use crowbar_ipc::root_helper::PowerAct;

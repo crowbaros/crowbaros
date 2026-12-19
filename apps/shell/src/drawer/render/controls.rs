@@ -132,6 +132,10 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         },
         ThreadAction::SignIn => "sign-in".into(),
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
+        ThreadAction::OpenGeneratedImage(request) => match request.target {
+            crowbar_protocol::lever::GeneratedImageTarget::Viewer => format!("image-viewer:{}", request.id),
+            crowbar_protocol::lever::GeneratedImageTarget::Files => format!("image-files:{}", request.id),
+        },
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::WorkBurst(key) => key.clone(),

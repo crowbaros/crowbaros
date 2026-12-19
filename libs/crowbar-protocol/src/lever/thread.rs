@@ -383,6 +383,8 @@ pub struct ActWire {
     pub state: ActState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_image: Option<Box<super::GeneratedImageWire>>,
     /// How many bytes of the turn's answer had come when the act began: where
     /// in the answer it falls. A subagent's act counts what the subagent had
     /// answered, over all its messages that are no prompt.

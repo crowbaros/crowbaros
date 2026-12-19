@@ -354,6 +354,10 @@ pub(super) struct ActRowScope<'a> {
 }
 
 impl AgentSurface {
+    pub(super) fn connected_thread<'a>(&self, record: &'a agent::AgentState) -> Option<&'a str> {
+        record.thread().filter(|_| self.reachable)
+    }
+
     fn live_thought_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1614,6 +1618,7 @@ impl AgentSurface {
                     agent::TimelineItem::Compaction(_)
                         | agent::TimelineItem::LegacyCompaction(_)
                         | agent::TimelineItem::Thought(_)
+                        | agent::TimelineItem::GeneratedImage(_)
                         | agent::TimelineItem::WorkBurst { .. }
                         | agent::TimelineItem::Subagent(_)
                 )
@@ -1703,6 +1708,16 @@ impl AgentSurface {
                         compaction_row(&comp_state, p).into_any_element()
                     }
                 }
+                agent::TimelineItem::GeneratedImage(card) => self
+                    .generated_image(
+                        self.connected_thread(&controller.state),
+                        card,
+                        &reading.handle,
+                        p,
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
                 agent::TimelineItem::Thought(thought) => self
                     .thought_row(controller, turn.turn, thought, view, cx)
                     .into_any_element(),

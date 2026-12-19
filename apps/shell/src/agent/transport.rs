@@ -6,7 +6,9 @@ mod drafts;
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
-use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
+use crowbar_protocol::lever::{
+    ClientRequest, GeneratedImageLaunchStatus, LEVER_SOCKET_ENV, OpenGeneratedImage, Reply, ServerMessage, read_reply,
+};
 use drafts::DraftWriter;
 use std::{
     io::{self, ErrorKind, Write},
@@ -261,6 +263,53 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(Catalo
     }
 }
 
+fn image_launch_reply(
+    path: &Path,
+    request: &OpenGeneratedImage,
+    started: Instant,
+) -> Option<GeneratedImageLaunchStatus> {
+    let deadline = started + crowbar_protocol::launcher::LAUNCH_TIMEOUT + INIT_DEADLINE;
+    let mut stream = FramedStream::connect_before(path, 4096, deadline).ok()?;
+    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
+    stream
+        .write_frame_before(&ClientRequest::OpenGeneratedImage(request.clone()), deadline)
+        .ok()?;
+    match stream.read_frame_before::<Reply>(deadline).ok()? {
+        Reply::GeneratedImageLaunch { thread, id, status } if thread == request.thread && id == request.id => {
+            Some(status)
+        }
+        _ => None,
+    }
+}
+
+fn image_launch_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(OpenGeneratedImage, Instant) {
+    let (tx, rx) = mpsc::sync_channel::<(OpenGeneratedImage, Instant)>(1);
+    let report = move |request: OpenGeneratedImage, started, status| {
+        let _ = events.send(AgentEvent::GeneratedImageLaunch {
+            thread: request.thread,
+            id: request.id,
+            started,
+            status,
+        });
+    };
+    let completed = report.clone();
+    std::thread::spawn(move || {
+        for (request, started) in rx {
+            let status =
+                image_launch_reply(&path, &request, started).unwrap_or(GeneratedImageLaunchStatus::Unavailable);
+            completed(request, started, status);
+        }
+    });
+    move |request, started| {
+        if let Err(
+            mpsc::TrySendError::Full((request, started)) | mpsc::TrySendError::Disconnected((request, started)),
+        ) = tx.try_send((request, started))
+        {
+            report(request, started, GeneratedImageLaunchStatus::Unavailable);
+        }
+    }
+}
+
 #[derive(Default)]
 struct ReviewTargetsLookup {
     key: ReviewTargetsKey,
@@ -372,6 +421,7 @@ pub(super) fn start_with_stream_clone(
 
     let catalog = catalog_requests(path.clone(), events.clone());
     let review_targets = review_targets_requests(path.clone(), events.clone());
+    let open_image = image_launch_requests(path.clone(), events.clone());
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -398,6 +448,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
                 AgentCommand::OpenRequest(_) => "open-request",
+                AgentCommand::OpenGeneratedImage { .. } => "open-generated-image",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::SideParent { .. } => "side-parent",
                 AgentCommand::PromoteSide { .. } => "promote-side",
@@ -513,6 +564,10 @@ pub(super) fn start_with_stream_clone(
                     subagent,
                     index: None,
                 },
+                AgentCommand::OpenGeneratedImage { request, started } => {
+                    open_image(request, started);
+                    continue;
+                }
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
                 AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },

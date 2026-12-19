@@ -778,8 +778,15 @@ pub struct NewRequest<'a> {
     pub questions: &'a [RequestQuestion],
 }
 
+pub(crate) struct GeneratedImageFile {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) bytes: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ActRecord {
+    pub generated_image: Option<Box<crowbar_protocol::lever::GeneratedImageWire>>,
     pub id: String,
     pub kind: String,
     pub title: String,

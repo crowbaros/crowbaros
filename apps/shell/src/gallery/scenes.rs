@@ -42,6 +42,20 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::HeaderMenu)],
         },
+        "generated-image" | "generated-image-missing" => {
+            let thread = generated_image_thread(name == "generated-image-missing");
+            let row = summary(&thread.thread, &thread.title, HOME, "done", 24, 0);
+            let mut events = with(thread);
+            for event in &mut events {
+                if let AgentEvent::Threads { threads, .. } = event {
+                    threads.insert(0, row.clone());
+                }
+            }
+            Scene {
+                events,
+                then: Vec::new(),
+            }
+        }
         "timeline" | "timeline-expanded" => {
             let thread = timeline_thread();
             let mut wait_child = on(

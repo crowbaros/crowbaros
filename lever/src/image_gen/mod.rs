@@ -129,6 +129,7 @@ impl ImageGenError {
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct ImageCompletion {
     pub(crate) metadata: GeneratedImageResult,
+    pub(crate) thumbnail: Vec<u8>,
     pub(crate) preview: Option<McpImageBlock>,
 }
 
@@ -222,6 +223,7 @@ pub(crate) fn execute_direct_image_generation(
             provider: spec.provider_id.clone(),
             model: spec.model.clone(),
         },
+        thumbnail: verified.thumbnail,
         preview,
     })
 }

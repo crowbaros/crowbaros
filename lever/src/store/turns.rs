@@ -1,6 +1,7 @@
 //! Turn records, streaming answers, acts, steers, queued messages, notes, and requests.
 
 mod changes;
+mod generated_images;
 
 use super::Store;
 use super::records::*;
@@ -783,6 +784,7 @@ impl Store {
             (
                 orig_turn,
                 ActRecord {
+                    generated_image: None,
                     id,
                     kind: new_kind,
                     title: new_title,
@@ -821,6 +823,7 @@ impl Store {
             (
                 patch.turn_number,
                 ActRecord {
+                    generated_image: None,
                     id,
                     kind: new_kind,
                     title: new_title,

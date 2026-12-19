@@ -4810,7 +4810,7 @@ which the examples below leave out:
 
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
-  `fetch`, `mode`, `other`, `state` in `pending`, `working`, `done`, `failed`,
+  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `done`, `failed`,
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across
@@ -4819,6 +4819,16 @@ which the examples below leave out:
   ```json
   {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19,"order":1}
   ```
+
+  A completed `generate_image` act carries `generated_image` on `act` or
+  `subagent-act` and in the saved turn. It gives the image ID, Model, source
+  (Provider or Harness), original dimensions and MIME type, and a PNG
+  preview in `thumbnail_base64`. The preview may be empty if its private
+  cache file is unavailable. Only the surface socket accepts
+  `{"op":"open-generated-image","thread":"...","id":"...","target":"viewer"}`.
+  Use `files` to select the original in Files. Lever verifies the original
+  before launch. The `generated-image-launch` reply echoes `thread` and `id`
+  and reports `opened`, `missing`, `changed` or `unavailable` in `status`.
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
   it runs (with Lever's own `act` ID and `text`), emitted when the harness

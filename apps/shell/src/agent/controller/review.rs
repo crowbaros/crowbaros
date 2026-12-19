@@ -97,6 +97,21 @@ impl Review {
         self.parent.as_ref().filter(|p| p.thread() == Some(thread)).cloned()
     }
 
+    pub(super) fn begin_image_launch(
+        &mut self,
+        state: &AgentState,
+        thread: &str,
+        id: &str,
+        started: std::time::Instant,
+    ) -> bool {
+        if self.parent(state).is_none_or(|parent| parent.thread() != Some(thread)) {
+            return false;
+        }
+        self.parent
+            .as_mut()
+            .is_some_and(|parent| Arc::make_mut(parent).begin_image_launch(id, started))
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self {
             in_flight: self.in_flight.take(),

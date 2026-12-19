@@ -1,11 +1,16 @@
 use super::common::{
-    RunningLever, TempDir, ask_lever, handshake, my_uid, read_until, text_of, turn_events, wait_until, write_script,
+    RunningLever, Stub, TempDir, ask_lever, handshake, my_uid, read_until, text_of, turn_events, wait_until,
+    write_frame, write_script,
 };
 use base64::Engine as _;
+use crowbar_protocol::launcher::{self, PersonRequest};
+use crowbar_protocol::lever::{MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
 use image::{ImageBuffer, ImageFormat, Rgb};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::time::Duration;
 
 fn receive(listener: &TcpListener) -> TcpStream {
@@ -38,10 +43,55 @@ fn receive(listener: &TcpListener) -> TcpStream {
     reader.into_inner()
 }
 
+fn check_surface(lever: &RunningLever, launcher: &UnixListener, thread: &str, act: &Value, path: &Path) {
+    let mut surface = handshake(&lever.surface);
+    let resumed = ask_lever(&mut surface, json!({"op":"resume","thread":thread}));
+    let restored = resumed["turns"][0]["acts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["act"] == act["act"])
+        .unwrap();
+    assert!(restored.get("detail").is_none());
+    let image = &restored["generated_image"];
+    assert_eq!(*image, act["generated_image"]);
+    let preview = base64::engine::general_purpose::STANDARD
+        .decode(image["thumbnail_base64"].as_str().unwrap())
+        .unwrap();
+    assert!(preview.len() <= MAX_THUMBNAIL_PNG_BYTES);
+    let decoded = image::load_from_memory_with_format(&preview, ImageFormat::Png).unwrap();
+    assert_eq!(
+        (decoded.width(), decoded.height()),
+        (THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE / 2)
+    );
+    let open = json!({"op":"open-generated-image","thread":thread,"id":image["id"],"target":"viewer"});
+    write_frame(&mut surface, &open).unwrap();
+    let mut incoming = None;
+    wait_until("Viewer launch", || {
+        incoming = launcher.accept().ok().map(|(s, _)| s);
+        incoming.is_some()
+    });
+    let mut stream = incoming.unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    let PersonRequest::Launch { desktop, args } = serde_json::from_str(&line).unwrap() else {
+        panic!("expected a launch")
+    };
+    assert_eq!(desktop, launcher::VIEWER_DESKTOP);
+    assert_eq!(args, [path.to_str().unwrap()]);
+    writeln!(stream, "{}", json!({"ok":true})).unwrap();
+    let opened = read_until(&mut surface, |frame| frame["reply"] == "generated-image-launch");
+    assert_eq!(opened["status"], "opened");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(ask_lever(&mut surface, open)["status"], "missing");
+    assert!(launcher.accept().is_err());
+}
+
 #[test]
 fn scripted_generate_image_crosses_the_stdio_bridge_and_stop_discards_late_output() {
     let mut png = Cursor::new(Vec::new());
-    ImageBuffer::from_pixel(8, 8, Rgb([1u8, 2, 3]))
+    ImageBuffer::from_pixel(480, 240, Rgb([1u8, 2, 3]))
         .write_to(&mut png, ImageFormat::Png)
         .unwrap();
     let body =
@@ -62,7 +112,11 @@ fn scripted_generate_image_crosses_the_stdio_bridge_and_stop_discards_late_outpu
                   "arguments":{"prompt":"Draw a cat<shared-selection>private-marker</shared-selection>","output_path":path},"reply":"{mcp_result}"}
             ]}]}),
         );
-        let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+        let socket = dir.0.join("launcher.sock");
+        let launcher = UnixListener::bind(&socket).unwrap();
+        launcher.set_nonblocking(true).unwrap();
+        let mut lever =
+            Stub::new(&script).start_with_env(&dir.0, my_uid(), &[(launcher::SOCKET_ENV, socket.to_str().unwrap())]);
         let mut person = handshake(&lever.person);
         let added = ask_lever(
             &mut person,
@@ -106,19 +160,32 @@ fn scripted_generate_image_crosses_the_stdio_bridge_and_stop_discards_late_outpu
                 .iter()
                 .any(|e| e["event"] == "request" && e["state"] == "waiting")
         );
-        assert!(
-            !events
-                .iter()
-                .any(|e| e.to_string().contains("private-marker") || e.to_string().contains("iVBORw0KGgo"))
-        );
+        for event in &events {
+            assert!(!event.to_string().contains("private-marker"));
+            let mut without_preview = event.clone();
+            if !stop && event["event"] == "act" && event["kind"] == "generate_image" {
+                without_preview["generated_image"]["thumbnail_base64"].take();
+            }
+            assert!(!without_preview.to_string().contains("iVBORw0KGgo"));
+        }
         let acts: Vec<_> = events
             .iter()
             .filter(|e| e["event"] == "act" && e["kind"] == "generate_image")
             .collect();
         assert_eq!(acts.len(), 1);
-        let detail: Value = serde_json::from_str(acts[0]["detail"].as_str().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+        let audit: String = db
+            .query_row(
+                "SELECT detail FROM acts WHERE id=?1",
+                [acts[0]["act"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let detail: Value = serde_json::from_str(&audit).unwrap();
         if stop {
             assert_eq!(detail["status"], "cancelled");
+            assert_eq!(acts[0]["detail"], audit);
+            assert!(acts[0].get("generated_image").is_none());
             assert_eq!(events.last().unwrap()["event"], "stopped");
             assert!(!path.exists());
         } else {
@@ -127,7 +194,11 @@ fn scripted_generate_image_crosses_the_stdio_bridge_and_stop_discards_late_outpu
             assert_eq!(result["path"], json!(path));
             assert_eq!(result["sha256"], detail["sha256"]);
             assert_eq!(detail["status"], "done");
-            assert_eq!(std::fs::read(path).unwrap(), *png.get_ref());
+            assert_eq!(std::fs::read(&path).unwrap(), *png.get_ref());
+            assert!(acts[0].get("detail").is_none());
+            assert!(!acts[0].to_string().contains(path.to_str().unwrap()));
+            assert!(!acts[0].to_string().contains(detail["sha256"].as_str().unwrap()));
+            check_surface(&lever, &launcher, thread, acts[0], &path);
         }
         lever.signal(libc::SIGTERM);
         assert!(lever.wait().success());

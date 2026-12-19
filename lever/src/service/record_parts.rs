@@ -238,6 +238,7 @@ mod tests {
 
     fn act(id: &str, state: ActState, detail: &str) -> ActRecord {
         ActRecord {
+            generated_image: None,
             id: id.into(),
             kind: "command".into(),
             title: "Run".into(),

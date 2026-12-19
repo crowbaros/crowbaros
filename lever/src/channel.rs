@@ -1365,6 +1365,7 @@ mod tests {
                     kind: "command".into(),
                     title: "cargo test".into(),
                     state: ActState::Done,
+                    generated_image: None,
                     detail: None,
                     at: Some(0),
                     seq: Some(5),

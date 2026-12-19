@@ -1108,6 +1108,7 @@ fn preview_is_optional_above_the_byte_or_dimension_budget() {
         height: 1,
         sha256: String::new(),
         bytes: vec![0; MAX_PREVIEW_BYTES],
+        thumbnail: Vec::new(),
     };
     for (width, height, preview) in [(1920, 1920, true), (1921, 1, false), (1, 1921, false)] {
         image.width = width;
@@ -1118,4 +1119,53 @@ fn preview_is_optional_above_the_byte_or_dimension_budget() {
     image.height = 1;
     image.bytes.push(0);
     assert!(image_preview(&image).is_none());
+}
+
+#[test]
+fn generated_image_thumbnails_are_png_from_each_verified_format() {
+    use crowbar_protocol::lever::{MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+        for (width, height, expected) in [
+            (720, 360, (THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE / 2)),
+            (18, 50, (18, 50)),
+            (1, 512, (1, THUMBNAIL_MAX_EDGE)),
+        ] {
+            let bytes = encode_sample_image(width, height, format);
+            let image = validate::verify_output_image(&bytes).unwrap();
+            assert_eq!((image.width, image.height), (width, height));
+            assert!(image.thumbnail.len() <= MAX_THUMBNAIL_PNG_BYTES);
+            let preview = image::load_from_memory_with_format(&image.thumbnail, ImageFormat::Png).unwrap();
+            assert_eq!((preview.width(), preview.height()), expected);
+            if expected == (width, height) {
+                let original = image::load_from_memory_with_format(&bytes, format).unwrap();
+                assert_eq!(preview.into_rgba8(), original.into_rgba8());
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_image_thumbnails_and_dimensions_match_viewer_for_every_exif_orientation() {
+    use image::ImageEncoder as _;
+    let source = encode_sample_image(32, 48, ImageFormat::Png);
+    let rgb = image::load_from_memory(&source).unwrap().into_rgb8();
+    for tag in 1..=8 {
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        let mut exif = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00".to_vec();
+        exif.extend_from_slice(&[tag, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.encode_image(&rgb).unwrap();
+        let image = validate::verify_output_image(&bytes).unwrap();
+        let mut expected = image::load_from_memory(&bytes).unwrap();
+        expected.apply_orientation(image::metadata::Orientation::from_exif(tag).unwrap());
+        assert_eq!(
+            (image.width, image.height),
+            (expected.width(), expected.height()),
+            "tag {tag}"
+        );
+        let preview = image::load_from_memory(&image.thumbnail).unwrap();
+        assert!(preview.into_rgba8() == expected.into_rgba8(), "tag {tag}");
+        assert_eq!(image.bytes, bytes);
+    }
 }

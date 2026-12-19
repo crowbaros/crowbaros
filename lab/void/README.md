@@ -17,6 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
+| [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -329,6 +330,30 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review generated images
+
+Run `lab/void/project_gallery.py --generated-images` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+It uses fixed records on a private headless display. It runs without a
+Provider, a guest or a connection to Lever.
+
+Inspect the 24 numbered captures in order. Each group starts with a
+generated image between the request and the answer. Shift+Tab twice
+from the composer outlines **Reveal in Files**. Shift+Tab once more
+outlines the preview and **Open in Viewer** together. The fourth frame
+shows a portrait preview whose original is missing. Check the
+dimensions, format, Model, Provider or Harness, and notice for wrapping,
+contrast and clipping. The check covers a 360 px drawer, a 760 px drawer
+with the thread list visible and a 1024 px window, in Dark and Light.
+The two wider layouts use larger interface text.
+
+The shell's `generated_image` tests check accessible names, pointer
+activation, Enter and Space. Lever's `capabilities::generate_image::inline`
+tests run the image worker against a local fixture and check the launcher
+request with a stand-in on a private socket. To check the installed apps
+in Base, open a generated image in Viewer and reveal it in Files, then
+move the original and repeat after restarting Lever.
 
 ### Review the project list in both themes
 

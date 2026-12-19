@@ -31,8 +31,25 @@ impl ActState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageLaunch {
+    Ready,
+    Opening(std::time::Instant),
+    Missing,
+    Changed,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GeneratedImageCard {
+    pub(crate) image: std::sync::Arc<crowbar_protocol::lever::GeneratedImageWire>,
+    pub(crate) launch: ImageLaunch,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Act {
+    #[serde(skip)]
+    pub(crate) generated_image: Option<GeneratedImageCard>,
     pub(crate) id: String,
     pub(crate) kind: String,
     pub(crate) title: String,
@@ -1117,6 +1134,7 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>], running: bool
 /// One chronological element in a turn's permanently interleaved timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TimelineItem<'a> {
+    GeneratedImage(&'a GeneratedImageCard),
     Compaction(&'a Compaction),
     LegacyCompaction(&'a Act),
     Thought(&'a Thought),
@@ -1172,6 +1190,15 @@ impl TurnParts<'_> {
 pub(super) fn words(text: &str) -> Option<&str> {
     let text = text.trim_matches(['\n', '\r']);
     (!text.trim().is_empty()).then_some(text)
+}
+
+fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec<TimelineItem<'a>>) {
+    if let Some(card) = &act.generated_image {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::GeneratedImage(card));
+    } else {
+        pending.push(WorkEntry::Act(act));
+    }
 }
 
 fn flush_work_entries<'a>(pending: &mut Vec<WorkEntry<'a>>, out: &mut Vec<TimelineItem<'a>>) {
@@ -1431,7 +1458,7 @@ impl Turn {
                         items.push(TimelineItem::LegacyCompaction(a));
                     }
                     PlacelessWork::Thought(t) => pending.push(WorkEntry::Thought(t)),
-                    PlacelessWork::Act(a) => pending.push(WorkEntry::Act(a)),
+                    PlacelessWork::Act(a) => place_act(a, &mut pending, &mut items),
                     PlacelessWork::Subagent(s) => {
                         flush_work_entries(&mut pending, &mut items);
                         items.push(TimelineItem::Subagent(s));
@@ -1558,7 +1585,7 @@ impl Turn {
                     items.push(TimelineItem::LegacyCompaction(a));
                 }
                 Positioned::Thought(t) => pending.push(WorkEntry::Thought(t)),
-                Positioned::Act(a) => pending.push(WorkEntry::Act(a)),
+                Positioned::Act(a) => place_act(a, &mut pending, &mut items),
                 Positioned::Subagent(s) => {
                     flush_work_entries(&mut pending, &mut items);
                     items.push(TimelineItem::Subagent(s));

@@ -69,6 +69,17 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn generated_image_file(
+        &self,
+        thread: &str,
+        id: &str,
+    ) -> Result<Option<crate::store::GeneratedImageFile>, String> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.generated_image_file(thread, id)
+    }
+
     pub(super) fn read_changes(
         &self,
         thread: &str,
@@ -404,13 +415,7 @@ impl<'a> Recorded<'a> {
     }
 
     fn thread_dir(&self, folder: &str, thread: &str) -> Option<std::path::PathBuf> {
-        let valid = !thread.is_empty()
-            && thread.len() <= 128
-            && !thread.starts_with('.')
-            && thread
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-        if !valid {
+        if !crate::attachments::is_plain_thread_id(thread) {
             return None;
         }
         self.store
@@ -2638,16 +2643,13 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {
         let ImageRecord { act, status, output } = record;
-        let state = if output.is_some() {
-            ActState::Done
-        } else {
-            ActState::Failed
-        };
-        let mut detail = match output {
-            Some(image) => json!(image),
-            None => json!({"provider": act.provider, "model": act.model}),
-        };
-        detail["status"] = json!(status);
+        if let Some(image) = output {
+            return self
+                .generated_image(&act.thread, act.turn, act.subagent.as_deref(), image)
+                .into_iter()
+                .collect();
+        }
+        let detail = json!({"provider": act.provider, "model": act.model, "status": status});
         self.own_act(
             &act.thread,
             act.turn,
@@ -2656,10 +2658,40 @@ impl<'a> Recorder<'a> {
                 call_id: &format!("image-{}", crate::sys::random_hex(12)),
                 kind: TOOL_GENERATE_IMAGE,
                 title: "Generate image",
-                state: &state,
+                state: &ActState::Failed,
                 detail: Some(&detail.to_string()),
             },
         )
+    }
+
+    fn generated_image(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        subagent: Option<&str>,
+        image: crate::attachments::GeneratedImage,
+    ) -> Result<Broadcast, String> {
+        let recorded = Recorded::new(self.store, self.journal, self.turns);
+        let active = match subagent {
+            None => recorded.working_mode(thread, turn).is_some(),
+            Some(id) => recorded
+                .working_subagent(id)
+                .is_some_and(|sub| sub.thread_id == thread && sub.turn == turn && sub.stop_asked.is_none()),
+        };
+        if !active || recorded.being_deleted(thread) || recorded.stop_caught(thread, turn) {
+            return Err("This image request is no longer active.".into());
+        }
+        let act = self
+            .store
+            .record_generated_image(thread, turn, subagent, image, unix_now())?;
+        let message = match subagent {
+            Some(id) => subagent_act_event(thread, turn, id, &act),
+            None => act_event(thread, turn, &act),
+        };
+        Ok(Broadcast {
+            thread_id: thread.to_owned(),
+            message,
+        })
     }
 
     /// Records an act Lever made itself, in the turn or in the subagent it
