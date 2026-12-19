@@ -947,24 +947,31 @@ impl AgentSurface {
             )
             .when_some(mode, |row, mode| {
                 let name = agent::mode_name(&mode, state.modes());
+                let tip = name.clone();
+                let access = chip("agent-picker-mode", "mode")
+                    .aria_label(name.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .flex_none()
+                    .max_w(gpui::relative(0.53));
+                let label = div()
+                    .debug_selector(|| "composer-access".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(name);
                 row.child(if full_access {
-                    chip("agent-picker-mode", "mode")
-                        .aria_label(name.clone())
-                        .flex_none()
+                    access
                         .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
                         .text_color(rgb(p.warning()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(icon("shield-off", p.warning(), 13.))
-                        .child(div().debug_selector(|| "composer-access".into()).child(name))
+                        .child(label)
                         .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
                 } else {
-                    chip("agent-picker-mode", "mode")
-                        .aria_label(name.clone())
-                        .flex_none()
+                    access
                         .bg(rgb(fill))
                         .text_color(rgb(p.muted))
                         .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))
-                        .child(div().debug_selector(|| "composer-access".into()).child(name))
+                        .child(label)
                         .child(
                             div()
                                 .flex_none()

@@ -2046,6 +2046,9 @@ impl AgentSurface {
             };
             self.stop_button(with_children.then_some("Stop all"), tip, AgentIntent::StopTurn, p, cx)
         });
+        let quote_count = controller.staged_quotes.len();
+        let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
+        let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -2069,9 +2072,6 @@ impl AgentSurface {
             }
             actions.into_any_element()
         } else {
-            let quote_count = controller.staged_quotes.len();
-            let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
-            let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
             let send_message = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
                 if this.quote_editing_id().is_some() {
                     this.confirm_quote_popover(w, cx);
@@ -2132,7 +2132,15 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let stacked = column < 580. || controller.pending_question.is_some() || (state.can_stop() && column < 640.);
+        let stop_room = if with_children {
+            84.
+        } else if state.can_stop() {
+            36.
+        } else {
+            0.
+        };
+        let quote_room = if show_quote_pill { 60. } else { 0. };
+        let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let settings = state
             .thread_options_available()
             .then(|| self.settings(state, column, p, cx));

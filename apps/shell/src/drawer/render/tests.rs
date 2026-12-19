@@ -1673,7 +1673,10 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
             parse_agent_event(&json!({
                 "reply":"models","instance":"work","supported":true,
                 "models":[{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra"}],
-                "modes":[{"id":"read-only+automatic","name":"Read only · auto review"}]
+                "modes":[
+                    {"id":"read-only+automatic","name":"Read only · auto review"},
+                    {"id":"workspace-write+automatic+network+no-tmp","name":"Workspace write + network · limited temp files · auto review"}
+                ]
             }))
             .unwrap(),
         );
@@ -1698,59 +1701,101 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     });
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for width in [360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600.] {
-        win.simulate_resize(size(px(width), px(960.)));
-        win.run_until_parked();
-        let mut right = px(0.);
-        for (selector, label) in [
-            ("composer-model", "GPT-6.1 Terra"),
-            ("composer-effort", "· medium"),
-            ("composer-access", "Read only · auto review"),
-        ] {
-            let needed = win.update(|w, _| {
-                let run = TextRun {
-                    font: font(crowbar_ui::FONT_UI),
-                    len: label.len(),
-                    ..Default::default()
-                };
-                w.text_system()
-                    .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
-                    .width()
-            });
-            let text = win.debug_bounds(selector).unwrap();
-            assert!(
-                text.left() >= right && text.size.width >= needed,
-                "{width} {label} needs {needed:?}, got {text:?}"
-            );
-            right = text.right();
-        }
-        view.read_with(win, |v, _| {
-            let frame = v.frame.borrow();
-            let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
-            assert!(control("mode").left() >= control("picker").right());
-            assert!(control("mode").right() >= right && right <= px(width));
-            let mut last = if control("attach-files").top() >= control("mode").bottom() {
-                px(0.)
-            } else {
-                control("mode").right()
-            };
-            for id in [
-                "attach-files",
-                "reference-files",
-                "share-clipboard",
-                "share-window",
-                "share-use",
-                "send",
-            ] {
-                let button = control(id);
-                assert!(
-                    button.left() >= last && button.right() <= px(width) && button.bottom() <= px(960.),
-                    "{width} {id} {button:?}"
+    let resume = |win: &mut gpui::VisualTestContext, mode: &str| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"resumed","thread":"parent","working":true,"instance":"work",
+                        "model":"gpt-6.1-terra", "effort":"medium","mode":mode,
+                        "turns":[{"turn":1,"message":"Check the work","state":"working"}]
+                    }))
+                    .unwrap(),
                 );
-                last = button.right();
-            }
+                assert!(m.agent.state().can_stop());
+                assert_eq!(m.agent.state().shown_mode().as_deref(), Some(mode));
+            });
+            w.refresh();
         });
+        win.run_until_parked();
+    };
+    for working in [false, true] {
+        if working {
+            resume(win, "read-only+automatic");
+        }
+        for width in [
+            360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
+        ] {
+            win.simulate_resize(size(px(width), px(960.)));
+            win.run_until_parked();
+            let mut right = px(0.);
+            for (selector, label) in [
+                ("composer-model", "GPT-6.1 Terra"),
+                ("composer-effort", "· medium"),
+                ("composer-access", "Read only · auto review"),
+            ] {
+                let needed = win.update(|w, _| {
+                    let run = TextRun {
+                        font: font(crowbar_ui::FONT_UI),
+                        len: label.len(),
+                        ..Default::default()
+                    };
+                    w.text_system()
+                        .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
+                        .width()
+                });
+                let text = win.debug_bounds(selector).unwrap();
+                assert!(
+                    text.left() >= right && text.size.width >= needed,
+                    "{width} {label} needs {needed:?}, got {text:?}"
+                );
+                right = text.right();
+            }
+            view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
+                assert!(control("mode").left() >= control("picker").right());
+                assert!(control("mode").right() >= right && right <= px(width));
+                let mut last = if control("attach-files").top() >= control("mode").bottom() {
+                    px(0.)
+                } else {
+                    control("mode").right()
+                };
+                for id in [
+                    "attach-files",
+                    "reference-files",
+                    "share-clipboard",
+                    "share-window",
+                    "share-use",
+                    "stop",
+                    "send",
+                ] {
+                    if id == "stop" && !working {
+                        continue;
+                    }
+                    let button = control(id);
+                    assert!(
+                        button.left() >= last && button.right() <= px(width) && button.bottom() <= px(960.),
+                        "{width} {id} {button:?}"
+                    );
+                    last = button.right();
+                }
+            });
+        }
     }
+    resume(win, "workspace-write+automatic+network+no-tmp");
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.run_until_parked();
+    let name = win.debug_bounds("composer-model").unwrap();
+    let effort = win.debug_bounds("composer-effort").unwrap();
+    let mode = win.debug_bounds("composer-access").unwrap();
+    assert!(name.size.width >= px(55.) && name.right() <= effort.left(), "{name:?}");
+    assert!(
+        mode.size.height <= px(24.) && effort.right() <= mode.left() && mode.right() <= px(360.),
+        "{effort:?} {mode:?}"
+    );
 }
 
 #[gpui::test]
