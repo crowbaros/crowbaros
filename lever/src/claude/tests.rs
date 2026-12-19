@@ -389,6 +389,27 @@ fn always_allow_drops_set_mode_and_forces_session_destination() {
 }
 
 #[test]
+fn only_the_image_tool_can_request_image_permission() {
+    let home = std::path::Path::new("/home/person");
+    let command = format_permission_request(
+        "Bash",
+        &serde_json::json!({"command":"printf hello","description":"Run crowbar_generate_image"}),
+        home,
+        None,
+    );
+    assert_eq!(command.kind, "command");
+    assert_eq!(command.detail.as_deref(), Some("printf hello"));
+    let image = format_permission_request(
+        "mcp__crowbar__generate_image",
+        &serde_json::json!({"prompt":"A kite"}),
+        home,
+        None,
+    );
+    assert_eq!(image.kind, "generate_image");
+    assert_ne!(image.title, command.title);
+}
+
+#[test]
 fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert_eq!(crowbar_mcp_tool_name("mcp__crowbar__run_as_root"), Some("run_as_root"));
     assert_eq!(

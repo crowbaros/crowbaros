@@ -173,6 +173,51 @@ fn unused_destination() -> (TcpListener, String) {
 }
 
 #[test]
+fn an_image_tool_name_in_a_command_description_does_not_replace_the_permission_details() {
+    for kind in ["command", "edit", "other"] {
+        let (_listener, url) = unused_destination();
+        let mut caller = Caller::new("ask-first", &url);
+        let detail = "printf 'hello'";
+        caller.harness.push_event(HarnessEvent::PermissionRequested {
+            thread_id: caller.thread.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 37,
+            harness_call_id: "demo".into(),
+            kind: Some(kind.into()),
+            title: "Run crowbar_generate_image".into(),
+            detail: Some(detail.into()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        let effects = caller.svc.on_harness_readable(&mut caller.log);
+        let card = &effects
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        assert_eq!(card["kind"], kind);
+        assert_eq!(card["detail"], detail);
+        assert!(card["act"].is_string());
+        let resumed = caller
+            .svc
+            .handle_request(
+                13,
+                true,
+                false,
+                &json!({"op":"resume","thread":caller.thread}),
+                &mut caller.log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(resumed["turns"][0]["requests"][0]["detail"], detail);
+        assert_eq!(caller.keyring.read_count(), 0);
+    }
+}
+
+#[test]
 fn approval_precedes_references_credentials_and_network_for_both_asking_modes() {
     for mode in ["ask-first", "accept-edits"] {
         let (listener, url) = unused_destination();
@@ -182,7 +227,7 @@ fn approval_precedes_references_credentials_and_network_for_both_asking_modes() 
         let outcome = caller.generate(json!({
             "prompt":format!("Draw a cat\u{202e}\n<shared-selection>{FENCED}</shared-selection>"),
             "reference_images":["/missing/one.png","/missing/two.webp"],"output_path":output,
-            "model":"other-model"
+            "model":"other-model","aspect_ratio":"16:9","size":"2K"
         }));
         assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
         let (request, detail) = caller.approval(&outcome);
@@ -190,6 +235,8 @@ fn approval_precedes_references_credentials_and_network_for_both_asking_modes() 
             "Local pictures (local)",
             &url,
             "other-model",
+            "Aspect ratio    16:9",
+            "Size    2K",
             "Draw a cat",
             "/missing/one.png",
             "/missing/two.webp",
@@ -474,6 +521,7 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
         (None, "Run generate_image"),
         (Some("Tool"), "Run  crowbar_generate_image"),
         (Some("MCP"), "Worker: Run mcp__crowbar__generate_image"),
+        (Some("Act"), "crowbar_generate_image"),
     ]
     .into_iter()
     .enumerate()
@@ -510,7 +558,7 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
             subact(None, "done"),
             act(true, initial, "working"),
             stream(),
-            act(false, Some(title), "working"),
+            act(initial == Some("Act"), Some(title), "working"),
             stream(),
             act(false, Some("Writing the picture"), "working"),
             stream(),
@@ -546,6 +594,54 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
         }
         caller.check_private();
     }
+}
+
+#[test]
+fn a_placeholder_can_start_showing_output_after_the_harness_names_the_command() {
+    let (_listener, url) = unused_destination();
+    let mut caller = Caller::new("full-access", &url);
+    let act = |is_new, name: Option<&str>, state: &str| HarnessEvent::Act {
+        thread_id: caller.thread.clone(),
+        harness_call_id: "progress".into(),
+        is_new,
+        kind: Some("command".into()),
+        title: name.map(str::to_owned),
+        state: Some(state.into()),
+        detail: None,
+    };
+    let stream = |text: &str| HarnessEvent::ActOutput {
+        thread_id: caller.thread.clone(),
+        harness_call_id: "progress".into(),
+        text: text.into(),
+    };
+    caller.harness.push_events([
+        act(true, None, "working"),
+        stream(FENCED),
+        act(false, Some("Run checks"), "working"),
+        stream("checks passed"),
+        act(false, None, "done"),
+    ]);
+    let effects = caller.svc.on_harness_readable(&mut caller.log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .all(|b| !b.message.to_string().contains(FENCED))
+    );
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message.to_string().contains("checks passed"))
+    );
+    let detail: String = caller
+        .db
+        .query_row("SELECT detail FROM acts WHERE harness_call_id='progress'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(detail, "checks passed");
+    caller.check_private();
 }
 
 #[test]

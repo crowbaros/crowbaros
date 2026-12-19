@@ -157,6 +157,21 @@ pub(crate) enum SizeSpec {
     Dimensions { width: u32, height: u32 },
 }
 
+impl std::fmt::Display for SizeSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Tier1K => "1K",
+            Self::Tier2K => "2K",
+            Self::Tier4K => "4K",
+            Self::Square => "square",
+            Self::Landscape => "landscape",
+            Self::Portrait => "portrait",
+            Self::Dimensions { width, height } => return write!(f, "{width}x{height}"),
+        })
+    }
+}
+
 impl SizeSpec {
     pub(crate) fn parse(raw: &str) -> Result<Self, ImageGenError> {
         let trimmed = raw.trim();

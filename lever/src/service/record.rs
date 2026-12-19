@@ -643,6 +643,14 @@ impl<'a> Recorded<'a> {
         self.store.subagent_summary(thread_id, session)
     }
 
+    pub(super) fn has_act(&self, thread_id: &str, turn: u64, harness_call_id: &str) -> bool {
+        self.store
+            .act_id_for_call(thread_id, turn, harness_call_id, false)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     pub(super) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> bool {
         self.store
             .has_subagent_act(subagent_id, harness_call_id)

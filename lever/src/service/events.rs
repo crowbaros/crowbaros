@@ -1635,7 +1635,9 @@ impl Service {
         broadcasts.extend(self.record().break_thought(thread_id, turn, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title)
-            || (is_new && title.is_some_and(crate::mcp::image_tool_title))
+            || (is_new
+                && title.is_some_and(crate::mcp::image_tool_title)
+                && !self.recorded().has_act(thread_id, turn, harness_call_id))
         {
             if !is_new {
                 self.record()

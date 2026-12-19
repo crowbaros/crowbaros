@@ -310,9 +310,15 @@ impl AcpHarness {
             .insert(call_id.clone());
         let kind = call.fields.kind.map(|k| map_tool_kind(k).to_string());
         // Do not redact request details so the person sees the exact command or diff to approve.
-        let (detail, path) = match self.dialect.permission_command(&call.fields) {
-            Some(command) => (Some(command), None),
-            None => request_detail(call.fields.kind, &call.fields, &self.home),
+        let (kind, detail, path) = match self.dialect.permission_command(&call.fields) {
+            Some(command) => (kind, Some(command), None),
+            None if super::format::image_permission(&call.fields) => {
+                (Some(crate::mcp::TOOL_GENERATE_IMAGE.to_owned()), None, None)
+            }
+            None => {
+                let (detail, path) = request_detail(call.fields.kind, &call.fields, &self.home);
+                (kind, detail, path)
+            }
         };
         let raw_title = call
             .fields

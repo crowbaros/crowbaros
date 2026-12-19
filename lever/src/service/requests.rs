@@ -176,7 +176,7 @@ impl Service {
             return effects;
         }
         let filtered;
-        let image = crate::mcp::image_tool_title(title);
+        let image = kind == Some(crate::mcp::TOOL_GENERATE_IMAGE);
         let (harness_call_id, detail, path) = if image {
             (
                 "",

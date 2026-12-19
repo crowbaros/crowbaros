@@ -99,6 +99,12 @@ impl PendingImage {
             format!("Model    {}", spec.model),
             format!("Prompt\n    {}", request.prompt.replace('\n', "\n    ")),
         ];
+        if let Some(ratio) = request.sizing.aspect_ratio {
+            lines.push(format!("Aspect ratio    {}", ratio.as_str()));
+        }
+        if let Some(size) = request.sizing.size {
+            lines.push(format!("Size    {size}"));
+        }
         for path in &request.reference_images {
             lines.push(format!("Reference image    {}", path.display()));
         }
@@ -138,8 +144,10 @@ impl Service {
         if recorded.working_mode(thread, turn) == Some(mode) {
             return Vec::new();
         }
-        let mut broadcasts =
-            self.withdraw_requests(|w| w.thread_id == thread && mcp::image_tool_title(&w.record.title), log);
+        let mut broadcasts = self.withdraw_requests(
+            |w| w.thread_id == thread && w.record.kind == mcp::TOOL_GENERATE_IMAGE,
+            log,
+        );
         broadcasts.extend(self.stop_thread_images(thread, CHANGED));
         broadcasts
     }
@@ -240,7 +248,7 @@ impl Service {
             turn_number: turn,
             act: None,
             subagent: image.act.subagent.as_deref(),
-            kind: "other",
+            kind: mcp::TOOL_GENERATE_IMAGE,
             title: mcp::TOOL_GENERATE_IMAGE,
             detail: Some(&detail),
             path: None,
