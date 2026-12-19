@@ -257,7 +257,7 @@ impl AgentState {
 
     fn inherited_model_available(&self, model: &str) -> bool {
         !self.model_hidden(self.active_instance(), model)
-            && (!self.offer_known || self.models.iter().any(|m| m.id == model))
+            && (!self.offer_known || (!self.offer_unsupported && self.models.iter().any(|m| m.id == model)))
     }
 
     fn project_model(&self) -> Option<(&str, StartSource)> {

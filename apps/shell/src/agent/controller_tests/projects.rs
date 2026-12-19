@@ -1338,15 +1338,10 @@ fn a_loaded_project_catalog_refreshes_without_losing_its_own_model() {
 }
 
 #[test]
-fn an_empty_offer_does_not_turn_inherited_defaults_into_unavailable_explicit_picks() {
+fn inherited_defaults_require_a_harness_that_can_select_the_model() {
     for project in [false, true] {
-        for supported in [false, true] {
+        for (supported, added) in [(false, false), (false, true), (true, false)] {
             let mut ctrl = project_with_settings();
-            let AgentEvent::Instances(mut settings) = settings_event() else {
-                unreachable!()
-            };
-            settings.new_thread.effort = None;
-            ctrl.handle_event(AgentEvent::Instances(settings));
             act(
                 &mut ctrl,
                 if project {
@@ -1360,11 +1355,19 @@ fn an_empty_offer_does_not_turn_inherited_defaults_into_unavailable_explicit_pic
             let mut offer = sample_offer();
             offer.instance = Some("other".into());
             offer.supported = supported;
-            offer.models.clear();
+            offer.models.retain(|model| added && model.id == "beta/pro");
+            for model in &mut offer.models {
+                model.added = true;
+            }
             offer.default_model = None;
             ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
             ctrl.handle_intent(AgentIntent::PickerClosed);
-            assert!(ctrl.state().shown_model().is_none());
+            assert_eq!(
+                ctrl.state().shown_model(),
+                None,
+                "project={project}, supported={supported}, added={added}"
+            );
+            assert_eq!(ctrl.state().shown_effort(), None);
             assert!(ctrl.state().draft_problem().is_none());
             assert_eq!(ctrl.state().no_models_available(), supported);
             ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));

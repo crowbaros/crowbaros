@@ -121,9 +121,9 @@ fn a_loaded_catalog_tracks_saved_visibility_and_defaults_without_reopening_the_p
             assert_eq!(fetches(&hide), 1);
         }
         assert_eq!(ctrl.state().new_thread_model(), None);
-        assert_ne!(ctrl.state().shown_model().as_deref(), Some(FLINT));
+        assert_eq!(ctrl.state().shown_model(), None);
         new_from_threads(&mut ctrl);
-        assert_ne!(ctrl.state().shown_model().as_deref(), Some(FLINT));
+        assert_eq!(ctrl.state().shown_model(), None);
         ctrl.handle_event(offer(refreshed, true));
         assert!(ctrl.state().offer_models("opencode").is_none());
         ctrl.handle_event(offer(ctrl.state().catalog_scope(), false));
