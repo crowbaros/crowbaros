@@ -31,6 +31,7 @@ impl Default for ProviderSettingsState {
     fn default() -> Self {
         Self {
             status: CapabilityStatus {
+                project_capabilities: vec![],
                 image_generation: ImageGenerationStatusWire {
                     state: CapabilityAvailability::Unavailable,
                     configured: CapabilityTarget::Auto,

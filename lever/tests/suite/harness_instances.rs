@@ -921,10 +921,24 @@ fn capability_watch_reaches_only_the_person_socket() {
         frame["event"] == "capability-status" && frame["image_generation"]["providers"][0]["name"] == "Private Art"
     });
     assert_eq!(event["image_generation"], reply["image_generation"]);
+    let folder = dir.0.join("Private project");
+    std::fs::create_dir(&folder).unwrap();
+    let projects = json!([{"folder":folder,"image_generation":{"mode":"provider","provider":"art"}}]);
+    write_frame(
+        &mut editor,
+        &json!({"op":"set-project-capabilities","expected":[],"projects":projects}),
+    )
+    .unwrap();
+    assert_eq!(read_reply(&mut editor)["project_capabilities"], projects);
+    let event = read_until(&mut person, |frame| {
+        frame["event"] == "capability-status" && frame["project_capabilities"].is_array()
+    });
+    assert_eq!(event["project_capabilities"], projects);
     write_frame(&mut surface, &json!({"op":"instances"})).unwrap();
     read_until(&mut surface, |frame| {
         assert_ne!(frame["event"], "capability-status");
         assert!(!frame.to_string().contains("Private Art"));
+        assert!(!frame.to_string().contains("Private project"));
         frame["reply"] == "instances"
     });
     lever.signal(libc::SIGTERM);

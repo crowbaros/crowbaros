@@ -408,8 +408,9 @@ Harness instances are never passed on Lever's command line.
   list. Adding it again gives it no place on those lists. A thread cannot
   remove a harness on a list. When editing the file by hand, remove its ID
   from every list too. Lever rejects lists with unknown IDs.
-  Use `version` 2 while `project_delegation` has entries so that an older
-  Lever refuses the file. Removing the last limit restores version 1.
+  Project delegation requires at least version 2 of the settings file.
+  [Capability choices](#providers-and-image-generation) can require a later
+  version. Lever writes the lowest version that covers every setting.
   Lever accepts up to 32 absolute folder paths. Use the real folder name
   to keep a rule tied to that location if a link changes.
   Lever checks folders in the background during reviewer discovery. If a
@@ -1906,7 +1907,8 @@ Then select it for image generation.
   exactly one ready backend. The Provider's Model list offers suggestions.
   A pin can name another valid Model ID and never falls back to another account.
 - `remove-provider` takes an `id`, deletes that Provider's keyring entries
-  and switches off any slot pinned to it. If someone removes a Provider
+  and switches off any global slot pinned to it. Folder limits keep the
+  Provider ID. If someone removes a Provider
   from the file while the keyring is locked, Lever reports the pending
   cleanup and retries on unlock or the next status check. Lever records
   the pending Provider ID in SQLite so cleanup survives a restart.
@@ -1969,11 +1971,65 @@ Then select it for image generation.
   without double-spawning. Explicit overrides targeting a different Provider or
   Harness bypass deferral.
 
-Lever writes version 3 of `lever.json` when it contains Providers or
-non-default capability choices. Existing settings without those fields
-continue to select Automatic. When editing by hand, use version 2 for
-project delegation alone and version 1 when neither feature is present.
-Lever rejects a version mismatch and keeps the last good settings.
+Lever writes the first applicable version of `lever.json` in this list.
+
+1. Use version 4 with one or more `project_capabilities` entries.
+2. Use version 3 with Providers or a non-default global Capability choice.
+3. Use version 2 with project delegation limits.
+4. Use version 1 otherwise.
+
+Lever rejects a version mismatch and keeps the last good settings. Removing
+the last entry for a version restores the version for the remaining settings.
+
+#### Project image generation limits
+
+The person socket's `capability-status` reply and event include
+`project_capabilities` when any folder has a limit. To pin a folder to a
+local server and Model, send the current list in `expected` and the complete
+replacement list in `projects`. Use `[]` when there are no limits.
+
+```json
+{"op":"set-project-capabilities","expected":[],"projects":[{"folder":"/work/book","image_generation":{"mode":"provider","provider":"local","model":"illustrator"}}]}
+```
+
+Each entry names an absolute folder and an `image_generation` rule. Up to 32
+folders may have rules. New and edited entries require an existing folder.
+Omit an entry to remove it, even if its folder is unavailable. A concurrent
+edit can give `refused`. Read the latest snapshot before trying again.
+
+- `{"mode":"off"}` blocks image generation.
+- `{"mode":"allow","providers":["local"],"harnesses":["studio"]}` allows only
+  the listed IDs. An omitted list allows none of that kind. Two empty lists
+  block every target.
+- `{"mode":"provider","provider":"local","model":"illustrator"}` pins a
+  Provider and, optionally, a Model. Without a Model pin, a request can
+  choose a Model on that Provider or use its default.
+- `{"mode":"harness","instance":"studio"}` pins a Harness. A missing or
+  disabled Provider or Harness stays pinned and unavailable.
+
+To inspect the route without starting a job or contacting a Model, send a
+folder or a thread in `scope`.
+
+```json
+{"op":"project-capability-status","scope":{"folder":"/work/book"}}
+```
+
+With `"scope":{"thread":"t-book"}`, Lever checks the recorded working folder,
+its project and any copy's original folder. A preview can name a `provider`
+and optional `model`, a `model` alone or a Harness `instance`. The reply
+gives the checked `folder`, the `inherited` rules from other folders, their
+`effective` intersection with this folder's rule when any apply, and the
+route's `state` with a `resolved` target or a reason.
+
+Global **Off** always wins. Every matching folder must allow the target and
+any pinned Model, including for explicit requests. A project pin selects
+the default within those limits. Otherwise Lever checks the global default
+or resolves Automatic among the permitted targets. It never substitutes
+another target for a blocked or unavailable pin. Matching includes enclosing
+folders and every symbolic link traversed. Use the real path to keep a
+rule at that location if a link changes. If any configured folder cannot
+be checked, Lever refuses the preview. Restore the folder or remove its
+limit in **Lever Settings → Projects**.
 
 #### `generate-image` and `cancel-capability`
 

@@ -45,7 +45,10 @@ with `install-confirm`, `installing`, `install-failed` and `installed`.
 Provider scenes are `providers-empty`, `providers-configured`,
 `providers-locked`, `providers-http` and `providers-unsaved`. Capability scenes are
 `capabilities-automatic`, `capabilities-ambiguous`, `capabilities-harness`,
-`capabilities-provider` and `capabilities-off`.
+`capabilities-provider` and `capabilities-off`. The Projects scenes
+`project-capabilities`, `project-capabilities-off` and
+`project-capabilities-missing` show intersecting limits, an enclosing
+folder that blocks every target and an unavailable pin.
 
 ## Pages and live sync
 
@@ -166,6 +169,19 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,
   allow delegation or grant a Share or root allowance.
+- **Image generation** under **Projects** applies to a folder and its
+  subfolders. Choose **Manage**. The **Folder** menu includes the project's
+  folders, saved limits and **Another folder…** for entering a full path.
+  **Inherited** names the enclosing limits Lever found, including through
+  symbolic links. **Effective** shows what all the limits allow together
+  and whether a target is ready. Under **This folder**, pick a Provider and
+  Model, a Harness or **Off**. **Choose allowed targets** starts with every
+  switch off. Each switch saves immediately. **Inherit** clears just this
+  folder's choice. Use it to remove a limit on a missing folder.
+  No choice can override an enclosing limit or turn on a Capability that
+  is off globally. Tab and Shift+Tab move through the controls, Enter opens
+  a menu or selects an option, Space toggles a switch and Escape closes the
+  menu or returns to Projects.
 - **Project limits** under **Threads → Delegation** lets you restrict a
   folder and its subfolders. Choose **Manage**, enter the full path and
   choose **Add limit**. Delegation there starts off for every harness.
@@ -191,7 +207,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Enter or replace an API key in the masked field, or choose **Clear API key**,
   then **Save Provider**. Lever keeps the key in the keyring. Settings shows
   **Set in keyring**, **Not set** or **Locked**. Removing a Provider also
-  removes its key and switches any slot pinned to it **Off**.
+  removes its key and switches any global slot pinned to it **Off**.
+  Project limits keep that Provider's ID and a project pin stays unavailable
+  until the Provider returns or you choose another target.
   Changing the server address removes the old key. Enter the new server's
   address before entering a replacement key.
   Switching Providers, leaving the page or closing asks before discarding

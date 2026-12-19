@@ -927,6 +927,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "move-to-project",
                 "promote",
+                "project-capability-status",
                 "project-copies",
                 "read-changes",
                 "read-text",
@@ -945,6 +946,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-free-models",
                 "set-mode",
                 "set-model",
+                "set-project-capabilities",
                 "set-project-start",
                 "status",
                 "stop",
@@ -1550,6 +1552,16 @@ fn lever_speaks_every_message_documented_in_readme() {
         assert_eq!(result["image_generation"]["resolved"]["provider"], "local");
         assert_eq!(result["image_generation"]["resolved"]["model"], "illustrator");
     }
+    let mut limits = example("set-project-capabilities");
+    limits["projects"][0]["folder"] = json!(book.0);
+    let saved = ask_lever(&mut person, limits);
+    assert_eq!(saved["reply"], "capability-status", "{saved}");
+    let mut preview = example("project-capability-status");
+    preview["scope"]["folder"] = json!(book.0);
+    let route = ask_lever(&mut person, preview);
+    assert_eq!(route["reply"], "project-capability-status", "{route}");
+    assert_eq!(route["resolved"]["provider"], "local");
+    assert_eq!(route["resolved"]["model"], "illustrator");
     let mut update = example("update-project");
     update["project"] = opened["project"].clone();
     let saved = ask_lever(&mut person, update);

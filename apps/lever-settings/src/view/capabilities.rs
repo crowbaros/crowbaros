@@ -6,26 +6,25 @@ use crate::view::{
     LeverSettingsView,
     providers::{self, Change},
 };
-use crowbar_protocol::lever::{CapabilityAvailability, CapabilityResolvedTarget, CapabilitySettings};
+use crowbar_protocol::lever::{
+    CapabilityAvailability, CapabilityResolvedTarget, CapabilitySettings, ImageGenerationStatusWire,
+};
 use crowbar_ui::UiPalette;
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
 
-pub(crate) fn render(
-    view: &LeverSettingsView,
-    palette: UiPalette,
-    window: &mut Window,
-    cx: &mut Context<LeverSettingsView>,
-) -> impl IntoElement {
-    let settings = &view.providers;
-    let enabled = view.state.connected && settings.connected && settings.error.is_none() && !settings.saving;
-    let image = &settings.status.image_generation;
-    let mut configured = image.configured.clone();
-    if let CapabilityTarget::Provider { provider, model } = &mut configured
-        && model.is_none()
-        && let Some(p) = image.providers.iter().find(|p| &p.id == provider)
-    {
-        *model = Some(p.default_model.clone());
+pub(super) fn harness_label(image: &ImageGenerationStatusWire, instance: &str, name: &str) -> String {
+    if image.harnesses.iter().any(|h| h.name == name && h.instance != instance) {
+        format!("Harness · {name} · {instance}")
+    } else {
+        format!("Harness · {name}")
     }
+}
+
+pub(super) fn choices(
+    view: &LeverSettingsView,
+    configured: &CapabilityTarget,
+) -> Vec<(String, CapabilityTarget, bool)> {
+    let image = &view.providers.status.image_generation;
     let mut choices = vec![
         ("Automatic".to_string(), CapabilityTarget::Auto, true),
         ("Off".to_string(), CapabilityTarget::Off, true),
@@ -33,21 +32,21 @@ pub(crate) fn render(
     for harness in &image.harnesses {
         let readiness = if harness.ready { "" } else { " (not ready)" };
         choices.push((
-            format!("Harness · {}{readiness}", harness.name),
+            format!("{}{readiness}", harness_label(image, &harness.instance, &harness.name)),
             CapabilityTarget::Harness {
                 instance: harness.instance.clone(),
             },
             true,
         ));
     }
-    if let CapabilityTarget::Harness { instance } = &configured
+    if let CapabilityTarget::Harness { instance } = configured
         && !image.harnesses.iter().any(|h| &h.instance == instance)
     {
         let name = view.state.instance(instance).map_or(instance, |h| &h.config.name);
         choices.push((format!("Harness · {name} (unavailable)"), configured.clone(), false));
     }
     for p in &image.providers {
-        let pinned = match &configured {
+        let pinned = match configured {
             CapabilityTarget::Provider { provider, model } if provider == &p.id => model.as_ref(),
             _ => None,
         };
@@ -75,6 +74,26 @@ pub(crate) fn render(
             ));
         }
     }
+    choices
+}
+
+pub(crate) fn render(
+    view: &LeverSettingsView,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> impl IntoElement {
+    let settings = &view.providers;
+    let enabled = view.state.connected && settings.connected && settings.error.is_none() && !settings.saving;
+    let image = &settings.status.image_generation;
+    let mut configured = image.configured.clone();
+    if let CapabilityTarget::Provider { provider, model } = &mut configured
+        && model.is_none()
+        && let Some(p) = image.providers.iter().find(|p| &p.id == provider)
+    {
+        *model = Some(p.default_model.clone());
+    }
+    let choices = choices(view, &configured);
     let status = match image.state {
         CapabilityAvailability::Off => "Image generation is off.".to_string(),
         CapabilityAvailability::Ambiguous => {
@@ -84,7 +103,9 @@ pub(crate) fn render(
             Some(CapabilityResolvedTarget::Provider {
                 provider_name, model, ..
             }) => format!("Image generation uses {provider_name} · {model}."),
-            Some(CapabilityResolvedTarget::Harness { name, .. }) => format!("Image generation uses Harness · {name}."),
+            Some(CapabilityResolvedTarget::Harness { instance, name }) => {
+                format!("Image generation uses {}.", harness_label(image, instance, name))
+            }
             None => "Image generation is ready.".into(),
         },
         CapabilityAvailability::Unavailable => image

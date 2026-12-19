@@ -1,4 +1,5 @@
 mod keys;
+mod project;
 
 use super::super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_outcome};
 use super::InstanceCoordinator;
@@ -12,7 +13,7 @@ use crowbar_protocol::lever::{
     CapabilityStatus, CapabilityTarget, ClientRequest, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
     ImageGenerationStatusWire, InstanceState, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus,
     ProviderStatusWire, Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url,
-    resolve_route,
+    resolve_image_route, resolve_route,
 };
 pub(super) use keys::ProviderKeys;
 use keys::{Change, Edit, Stage};
@@ -195,6 +196,7 @@ fn describe_route(route: &Route<&str>, settings: &LeverSettings) -> Option<Strin
     };
     Some(match *route {
         Route::Resolved(..) => return None,
+        Route::Restricted => "The project does not allow this image generation target or Model. Check Projects in Lever Settings.".into(),
         Route::Off => "Image generation is off. Turn it on in Lever Settings.".to_string(),
         Route::NoBackend => {
             "No image-capable harness or ready Provider is set up. Add a Provider or enable a harness that generates images in Lever Settings.".to_string()
@@ -290,16 +292,11 @@ impl<'a> Capabilities<'a> {
             .is_some_and(|p| self.provider_status(p) == *expected)
     }
 
-    fn image_candidates(&self, explicit: Option<(CapabilityBackend, &str)>) -> Vec<RouteCandidate<&str>> {
+    fn image_candidates(&self) -> Vec<RouteCandidate<&str>> {
         let settings = self.instances.settings();
         let mut candidates: Vec<RouteCandidate<&str>> = settings
             .instances
             .iter()
-            .filter(|inst| {
-                Self::image_capable(inst)
-                    || settings.capabilities.image_generation.instance() == Some(&inst.id)
-                    || explicit == Some((CapabilityBackend::Harness, inst.id.as_str()))
-            })
             .map(|inst| RouteCandidate {
                 backend: CapabilityBackend::Harness,
                 id: inst.id.as_str(),
@@ -314,12 +311,35 @@ impl<'a> Capabilities<'a> {
         candidates
     }
 
+    fn resolved_image(&self, route: Route<&str>, pinned_model: Option<&str>) -> Option<CapabilityResolvedTarget> {
+        let settings = self.instances.settings();
+        match route {
+            Route::Resolved(CapabilityBackend::Provider, id) => settings.provider(id).map(|p| {
+                let model = pinned_model.unwrap_or_else(|| p.effective_default_model()).to_string();
+                CapabilityResolvedTarget::Provider {
+                    provider: p.id.clone(),
+                    provider_name: p.name.clone(),
+                    model,
+                }
+            }),
+            Route::Resolved(CapabilityBackend::Harness, id) => {
+                settings.instance(id).map(|inst| CapabilityResolvedTarget::Harness {
+                    instance: inst.id.clone(),
+                    name: inst.name.clone(),
+                    model: factory::native_image_generator(inst.kind).map(|s| s.model.to_string()),
+                    capability_label: factory::native_image_generator(inst.kind)
+                        .map(|s| s.capability_label.to_string()),
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The non-secret status of every Capability slot, with the Providers
     /// and image-capable harness instances that could serve it.
     fn capability_status(&self) -> CapabilityStatus {
         let settings = self.instances.settings();
         let providers = settings.providers.iter().map(|p| self.provider_status(p)).collect();
-        let candidates = self.image_candidates(None);
         let harnesses = settings
             .instances
             .iter()
@@ -336,31 +356,10 @@ impl<'a> Capabilities<'a> {
             })
             .collect();
         let configured = settings.capabilities.image_generation.clone();
-        let route = resolve_route(RouteChoice::of(&configured), None, &candidates);
-        let resolved = match route {
-            Route::Resolved(CapabilityBackend::Provider, id) => settings.provider(id).map(|p| {
-                let model = match &configured {
-                    CapabilityTarget::Provider { model: Some(model), .. } => model.clone(),
-                    _ => p.effective_default_model().to_string(),
-                };
-                CapabilityResolvedTarget::Provider {
-                    provider: p.id.clone(),
-                    provider_name: p.name.clone(),
-                    model,
-                }
-            }),
-            Route::Resolved(CapabilityBackend::Harness, id) => settings.instance(id).map(|inst| {
-                let spec = factory::native_image_generator(inst.kind);
-                CapabilityResolvedTarget::Harness {
-                    instance: inst.id.clone(),
-                    name: inst.name.clone(),
-                    model: spec.map(|s| s.model.to_string()),
-                    capability_label: spec.map(|s| s.capability_label.to_string()),
-                }
-            }),
-            _ => None,
-        };
+        let (route, model) = resolve_image_route(&configured, None, None, None, &self.image_candidates());
+        let resolved = self.resolved_image(route, model);
         CapabilityStatus {
+            project_capabilities: settings.project_capabilities.clone(),
             image_generation: ImageGenerationStatusWire {
                 state: route.availability(),
                 reason: describe_route(&route, settings),
@@ -499,7 +498,7 @@ impl<'a> Capabilities<'a> {
             (None, None) => None,
         };
 
-        let candidates = self.image_candidates(explicit_request);
+        let candidates = self.image_candidates();
         let configured = &settings.capabilities.image_generation;
         let route = resolve_route(RouteChoice::of(configured), explicit_request, &candidates);
 
@@ -985,7 +984,7 @@ impl<'a> Capabilities<'a> {
     }
 }
 
-fn settings_changed() -> RequestOutcome {
+pub(super) fn settings_changed() -> RequestOutcome {
     error_outcome(
         ErrorCode::Refused,
         "Lever settings changed. Check the current settings before trying again.",

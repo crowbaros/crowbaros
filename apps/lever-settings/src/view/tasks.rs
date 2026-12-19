@@ -1,7 +1,106 @@
 // SPDX-License-Identifier: MIT
+use super::providers::Change;
 use super::*;
+use crowbar_protocol::lever::{ProjectCapabilityPolicy, ProjectCapabilityRule as Rule, ProjectCapabilityStatus};
+use gpui::Task;
+use std::path::Path;
+
+pub(super) struct ImageEditor {
+    pub(super) folder: String,
+    pub(super) preview: Option<Result<ProjectCapabilityStatus, String>>,
+    check: Option<Task<()>>,
+}
 
 impl LeverSettingsView {
+    pub(crate) fn open_project_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self
+            .projects
+            .current()
+            .map(|project| project.primary.clone())
+            .or_else(|| {
+                self.providers
+                    .status
+                    .project_capabilities
+                    .first()
+                    .map(|p| p.folder.clone())
+            })
+            .unwrap_or_default();
+        self.choose_image_folder(folder, window, cx);
+    }
+
+    pub(super) fn close_project_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_images = None;
+        self.open_dropdown = None;
+        window.focus(&self.focus_for("manage-project-images", cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn choose_image_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        let focus = if folder.is_empty() {
+            self.image_folder_input.focus_handle(cx)
+        } else {
+            self.focus_for(Dropdown::ImageFolder.trigger(), cx)
+        };
+        self.project_images = Some(ImageEditor {
+            folder,
+            preview: None,
+            check: None,
+        });
+        self.refresh_project_images(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_project_images(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.project_images.as_mut().filter(|editor| !editor.folder.is_empty()) else {
+            return;
+        };
+        let folder = editor.folder.clone();
+        let backend = self.backend.clone();
+        editor.preview = None;
+        editor.check = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    backend
+                        .project_capability_status(&folder)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editor) = &mut this.project_images {
+                    editor.preview = Some(result);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn set_image_limit(&mut self, rule: Option<Rule>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.project_images else { return };
+        let folder = editor.folder.clone();
+        let expected = self.providers.status.project_capabilities.clone();
+        let mut projects = expected.clone();
+        let index = projects.iter().position(|p| Path::new(&p.folder) == Path::new(&folder));
+        match (index, rule) {
+            (Some(index), Some(rule)) => projects[index].image_generation = rule,
+            (Some(index), None) => {
+                projects.remove(index);
+            }
+            (None, Some(image_generation)) => projects.push(ProjectCapabilityPolicy {
+                folder,
+                image_generation,
+            }),
+            (None, None) => return,
+        }
+        if projects != expected {
+            providers::change_provider(self, window, cx, Change::Project, move |backend, _| {
+                backend.set_project_capabilities(expected, projects)
+            });
+        }
+    }
+
     pub(super) fn inspect_project(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(query) = self.projects.inspect(self.state.snapshot(), refresh) else {
             return;

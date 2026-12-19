@@ -1317,10 +1317,16 @@ proposed work from what Lever supports today.
   `image_generation`, pointing to `auto`, a Harness instance, a Provider +
   Model or `off`). Provider API keys live in `gnome-keyring` through Lever's
   `SecretServiceKeyring` seam, never in `lever.json`, SQLite or logs.
-- **Explicit routing, no silent fallback.** An explicit default always wins.
-  `auto` resolves only when a single image-capable Harness or ready Provider
-  is available; multiple options report ambiguity and ask the person to pick.
-  Failures return the specific error without silently trying another Provider.
+- **Explicit routing, no silent fallback.** Global Off and every applicable
+  folder limit constrain requests, including overrides. Lever's project
+  worker checks the thread's recorded folder, each symbolic link and any
+  copy's original folder. An unavailable folder or stale check stops routing.
+  The intersection of the matching `project_capabilities` rules can pin a
+  Provider and Model or Harness, narrow the eligible IDs or turn the slot
+  off. Absent a project pin, the global default applies within those limits.
+  `auto` resolves only when a single allowed backend is ready. A missing or
+  disabled backend stays in the folder rule. Failures return the specific
+  error without silently trying another Provider.
 - **Two execution paths behind one Lever operation.**
   - Direct Providers (`openai-images` with configurable `base_url` and
     `google-gemini`) run on a cancellable worker thread off Lever's event loop

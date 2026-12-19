@@ -291,6 +291,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)
         | WireReply::GeneratedImageLaunch { .. }
+        | WireReply::ProjectCapabilityStatus(_)
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }

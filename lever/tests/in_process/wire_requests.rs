@@ -107,6 +107,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
+        | ClientRequest::ProjectCapabilityStatus(_)
+        | ClientRequest::SetProjectCapabilities { .. }
         | ClientRequest::AddProvider { .. }
         | ClientRequest::UpdateProvider { .. }
         | ClientRequest::RemoveProvider { .. }
@@ -503,6 +505,13 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
+        ClientRequest::ProjectCapabilityStatus(crowbar_protocol::lever::ProjectCapabilityQuery::folder(
+            folder.display().to_string(),
+        )),
+        ClientRequest::SetProjectCapabilities {
+            expected: vec![],
+            projects: vec![],
+        },
         ClientRequest::AddProvider {
             provider: ProviderConfig {
                 id: "images".into(),

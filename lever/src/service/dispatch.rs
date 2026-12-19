@@ -448,6 +448,15 @@ impl Service {
                 }
                 self.handle_thread_image_status(&thread)
             }
+            ClientRequest::ProjectCapabilityStatus(query) => match self.project_capability_folders(query) {
+                Ok(folders) => {
+                    self.check_project_folders(peer_id, super::instances::ProjectCheck::Capability(Box::new(folders)))
+                }
+                Err(outcome) => outcome,
+            },
+            ClientRequest::SetProjectCapabilities { expected, projects } => {
+                self.handle_set_project_capabilities(peer_id, expected, projects)
+            }
             ClientRequest::AddProvider { provider, api_key } => {
                 self.capabilities().handle_add_provider(peer_id, provider, api_key, log)
             }
@@ -721,6 +730,8 @@ fn capability_operation(op: &str) -> bool {
             | "set-provider-secret"
             | "remove-provider-secret"
             | "set-capabilities"
+            | "project-capability-status"
+            | "set-project-capabilities"
     )
 }
 

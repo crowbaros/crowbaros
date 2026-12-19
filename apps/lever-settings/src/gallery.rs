@@ -11,11 +11,13 @@ use crowbar_protocol::lever::{
     CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM, DelegationSettings,
     EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire,
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectDelegation, ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route, RouteCandidate, RouteChoice,
-    SecretValue, StatusInfo, TitleModel, resolve_route,
+    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectSummary,
+    ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route, RouteCandidate, SecretValue, StatusInfo, TitleModel,
+    resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
@@ -32,6 +34,9 @@ pub(crate) const SCENES: &[&str] = &[
     "threads",
     "threads-titles",
     "project-limits",
+    "project-capabilities",
+    "project-capabilities-off",
+    "project-capabilities-missing",
     "general",
     "stopped",
     "install-confirm",
@@ -50,12 +55,64 @@ pub(crate) const SCENES: &[&str] = &[
     "providers-unsaved",
 ];
 
+const IMAGE_PROJECT: &str = "/projects/tide/release";
+
+pub(crate) fn sample_project() -> ProjectSummary {
+    ProjectSummary {
+        id: "release".into(),
+        name: "Tide release".into(),
+        primary: IMAGE_PROJECT.into(),
+        folders: vec!["/projects/manual".into()],
+        folder_identities: Default::default(),
+        start: Default::default(),
+        pinned: false,
+        icon: Default::default(),
+    }
+}
+
 pub(crate) struct GalleryBackend(std::sync::Mutex<CapabilityStatus>);
 
 impl GalleryBackend {
     pub(crate) fn for_scene(scene: &str) -> (Self, ProviderSettingsState) {
         let mut providers = sample_provider_snapshot();
         match scene {
+            "project-capabilities" | "project-capabilities-off" | "project-capabilities-missing" => {
+                let local = ProviderStatusWire {
+                    id: "studio".into(),
+                    name: "Studio".into(),
+                    base_url: "http://127.0.0.1:8080".into(),
+                    default_model: "illustrator".into(),
+                    models: vec!["illustrator".into(), "pencil".into()],
+                    api_key_secret: None,
+                    key_status: ProviderKeyStatus::NotRequired,
+                    ..providers.image_generation.providers[0].clone()
+                };
+                providers.image_generation.providers.push(local);
+                let inherited = match scene {
+                    "project-capabilities-off" => ProjectCapabilityRule::Off {},
+                    "project-capabilities-missing" => ProjectCapabilityRule::Provider {
+                        provider: "absent".into(),
+                        model: None,
+                    },
+                    _ => ProjectCapabilityRule::Allow {
+                        providers: ["studio".into()].into(),
+                        harnesses: ["antigravity".into()].into(),
+                    },
+                };
+                providers.project_capabilities.push(ProjectCapabilityPolicy {
+                    folder: "/projects/tide".into(),
+                    image_generation: inherited,
+                });
+                if scene != "project-capabilities-missing" {
+                    providers.project_capabilities.push(ProjectCapabilityPolicy {
+                        folder: IMAGE_PROJECT.into(),
+                        image_generation: ProjectCapabilityRule::Allow {
+                            providers: ["studio".into(), "openai-images".into()].into(),
+                            harnesses: Default::default(),
+                        },
+                    });
+                }
+            }
             "providers-empty" => providers.image_generation.providers.clear(),
             "providers-locked" => {
                 for provider in &mut providers.image_generation.providers {
@@ -83,7 +140,7 @@ impl GalleryBackend {
             }
             _ => {}
         }
-        resolve_gallery(&mut providers.image_generation);
+        resolve_gallery(&mut providers.image_generation, None);
         let mut state = ProviderSettingsState::default();
         state.apply_status(providers.clone());
         if scene == "providers-unsaved"
@@ -287,8 +344,40 @@ impl LeverBackend for GalleryBackend {
         Ok(())
     }
 
+    fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError> {
+        let snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = Path::new(folder);
+        let applicable = snapshot
+            .project_capabilities
+            .iter()
+            .filter(|rule| path.starts_with(&rule.folder));
+        let effective = ProjectCapabilityRule::effective(applicable.clone().map(|p| &p.image_generation));
+        let inherited = applicable.filter(|p| Path::new(&p.folder) != path).cloned().collect();
+        let mut image = snapshot.image_generation.clone();
+        resolve_gallery(&mut image, effective.as_ref());
+        Ok(ProjectCapabilityStatus {
+            folder: folder.into(),
+            inherited,
+            effective,
+            state: image.state,
+            resolved: image.resolved,
+            reason: image.reason,
+            reason_code: image.reason_code,
+        })
+    }
+
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {
         let mut snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let ClientRequest::SetProjectCapabilities { expected, projects } = request {
+            if expected != snapshot.project_capabilities {
+                return Err(BackendError::Refused {
+                    code: "refused".into(),
+                    message: "The folder limits changed.".into(),
+                });
+            }
+            snapshot.project_capabilities = projects;
+            return Ok(snapshot.clone());
+        }
         let image = &mut snapshot.image_generation;
         match request {
             ClientRequest::AddProvider { mut provider, api_key } => {
@@ -370,12 +459,12 @@ impl LeverBackend for GalleryBackend {
             ClientRequest::SetCapabilities { capabilities } => image.configured = capabilities.image_generation,
             _ => return Err(BackendError::Transport("Unknown gallery request.".into())),
         }
-        resolve_gallery(image);
+        resolve_gallery(image, None);
         Ok(snapshot.clone())
     }
 }
 
-fn resolve_gallery(image: &mut ImageGenerationStatusWire) {
+fn resolve_gallery(image: &mut ImageGenerationStatusWire, limit: Option<&ProjectCapabilityRule>) {
     let harnesses = image.harnesses.iter().map(|h| RouteCandidate {
         backend: CapabilityBackend::Harness,
         id: h.instance.as_str(),
@@ -396,7 +485,7 @@ fn resolve_gallery(image: &mut ImageGenerationStatusWire) {
         },
     });
     let candidates = harnesses.chain(providers).collect::<Vec<_>>();
-    let route = resolve_route(RouteChoice::of(&image.configured), None, &candidates);
+    let (route, model) = resolve_image_route(&image.configured, limit, None, None, &candidates);
     image.reason_code = route.reason();
     image.state = route.availability();
     image.resolved = match route {
@@ -420,10 +509,7 @@ fn resolve_gallery(image: &mut ImageGenerationStatusWire) {
                 .map(|p| CapabilityResolvedTarget::Provider {
                     provider: p.id.clone(),
                     provider_name: p.name.clone(),
-                    model: match &image.configured {
-                        CapabilityTarget::Provider { model: Some(model), .. } => model.clone(),
-                        _ => p.default_model.clone(),
-                    },
+                    model: model.unwrap_or(&p.default_model).into(),
                 })
         }
         _ => None,
@@ -692,6 +778,7 @@ fn sample_efforts() -> Vec<EffortInfo> {
 
 fn sample_provider_snapshot() -> CapabilityStatus {
     CapabilityStatus {
+        project_capabilities: vec![],
         image_generation: ImageGenerationStatusWire {
             state: CapabilityAvailability::Ambiguous,
             configured: CapabilityTarget::Auto,
@@ -847,6 +934,11 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             w.env
                 .push(("ANTHROPIC_BASE_URL".into(), "https://models.example.org".into()));
             s.add_wizard = Some(w);
+            Ok(s)
+        }
+        "project-capabilities" | "project-capabilities-off" | "project-capabilities-missing" => {
+            let mut s = LeverSettingsState::new(PageId::Projects);
+            s.load_initial(&backend);
             Ok(s)
         }
         "threads" => {

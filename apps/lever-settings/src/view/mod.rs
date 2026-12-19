@@ -7,6 +7,7 @@ pub(crate) mod general;
 pub(crate) mod harnesses;
 mod icons;
 mod inputs;
+mod project_images;
 mod projects;
 pub(crate) mod providers;
 mod tasks;
@@ -39,6 +40,8 @@ actions!(lever_settings, [Next, Previous, Escape, Quit]);
 pub(crate) enum Dropdown {
     Project,
     ProjectStart(Field),
+    ImageFolder,
+    ImageLimit,
     ThreadsHarness,
     ThreadsModel,
     ThreadsEffort,
@@ -54,6 +57,8 @@ impl Dropdown {
     fn trigger(self) -> &'static str {
         match self {
             Self::Project => "project-select",
+            Self::ImageFolder => "image-folder-select",
+            Self::ImageLimit => "image-limit-select",
             Self::ProjectStart(Field::Harness) => "project-harness-select",
             Self::ProjectStart(Field::Model) => "project-model-select",
             Self::ProjectStart(Field::Effort) => "project-effort-select",
@@ -74,6 +79,8 @@ impl Dropdown {
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
+    project_images: Option<tasks::ImageEditor>,
+    image_folder_input: Entity<TextInput>,
     pub(crate) providers: crate::state::ProviderSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
@@ -148,6 +155,7 @@ impl LeverSettingsView {
         let new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
+        let image_folder_input = make_input("Image folder path", "Absolute folder path", 4096, true, palette, cx);
         let project_folder_input = make_input("Project folder", "Absolute project folder", 4096, true, palette, cx);
         let new_model_id_input = make_input("Model ID", "provider/model-id", 160, true, palette, cx);
         let new_model_name_input = make_input("Model name", "Display name", 120, false, palette, cx);
@@ -275,6 +283,7 @@ impl LeverSettingsView {
             &new_env_secret_input,
             &edit_secret_input,
             &project_folder_input,
+            &image_folder_input,
             &new_model_id_input,
         ] {
             subs.push(cx.subscribe(input, |this, input, ev: &TextInputEvent, cx| {
@@ -344,6 +353,7 @@ impl LeverSettingsView {
                                 this.providers.secret_clear = false;
                                 inputs::clear_entry(&this.provider_secret_input, cx);
                                 this.projects.invalidate();
+                                this.project_images = None;
                                 this.open_dropdown = None;
                                 this.sync_input_disabled(cx);
                             }
@@ -397,6 +407,8 @@ impl LeverSettingsView {
             state: initial_state,
             providers,
             projects: Projects::new(project),
+            project_images: None,
+            image_folder_input,
             backend,
             palette,
             open_dropdown: None,
@@ -564,6 +576,7 @@ impl LeverSettingsView {
     pub(crate) fn apply_provider_update(&mut self, status: CapabilityStatus, cx: &mut Context<Self>) {
         let previous = self.providers.draft_base.clone();
         self.providers.apply_status(status);
+        self.refresh_project_images(cx);
         self.sync_provider_disabled(cx);
         if matches!(self.state.confirm, Some(PendingConfirm::RemoveProvider { .. }))
             && (previous != self.providers.draft_base || self.providers.locked())
@@ -574,14 +587,6 @@ impl LeverSettingsView {
             self.sync_provider_inputs(cx);
         } else if !self.providers.secret_pending {
             inputs::clear_entry(&self.provider_secret_input, cx);
-        }
-    }
-
-    pub(super) fn focus_provider(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.providers.draft.is_some() {
-            window.focus(&self.provider_name_input.focus_handle(cx), cx);
-        } else {
-            window.focus(&self.focus_for("providers-add-openai-images", cx), cx);
         }
     }
 
@@ -645,6 +650,7 @@ impl LeverSettingsView {
     }
 
     fn finish_page_change(&mut self, cx: &mut Context<Self>) {
+        self.project_images = None;
         self.open_dropdown = None;
         self.discard_editor(cx);
         inputs::clear_entry(&self.wiz_new_env_secret_input, cx);
@@ -700,6 +706,10 @@ impl LeverSettingsView {
         if self.editing.is_some() {
             self.finish_editor(window, cx);
             cx.notify();
+            return;
+        }
+        if self.project_images.is_some() {
+            self.close_project_images(window, cx);
             return;
         }
         if self.state.page == PageId::Threads && std::mem::take(&mut self.project_limits_open) {
@@ -814,8 +824,10 @@ impl LeverSettingsView {
     fn render_error_band(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (label, dismissible) = if let Some(err) = self.state.snapshot().settings_error.as_deref() {
             (format!("Settings file error: {err}"), false)
-        } else if matches!(self.state.page, PageId::Providers | PageId::Capabilities)
-            && let Some(err) = &self.providers.error
+        } else if matches!(
+            self.state.page,
+            PageId::Providers | PageId::Capabilities | PageId::Projects
+        ) && let Some(err) = &self.providers.error
         {
             (err.clone(), false)
         } else if let Some(err) = &self.state.refusal_error {
@@ -1055,6 +1067,7 @@ impl Render for LeverSettingsView {
         if self.state.page == PageId::Projects
             && self.state.connected
             && self.projects.current().is_some()
+            && self.project_images.is_none()
             && self.root_focus.is_focused(window)
         {
             window.focus(&self.focus_for(Dropdown::Project.trigger(), cx), cx);
@@ -1155,7 +1168,10 @@ impl Render for LeverSettingsView {
                             } else {
                                 widgets::scrollable(
                                     palette,
-                                    format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                                    format!(
+                                        "lever-settings-{page_title}-{}",
+                                        self.project_limits_open || self.project_images.is_some()
+                                    ),
                                     window,
                                     cx,
                                 )

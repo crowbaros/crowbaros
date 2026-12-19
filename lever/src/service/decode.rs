@@ -219,6 +219,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProviderSecret { .. }
         | ClientRequest::RemoveProviderSecret { .. }
         | ClientRequest::SetCapabilities { .. }
+        | ClientRequest::SetProjectCapabilities { .. }
         | ClientRequest::SetNewThread { .. } => true,
         ClientRequest::Status
         | ClientRequest::Watch
@@ -283,6 +284,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Instances
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
+        | ClientRequest::ProjectCapabilityStatus(_)
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::GenerateImage(_)
@@ -307,6 +309,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "set-default-mode"
             | "set-title-model"
             | "set-project-delegation"
+            | "set-project-capabilities"
             | "set-delegation"
             | "add-instance"
             | "update-instance"
@@ -529,6 +532,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "instances" => ClientRequest::Instances,
         "capability-status" => ClientRequest::CapabilityStatus,
         "thread-image-status" => ClientRequest::ThreadImageStatus { thread: thread(value)? },
+        "project-capability-status" | "set-project-capabilities" => {
+            match serde_json::from_value::<ClientRequest>(value.clone()) {
+                Ok(
+                    request
+                    @ (ClientRequest::ProjectCapabilityStatus(_) | ClientRequest::SetProjectCapabilities { .. }),
+                ) => request,
+                _ => return refused("Invalid project capability settings."),
+            }
+        }
         "add-provider" | "update-provider" => {
             let provider = match value.get("provider").map(|raw| serde_json::from_value(raw.clone())) {
                 Some(Ok(provider)) => provider,
@@ -1405,8 +1417,8 @@ mod tests {
     use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, CapabilitySettings, CapabilityTarget, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind,
-        InstanceModelsConfig, LastPick, NewThreadStart, ProviderConfig, ProviderKind, SecretValue, SendDocument,
-        SendImage, SendShare, TitleModel, TurnText,
+        InstanceModelsConfig, LastPick, NewThreadStart, ProjectCapabilityQuery, ProjectCapabilityScope, ProviderConfig,
+        ProviderKind, SecretValue, SendDocument, SendImage, SendShare, TitleModel, TurnText,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -2012,6 +2024,17 @@ mod tests {
             },
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },
+            ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into())),
+            ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery {
+                scope: ProjectCapabilityScope::Thread("t-book".into()),
+                provider: some("images"),
+                model: some("paint"),
+                instance: None,
+            }),
+            ClientRequest::SetProjectCapabilities {
+                expected: vec![],
+                projects: vec![],
+            },
             ClientRequest::AddProvider {
                 provider: a_provider(),
                 api_key: Some(SecretValue::new("not-a-secret")),
@@ -2277,6 +2300,7 @@ mod tests {
                 "set-free-models",
                 "set-instance-secret",
                 "set-new-thread",
+                "set-project-capabilities",
                 "set-project-delegation",
                 "set-provider-secret",
                 "set-title-model",

@@ -4,6 +4,10 @@
 //! non-secret `capability-status` snapshot, the rules for a Provider's
 //! `base_url` and Model IDs, and the route resolution every caller shares.
 
+mod project;
+
+pub use project::*;
+
 use super::serde_helpers::{default_true, is_false};
 use serde::{Deserialize, Serialize};
 
@@ -297,6 +301,7 @@ pub enum CapabilityAvailability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CapabilityReason {
+    ProjectRestricted,
     /// The person turned the slot off.
     Off,
     /// Automatic found no ready Harness or Provider.
@@ -337,6 +342,8 @@ pub struct ImageGenerationStatusWire {
 /// Reply payload for `capability-status`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityStatus {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_capabilities: Vec<ProjectCapabilityPolicy>,
     pub image_generation: ImageGenerationStatusWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_error: Option<String>,
@@ -469,6 +476,7 @@ impl<'a> RouteChoice<&'a str> {
 /// Where a capability request goes, or exactly why it goes nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route<I> {
+    Restricted,
     Off,
     Resolved(CapabilityBackend, I),
     Ambiguous(usize),
@@ -483,13 +491,16 @@ impl<I> Route<I> {
             Self::Off => CapabilityAvailability::Off,
             Self::Resolved(..) => CapabilityAvailability::Ready,
             Self::Ambiguous(_) => CapabilityAvailability::Ambiguous,
-            Self::NoBackend | Self::Missing(..) | Self::NotReady(..) => CapabilityAvailability::Unavailable,
+            Self::Restricted | Self::NoBackend | Self::Missing(..) | Self::NotReady(..) => {
+                CapabilityAvailability::Unavailable
+            }
         }
     }
 
     pub const fn reason(&self) -> Option<CapabilityReason> {
         match self {
             Self::Off => Some(CapabilityReason::Off),
+            Self::Restricted => Some(CapabilityReason::ProjectRestricted),
             Self::Resolved(..) => None,
             Self::Ambiguous(_) => Some(CapabilityReason::Ambiguous),
             Self::NoBackend => Some(CapabilityReason::NoBackend),

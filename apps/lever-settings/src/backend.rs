@@ -11,8 +11,9 @@ use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
     CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig,
-    HarnessInstanceStatus, InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, ProjectSummary, ProviderConfig,
-    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, read_reply,
+    HarnessInstanceStatus, InstancesSnapshot, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery,
+    ProjectCapabilityStatus, ProjectDelegation, ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage,
+    SetProjectStart, StatusInfo, TitleModel, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -137,6 +138,14 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError>;
+    fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError>;
+    fn set_project_capabilities(
+        &self,
+        expected: Vec<ProjectCapabilityPolicy>,
+        projects: Vec<ProjectCapabilityPolicy>,
+    ) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::SetProjectCapabilities { expected, projects })
+    }
     fn add_provider(
         &self,
         provider: ProviderConfig,
@@ -685,6 +694,16 @@ impl LeverBackend for LiveLeverBackend {
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to set-title-model: {other:?}"
             ))),
+        }
+    }
+
+    fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError> {
+        let query = ProjectCapabilityQuery::folder(folder.into());
+        match self.request(&ClientRequest::ProjectCapabilityStatus(query))? {
+            Reply::ProjectCapabilityStatus(status) if status.folder == folder => Ok(status),
+            _ => Err(BackendError::Transport(
+                "Lever did not confirm the folder’s image generation limits.".into(),
+            )),
         }
     }
 
@@ -1262,6 +1281,7 @@ mod tests {
 
     fn test_capability_status() -> CapabilityStatus {
         CapabilityStatus {
+            project_capabilities: vec![],
             image_generation: crowbar_protocol::lever::ImageGenerationStatusWire {
                 state: crowbar_protocol::lever::CapabilityAvailability::Unavailable,
                 configured: crowbar_protocol::lever::CapabilityTarget::Auto,
@@ -1296,10 +1316,15 @@ mod tests {
         let settings = CapabilitySettings {
             image_generation: crowbar_protocol::lever::CapabilityTarget::Off,
         };
+        let policy = ProjectCapabilityPolicy {
+            folder: "/work".into(),
+            image_generation: crowbar_protocol::lever::ProjectCapabilityRule::Off {},
+        };
+        let expected_policy = policy.clone();
         let expected_settings = settings.clone();
         let expected_provider = provider.clone();
         let server = std::thread::spawn(move || {
-            let expected = 7;
+            let expected = 9;
             for index in 0..expected {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
@@ -1336,6 +1361,34 @@ mod tests {
                     6 => assert!(
                         matches!(request, ClientRequest::SetCapabilities { capabilities } if capabilities == expected_settings)
                     ),
+                    7 => assert_eq!(
+                        request,
+                        ClientRequest::SetProjectCapabilities {
+                            expected: vec![],
+                            projects: vec![expected_policy.clone()]
+                        }
+                    ),
+                    8 => {
+                        assert_eq!(
+                            request,
+                            ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into()))
+                        );
+                        let status = ProjectCapabilityStatus {
+                            folder: "/work".into(),
+                            inherited: vec![],
+                            effective: Some(expected_policy.image_generation.clone()),
+                            state: crowbar_protocol::lever::CapabilityAvailability::Off,
+                            resolved: None,
+                            reason: None,
+                            reason_code: Some(crowbar_protocol::lever::CapabilityReason::Off),
+                        };
+                        stream
+                            .write_all(&encode_frame(&ServerMessage::Reply(Reply::ProjectCapabilityStatus(
+                                status,
+                            ))))
+                            .unwrap();
+                        continue;
+                    }
                     _ => unreachable!(),
                 }
                 stream
@@ -1357,6 +1410,11 @@ mod tests {
             .unwrap();
         backend.remove_provider_secret(&provider).unwrap();
         backend.set_capabilities(settings).unwrap();
+        backend.set_project_capabilities(vec![], vec![policy.clone()]).unwrap();
+        assert_eq!(
+            backend.project_capability_status("/work").unwrap().effective,
+            Some(policy.image_generation)
+        );
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

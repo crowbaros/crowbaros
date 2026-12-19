@@ -1599,49 +1599,6 @@ impl Service {
         self.send_or_query(client, request, None, log)
     }
 
-    fn checked_thread_folder(
-        &self,
-        thread: &str,
-        cwd: &str,
-        folders: &[Folder],
-        checked_copy: Option<&CheckedCopy>,
-    ) -> Result<ThreadMeta, RequestOutcome> {
-        let meta = self
-            .recorded()
-            .meta(thread)
-            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-            .ok_or_else(|| error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}.")))?;
-        let copy_matches = match self.recorded().copy_for_thread(thread) {
-            Ok(copy) => copy.as_ref() == checked_copy,
-            Err(error @ ProjectError::Storage(_)) => {
-                return Err(error_outcome(error.code(), error.message()));
-            }
-            Err(_) => false,
-        };
-        let copy_folder_ok =
-            match self
-                .recorded()
-                .checked_copy_folder_matches(&meta.cwd, folders, checked_copy.is_some())
-            {
-                Ok(matches) => matches,
-                Err(error @ ProjectError::Storage(_)) => {
-                    return Err(error_outcome(error.code(), error.message()));
-                }
-                Err(_) => false,
-            };
-        if meta.cwd != cwd
-            || !self.recorded().catalog_folder_matches(thread, folders)
-            || !copy_matches
-            || !copy_folder_ok
-        {
-            return Err(error_outcome(
-                ErrorCode::ProjectError,
-                "The working folder changed. Check its location and try again.",
-            ));
-        }
-        Ok(meta)
-    }
-
     pub(super) fn checked_destination(
         &mut self,
         client: SendClient,

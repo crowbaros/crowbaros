@@ -230,6 +230,15 @@ fn preference(
 }
 
 pub(super) fn render(view: &LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) -> gpui::Div {
+    if let Some(editor) = &view.project_images {
+        return super::project_images::render(view, editor, window, cx);
+    }
+    project_settings(view, window, cx).when(view.state.connected, |body| {
+        body.child(super::project_images::manage(view, window, cx))
+    })
+}
+
+fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) -> gpui::Div {
     let projects = &view.projects;
     let palette = view.palette;
     let snapshot = view.state.snapshot();

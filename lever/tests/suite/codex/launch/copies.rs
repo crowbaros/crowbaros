@@ -34,6 +34,40 @@ fn observed(dir: &Path) -> Vec<Value> {
 }
 
 #[test]
+fn image_generation_checks_the_copy_and_its_original_folder_for_the_thread() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &root);
+    let receipt = call(
+        &mut person,
+        request(json!({"project":project,"instance":"fixture","workspace":{"type":"copy"}})),
+    );
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let source_limit = json!({"folder":root,"image_generation":{"mode":"off"}});
+    let copy_limit = json!({"folder":receipt["cwd"],"image_generation":{"mode":"allow","harnesses":["fixture"]}});
+    let saved = call(
+        &mut person,
+        json!({"op":"set-project-capabilities","expected":[],"projects":[source_limit,copy_limit]}),
+    );
+    assert_eq!(saved["reply"], "capability-status", "{saved}");
+    let query = json!({"op":"project-capability-status","scope":{"thread":receipt["thread_id"]},"instance":"fixture"});
+    let route = call(&mut person, query.clone());
+    assert_eq!(route["reply"], "project-capability-status", "{route}");
+    assert_eq!(route["folder"], receipt["cwd"]);
+    assert_eq!(route["inherited"], json!([source_limit]));
+    assert_eq!(route["effective"], json!({"mode":"off"}));
+    assert_eq!(route["state"], "off");
+    assert!(route.get("resolved").is_none());
+    fs::rename(&root, dir.0.join("original")).unwrap();
+    fs::create_dir(&root).unwrap();
+    let denied = call(&mut person, query);
+    assert_eq!(denied["code"], "project-error", "{denied}");
+}
+
+#[test]
 fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

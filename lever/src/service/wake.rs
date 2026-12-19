@@ -370,6 +370,21 @@ impl Service {
                         check()
                     }
                 }
+                ProjectCheck::Capability(check) => match self.checked_project_capability(*check, &result) {
+                    Ok(status) => wire::RequestOutcome {
+                        reply: Some(crowbar_protocol::lever::Reply::ProjectCapabilityStatus(status).into()),
+                        ..Default::default()
+                    },
+                    Err(outcome) => outcome,
+                },
+                ProjectCheck::SaveCapabilities {
+                    revision,
+                    expected,
+                    projects,
+                } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.save_project_capabilities(peer, revision, expected, projects, resolved.is_some(), log)
+                }
                 ProjectCheck::Save {
                     revision,
                     expected,
