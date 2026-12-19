@@ -1199,7 +1199,7 @@ impl AgentSurface {
         let height = f32::from(window.viewport_size().height);
         let short = height < 580.;
         let lists_room = picker_lists_room(height);
-        let panel_height = lists_room + 200.;
+        let panel_height = lists_room + 224.;
         let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
@@ -1331,7 +1331,7 @@ impl AgentSurface {
             );
         }
 
-        let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
+        let show_providers = providers.len() > 1 || providers.first().is_some_and(|p| !p.id.is_empty());
         let rail = div()
             .flex_none()
             .w(px((column * 0.24).clamp(122., 148.)))
