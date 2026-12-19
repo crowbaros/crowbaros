@@ -30,8 +30,9 @@ def viewer_fixtures():
            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
     pages = 12
     font = 3 + pages
+    outline = font + 1 + pages
     objects = [
-        b'<< /Type /Catalog /Pages 2 0 R >>',
+        f'<< /Type /Catalog /Pages 2 0 R /Outlines {outline} 0 R >>'.encode(),
         (f'<< /Type /Pages /Kids [{" ".join(f"{n} 0 R" for n in range(3, font))}] '
          f'/Count {pages} >>').encode(),
     ]
@@ -48,6 +49,11 @@ def viewer_fixtures():
                   f'(CrowbarOS Viewer - page {number}) Tj ET\n'
                   f'BT /F1 14 Tf 36 300 Td (CrowbarOS makes room to read.) Tj ET\n').encode('ascii')
         objects.append(f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'endstream')
+    objects += [
+        (f'<< /Type /Outlines /First {outline + 1} 0 R /Last {outline + 2} 0 R /Count 2 >>').encode(),
+        (f'<< /Title (Opening) /Parent {outline} 0 R /Next {outline + 2} 0 R /Dest [3 0 R /Fit] >>').encode(),
+        (f'<< /Title (Final chapter) /Parent {outline} 0 R /Prev {outline + 1} 0 R /Dest [{font - 1} 0 R /Fit] >>').encode(),
+    ]
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = [0]
     for number, obj in enumerate(objects, 1):

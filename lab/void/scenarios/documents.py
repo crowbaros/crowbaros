@@ -1,5 +1,6 @@
 """Focused document checks on the default 1280 × 960 desktop."""
 import base64
+import re
 import shlex
 import struct
 
@@ -110,6 +111,7 @@ def viewer(session):
         viewer_images(session, directory)
         viewer_pdf(session, directory)
         viewer_quotes(session, directory)
+        viewer_reading(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -228,6 +230,7 @@ def viewer_pdf(session, directory):
     session.wait('F3 advances within page one',
                  lambda: 'VIEWER search match=2 page=1 ' in session.run('cat ' + log)[offset:])
     second = capture('06-next-match', first)
+    session.check('F3 moves the highlight between the two printed lines', match_highlights(first, second))
     session.check('Search finds 24 matches and advances to the second on page one',
                   logged('VIEWER search matches=24') and frames_differ(first, second))
     session.key('ctrl', 'g')
@@ -240,4 +243,67 @@ def viewer_pdf(session, directory):
     copied = session.wait('Viewer copies the current page', lambda: session.clipboard('text/plain;charset=utf-8'))
     session.check('The last page and its copied text agree',
                   b'CrowbarOS Viewer - page 12' in copied and b'CrowbarOS makes room to read.' in copied)
+    close_document(session, 'Viewer', 'q')
+
+
+def match_highlights(first, second):
+    def printed_lines(frame):
+        return [row[170 * 3:490 * 3] for row in frame[220:510]]
+
+    return frames_differ(printed_lines(first), printed_lines(second), channels=600)
+
+
+def heading_bounds(body):
+    blue = bytes((38, 64, 97))
+    spans = [(y + 80, 254 + row[190 * 3:].find(blue) // 3)
+             for y, row in enumerate(body) if row[190 * 3:].count(blue) > 300]
+    if not spans or spans[-1][0] - spans[0][0] < 90:
+        raise AssertionError('the PDF heading is not visible')
+    return min(x for _, x in spans), spans[0][0], (spans[-1][0] - spans[0][0] + 1) / 100
+
+
+def viewer_reading(session, directory):
+    log = '/tmp/viewer-reading.log'
+    window = open_document(session, 'Viewer', directory + '/sample.pdf', log)
+    session.wait('Viewer loads the page', lambda: 'VIEWER loaded kind=pdf' in session.run('cat ' + log))
+
+    def capture(stage, previous=None, width=300):
+        return frame(session, 'Viewer', 'sample.pdf', window, stage,
+                     lambda body: color_size(body, (38, 64, 97))[0] > width, previous)
+
+    body = capture('17-text')
+    left, top, scale = heading_bounds(body)
+    y = (top + 45 * scale) / 960
+    session.qmp.pointer((left + 21 * scale) / 1280, y)
+    session.button(True)
+    try:
+        session.qmp.pointer((left + 108 * scale) / 1280, y)
+    finally:
+        session.button(False)
+    capture('18-selection', body)
+    session.key('ctrl', 'c')
+    copied = session.wait('Viewer copies the selected words',
+                          lambda: session.clipboard('text/plain;charset=utf-8'))
+    session.check('Dragging on the page copies just three words', copied == b'A quiet place')
+    session.key('shift', 'right')
+    session.key('ctrl', 'c')
+    session.wait('Shift+Right extends the selection by one word',
+                 lambda: session.clipboard('text/plain;charset=utf-8') == b'A quiet place to')
+    session.tap('esc')
+    for _ in range(7):
+        session.key('ctrl', 'equal')
+    session.wait('Viewer renders the zoomed page in viewport tiles', lambda: re.search(
+        r'VIEWER tile page=1 dpi=(\d+) zoom=300\b', session.run('cat ' + log)))
+    session.tap('down')
+    session.tap('down')
+    capture('19-tiles', body, 540)
+    session.key('ctrl', '0')
+    session.key('ctrl', 'shift', 'o')
+    rail = capture('20-outline', body)
+    session.click(293, 202)
+    session.wait('The second bookmark opens the last page', lambda: 'VIEWER page=12' in session.run('cat ' + log))
+    capture('21-bookmark', rail)
+    session.key('ctrl', 'shift', 'c')
+    session.wait('The bookmarked page has the last chapter text', lambda:
+                 b'CrowbarOS Viewer - page 12' in (session.clipboard('text/plain;charset=utf-8') or b''))
     close_document(session, 'Viewer', 'q')

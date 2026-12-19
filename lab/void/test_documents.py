@@ -138,10 +138,31 @@ class DocumentChecks(unittest.TestCase):
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
         self.session.clipboard.side_effect = [png, text]
-        with patch.object(documents, 'viewer_quotes') as quotes:
+        with (patch.object(documents, 'viewer_quotes') as quotes,
+              patch.object(documents, 'viewer_reading') as reading,
+              patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
+        reading.assert_called_once_with(self.session, '/tmp/with space')
         return checks
+
+    def test_pdf_highlights_must_move_in_the_page_not_just_the_controls(self):
+        plain = bytes(876 * 3)
+        panel = bytes(540 * 3) + bytes([255]) * 336 * 3
+        updated = bytes(204 * 3) + bytes([255]) * 65 * 3 + bytes(607 * 3)
+        before = [plain] * 590
+        after = [updated] * 70 + [panel] * 520
+        self.assertFalse(documents.match_highlights(before, after))
+        after[360:380] = [updated] * 20
+        self.assertTrue(documents.match_highlights(before, after))
+
+    def test_pdf_drag_tracks_the_large_heading_and_ignores_the_rail(self):
+        blue = bytes((38, 64, 97))
+        background = blue * 90 + bytes((876 - 90) * 3)
+        heading = bytes(218 * 3) + blue * 624 + bytes(34 * 3)
+        self.assertEqual(documents.heading_bounds([background] * 110 + [heading] * 180), (282, 190, 1.8))
+        with self.assertRaises(AssertionError):
+            documents.heading_bounds([background] * 200)
 
     def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
         self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',

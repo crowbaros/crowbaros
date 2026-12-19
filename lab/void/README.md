@@ -582,6 +582,13 @@ A black redaction must appear in the picture and in the next Quote preview.
 Dismiss each preview without staging it. In frames 14–16, drag across the
 PDF heading. Check the cropped preview, page number and region in Quote.
 
+In frames 17–18, drag across “A quiet place” on the page and copy it.
+Shift+Right extends the selection to “to”. In frame 19, seven zoom steps
+reach 300%. Check the letter edges and the joins between tiles. In frames
+20–21, Ctrl+Shift+O opens the outline. Clicking **Final chapter** shows page
+12 and highlights the matching bookmark. In frames 05–06 the active
+highlight must move between the two occurrences on the page itself.
+
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
 
