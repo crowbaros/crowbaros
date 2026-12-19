@@ -81,7 +81,7 @@ impl ColorFormat {
             Self::Oklch => {
                 let [l, c, h] = triple()?;
                 let l = if l.ends_with('%') { percent(l)? } else { number(l, 1.)? };
-                return Ok(from_oklch(l, number(c, 0.4)?, number(h, 360.)?));
+                return Ok(from_oklch(l, number(c, MAX_CHROMA)?, number(h, 360.)?));
             }
         };
         Ok(Swatch {
@@ -136,7 +136,8 @@ pub(super) fn srgb(linear: [f64; 3]) -> u32 {
     from_rgb(r, g, b)
 }
 
-pub(super) fn oklch(rgb: u32) -> [f64; 3] {
+/// OKLCH lightness, chroma and hue in degrees. Gray has no hue and returns zero.
+pub fn oklch(rgb: u32) -> [f64; 3] {
     let [r, g, b] = linear_rgb(rgb);
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
@@ -152,25 +153,46 @@ pub(super) fn oklch(rgb: u32) -> [f64; 3] {
     }
 }
 
-pub(super) fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
-    let (sin, cos) = hue.to_radians().sin_cos();
-    let linear = |c: f64| {
-        let (a, b) = (c * cos, c * sin);
-        let l = (lightness + 0.3963377774 * a + 0.2158037573 * b).powi(3);
-        let m = (lightness - 0.1055613458 * a - 0.0638541728 * b).powi(3);
-        let s = (lightness - 0.0894841775 * a - 1.291485548 * b).powi(3);
+/// The horizontal extent of the OKLCH editor.
+pub const MAX_CHROMA: f64 = 0.4;
+
+pub(super) struct Hue([f64; 3]);
+
+impl Hue {
+    pub(super) fn new(degrees: f64) -> Self {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Self([
+            0.3963377774 * cos + 0.2158037573 * sin,
+            -0.1055613458 * cos - 0.0638541728 * sin,
+            -0.0894841775 * cos - 1.291485548 * sin,
+        ])
+    }
+
+    pub(super) fn linear(&self, lightness: f64, chroma: f64) -> [f64; 3] {
+        Self::channels(self.0.map(|slope| (lightness + chroma * slope).powi(3)))
+    }
+
+    fn channels([l, m, s]: [f64; 3]) -> [f64; 3] {
         [
             4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
             -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
             -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
         ]
-    };
-    let fits = |c| linear(c).iter().all(|v| (-0.00004..=1.00004).contains(v));
-    let gamut_mapped = !fits(chroma);
-    let mut lo = 0.;
-    let mut hi = chroma;
-    if gamut_mapped {
-        for _ in 0..24 {
+    }
+
+    pub(super) fn limit(&self, lightness: f64) -> f64 {
+        if lightness <= 0. || lightness >= 1. {
+            return 0.;
+        }
+        let fits = |c| self.linear(lightness, c).iter().all(|v| (0.0..=1.0).contains(v));
+        let mut lo = 0.;
+        let mut hi = MAX_CHROMA;
+        for extremum in self.channel_extrema(lightness) {
+            if extremum > 0. && extremum < hi && !fits(extremum) {
+                hi = extremum;
+            }
+        }
+        for _ in 0..26 {
             let mid = f64::midpoint(lo, hi);
             if fits(mid) {
                 lo = mid;
@@ -178,10 +200,39 @@ pub(super) fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
                 hi = mid;
             }
         }
+        lo
     }
+
+    fn channel_extrema(&self, lightness: f64) -> impl Iterator<Item = f64> {
+        let cubic = Self::channels(self.0.map(|s| s.powi(3)));
+        let square = Self::channels(self.0.map(|s| s * s));
+        let linear = Self::channels(self.0);
+        (0..3).flat_map(move |i| {
+            let (a, b, c) = (cubic[i], square[i], linear[i]);
+            let root = (b * b - a * c).sqrt();
+            [lightness * (-b - root) / a, lightness * (-b + root) / a]
+        })
+    }
+}
+
+/// Chroma at the first sRGB edge from neutral for lightness in 0–1 and hue in degrees.
+/// A channel can cross zero twice near blue. Only the continuous interval is draggable.
+pub fn max_srgb_chroma(lightness: f64, hue: f64) -> f64 {
+    Hue::new(hue).limit(lightness)
+}
+
+/// Convert OKLCH to sRGB, allowing for rounding of the editor's decimal channels.
+pub fn from_oklch(lightness: f64, chroma: f64, hue: f64) -> Swatch {
+    let hue = Hue::new(hue);
+    let linear = hue.linear(lightness, chroma);
+    let fits = linear.iter().all(|v| (-0.00004..=1.00004).contains(v));
     Swatch {
-        rgb: srgb(linear(if gamut_mapped { lo } else { chroma })),
-        gamut_mapped,
+        rgb: srgb(if fits {
+            linear
+        } else {
+            hue.linear(lightness, hue.limit(lightness))
+        }),
+        gamut_mapped: !fits,
     }
 }
 

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    ColorPlane, ContrastTargets, MAX_CHROMA, Role, Vision, formats::Hue, max_srgb_chroma, measurements, oklch_to_rgb,
+    rgb_to_oklch,
+};
+use crate::{builtin, color::Rgb, contrast_ratio, from_rgb};
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn every_srgb_swatch_survives_oklch(rgb in 0u32..=0xffffff) {
+        let [l, c, h] = rgb_to_oklch(rgb);
+        prop_assert!((0.0..=1.0).contains(&l));
+        prop_assert!((0.0..=MAX_CHROMA).contains(&c));
+        prop_assert!((0.0..360.0).contains(&h));
+        let result = oklch_to_rgb(l, c, h);
+        prop_assert_eq!(result.rgb, rgb);
+        prop_assert!(!result.gamut_mapped);
+    }
+
+    #[test]
+    fn the_edge_bounds_a_continuous_selectable_interval(
+        l in 0.0001..0.9999f64, h in prop_oneof![0.0..360.0f64, 264.0..264.25f64], t in 0.0..=1.0f64,
+    ) {
+        let max = max_srgb_chroma(l, h);
+        let hue = Hue::new(h);
+        let fits = |c| hue.linear(l, c).iter().all(|v| (0.0..=1.0).contains(v));
+        prop_assert!((0.0..MAX_CHROMA).contains(&max));
+        prop_assert!(fits(max * t));
+        prop_assert!(fits(max));
+        prop_assert!(!fits(max + 1e-8));
+        prop_assert_eq!(oklch_to_rgb(l, MAX_CHROMA, h).rgb, oklch_to_rgb(l, max, h).rgb);
+    }
+}
+
+#[test]
+fn the_plane_stops_at_the_first_edge_near_saturated_blue() {
+    for h in [264.05, 264.12, 264.2] {
+        let hue = Hue::new(h);
+        for y in 1..100 {
+            let l = f64::from(y) / 100.;
+            let max = max_srgb_chroma(l, h);
+            for x in 0..=100 {
+                let c = max * f64::from(x) / 100.;
+                assert!(
+                    hue.linear(l, c).iter().all(|v| (-1e-12..=1.000000000001).contains(v)),
+                    "{l} {h} {c}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn each_plane_pixel_and_boundary_agree_with_wcag_in_both_directions() {
+    let backgrounds = [(0x030508, 4.5), (0xf4f7f9, 3.)];
+    for vision in Vision::ALL {
+        for hue in [0., 120., 230., 359.] {
+            let targets = ContrastTargets::against(backgrounds, vision);
+            let plane = ColorPlane::render(89, 77, hue, &targets);
+            assert_eq!(plane.rgba.len(), 89 * 77 * 4);
+            assert!(plane.boundary.contains(&true));
+            for (i, &[r, g, b, alpha]) in plane.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i % 89, i / 89);
+                let l = 1. - y as f64 / 76.;
+                let c = MAX_CHROMA * x as f64 / 88.;
+                let limit = max_srgb_chroma(l, hue);
+                let rgb = from_rgb(r, g, b);
+                assert_eq!(alpha, 255);
+                assert_eq!(plane.in_gamut[i], c <= limit);
+                assert_eq!(rgb, oklch_to_rgb(l, c.min(limit), hue).rgb);
+                assert_eq!(
+                    plane.passes[i],
+                    backgrounds
+                        .into_iter()
+                        .all(|(bg, minimum)| { contrast_ratio(vision.show(rgb), vision.show(bg)) >= minimum })
+                );
+                let neighbors = [
+                    x.checked_sub(1).map(|_| i - 1),
+                    (x < 88).then_some(i + 1),
+                    y.checked_sub(1).map(|_| i - 89),
+                    (y < 76).then_some(i + 89),
+                ];
+                let beside_failure = neighbors
+                    .into_iter()
+                    .flatten()
+                    .any(|j| plane.in_gamut[j] && !plane.passes[j]);
+                assert_eq!(
+                    plane.boundary[i],
+                    plane.in_gamut[i] && plane.passes[i] && beside_failure
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn role_targets_match_actual_ink_ground_and_composited_selection_measurements() {
+    for mut colors in [builtin::nullkeel_dark().colors, builtin::nullkeel_light().colors] {
+        for tint in [None, Some(Rgb::from_color(0xee9988))] {
+            colors.details.selection = tint;
+            for &role in Role::ALL {
+                for vision in Vision::ALL {
+                    let targets = ContrastTargets::role(&colors, role, vision);
+                    for rgb in [role.rgb(&colors), 0x112233, 0xfefffd, 0x32bca2, 0x809473, 0xb528e3] {
+                        let mut trial = colors.clone();
+                        role.write(&mut trial, Rgb::from_color(rgb));
+                        let expected = measurements(&trial)
+                            .into_iter()
+                            .filter(|pair| pair.uses(role))
+                            .all(|pair| pair.simulate(vision).passes());
+                        assert_eq!(targets.passes(rgb), expected, "{role:?} {vision:?} {rgb:06x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn accent_targets_include_all_three_surfaces_and_unconstrained_planes_have_no_line() {
+    let mut colors = builtin::nullkeel_dark().colors;
+    for rgb in [0x49d7e8, 0x102030, 0x687993, 0xffbf80] {
+        let passes = |colors: &crate::ThemeColors| ContrastTargets::accent(colors).passes(rgb);
+        let expected = [colors.canvas, colors.surface, colors.surface_elevated]
+            .into_iter()
+            .all(|bg| contrast_ratio(rgb, bg) >= 4.5);
+        assert_eq!(passes(&colors), expected);
+        colors.surface_elevated = rgb;
+        assert!(!passes(&colors));
+    }
+    for (w, h) in [(20, 16), (0, 0), (1, 1), (1, 30), (30, 1)] {
+        let plane = ColorPlane::render(w, h, 93., &ContrastTargets::default());
+        assert_eq!(plane.rgba.len(), usize::from(w * h) * 4);
+        assert!(!plane.boundary.contains(&true));
+        assert!(!plane.passes.contains(&false));
+    }
+}

@@ -188,8 +188,10 @@ pub fn contrast_fg(bg: u32) -> u32 {
 
 /// Compute WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
 pub fn contrast_ratio(a: u32, b: u32) -> f64 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
+    luminance_ratio(relative_luminance(a), relative_luminance(b))
+}
+
+pub(crate) fn luminance_ratio(la: f64, lb: f64) -> f64 {
     let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
     (lighter + 0.05) / (darker + 0.05)
 }

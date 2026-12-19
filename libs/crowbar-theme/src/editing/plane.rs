@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    Role, Vision,
+    formats::{Hue, MAX_CHROMA, srgb},
+    measurements,
+};
+use crate::{
+    ThemeColors,
+    color::{luminance_ratio, selection_background},
+    personalization::{ACCENT_MINIMUM, accent_surfaces},
+    relative_luminance, rgb_components,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Sample {
+    Fixed(f64),
+    Candidate,
+    TintOver(u32),
+    GroundUnder(u32),
+}
+
+impl Sample {
+    fn luminance(&self, candidate: u32, luminance: f64, vision: Vision) -> f64 {
+        let color = match *self {
+            Self::Fixed(value) => return value,
+            Self::Candidate => return luminance,
+            Self::TintOver(ground) => selection_background(ground, candidate),
+            Self::GroundUnder(tint) => selection_background(candidate, tint),
+        };
+        relative_luminance(vision.show(color))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    ink: Sample,
+    ground: Sample,
+    minimum: f64,
+}
+
+/// The WCAG pairs affected by a pick. An empty set accepts every color.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContrastTargets {
+    vision: Vision,
+    pairs: Vec<Target>,
+}
+
+impl ContrastTargets {
+    /// Compare a starting or personal accent with the same surfaces as the display resolver.
+    pub fn accent(colors: &ThemeColors) -> Self {
+        Self::against(accent_surfaces(colors).map(|bg| (bg, ACCENT_MINIMUM)), Vision::Standard)
+    }
+
+    /// Compare a candidate with each sRGB background and its minimum ratio.
+    pub fn against(backgrounds: impl IntoIterator<Item = (u32, f64)>, vision: Vision) -> Self {
+        let pairs = backgrounds
+            .into_iter()
+            .map(|(bg, minimum)| Target {
+                ink: Sample::Candidate,
+                ground: Sample::Fixed(relative_luminance(vision.show(bg))),
+                minimum,
+            })
+            .collect();
+        Self { vision, pairs }
+    }
+
+    /// Use the selected role's measured pairs, including the tint composited over selected rows.
+    pub fn role(colors: &ThemeColors, role: Role, vision: Vision) -> Self {
+        let fixed = |rgb| Sample::Fixed(relative_luminance(vision.show(rgb)));
+        let tint = role == Role::Selection || (role == Role::Focus && colors.details.selection.is_none());
+        let pairs = measurements(colors)
+            .into_iter()
+            .filter(|pair| pair.uses(role))
+            .map(|pair| {
+                let ink = if pair.ink == role {
+                    Sample::Candidate
+                } else {
+                    fixed(pair.contrast.foreground)
+                };
+                let ground = if pair.selected && tint {
+                    Sample::TintOver(pair.ground.rgb(colors))
+                } else if pair.ground != role {
+                    fixed(pair.contrast.background)
+                } else if pair.selected {
+                    Sample::GroundUnder(colors.selection_tint())
+                } else {
+                    Sample::Candidate
+                };
+                Target {
+                    ink,
+                    ground,
+                    minimum: pair.contrast.minimum,
+                }
+            })
+            .collect();
+        Self { vision, pairs }
+    }
+
+    pub fn passes(&self, candidate: u32) -> bool {
+        let value = relative_luminance(self.vision.show(candidate));
+        let luma = |sample: &Sample| sample.luminance(candidate, value, self.vision);
+        self.pairs
+            .iter()
+            .all(|pair| luminance_ratio(luma(&pair.ink), luma(&pair.ground)) >= pair.minimum)
+    }
+}
+
+/// Row-major sRGB pixels and masks. The top left is white, the bottom left black.
+/// Beyond the gamut edge each row repeats its last selectable color.
+pub struct ColorPlane {
+    pub rgba: Vec<u8>,
+    pub in_gamut: Vec<bool>,
+    pub passes: Vec<bool>,
+    pub boundary: Vec<bool>,
+}
+
+impl ColorPlane {
+    /// Sample both endpoints of each axis and mark passing pixels next to an in-gamut failure.
+    pub fn render(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
+        let width = usize::from(width);
+        let height = usize::from(height);
+        let len = width * height;
+        let mut plane = Self {
+            rgba: Vec::with_capacity(len * 4),
+            in_gamut: Vec::with_capacity(len),
+            passes: Vec::with_capacity(len),
+            boundary: vec![false; len],
+        };
+        let hue = Hue::new(hue);
+        for y in 0..height {
+            let lightness = 1. - y as f64 / height.saturating_sub(1).max(1) as f64;
+            let limit = hue.limit(lightness);
+            let edge = srgb(hue.linear(lightness, limit));
+            let edge_passes = targets.passes(edge);
+            for x in 0..width {
+                let chroma = MAX_CHROMA * x as f64 / width.saturating_sub(1).max(1) as f64;
+                let fits = chroma <= limit;
+                let (color, passes) = if fits {
+                    let rgb = srgb(hue.linear(lightness, chroma));
+                    (rgb, targets.passes(rgb))
+                } else {
+                    (edge, edge_passes)
+                };
+                let (r, g, b) = rgb_components(color);
+                let i = plane.passes.len();
+                plane.rgba.extend_from_slice(&[r, g, b, 255]);
+                plane.in_gamut.push(fits);
+                plane.passes.push(passes);
+                if fits {
+                    if x > 0 {
+                        plane.mark_edge(i, i - 1);
+                    }
+                    if y > 0 {
+                        plane.mark_edge(i, i - width);
+                    }
+                }
+            }
+        }
+        plane
+    }
+
+    fn mark_edge(&mut self, here: usize, neighbor: usize) {
+        if self.in_gamut[neighbor] && self.passes[here] != self.passes[neighbor] {
+            self.boundary[if self.passes[here] { here } else { neighbor }] = true;
+        }
+    }
+}
