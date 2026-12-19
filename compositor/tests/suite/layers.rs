@@ -299,82 +299,96 @@ fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map
 fn a_preloaded_launcher_gets_a_new_configure_after_explicitly_detaching_before_its_first_buffer() {
     use crowbar_probe::KeyEvent;
 
-    let compositor = Compositor::start();
-    let mut shell = compositor.shell();
-    shell.listen_to_keyboard().unwrap();
-    let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
-    let surface = shell.create_surface().unwrap();
-    let layer = shell.new_id(zwlr_layer_surface_v1::NAME);
-    shell
-        .request(
-            layer_shell,
-            zwlr_layer_shell_v1::Request::GetLayerSurface {
-                id: layer,
-                surface: fulcrum_wire::ObjectId(surface),
-                output: None,
-                layer: OVERLAY,
-                namespace: "crowbaros-launcher".into(),
-            },
-        )
-        .unwrap();
-    shell
-        .request(
-            layer.0,
-            zwlr_layer_surface_v1::Request::SetSize {
-                width: 200,
-                height: 100,
-            },
-        )
-        .unwrap();
-    shell.request(surface, wl_surface::Request::Commit).unwrap();
-    shell.roundtrip().unwrap();
-    assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
-    let child = shell.create_surface().unwrap();
-    shell.subsurface(child, surface).unwrap();
-    for id in [surface, surface, child] {
-        shell.show(id, None).unwrap();
+    for (initial_null, acknowledge) in [(false, false), (false, true), (true, false), (true, true)] {
+        let compositor = Compositor::start();
+        let mut shell = compositor.shell();
+        shell.listen_to_keyboard().unwrap();
+        let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
+        let surface = shell.create_surface().unwrap();
+        let layer = shell.new_id(zwlr_layer_surface_v1::NAME);
+        shell
+            .request(
+                layer_shell,
+                zwlr_layer_shell_v1::Request::GetLayerSurface {
+                    id: layer,
+                    surface: fulcrum_wire::ObjectId(surface),
+                    output: None,
+                    layer: OVERLAY,
+                    namespace: "crowbaros-launcher".into(),
+                },
+            )
+            .unwrap();
+        shell
+            .request(
+                layer.0,
+                zwlr_layer_surface_v1::Request::SetSize {
+                    width: 200,
+                    height: 100,
+                },
+            )
+            .unwrap();
+        shell.auto_ack_layers = acknowledge;
+        if initial_null {
+            shell.show(surface, None).unwrap();
+        } else {
+            shell.request(surface, wl_surface::Request::Commit).unwrap();
+        }
+        if acknowledge {
+            shell.roundtrip().unwrap();
+        }
+        shell.show(surface, None).unwrap();
+        shell.roundtrip().unwrap();
+        assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
+        shell.auto_ack_layers = true;
+        let child = shell.create_surface().unwrap();
+        shell.subsurface(child, surface).unwrap();
+        shell.show(child, None).unwrap();
         shell.roundtrip().unwrap();
         assert!(!shell.layer_sizes.contains_key(&layer.0));
-    }
 
-    shell
-        .request(
-            layer.0,
-            zwlr_layer_surface_v1::Request::SetSize {
-                width: 200,
-                height: 100,
-            },
-        )
-        .unwrap();
-    shell
-        .request(
-            layer.0,
-            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
-                keyboard_interactivity: EXCLUSIVE,
-            },
-        )
-        .unwrap();
-    shell.request(surface, wl_surface::Request::Commit).unwrap();
-    shell.roundtrip().unwrap();
-    assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
-    shell.show(child, None).unwrap();
-    shell.roundtrip().unwrap();
-    assert!(!shell.layer_sizes.contains_key(&layer.0));
-    let buffer = shell.shm_buffer((200, 100), 0xff20_4060).unwrap();
-    shell.show(surface, Some(&buffer)).unwrap();
-    shell.roundtrip().unwrap();
-    assert_eq!(
-        compositor.screen(0).pixel(OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 / 2),
-        Some(0xff20_4060)
-    );
-    compositor.key(30, true);
-    compositor.key(30, false);
-    assert!(
         shell
-            .take_keys()
-            .unwrap()
-            .contains(&KeyEvent::Key { key: 30, pressed: true })
-    );
+            .request(
+                layer.0,
+                zwlr_layer_surface_v1::Request::SetSize {
+                    width: 200,
+                    height: 100,
+                },
+            )
+            .unwrap();
+        shell
+            .request(
+                layer.0,
+                zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                    keyboard_interactivity: EXCLUSIVE,
+                },
+            )
+            .unwrap();
+        if initial_null {
+            shell.show(surface, None).unwrap();
+        } else {
+            shell.request(surface, wl_surface::Request::Commit).unwrap();
+        }
+        shell.roundtrip().unwrap();
+        assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
+        shell.show(child, None).unwrap();
+        shell.roundtrip().unwrap();
+        assert!(!shell.layer_sizes.contains_key(&layer.0));
+        let buffer = shell.shm_buffer((200, 100), 0xff20_4060).unwrap();
+        shell.show(surface, Some(&buffer)).unwrap();
+        shell.roundtrip().unwrap();
+        assert_eq!(
+            compositor.screen(0).pixel(OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 / 2),
+            Some(0xff20_4060)
+        );
+        compositor.key(30, true);
+        compositor.key(30, false);
+        assert!(
+            shell
+                .take_keys()
+                .unwrap()
+                .contains(&KeyEvent::Key { key: 30, pressed: true })
+        );
+    }
 }
 
 #[test]

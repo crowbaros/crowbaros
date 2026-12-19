@@ -130,6 +130,7 @@ pub struct Client {
     toplevel_size: HashMap<u32, (i32, i32)>,
     /// The size each layer surface's last configure gave.
     pub layer_sizes: HashMap<u32, (u32, u32)>,
+    pub auto_ack_layers: bool,
     /// The text of every keymap a `wl_keyboard` of this client was sent,
     /// oldest first.
     pub keymaps: Vec<String>,
@@ -153,6 +154,7 @@ impl Client {
             configured: Default::default(),
             toplevel_size: HashMap::new(),
             layer_sizes: HashMap::new(),
+            auto_ack_layers: true,
             keymaps: Vec::new(),
         };
         client.session.get_registry().map_err(unsent)?;
@@ -319,12 +321,14 @@ impl Client {
             ("zwlr_layer_surface_v1", "configure", [Arg::Uint(serial), Arg::Uint(width), Arg::Uint(height)]) => {
                 let (object, serial) = (event.object, *serial);
                 self.layer_sizes.insert(object, (*width, *height));
-                let _ = self.request(
+                if self.auto_ack_layers {
+                    let _ = self.request(
                     object,
                     fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::Request::AckConfigure {
                         serial,
                     },
                 );
+                }
                 self.events.push_back(event);
             }
             ("xdg_toplevel", "configure", [Arg::Int(width), Arg::Int(height), _]) => {

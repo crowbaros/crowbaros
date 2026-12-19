@@ -250,7 +250,7 @@ impl State {
         let focus_changed = layer.mapped != has_buffer
             || (has_buffer && (layer.current.keyboard != placement.keyboard || layer.current.layer != placement.layer));
         layer.current = placement;
-        if !layer.initial_commit && !detached {
+        if !layer.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {
                     object,
