@@ -260,7 +260,7 @@ pub(crate) fn previews(view: &mut Viewer, cx: &mut Context<Viewer>) {
                                     ))
                                 })
                                 .collect(),
-                        )
+                        );
                     }
                     Err(error) => {
                         s.status = error;
@@ -284,7 +284,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
     let state = media.latest.state;
     let mut position = clock(media.position());
     if let Some(duration) = info.duration() {
-        position.push_str(&format!(" / {}", clock(duration)));
+        position = format!("{position} / {}", clock(duration));
     }
     let center = div()
         .flex_1()
@@ -429,13 +429,31 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .into_any_element()
 }
 
-pub(crate) fn launch_theme(path: &Path) -> Result<(), String> {
-    crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
+fn theme_request(path: &Path) -> Result<crowbar_actions::apps::AppsStartArgs, String> {
+    Ok(crowbar_actions::apps::AppsStartArgs {
         id: "com.crowbaros.ThemeStudio.desktop".into(),
         files: vec![path.to_str().ok_or("Choose a displayable file name.")?.to_owned()],
         link: None,
         start_for: None,
     })
-    .map(drop)
-    .map_err(|e| format!("Frame saved. Could not open Theme Studio. {e}"))
+}
+
+pub(crate) fn launch_theme(path: &Path) -> Result<(), String> {
+    crowbar_actions::apps::start(&theme_request(path)?)
+        .map(drop)
+        .map_err(|e| format!("Frame saved. Could not open Theme Studio. {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_studio_receives_one_saved_picture() {
+        let path = Path::new("/work/Blue frame.png");
+        let request = theme_request(path).unwrap();
+        assert_eq!(request.id, "com.crowbaros.ThemeStudio.desktop");
+        assert_eq!(request.files, [path.to_str().unwrap()]);
+        assert!(request.link.is_none() && request.start_for.is_none());
+    }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::media_worker::{decode, seconds};
+use crate::media_worker::{decode, milliseconds};
 use std::{fs, process::Command};
 
 #[test]
@@ -14,7 +14,15 @@ fn media_detection_keeps_images_and_documents_on_their_existing_path() {
 pub(crate) fn fixture(root: &Path, ext: &str) -> PathBuf {
     let path = root.join(format!("a clip.{ext}"));
     let chapters = root.join("chapters");
-    fs::write(&chapters,b";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Red\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=Blue\n").unwrap();
+    fs::write(
+        &chapters,
+        concat!(
+            ";FFMETADATA1\n",
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Red\n",
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=Blue\n"
+        ),
+    )
+    .unwrap();
     let mut command = Command::new("ffmpeg");
     command.args([
         "-nostdin",
@@ -78,6 +86,9 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
         let info = &first.source.info;
         assert!(info.streams.iter().any(|s| s.codec_type == "audio"));
         assert_eq!(first.image.is_some(), ext != "wav");
+        if let Some(image) = &first.image {
+            assert!(image.as_bytes(0).unwrap()[2] > 200);
+        }
         fs::remove_file(&path).unwrap();
         player.send(Control::Pause(false)).unwrap();
         until(&rx, |u| !u.state.paused && u.state.position.unwrap() > 0.15);
@@ -85,7 +96,9 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
         until(&rx, |u| u.state.paused);
         player.send(Control::Seek(1500)).unwrap();
         let sought = until(&rx, |u| {
-            u.state.paused && (u.state.position.unwrap() - 1.5).abs() < 0.11
+            u.state.paused
+                && (u.state.position.unwrap() - 1.5).abs() < 0.11
+                && u.image.as_ref().is_none_or(|image| image.as_bytes(0).unwrap()[0] > 200)
         });
         if ext != "wav" {
             assert_eq!(info.chapters.len(), 2);
@@ -119,6 +132,6 @@ fn refuses_nonregular_inputs_and_playlist_content() {
 proptest::proptest! {
     #[test]
     fn valid_times_round_trip_through_milliseconds(ms in 0..9_000_000_000_000_u64) {
-        proptest::prop_assert_eq!(seconds(ms as f64/1000.),Some(ms));
+        proptest::prop_assert_eq!(milliseconds(ms as f64/1000.),Some(ms));
     }
 }

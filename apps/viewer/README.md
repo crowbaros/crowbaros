@@ -1,7 +1,7 @@
 # Viewer
 
-Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens an image or PDF in a
-native GPUI window. It follows CrowbarOS's theme and uses the shared
+Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens images, PDFs, video and
+audio in a native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
 PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, and PDF files.
 

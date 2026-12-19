@@ -8,7 +8,7 @@ use libloading::Library;
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr::{self, null_mut},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     thread::{self, Thread},
 };
 
@@ -84,7 +84,7 @@ pub(crate) struct Player {
     handle: Handle,
     context: Handle,
     size: Option<(u32, u32)>,
-    owner: Box<Thread>,
+    owner: Arc<Thread>,
 }
 
 extern "C" fn wake(owner: Handle) {
@@ -123,7 +123,7 @@ impl Player {
             handle,
             context: null_mut(),
             size: source.info.render_size(),
-            owner: Box::new(thread::current()),
+            owner: Arc::new(thread::current()),
         };
         let option = |key: &CStr, value: &CStr| checked(unsafe { (api.option)(handle, key.as_ptr(), value.as_ptr()) });
         for (key, value) in [
@@ -150,17 +150,27 @@ impl Player {
             c"demuxer-lavf-format",
             &CString::new(source.info.demuxer()).map_err(|e| e.to_string())?,
         )?;
-        if player.size.is_none() {
+        if let Some(video) = source.info.video() {
+            let number = source
+                .info
+                .streams
+                .iter()
+                .filter(|s| s.codec_type == "video" && s.index <= video.index)
+                .count();
+            option(c"vid", &CString::new(number.to_string()).map_err(|e| e.to_string())?)?;
+        } else {
             option(c"vid", c"no")?;
         }
-        let owner = ptr::from_ref(player.owner.as_ref()).cast_mut().cast();
+        let owner = Arc::as_ptr(&player.owner).cast_mut().cast();
         unsafe {
             checked((api.initialize)(handle))?;
             (api.wake)(handle, wake, owner);
             if player.size.is_some() {
                 let mut params = [Param(1, c"sw".as_ptr().cast_mut().cast()), Param(0, null_mut())];
-                checked((api.context)(&mut player.context, handle, params.as_mut_ptr()))?;
-                (api.refresh)(player.context, wake, owner);
+                let mut context = null_mut();
+                checked((api.context)(&mut context, handle, params.as_mut_ptr()))?;
+                player.context = context;
+                (api.refresh)(context, wake, owner);
             }
             let time = c"time-pos";
             checked((api.observe)(handle, POSITION, time.as_ptr(), DOUBLE))?;

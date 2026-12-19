@@ -232,4 +232,4 @@ pub(crate) fn is_media(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
