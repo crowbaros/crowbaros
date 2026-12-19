@@ -1,4 +1,4 @@
-use crate::keyring::{Keyring, KeyringError, SecretPresence};
+use crate::keyring::{Keyring, KeyringError, ProviderKey, SecretPresence};
 use crate::settings::LeverSettings;
 use crate::sys::WakeSender;
 use crowbar_protocol::lever::{ProviderConfig, ProviderKeyStatus, SecretValue};
@@ -7,10 +7,18 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(super) enum Change {
-    Store { name: String, value: SecretValue },
+    Store(SecretValue),
+    CheckRemoval,
     Remove,
 }
 
+pub(super) enum Stage {
+    Stored,
+    Checked,
+    Removed,
+}
+
+#[derive(Clone)]
 pub(super) struct Edit {
     pub(super) peer: Option<u64>,
     pub(super) id: String,
@@ -21,6 +29,7 @@ pub(super) struct Edit {
 
 struct Write {
     edit: Edit,
+    stage: Stage,
     result: Receiver<Result<(), KeyringError>>,
 }
 
@@ -117,22 +126,50 @@ impl ProviderKeys {
             ));
         }
         let id = edit.id.clone();
-        let result = start(wake, move || match change {
-            Change::Store { name, value } => keyring.set_provider_secret(&id, &name, &value),
-            Change::Remove => keyring.remove_provider_secrets(&id),
-        })
-        .map_err(|_| KeyringError::Failed("Could not start the Provider keyring worker.".into()))?;
-        self.write = Some(Write { edit, result });
+        let (stage, result) = match change {
+            Change::Store(value) => {
+                let key = edit
+                    .after
+                    .as_ref()
+                    .unwrap_or(&edit.before)
+                    .provider(&id)
+                    .and_then(ProviderKey::for_provider)
+                    .ok_or_else(|| KeyringError::Failed("This Provider has no key name.".into()))?;
+                (
+                    Stage::Stored,
+                    start(wake, move || keyring.set_provider_secret(&key, &value)),
+                )
+            }
+            Change::CheckRemoval => {
+                let key = edit.before.provider(&id).and_then(ProviderKey::for_provider);
+                (
+                    Stage::Checked,
+                    start(wake, move || {
+                        match key.map(|key| keyring.provider_secret_status(&key)) {
+                            Some(SecretPresence::Locked(detail)) => Err(KeyringError::Locked(detail)),
+                            _ => Ok(()),
+                        }
+                    }),
+                )
+            }
+            Change::Remove => (
+                Stage::Removed,
+                start(wake, move || keyring.remove_provider_secrets(&id)),
+            ),
+        };
+        let result = result.map_err(|_| KeyringError::Failed("Could not start the Provider keyring worker.".into()))?;
+        self.write = Some(Write { edit, stage, result });
         Ok(())
     }
 
-    pub(super) fn take_write(&mut self) -> Option<(Edit, Result<(), KeyringError>)> {
+    pub(super) fn take_write(&mut self) -> Option<(Edit, Stage, Result<(), KeyringError>)> {
         let result = match self.write.as_ref()?.result.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(KeyringError::Failed("The Provider keyring worker stopped.".into())),
         };
-        Some((self.write.take()?.edit, result))
+        let write = self.write.take()?;
+        Some((write.edit, write.stage, result))
     }
 
     pub(in crate::service::instances) fn refresh(
@@ -148,10 +185,7 @@ impl ProviderKeys {
         }
         self.stale = false;
         let Some(wake) = wake else { return };
-        let keys: Vec<_> = providers
-            .iter()
-            .filter_map(|p| Some((p.id.clone(), p.api_key_secret.clone()?)))
-            .collect();
+        let keys: Vec<_> = providers.iter().filter_map(ProviderKey::for_provider).collect();
         if keys.is_empty() && self.cleanup.is_empty() {
             return;
         }
@@ -163,13 +197,13 @@ impl ProviderKeys {
                     probe.removed.push(id);
                 }
             }
-            for (id, name) in keys {
-                let status = match keyring.provider_secret_status(&id, &name) {
+            for key in keys {
+                let status = match keyring.provider_secret_status(&key) {
                     SecretPresence::Set => ProviderKeyStatus::Set,
                     SecretPresence::NotSet => ProviderKeyStatus::NotSet,
                     SecretPresence::Locked(_) => ProviderKeyStatus::Locked,
                 };
-                probe.statuses.insert(id, status);
+                probe.statuses.insert(key.id, status);
             }
             probe
         })

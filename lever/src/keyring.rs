@@ -18,7 +18,7 @@ use crowbar_ipc::secret::wipe;
 use crowbar_ipc::secret_service::{
     BUS_NAME as SECRETS_DEST, COLLECTION_INTERFACE as COLLECTION_IFACE, LOCKED_PROPERTY, LOGIN_COLLECTION_PATH,
 };
-use crowbar_protocol::lever::SecretValue;
+use crowbar_protocol::lever::{ProviderConfig, ProviderKind, SecretValue};
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
@@ -77,6 +77,26 @@ pub enum KeyringStatus {
     Unlocked { set: Vec<String> },
 }
 
+/// Identifies the destination for which the person stored a Provider key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderKey {
+    pub(crate) id: String,
+    kind: ProviderKind,
+    endpoint: String,
+    name: String,
+}
+
+impl ProviderKey {
+    pub fn for_provider(provider: &ProviderConfig) -> Option<Self> {
+        Some(Self {
+            id: provider.id.clone(),
+            kind: provider.kind,
+            endpoint: provider.effective_base_url().to_string(),
+            name: provider.api_key_secret.clone()?,
+        })
+    }
+}
+
 /// Non-secret status of one Provider API key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretPresence {
@@ -131,16 +151,15 @@ pub trait Keyring: Send + Sync {
     /// Removes every stored secret belonging to `instance_id` from the keyring.
     fn remove_instance(&self, instance_id: &str) -> Result<(), KeyringError>;
 
-    /// Checks whether `provider_id` has an API key stored under `name`,
-    /// without reading it.
-    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence;
+    /// Checks the exact Provider destination without reading its API key.
+    fn provider_secret_status(&self, key: &ProviderKey) -> SecretPresence;
 
-    /// Reads `provider_id`'s API key stored under `name` right before Lever
+    /// Reads the destination's API key right before Lever
     /// calls the Provider, or `None` when none is stored.
-    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError>;
+    fn read_provider_secret(&self, key: &ProviderKey) -> Result<Option<SecretValue>, KeyringError>;
 
-    /// Stores or replaces `provider_id`'s API key under `name`.
-    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError>;
+    /// Stores or replaces the API key for this destination.
+    fn set_provider_secret(&self, key: &ProviderKey, value: &SecretValue) -> Result<(), KeyringError>;
 
     /// Removes every API key stored for `provider_id` (idempotent if absent,
     /// once unlocked).
@@ -173,15 +192,15 @@ impl Keyring for LockedKeyring {
         Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
     }
 
-    fn provider_secret_status(&self, _provider_id: &str, _name: &str) -> SecretPresence {
+    fn provider_secret_status(&self, _key: &ProviderKey) -> SecretPresence {
         SecretPresence::Locked(KEYRING_LOCKED_DETAIL.to_string())
     }
 
-    fn read_provider_secret(&self, _provider_id: &str, _name: &str) -> Result<Option<SecretValue>, KeyringError> {
+    fn read_provider_secret(&self, _key: &ProviderKey) -> Result<Option<SecretValue>, KeyringError> {
         Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
     }
 
-    fn set_provider_secret(&self, _provider_id: &str, _name: &str, _value: &SecretValue) -> Result<(), KeyringError> {
+    fn set_provider_secret(&self, _key: &ProviderKey, _value: &SecretValue) -> Result<(), KeyringError> {
         Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
     }
 
@@ -198,10 +217,10 @@ pub struct MemoryKeyring {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Space {
     Env,
-    Provider,
+    Provider(&'static str, String),
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -210,6 +229,15 @@ type EntryKey = (Space, String, String);
 #[cfg(any(test, feature = "test-support"))]
 fn entry_key(space: Space, id: &str, name: &str) -> EntryKey {
     (space, id.to_string(), name.to_string())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn provider_entry(key: &ProviderKey) -> EntryKey {
+    entry_key(
+        Space::Provider(key.kind.as_str(), key.endpoint.clone()),
+        &key.id,
+        &key.name,
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -267,15 +295,6 @@ impl MemoryKeyring {
             .insert(entry_key(Space::Env, instance_id, name), SecretValue::new(value));
     }
 
-    /// Pre-populates a Provider API key even while the fake keyring is locked.
-    pub fn seed_provider(&self, provider_id: &str, name: &str, value: &str) {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .insert(entry_key(Space::Provider, provider_id, name), SecretValue::new(value));
-    }
-
     /// The secret names stored for `provider_id`.
     pub fn provider_keys_for(&self, provider_id: &str) -> Vec<String> {
         self.inner
@@ -283,7 +302,7 @@ impl MemoryKeyring {
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .keys()
-            .filter(|(space, id, _)| *space == Space::Provider && id == provider_id)
+            .filter(|(space, id, _)| matches!(space, Space::Provider(..)) && id == provider_id)
             .map(|(_, _, name)| name.clone())
             .collect()
     }
@@ -375,36 +394,28 @@ impl Keyring for MemoryKeyring {
         Ok(())
     }
 
-    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence {
+    fn provider_secret_status(&self, key: &ProviderKey) -> SecretPresence {
         let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if state.locked {
             return SecretPresence::Locked(KEYRING_LOCKED_DETAIL.to_string());
         }
-        if state
-            .entries
-            .contains_key(&entry_key(Space::Provider, provider_id, name))
-        {
+        if state.entries.contains_key(&provider_entry(key)) {
             SecretPresence::Set
         } else {
             SecretPresence::NotSet
         }
     }
 
-    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError> {
+    fn read_provider_secret(&self, key: &ProviderKey) -> Result<Option<SecretValue>, KeyringError> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.writable()?;
-        Ok(state
-            .entries
-            .get(&entry_key(Space::Provider, provider_id, name))
-            .cloned())
+        Ok(state.entries.get(&provider_entry(key)).cloned())
     }
 
-    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
+    fn set_provider_secret(&self, key: &ProviderKey, value: &SecretValue) -> Result<(), KeyringError> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.writable()?;
-        state
-            .entries
-            .insert(entry_key(Space::Provider, provider_id, name), value.clone());
+        state.entries.insert(provider_entry(key), value.clone());
         Ok(())
     }
 
@@ -413,7 +424,7 @@ impl Keyring for MemoryKeyring {
         state.writable()?;
         state
             .entries
-            .retain(|(space, id, _), _| *space != Space::Provider || id != provider_id);
+            .retain(|(space, id, _), _| !matches!(space, Space::Provider(..)) || id != provider_id);
         Ok(())
     }
 }
@@ -501,6 +512,7 @@ struct Scope<'a> {
     owner: &'static str,
     key: &'static str,
     id: &'a str,
+    destination: Option<&'a ProviderKey>,
 }
 
 impl<'a> Scope<'a> {
@@ -509,6 +521,7 @@ impl<'a> Scope<'a> {
             owner: ATTR_OWNER_VAL,
             key: ATTR_INSTANCE_KEY,
             id,
+            destination: None,
         }
     }
 
@@ -517,6 +530,14 @@ impl<'a> Scope<'a> {
             owner: ATTR_PROVIDER_OWNER_VAL,
             key: ATTR_PROVIDER_KEY,
             id,
+            destination: None,
+        }
+    }
+
+    fn destination(key: &'a ProviderKey) -> Self {
+        Self {
+            destination: Some(key),
+            ..Self::provider(&key.id)
         }
     }
 
@@ -524,6 +545,10 @@ impl<'a> Scope<'a> {
         let mut attrs = HashMap::with_capacity(3);
         attrs.insert(ATTR_OWNER_KEY, self.owner);
         attrs.insert(self.key, self.id);
+        if let Some(key) = self.destination {
+            attrs.insert("protocol", key.kind.as_str());
+            attrs.insert("endpoint", &key.endpoint);
+        }
         if let Some(var) = name {
             attrs.insert(ATTR_VARIABLE_KEY, var);
         }
@@ -813,23 +838,24 @@ impl Keyring for SecretServiceKeyring {
         self.remove_in(Scope::instance(instance_id), None)
     }
 
-    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence {
-        match self.status_in(Scope::provider(provider_id), &[name.to_string()]) {
+    fn provider_secret_status(&self, key: &ProviderKey) -> SecretPresence {
+        match self.status_in(Scope::destination(key), std::slice::from_ref(&key.name)) {
             KeyringStatus::Locked(detail) => SecretPresence::Locked(detail),
-            KeyringStatus::Unlocked { set } if set.iter().any(|n| n == name) => SecretPresence::Set,
+            KeyringStatus::Unlocked { set } if !set.is_empty() => SecretPresence::Set,
             KeyringStatus::Unlocked { .. } => SecretPresence::NotSet,
         }
     }
 
-    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError> {
+    fn read_provider_secret(&self, key: &ProviderKey) -> Result<Option<SecretValue>, KeyringError> {
         Ok(self
-            .read_in(Scope::provider(provider_id), &[name.to_string()])?
+            .read_in(Scope::destination(key), std::slice::from_ref(&key.name))?
             .into_iter()
-            .find_map(|(n, value)| (n == name).then_some(value)))
+            .next()
+            .map(|(_, value)| value))
     }
 
-    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
-        self.set_in(Scope::provider(provider_id), name, value)
+    fn set_provider_secret(&self, key: &ProviderKey, value: &SecretValue) -> Result<(), KeyringError> {
+        self.set_in(Scope::destination(key), &key.name, value)
     }
 
     fn remove_provider_secrets(&self, provider_id: &str) -> Result<(), KeyringError> {
@@ -1056,16 +1082,29 @@ mod tests {
         assert_eq!(kr.keys_for("other"), vec!["API_KEY".to_string()]);
     }
 
+    fn provider_key(id: &str, name: &str) -> ProviderKey {
+        ProviderKey {
+            id: id.into(),
+            kind: ProviderKind::OpenaiImages,
+            endpoint: "https://example.org".into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn provider_keys_live_apart_from_harness_variables_and_fail_closed_when_locked() {
         let kr = MemoryKeyring::locked();
         assert!(matches!(
-            kr.provider_secret_status("img", "API_KEY"),
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
             SecretPresence::Locked(_)
         ));
-        assert!(kr.read_provider_secret("img", "API_KEY").unwrap_err().is_locked());
         assert!(
-            kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k1"))
+            kr.read_provider_secret(&provider_key("img", "API_KEY"))
+                .unwrap_err()
+                .is_locked()
+        );
+        assert!(
+            kr.set_provider_secret(&provider_key("img", "API_KEY"), &SecretValue::new("k1"))
                 .unwrap_err()
                 .is_locked()
         );
@@ -1073,17 +1112,33 @@ mod tests {
         assert!(!kr.holds_value("k1"));
 
         kr.set_locked(false);
-        assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::NotSet);
-        assert!(kr.read_provider_secret("img", "API_KEY").unwrap().is_none());
-        kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k1"))
+        assert_eq!(
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
+            SecretPresence::NotSet
+        );
+        assert!(
+            kr.read_provider_secret(&provider_key("img", "API_KEY"))
+                .unwrap()
+                .is_none()
+        );
+        kr.set_provider_secret(&provider_key("img", "API_KEY"), &SecretValue::new("k1"))
             .unwrap();
         kr.set("img", "API_KEY", &SecretValue::new("harness-value")).unwrap();
-        kr.set_provider_secret("other", "API_KEY", &SecretValue::new("k2"))
+        kr.set_provider_secret(&provider_key("other", "API_KEY"), &SecretValue::new("k2"))
             .unwrap();
-        assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Set);
-        assert_eq!(kr.provider_secret_status("img", "OTHER"), SecretPresence::NotSet);
         assert_eq!(
-            kr.read_provider_secret("img", "API_KEY").unwrap().unwrap().as_str(),
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
+            SecretPresence::Set
+        );
+        assert_eq!(
+            kr.provider_secret_status(&provider_key("img", "OTHER")),
+            SecretPresence::NotSet
+        );
+        assert_eq!(
+            kr.read_provider_secret(&provider_key("img", "API_KEY"))
+                .unwrap()
+                .unwrap()
+                .as_str(),
             "k1"
         );
         assert_eq!(
@@ -1092,10 +1147,16 @@ mod tests {
         );
 
         kr.remove_instance("img").unwrap();
-        assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Set);
+        assert_eq!(
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
+            SecretPresence::Set
+        );
         kr.set("img", "API_KEY", &SecretValue::new("harness-value")).unwrap();
         kr.remove_provider_secrets("img").unwrap();
-        assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::NotSet);
+        assert_eq!(
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
+            SecretPresence::NotSet
+        );
         assert!(kr.provider_keys_for("img").is_empty());
         assert_eq!(kr.keys_for("img"), vec!["API_KEY".to_string()]);
         assert_eq!(kr.provider_keys_for("other"), vec!["API_KEY".to_string()]);
@@ -1106,12 +1167,16 @@ mod tests {
     fn locked_keyring_refuses_every_provider_operation() {
         let kr = LockedKeyring;
         assert!(matches!(
-            kr.provider_secret_status("img", "API_KEY"),
+            kr.provider_secret_status(&provider_key("img", "API_KEY")),
             SecretPresence::Locked(_)
         ));
-        assert!(kr.read_provider_secret("img", "API_KEY").unwrap_err().is_locked());
         assert!(
-            kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k"))
+            kr.read_provider_secret(&provider_key("img", "API_KEY"))
+                .unwrap_err()
+                .is_locked()
+        );
+        assert!(
+            kr.set_provider_secret(&provider_key("img", "API_KEY"), &SecretValue::new("k"))
                 .unwrap_err()
                 .is_locked()
         );
@@ -1120,7 +1185,11 @@ mod tests {
 
     #[test]
     fn provider_entries_carry_their_own_owner_attribute() {
-        let provider = Scope::provider("img").attributes(Some("API_KEY"));
+        let key = provider_key("img", "API_KEY");
+        let provider = Scope::destination(&key).attributes(Some("API_KEY"));
+        assert_eq!(provider.get("protocol"), Some(&"openai-images"));
+        assert_eq!(provider.get("endpoint"), Some(&"https://example.org"));
+        assert_eq!(Scope::provider("img").attributes(None).len(), 2);
         assert_eq!(provider.get(ATTR_OWNER_KEY), Some(&ATTR_PROVIDER_OWNER_VAL));
         assert_eq!(provider.get(ATTR_PROVIDER_KEY), Some(&"img"));
         assert_eq!(provider.get(ATTR_VARIABLE_KEY), Some(&"API_KEY"));

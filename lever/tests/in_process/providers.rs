@@ -210,6 +210,10 @@ fn providers_round_trip_through_the_person_socket_with_their_key_kept_in_the_key
     assert_eq!(reply["code"], "invalid-request", "{reply}");
     let (reply, _) = rig.ask(json!({"op": "add-provider", "provider": openai("ctl", "Bad"), "api_key": "a\u{7}b"}));
     assert_eq!(reply["code"], "invalid-request", "{reply}");
+    for key in [" leading", "trailing ", "  "] {
+        let (reply, _) = rig.ask(json!({"op":"add-provider","provider":openai("ctl","Bad"),"api_key":key}));
+        assert_eq!(reply["code"], "invalid-request", "{reply}");
+    }
     assert!(keyring.provider_keys_for("ctl").is_empty());
 
     let (reply, _) =
@@ -408,7 +412,7 @@ fn explicit_pins_off_and_automatic_resolve_without_substituting_another_backend(
     rig.ask(json!({"op": "update-instance", "instance": instance}));
     rig.settle();
     let status = rig.status();
-    assert_eq!(status["harnesses"][0]["ready"], false);
+    assert!(status.get("harnesses").is_none(), "{status}");
     assert_eq!(status["reason_code"], "no-backend");
 }
 
@@ -583,4 +587,66 @@ fn provider_key_reads_do_not_block_the_loop_and_disconnected_peers_receive_no_re
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("no keyring probe reply")
+}
+
+#[test]
+fn changing_a_destination_between_runs_cannot_reuse_the_previous_servers_key() {
+    let keyring = MemoryKeyring::unlocked();
+    let mut rig = Rig::new(None, Arc::clone(&keyring));
+    rig.ask(json!({"op":"add-provider","provider":local("art","Art"),"api_key":SENTINEL}));
+    let settings = rig.svc.settings_snapshot().clone();
+    drop(rig);
+    let mut same = Rig::new(Some(settings.clone()), Arc::clone(&keyring));
+    assert_eq!(same.status()["providers"][0]["key_status"], "set");
+    drop(same);
+    for change_kind in [false, true] {
+        let mut edited = settings.clone();
+        if change_kind {
+            edited.providers[0].kind = crowbar_protocol::lever::ProviderKind::GoogleGemini;
+        } else {
+            edited.providers[0].base_url = Some("https://example.org".into());
+        }
+        let mut restarted = Rig::new(Some(edited), Arc::clone(&keyring));
+        assert_eq!(restarted.status()["providers"][0]["key_status"], "not-set");
+        restarted.assert_no_leak(&[]);
+    }
+}
+
+#[test]
+fn a_conflicting_file_edit_while_removing_a_provider_preserves_its_key() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    let out = rig.svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"remove-provider","id":"art"}),
+        &mut rig.log,
+    );
+    assert!(out.reply.is_none());
+    let mut edited = rig.svc.settings_snapshot().clone();
+    edited.providers[0].name = "New name".into();
+    write_settings_file(&rig.settings, &edited).unwrap();
+    let (reply, _) = rig.finish(out.broadcasts);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(rig.file()["providers"][0]["name"], "New name");
+    assert!(rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn a_failed_key_deletion_restores_the_provider_and_its_pinned_slot() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    rig.ask(json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"provider","provider":"art"}}}));
+    let before = rig.file();
+    rig.keyring.fail_next(crowbar_lever::keyring::KeyringError::Failed(
+        "Could not delete key.".into(),
+    ));
+    let (reply, _) = rig.ask(json!({"op":"remove-provider","id":"art"}));
+    assert_eq!(reply["code"], "keyring-error", "{reply}");
+    assert_eq!(rig.file(), before);
+    assert_eq!(rig.status()["resolved"]["provider"], "art");
+    assert!(rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
 }

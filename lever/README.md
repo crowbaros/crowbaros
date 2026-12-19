@@ -1846,6 +1846,10 @@ Only the person can use these operations on the person socket.
 instances, the configured choice, and either a resolved target or the
 reason it cannot run. A successful edit returns the same snapshot and
 sends a `capability-status` event to people watching with `watch`.
+Keyring checks and edits run in the background. A status request waits
+for the pending check, while Lever continues handling other requests.
+When an edit conflicts with a change to the settings file, read the
+current settings before retrying.
 
 For example, a local OpenAI-compatible server can run without an API key.
 Send each request separately.
@@ -1865,15 +1869,24 @@ Send each request separately.
   desktop keyring stores the value separately from harness environment
   variables. The settings file holds only its name, `api_key_secret`.
   A missing or locked key prevents the Provider from running.
+  An update that omits the key name keeps it. A different protocol,
+  endpoint or key name requires a fresh key, even across restarts.
+  Clearing the key on a custom OpenAI-compatible server also removes
+  the key requirement. Hosted OpenAI and Gemini always require a key.
 - `set-capabilities` accepts `auto`, `off`, `harness` with an `instance`,
   or `provider` with a Provider ID and optional `model`. Automatic requires
-  exactly one ready backend. A pin never falls back to another account.
+  exactly one ready backend. The Provider's Model list offers suggestions.
+  A pin can name another valid Model ID and never falls back to another account.
 - `remove-provider` takes an `id`, deletes that Provider's keyring entries
-  and switches off any slot pinned to it.
+  and switches off any slot pinned to it. If someone removes a Provider
+  from the file while the keyring is locked, Lever reports the pending
+  cleanup and retries on unlock or the next status check.
 
 Lever writes version 3 of `lever.json` when it contains Providers or
 non-default capability choices. Existing settings without those fields
-continue to select Automatic.
+continue to select Automatic. When editing by hand, use version 2 for
+project delegation alone and version 1 when neither feature is present.
+Lever rejects a version mismatch and keeps the last good settings.
 
 #### `tasks`
 

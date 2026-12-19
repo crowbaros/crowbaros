@@ -793,7 +793,7 @@ impl Service {
                 let _ = catalog.verify(&store, inst, version);
             }
         }
-        Self {
+        let mut service = Self {
             store,
             instances,
             fulcrum,
@@ -822,7 +822,9 @@ impl Service {
             pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
-        }
+        };
+        service.capabilities().remember_initial_status();
+        service
     }
 
     /// The `seq` of the last event Lever sent, which a part of a thread's

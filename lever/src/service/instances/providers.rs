@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{
     resolve_route,
 };
 pub(super) use keys::ProviderKeys;
-use keys::{Change, Edit};
+use keys::{Change, Edit, Stage};
 use std::collections::HashMap;
 
 fn keyring_refusal(err: KeyringError) -> RequestOutcome {
@@ -30,10 +30,16 @@ fn no_provider(id: &str) -> RequestOutcome {
 
 fn check_secret(value: &SecretValue) -> Result<(), RequestOutcome> {
     let text = value.as_str();
-    if text.trim().is_empty() || text.len() > MAX_PROVIDER_SECRET_BYTES || text.chars().any(char::is_control) {
+    if text.is_empty()
+        || text.trim() != text
+        || text.len() > MAX_PROVIDER_SECRET_BYTES
+        || text.chars().any(char::is_control)
+    {
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
-            &format!("Enter an API key of 1-{MAX_PROVIDER_SECRET_BYTES} bytes without control characters."),
+            &format!(
+                "Enter an API key of 1-{MAX_PROVIDER_SECRET_BYTES} bytes without surrounding spaces or control characters."
+            ),
         ));
     }
     Ok(())
@@ -246,7 +252,7 @@ impl<'a> Capabilities<'a> {
         let harnesses = settings
             .instances
             .iter()
-            .filter(|inst| Self::image_capable(inst))
+            .filter(|inst| inst.enabled && Self::image_capable(inst))
             .map(|inst| CapabilityHarnessWire {
                 instance: inst.id.clone(),
                 name: inst.name.clone(),
@@ -299,6 +305,10 @@ impl<'a> Capabilities<'a> {
         }
     }
 
+    pub(in super::super) fn remember_initial_status(&mut self) {
+        self.instances.last_capabilities = Some(self.capability_status());
+    }
+
     fn broadcast(&mut self, status: &CapabilityStatus) -> Option<Broadcast> {
         if self.instances.last_capabilities.as_ref() == Some(status) {
             return None;
@@ -346,57 +356,94 @@ impl<'a> Capabilities<'a> {
             .map_err(|err| error_outcome(ErrorCode::StorageError, &err))
     }
 
-    fn submit(&mut self, edit: Edit, change: Change) -> RequestOutcome {
+    fn start_write(&mut self, edit: Edit, change: Change) -> Result<(), RequestOutcome> {
         let Some(runner) = self.instances.probe_runner.as_ref() else {
-            return error_outcome(ErrorCode::KeyringError, "The keyring worker is unavailable.");
+            return Err(error_outcome(
+                ErrorCode::KeyringError,
+                "The keyring worker is unavailable.",
+            ));
         };
         let keyring = self.instances.keyring();
-        match self
-            .instances
+        self.instances
             .provider_keys
             .write(runner.wake_sender(), keyring, edit, change)
-        {
-            Ok(()) => RequestOutcome::default(),
-            Err(err) => keyring_refusal(err),
-        }
+            .map_err(keyring_refusal)
     }
 
-    fn commit(&mut self, edit: Edit, log: &mut Log) -> Result<(), RequestOutcome> {
+    fn submit(&mut self, edit: Edit, change: Change) -> RequestOutcome {
+        self.start_write(edit, change).err().unwrap_or_default()
+    }
+
+    fn commit(&mut self, edit: &Edit) -> Result<(), RequestOutcome> {
         if self.instances.settings() != &edit.before || !self.instances.settings.backing_file_unchanged() {
             return Err(settings_changed());
         }
-        if let Some(next) = edit.after {
-            self.save(next)?;
+        if let Some(next) = &edit.after {
+            self.save(next.clone())?;
+        }
+        Ok(())
+    }
+
+    fn undo_removal(&mut self, edit: Edit) -> Result<(), RequestOutcome> {
+        if let Some(saved) = edit.after {
+            if self.instances.settings() != &saved || !self.instances.settings.backing_file_unchanged() {
+                return Err(settings_changed());
+            }
+            self.save(edit.before)?;
+        }
+        Ok(())
+    }
+
+    fn finish_write(
+        &mut self,
+        mut edit: Edit,
+        stage: Stage,
+        result: Result<(), KeyringError>,
+        log: &mut Log,
+    ) -> Result<(), RequestOutcome> {
+        match stage {
+            Stage::Stored => {
+                result.map_err(keyring_refusal)?;
+                if let Err(outcome) = self.commit(&edit) {
+                    if edit.before.provider(&edit.id).is_none_or(|p| !p.needs_secret()) {
+                        self.instances.provider_keys.defer_removal(edit.id);
+                    }
+                    return Err(outcome);
+                }
+            }
+            Stage::Checked => {
+                result.map_err(keyring_refusal)?;
+                self.commit(&edit)?;
+                if edit.after.is_some() {
+                    edit.after = Some(self.instances.settings().clone());
+                }
+                if let Err(outcome) = self.start_write(edit.clone(), Change::Remove) {
+                    self.undo_removal(edit)?;
+                    return Err(outcome);
+                }
+                return Ok(());
+            }
+            Stage::Removed => {
+                if let Err(err) = result {
+                    self.undo_removal(edit)?;
+                    return Err(keyring_refusal(err));
+                }
+            }
         }
         let _ = log.write(Event::Harness, &edit.message);
+        if let Some(peer) = edit.peer {
+            self.instances.provider_keys.wait(peer);
+        }
         Ok(())
     }
 
     pub(in super::super) fn collect(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         let mut refresh = self.instances.provider_keys.collect();
-        if let Some((edit, result)) = self.instances.provider_keys.take_write() {
+        if let Some((edit, stage, result)) = self.instances.provider_keys.take_write() {
             let peer = edit.peer;
-            let rollback = edit.before.provider(&edit.id).is_none_or(|p| !p.needs_secret())
-                && edit
-                    .after
-                    .as_ref()
-                    .is_some_and(|next| next.provider(&edit.id).is_some_and(ProviderConfig::needs_secret));
-            let id = edit.id.clone();
-            let result = result.map_err(keyring_refusal).and_then(|()| {
-                let outcome = self.commit(edit, log);
-                if outcome.is_err() && rollback {
-                    self.instances.provider_keys.defer_removal(id);
-                }
-                outcome
-            });
-            match result {
-                Ok(()) => {
-                    if let Some(peer) = peer {
-                        self.instances.provider_keys.wait(peer);
-                    }
-                }
-                Err(outcome) => effects.push_outcome(peer, outcome),
+            if let Err(outcome) = self.finish_write(edit, stage, result, log) {
+                effects.push_outcome(peer, outcome);
             }
             refresh = true;
         }
@@ -448,14 +495,13 @@ impl<'a> Capabilities<'a> {
             );
         }
         let id = provider.id.clone();
-        let secret_name = provider.api_key_secret.clone();
         let mut next = prev.clone();
         next.providers.push(provider);
         if let Err(outcome) = validate_next(&next) {
             return outcome;
         }
         let message = format!("added Provider '{id}'");
-        if let (Some(value), Some(name)) = (api_key, secret_name) {
+        if let Some(value) = api_key {
             return self.submit(
                 Edit {
                     peer: Some(peer),
@@ -464,7 +510,7 @@ impl<'a> Capabilities<'a> {
                     after: Some(next),
                     message,
                 },
-                Change::Store { name, value },
+                Change::Store(value),
             );
         }
         if let Err(outcome) = self.save(next) {
@@ -513,7 +559,7 @@ impl<'a> Capabilities<'a> {
                     after: Some(next),
                     message,
                 },
-                Change::Remove,
+                Change::CheckRemoval,
             );
         }
         if let Err(outcome) = self.save(next) {
@@ -542,7 +588,7 @@ impl<'a> Capabilities<'a> {
                     after: Some(next),
                     message,
                 },
-                Change::Remove,
+                Change::CheckRemoval,
             );
         }
         if let Err(outcome) = self.save(next) {
@@ -582,7 +628,7 @@ impl<'a> Capabilities<'a> {
                 after,
                 message: format!("saved the API key for Provider '{id}'"),
             },
-            Change::Store { name, value },
+            Change::Store(value),
         )
     }
 
@@ -606,7 +652,7 @@ impl<'a> Capabilities<'a> {
                 after,
                 message: format!("removed the API key for Provider '{id}'"),
             },
-            Change::Remove,
+            Change::CheckRemoval,
         )
     }
 
