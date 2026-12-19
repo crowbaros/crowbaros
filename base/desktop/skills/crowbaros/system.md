@@ -73,18 +73,19 @@ Read the `import` report. Show the source, credits, inferred roles,
 skipped fields and sharing limits. For Omarchy, include the resolved
 commit when present, any skipped video wallpapers or extra pictures
 and the ignored app configs. Check `import.mapping` for v4 depth roles,
-`orange` on Number, `light_foreground` on Comment and legible `brown`
-on Punctuation. With `private-pictures`, imported
-pictures stay private. Check permission and keep the original scheme name
-and credits when sharing colors.
+`orange` on Number and legible `brown` on Punctuation. Comment follows
+Muted. With `private-pictures`, imported pictures stay private. Check
+permission and keep the original scheme name and credits when sharing colors.
 
 Use `crowbar theme drafts --colors "$id" --json` to review the saved
 roles. Open **Drafts** in Theme Studio to edit. To try the theme, use
 the returned draft ID and revision with
 `crowbar theme preview --draft "$id" --expected-revision "$revision" --json`.
-The preview lasts up to 30 seconds. Apply separately only after the
-person confirms the reviewed design, even if they asked to install it.
-End the preview, check the current revision with `crowbar appearance get --json`
+The preview lasts up to 30 seconds. To end it early, use the returned
+`trial_id` with `crowbar theme cancel "$trial" --json` in the same thread.
+Apply separately only after the person confirms the reviewed design,
+even if they asked to install it. Once the preview ends, check the
+current revision with `crowbar appearance get --json`
 and use `crowbar theme apply --draft "$id" --expected-revision "$revision" --expected-appearance "$appearance" --json`.
 If either revision changed, review again.
 

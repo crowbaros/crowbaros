@@ -189,14 +189,14 @@ offers a temporary preview and asks separately before applying.
    [credits](docs/assets/omarchy-credits.webp), inferred roles, skipped
    fields and export limits. **Edit colors** shows the individual roles
    and contrast checks. On v4 palettes, Elevated follows the direction
-   from Canvas to Surface, even on light themes. Look for `orange` on
-   Number, `light_foreground` on Comment and a readable `brown` on
-   Punctuation. Without `mode`, `light.mode` selects Light.
+   from Canvas to Surface, even on light themes. Comment follows Muted.
+   Look for `orange` on Number and a readable `brown` on Punctuation.
+   Without `mode`, `light.mode` selects Light.
 2. [Select a wallpaper](docs/assets/omarchy-pictures.webp) or keep the
    first one. Studio takes up to 16 compatible pictures from `backgrounds/`
    in filename order. **Skipped** counts extra pictures, videos and
    mismatched extensions. Studio ignores and reports executable bits
-   on the palette and pictures.
+   on the palette, light marker, license and pictures.
    A [theme without pictures](docs/assets/omarchy-paper.webp) opens on
    its canvas color. [Add a picture or generate one](#generate-a-wallpaper)
    if you like.

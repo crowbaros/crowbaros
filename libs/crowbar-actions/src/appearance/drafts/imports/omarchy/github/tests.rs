@@ -32,22 +32,25 @@ fn folder() -> Value {
 fn github_reads_only_selected_data_from_the_same_commit_and_keeps_the_preview_private() {
     let home = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
-    let mut palette = blob(FILE, COLORS.len());
-    palette["mode"] = json!("100755");
+    let executable = |name, size| {
+        let mut file = blob(name, size);
+        file["mode"] = json!("100755");
+        file
+    };
     let root = listing(&[
         blob("install.sh", 500),
         blob("hyprland.conf", 200),
         blob("preview.png", 200_000_000),
         folder(),
-        palette,
-        blob(MARKER, 0),
-        blob(LICENSE, NOTICE.len()),
+        executable(FILE, COLORS.len()),
+        executable(MARKER, 0),
+        executable(LICENSE, NOTICE.len()),
     ]);
     let mut art = (1..=17)
         .rev()
         .map(|n| blob(&format!("{n:02}.png"), ONE_BLUE_PIXEL_PNG.len()))
         .collect::<Vec<_>>();
-    art.push(blob("0 #雨%?.png", ONE_BLUE_PIXEL_PNG.len()));
+    art.push(executable("0 #雨%?.png", ONE_BLUE_PIXEL_PNG.len()));
     art.push(blob("a.webm", 1 << 30));
     art.push(blob("a.mp4", 1 << 30));
     art.push(blob("setup.sh", 500));
@@ -97,7 +100,10 @@ fn github_reads_only_selected_data_from_the_same_commit_and_keeps_the_preview_pr
     );
     assert_eq!(report["export"], "private-pictures");
     for label in [
-        "executable",
+        "Ignored executable bits on colors.toml",
+        "Ignored executable bits on light.mode",
+        "Ignored executable bits on LICENSE",
+        "Ignored executable bits on pictures (1)",
         "Video wallpapers (2)",
         "Beyond 16 wallpapers (2)",
         "app settings",
@@ -191,7 +197,8 @@ fn malformed_or_incomplete_metadata_and_unsafe_repository_entries_are_refused() 
     for (name, mode, kind, size) in [
         (FILE, "120000", "blob", 20),
         (MARKER, "120000", "blob", 1),
-        (LICENSE, "100755", "blob", 10),
+        (LICENSE, "120000", "blob", 10),
+        (LICENSE, "104755", "blob", 10),
         ("backgrounds", "160000", "commit", 1),
         ("a.png", "120000", "blob", 1),
         ("a.png", "040000", "tree", 1),

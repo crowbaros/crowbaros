@@ -89,8 +89,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn size(&self, limit: u64, allow_executable: bool) -> Result<u64, ActionError> {
-        if self.kind != "blob" || !(self.mode == "100644" || allow_executable && self.mode == "100755") {
+    fn size(&self, limit: u64) -> Result<u64, ActionError> {
+        if self.kind != "blob" || !matches!(self.mode.as_str(), "100644" | "100755") {
             return Err(invalid());
         }
         self.size
@@ -173,8 +173,8 @@ fn read(
     let tree = |id: &str| entries(&get(&format!("{api}/git/trees/{id}"), TREE, MAX_TREE)?);
     let root = tree(commit)?;
     let raw = format!("https://raw.githubusercontent.com/{project}/{commit}");
-    let file = |entry: &Entry, prefix: &str, limit, executable| {
-        let size = entry.size(limit, executable)?;
+    let file = |entry: &Entry, prefix: &str, limit| {
+        let size = entry.size(limit)?;
         if size == 0 {
             return Ok(Vec::new());
         }
@@ -187,14 +187,14 @@ fn read(
     let colors = root
         .get(Path::new(FILE))
         .ok_or_else(|| ActionError::invalid_input("This repository has no colors.toml."))?;
-    let bytes = file(colors, "", MAX_PALETTE, true)?;
+    let bytes = file(colors, "", MAX_PALETTE)?;
     let marker = root
         .get(Path::new(MARKER))
-        .map(|entry| entry.size(MAX_MARKER, false))
+        .map(|entry| entry.size(MAX_MARKER))
         .transpose()?;
     let notice = root
         .get(Path::new(LICENSE))
-        .map(|entry| file(entry, "", MAX_LICENSE, false))
+        .map(|entry| file(entry, "", MAX_LICENSE))
         .transpose()?;
     let mut palette = palette(
         &bytes,
@@ -202,7 +202,9 @@ fn read(
         Some(owner),
         marker.is_some(),
         notice.as_deref(),
-        colors.mode == "100755",
+        [FILE, MARKER, LICENSE]
+            .into_iter()
+            .filter(|name| root.get(Path::new(name)).is_some_and(|entry| entry.mode == "100755")),
     )?;
     let _ = write!(palette.source, " · GitHub {project} · {commit}");
     let folder = Path::new("backgrounds");
@@ -213,7 +215,7 @@ fn read(
     };
     backgrounds(&mut palette, folder, art.keys().cloned().collect(), |name, limit| {
         let entry = art.get(name).ok_or_else(invalid)?;
-        let bytes = file(entry, "backgrounds/", limit, true)?;
+        let bytes = file(entry, "backgrounds/", limit)?;
         let error = |_| ActionError::io("Cannot keep a private copy of the wallpaper.");
         let mut handle = tempfile::tempfile().map_err(error)?;
         handle.write_all(&bytes).map_err(error)?;

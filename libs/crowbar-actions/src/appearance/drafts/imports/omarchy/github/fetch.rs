@@ -91,6 +91,11 @@ fn receive(
         }
         body.extend_from_slice(&buffer[..n]);
     }
+    if body.ends_with(b"403") || body.ends_with(b"429") {
+        return Err(ActionError::unavailable(
+            "GitHub refused the request. Check that the repository is public or try again later if you hit a rate limit.",
+        ));
+    }
     if !body.ends_with(b"200") {
         return Err(unavailable());
     }
@@ -108,6 +113,11 @@ fn only_complete_success_bodies_fit_the_requested_bound() {
         receive(reader, 4, || Ok(()))
     };
     assert_eq!(read(b"\0bin200").unwrap(), b"\0bin");
+    for status in [b"403", b"429"] {
+        let error = read(status).unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::Unavailable);
+        assert!(error.message.contains("rate limit"));
+    }
     for response in [
         b"".as_slice(),
         b"2002",

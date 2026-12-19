@@ -1543,9 +1543,9 @@ checks for `light.mode` in the listing and skips scripts and app configs.
 The Omarchy reader derives a name from the folder or repository and
 fills missing credits from the owner and `LICENSE`. The requested draft
 name stays yours. Check `import.mapping` for v4 depth and syntax colors.
-Elevated follows the direction from Canvas to Surface. `light_foreground`
-supplies Comment, `orange` supplies Number and a legible `brown` supplies
-Punctuation. The first 16 compatible pictures in filename order stay
+Elevated follows the direction from Canvas to Surface. Comment follows
+Muted (`dark_foreground`), `orange` supplies Number and a legible `brown`
+supplies Punctuation. The first 16 compatible pictures in filename order stay
 private. `import.skipped` reports omitted pictures, video wallpapers,
 mismatched extensions and ignored executable bits.
 

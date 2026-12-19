@@ -714,10 +714,10 @@ Closing the import cancels the worker and discards any late result.
 The editor waits for a visual edit before starting desktop preview.
 
 All readers share file limits, public label and RGB validation and
-tone inference. Conversion starts no processes and makes no network
-requests or package installations. The readers open regular files
-without following links. The YAML and Ghostty readers read only the
-selected file. Importing a Ghostty theme never calls the terminal,
+tone inference. Only the GitHub reader starts a process or uses the
+network. Conversion runs offline and installs no packages. Local readers
+open regular files without following links. The YAML and Ghostty readers
+read only the selected file. Importing a Ghostty theme never calls the terminal,
 follows configuration references or writes managed colors.
 The Omarchy reader budgets the picture bytes before decoding and
 keeps an open handle, a thumbnail and a digest per picture. The

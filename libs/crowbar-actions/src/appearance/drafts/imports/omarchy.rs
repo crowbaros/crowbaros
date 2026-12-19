@@ -219,12 +219,7 @@ fn convert(
     });
     colors.line = ansi[8].unwrap_or_else(|| mix(canvas, text, 0.4));
     colors.details.selection = color(table, "selection")?.map(Rgb::from_color);
-    if let Some(value) = color(table, "light_foreground")? {
-        colors.details.comment = Some(Rgb::from_color(value));
-        mapped.push("light_foreground → Comment");
-    } else {
-        inferred.push("Comment".into());
-    }
+    inferred.push("Comment from Muted".into());
     if let Some(value) = color(table, "orange")? {
         colors.details.number = Some(Rgb::from_color(value));
         mapped.push("orange → Number");
@@ -347,7 +342,7 @@ fn palette(
     owner: Option<&str>,
     marker: bool,
     notice: Option<&[u8]>,
-    executable: bool,
+    executable: impl IntoIterator<Item = &'static str>,
 ) -> Result<Palette, ActionError> {
     let mut table = parse(bytes)?;
     let name = label(&mut table, "name")?.unwrap_or_else(|| display_name(slug));
@@ -358,8 +353,8 @@ fn palette(
     let mut skipped = table.keys().cloned().collect::<Vec<_>>();
     skipped.sort();
     skipped.push("All scripts and app settings".into());
-    if executable {
-        skipped.push("Ignored executable bits on colors.toml".into());
+    for file in executable {
+        skipped.push(format!("Ignored executable bits on {file}"));
     }
     Ok(Palette {
         source: format!("Omarchy · {name} · {FILE}"),
@@ -386,21 +381,29 @@ pub(super) fn read(path: &Path) -> Result<super::Draft, ActionError> {
     } else {
         return Err(malformed());
     };
-    let data = super::read(root, Path::new(FILE), MAX_PALETTE).map_err(|_| {
+    let mut executable = Vec::new();
+    let mut load = |name: &'static str, limit| {
+        let data = super::read(root, Path::new(name), limit)?;
+        if data.executable {
+            executable.push(name);
+        }
+        Ok::<_, crowbar_fs::ReadError>(data.bytes)
+    };
+    let bytes = load(FILE, MAX_PALETTE).map_err(|_| {
         ActionError::invalid_input("Choose a folder with a readable colors.toml up to 256 KiB, without links.")
     })?;
-    let optional = |name: &str, limit| match super::read(root, Path::new(name), limit) {
-        Ok(data) if !data.executable => Ok(Some(data.bytes)),
+    let mut optional = |name, limit| match load(name, limit) {
+        Ok(data) => Ok(Some(data)),
         Err(crowbar_fs::ReadError::NotFound(_)) => Ok(None),
-        _ => Err(invalid()),
+        Err(_) => Err(invalid()),
     };
     let mut palette = palette(
-        &data.bytes,
+        &bytes,
         root.file_name().and_then(|s| s.to_str()),
         None,
         optional(MARKER, MAX_MARKER)?.is_some(),
         optional(LICENSE, MAX_LICENSE)?.as_deref(),
-        data.executable,
+        executable,
     )?;
     let folder = root.join("backgrounds");
     backgrounds(&mut palette, &folder, super::entries(&folder)?, |name, limit| {

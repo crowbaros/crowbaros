@@ -158,7 +158,7 @@ fn omarchy(path: &Path) -> Result<Draft, crate::ActionError> {
 
 #[test]
 fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks() {
-    use crowbar_theme::{Appearance, relative_luminance};
+    use crowbar_theme::{Appearance, editing::Role, relative_luminance};
     let home = tempfile::tempdir().unwrap();
     for (slug, data, name, tone, number, comment, rising) in [
         (
@@ -167,7 +167,7 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
             "Bebop",
             Appearance::Dark,
             0xe07c3a,
-            0xefe3c8,
+            0x8c8473,
             true,
         ),
         (
@@ -176,7 +176,7 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
             "Harbor",
             Appearance::Light,
             0x9d4b25,
-            0x253631,
+            0x606c68,
             true,
         ),
         (
@@ -185,7 +185,7 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
             "Coffee Day",
             Appearance::Light,
             0xb35f38,
-            0x453528,
+            0x8a7a68,
             false,
         ),
     ] {
@@ -203,6 +203,7 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
         let c = draft.colors();
         assert_eq!(c.inks().number, number);
         assert_eq!(c.inks().comment, comment);
+        assert_eq!(draft.plan.follows(tone, Role::Comment), Some("Muted"));
         let [base, panel, raised] = [c.canvas, c.surface, c.surface_elevated].map(relative_luminance);
         assert!(if rising {
             base < panel && panel < raised
@@ -218,6 +219,8 @@ fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks()
         let mapping = report["mapping"]["desktop"].as_str().unwrap();
         assert!(mapping.contains("orange → Number"));
         assert!(!report["skipped"].as_str().unwrap().contains("orange"));
+        assert!(report["skipped"].as_str().unwrap().contains("light_foreground"));
+        assert!(report["inferred"].as_str().unwrap().contains("Comment"));
         if slug == "coffee-day" {
             assert_eq!(c.surface_elevated, 0xded2be);
             assert_eq!(c.inks().punctuation, 0x6b4227);
@@ -440,8 +443,12 @@ fn import_refuses_links_and_special_permissions_and_treats_execute_bits_as_data_
     fs::create_dir_all(&folder).unwrap();
     let file = root.join("colors.toml");
     let picture = folder.join("view.png");
+    let notice = root.join("LICENSE");
+    let marker = root.join("light.mode");
     fs::write(&file, CURRENT).unwrap();
     fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+    fs::write(&notice, "MIT License").unwrap();
+    fs::write(&marker, "").unwrap();
     let refused = || assert!(omarchy(&root).is_err());
     let alias = home.path().join("alias");
     symlink(&root, &alias).unwrap();
@@ -454,7 +461,7 @@ fn import_refuses_links_and_special_permissions_and_treats_execute_bits_as_data_
         assert!(omarchy(&path).is_err());
     }
     fs::remove_file(&alias).unwrap();
-    for path in [&file, &picture] {
+    for path in [&file, &picture, &notice, &marker] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         let draft = omarchy(&root).unwrap();
         assert_eq!(draft.pictures().len(), 1);

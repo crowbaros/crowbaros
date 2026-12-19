@@ -1123,6 +1123,7 @@ class Desktop(BuildFixture):
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$repository', '--json'],
             ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
             ['crowbar', 'theme', 'preview', '--draft', '$id', '--expected-revision', '$revision', '--json'],
+            ['crowbar', 'theme', 'cancel', '$trial', '--json'],
             ['crowbar', 'theme', 'apply', '--draft', '$id', '--expected-revision', '$revision',
              '--expected-appearance', '$appearance', '--json'],
         ])

@@ -258,6 +258,9 @@ Use `https://github.com/OWNER/REPO` for the default branch or append
 show it in the report. Import only the root palette, optional marker
 and license notice, and pictures directly inside `backgrounds/`. Ignore
 installers, hooks and app settings. Import never installs a package.
+The GitHub reader needs a direct HTTPS connection. It ignores proxy
+settings and personal credentials and never follows redirects. The root
+and `backgrounds/` listings must each fit 256 KiB and 64 entries.
 
 The palette is flat UTF-8 TOML up to 256 KiB with at most 128 fields. Use one
 assignment per line, simple keys of up to 32 ASCII letters, digits,
@@ -283,8 +286,9 @@ Other scalar settings contribute only their field names to the report.
   dark as Canvas or darker on a light palette, prefer a still darker
   `dark_background` or `darker_background` in that order. Otherwise
   derive Elevated without reversing the change in luminance.
-- `dark_foreground` (`dark_fg`) supplies Muted. Map `light_foreground`
-  to Comment and `orange` to Number. Use `brown` for Punctuation when
+- `dark_foreground` (`dark_fg`) supplies Muted. Comment stays linked to
+  Muted. Report the stronger `light_foreground` as skipped. Map `orange`
+  to Number. Use `brown` for Punctuation when
   it has at least 4.5:1 contrast against both Canvas and Surface.
   `selection` (`selection_background`) supplies Selection. Derive
   missing roles from the palette and list them for review. For
@@ -315,8 +319,8 @@ An absent folder or no matching pictures leaves an editable palette.
 A corrupt picture or a byte or decode limit violation stops the import.
 
 Read regular files only. Ignore and report ordinary executable bits on
-`colors.toml` and pictures. Reject symbolic links, extra hard links,
-special permission bits and executable markers or notices. Never run
+the palette, marker, license notice and pictures. Reject symbolic
+links, extra hard links and special permission bits. Never run
 anything from the theme. Omit imported pictures from portable exports.
 
 ### Base16 import

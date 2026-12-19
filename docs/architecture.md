@@ -485,8 +485,8 @@ Three callers reach the same action:
   new action reaches every harness with no change to Lever.
 
 An action that needs root sends a named act to the root helper, and the trust
-model above decides whether it runs. What an action reaches outside its own
-process is a port in the dispatch's context (`DispatchContext`, in
+model above decides whether it runs. The caller supplies services that
+depend on the host through ports in the dispatch's context (`DispatchContext`, in
 [`dispatch/`](../libs/crowbar-actions/src/dispatch/mod.rs)): Fulcrum's
 settings bridge (`FulcrumBridge`), Fulcrum's actions on windows
 (`WindowsPort`), the vendor-app installer (`VendorAppsPort`) and the
@@ -494,7 +494,10 @@ theme download and archive reader (`ThemePackagesPort`).
 `crowbar-vendor-apps` implements the last two above the actions library.
 The command supplies both. Theme Studio can install and review updates
 from local folders through the actions library without linking an HTTP
-client or archive reader.
+client or archive reader. For a public Omarchy theme, Studio and the
+command use the same [GitHub reader](appearance/architecture.md#local-color-imports)
+in `crowbar-actions`. It needs only the palette, its attribution and
+selected pictures, so it can skip release archives and the installer.
 
 The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
@@ -592,10 +595,9 @@ reference. The Files context action uses the normal app launcher with
 one local file. The editor takes that path, a file drop or a picker
 result through the same bounded decoder. For [color imports](appearance/architecture.md#local-color-imports)
 the editor and `theme create` use the reader in `crowbar-actions`.
-It also owns public Omarchy imports from GitHub. It runs Base's
-`curl` for bounded HTTPS reads of one revision, then uses the same
-conversion and image checks as a local import.
-It returns the editable palette, verified pictures and a report for
+The reader applies the same conversion and image checks to local themes
+and public Omarchy themes from GitHub. It returns the editable palette,
+verified pictures and a report for
 review. The color editor samples the local preview or the draft's own
 palette. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, locks, companion tones and correction proposals in
@@ -1707,6 +1709,12 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `crowbar-vendor-apps` and `crowbar-transfer` may use `ureq`. The installer
   fetches releases. The LocalSend engine registers with a nearby device
   over HTTPS, pins its certificate and disables proxies and redirects.
+- **Public Omarchy imports use Base's `curl`.** Only `crowbar-actions`
+  starts it, for bounded HTTPS reads from GitHub's API and raw file
+  host at one revision. The reader clears the environment, disables
+  user configuration and refuses redirects. This lets Theme Studio
+  preview individual files without linking an HTTP client, the installer
+  or its archive readers.
 - **Only `crowbar-transfer-service` links `crowbar-transfer`.** The engine
   takes Foundation crates for private files and the shared contract.
   The actions and desktop clients use the local socket. This keeps the
@@ -1885,7 +1893,7 @@ the programs a crate starts is
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
+  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
@@ -1893,6 +1901,7 @@ the programs a crate starts is
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
+  `curl` (`crowbar-actions`),
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `btrfs` (`base/helpers`), `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
