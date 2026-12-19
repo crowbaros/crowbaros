@@ -219,7 +219,7 @@ fn an_allowed_explicit_self_target_defers_without_running_a_second_harness() {
 
 #[test]
 fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_the_prompt() {
-    for change in ["model", "access", "limit", "folder", "turn", "stop", "none"] {
+    for change in ["model", "catalog", "access", "limit", "folder", "turn", "stop", "none"] {
         let revoke = change != "none";
         let mut rig = Rig::shared_id(CapabilityTarget::Provider {
             provider: "shared".into(),
@@ -268,7 +268,13 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
                     "gemini-4-neon"
                 }
                 .into(),
-                catalog: None,
+                catalog: (change != "catalog").then(|| ModelCatalog {
+                    supported: true,
+                    models: Vec::new(),
+                    efforts: Default::default(),
+                    default_model: Some("gemini-4-neon".into()),
+                    modes: Vec::new(),
+                }),
             });
             rig.read_replies();
             if change == "access" {
@@ -302,6 +308,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
         } else {
             rig.drive_image_run_to_prompt(&run_name, "draw");
             fs::write(output_dir.join("generated.png"), sample_png(8, 8)).unwrap();
+            rig.generated(&run_name);
             rig.harness.push_event(HarnessEvent::PromptFinished {
                 thread_id: run_name.clone(),
                 turn: 1,
@@ -324,7 +331,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
         assert_eq!(output.exists(), !revoke);
         if revoke {
             let expected = match change {
-                "model" | "turn" => "model",
+                "model" | "catalog" | "turn" => "model",
                 "stop" => "stopped",
                 _ => "changed",
             };

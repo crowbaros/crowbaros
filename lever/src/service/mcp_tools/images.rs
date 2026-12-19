@@ -175,6 +175,7 @@ impl PendingImage {
 
 impl Service {
     pub(in crate::service) fn stop_thread_images(&mut self, thread: &str, reason: &str) -> Vec<Broadcast> {
+        self.cancel_image_checks(Some(thread), None, None, reason);
         self.cancel_native_images(thread, None, None, reason);
         let cancelled = self.pending_actions.cancel_thread_images(thread, reason);
         self.reply_later_all(cancelled);
@@ -182,6 +183,7 @@ impl Service {
     }
 
     pub(in crate::service) fn stop_subagent_images(&mut self, thread: &str, subagent: &str) -> Vec<Broadcast> {
+        self.cancel_image_checks(Some(thread), None, Some(subagent), "The subagent stopped.");
         self.cancel_native_images(thread, None, Some(subagent), "The subagent stopped.");
         let cancelled = self.pending_actions.cancel_subagent_images(thread, subagent);
         self.reply_later_all(cancelled);
@@ -318,12 +320,26 @@ impl Service {
         true
     }
 
-    pub(in crate::service) fn cancel_image_checks(&mut self, thread: Option<&str>, turn: Option<u64>, reason: &str) {
+    pub(in crate::service) fn cancel_image_checks(
+        &mut self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        subagent: Option<&str>,
+        reason: &str,
+    ) {
         let peers = self
             .mcp
-            .checking_images()
-            .filter(|(_, tid, number)| thread.is_none_or(|t| t == *tid) && turn.is_none_or(|n| n == *number))
-            .map(|(peer, _, _)| peer)
+            .image_checks
+            .iter()
+            .filter_map(|(&peer, check)| {
+                let ImageCheck::Generate { call, .. } = check else {
+                    return None;
+                };
+                (thread.is_none_or(|id| id == call.thread)
+                    && turn.is_none_or(|n| n == call.turn)
+                    && subagent.is_none_or(|id| Some(id) == call.subagent.as_deref()))
+                .then_some(peer)
+            })
             .collect::<Vec<_>>();
         for peer_id in peers {
             self.mcp.image_checks.remove(&peer_id);

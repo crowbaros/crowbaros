@@ -1090,6 +1090,7 @@ impl Service {
     /// and tells each tool that waits on one why.
     fn cancel_turn_work(&mut self, thread_id: &str, turn: u64, capture_why: &str, action_why: &str) {
         self.captures.cancel_for_turn(thread_id, Some(turn), capture_why);
+        self.cancel_image_checks(Some(thread_id), Some(turn), None, action_why);
         let cancelled_images = self.titles.cancel_turn_images(thread_id, turn, action_why);
         self.reply_later_all(cancelled_images);
         let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);

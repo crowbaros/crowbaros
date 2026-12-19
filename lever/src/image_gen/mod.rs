@@ -69,7 +69,9 @@ impl ImageGenErrorKind {
             Self::NoInstance => "Choose a configured image generator in Lever Settings.",
             Self::Locked => "Unlock the desktop keyring to use this image generator.",
             Self::KeyringError => "Check the API key in Lever Settings.",
-            Self::Refused => "Check the selected image generator and its settings.",
+            Self::Refused => {
+                "Image generation was refused. Check whether the project, generator or key availability changed."
+            }
             Self::Unsupported => "This generator does not support the requested image options.",
             Self::Cancelled => "Image generation was stopped.",
             Self::ProviderError => "The Provider did not return a usable image. Check the service and Model.",

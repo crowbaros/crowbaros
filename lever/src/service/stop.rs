@@ -18,7 +18,7 @@ impl Service {
         self.cancel_reviews(None, None);
         self.cancel_launches(None, None);
         self.cancel_all_capabilities();
-        self.cancel_image_checks(None, None, "Image generation was stopped.");
+        self.cancel_image_checks(None, None, None, "Image generation was stopped.");
         self.cancel_all_image_gen(log);
         let mut broadcasts = self.cancel_thread_actions(log);
         self.stop_project_actions(None, None);
@@ -59,7 +59,7 @@ impl Service {
 
     fn cancel_image_gen_for_thread(&mut self, thread: &str, turn: Option<u64>, log: &mut Log) {
         let reason = "Image generation was stopped.";
-        self.cancel_image_checks(Some(thread), turn, reason);
+        self.cancel_image_checks(Some(thread), turn, None, reason);
         self.cancel_image_gen_for_thread_with_reason(thread, turn, reason, log);
     }
 
