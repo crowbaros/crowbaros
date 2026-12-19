@@ -399,7 +399,9 @@ name is bold.
 
 **Custom** opens a six-digit hex field and an OKLCH picker. A custom
 accent set on the [command line](../../libs/crowbar-actions/README.md#personal-accents)
-opens here too. Drag up for more lightness or right for more chroma.
+opens here too. Opening the field leaves your choices alone. Typing
+the displayed hex value sets it for this theme, even when the color
+comes from a lock. Drag up for more lightness or right for more chroma.
 The muted area lies beyond sRGB. The line marks the contrast limit
 against the theme's surfaces. Tab to the hue strip to change hue.
 If a different hue or lightness limits chroma, moving back restores it.

@@ -829,6 +829,40 @@ fn cli_accents_open_with_their_own_color_and_a_cross_theme_lock_stays_independen
 }
 
 #[gpui::test]
+fn typing_the_displayed_hex_sets_a_local_choice_even_when_it_matches_the_lock(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    let initial = hex_entry(cx);
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.dirty()));
+    replace_hex(cx, &initial);
+    source(cx, "#49d7e8 · This theme");
+    click_control(cx, Role::Switch, "Lock across themes");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    keypress(cx, "ctrl-i");
+    keypress(cx, "ctrl-i");
+    assert_eq!(hex_entry(cx), initial);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: #ff8c42")
+            .is_some()
+    );
+    replace_hex(cx, &initial);
+    click_control(cx, Role::Switch, "Lock across themes");
+    source(cx, "#49d7e8 · This theme");
+    keypress(cx, "ctrl-s");
+    assert_eq!(
+        appearance::get(&paths).unwrap().theme_accent.unwrap().to_string(),
+        initial
+    );
+}
+
+#[gpui::test]
 fn custom_hex_entry_works_under_studio_mode_and_high_contrast(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);

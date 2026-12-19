@@ -12,6 +12,7 @@ struct Session {
     original: Option<Accent>,
     color: Accent,
     valid: bool,
+    syncing_field: bool,
     before_drag: Option<(Accent, String)>,
 }
 
@@ -77,12 +78,15 @@ impl Custom {
                 TextInputEvent::Changed => {
                     let parsed = field.read(cx).text().parse::<Accent>();
                     session.valid = parsed.is_ok();
+                    if std::mem::take(&mut session.syncing_field) {
+                        cx.notify();
+                        return;
+                    }
                     match parsed {
-                        Ok(value) if value != session.color => {
+                        Ok(value) => {
                             controls.custom.commit(value, &mut page.state);
                             this.close_guard.keep_editing();
                         }
-                        Ok(_) => (),
                         Err(_) => {
                             session.restore(&mut page.state);
                             if let Some(color) = picked_color(&page.state) {
@@ -131,6 +135,7 @@ impl Custom {
             original: state.accents(state.chosen_design()).adjustment,
             color,
             valid: true,
+            syncing_field: true,
             before_drag: None,
         });
         self.input
@@ -208,8 +213,14 @@ impl Custom {
                 return;
             }
         };
-        custom.input.update(cx, |field, cx| field.set_text(value, cx));
+        custom.sync_field(value, cx);
         cx.notify();
+    }
+
+    fn sync_field(&mut self, value: String, cx: &mut Context<Settings>) {
+        let Some(session) = &mut self.session else { return };
+        session.syncing_field = true;
+        self.input.update(cx, |field, cx| field.set_text(value, cx));
     }
 
     fn revert_drag(&mut self, state: &mut AppearanceState, cx: &mut Context<Settings>) {
@@ -218,7 +229,7 @@ impl Custom {
             && let Some((color, text)) = session.before_drag.take()
         {
             session.color = color;
-            self.input.update(cx, |field, cx| field.set_text(text, cx));
+            self.sync_field(text, cx);
         }
         cx.notify();
     }
