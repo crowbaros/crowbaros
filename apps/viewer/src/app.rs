@@ -126,6 +126,10 @@ impl Viewer {
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
+        });
         s.focus.focus(w, cx);
         if let Some(path) = path {
             s.open(path, cx);

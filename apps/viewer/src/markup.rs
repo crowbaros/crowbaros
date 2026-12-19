@@ -40,6 +40,12 @@ fn canvas(w: &Window) -> Canvas {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Discard {
+    LeaveMarkup,
+    CloseWindow,
+}
+
 pub(crate) struct Markup {
     editor: Editor<Entity<TextInput>>,
     preview: Arc<RenderImage>,
@@ -48,7 +54,7 @@ pub(crate) struct Markup {
     region: Option<Region>,
     rendering: bool,
     dirty: bool,
-    discard: bool,
+    discard: Option<Discard>,
     request: QuoteRequest,
 }
 
@@ -75,9 +81,14 @@ impl Markup {
             selecting: false,
             rendering: false,
             dirty: false,
-            discard: false,
+            discard: None,
             request,
         })
+    }
+
+    fn edited(&self) -> bool {
+        let picture = &self.editor.document.picture;
+        *picture != Picture::new(picture.source.clone(), FONT)
     }
 
     fn selection(&self) -> Option<PixelRect> {
@@ -259,7 +270,7 @@ impl Viewer {
             self.status = "Drag across the image to select a region.".into();
             cx.notify();
             return;
-        } else if !m.editor.document.can_undo() {
+        } else if !m.edited() {
             self.quote_visible(cx);
             return;
         }

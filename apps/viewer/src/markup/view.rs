@@ -91,7 +91,7 @@ impl Viewer {
 
     fn markup_tools(&self, m: &Markup, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let enabled = !self.busy && !m.discard && m.editor.label.is_none();
+        let enabled = !self.busy && m.discard.is_none() && m.editor.label.is_none();
         let toolbar = div()
             .flex()
             .flex_none()
@@ -100,6 +100,9 @@ impl Viewer {
             .gap(px(3.))
             .h(px(TOOLS_HEIGHT))
             .bg(rgb(p.surface));
+        if m.discard.is_some() {
+            return toolbar;
+        }
         if let Some(label) = &m.editor.label {
             return toolbar
                 .child(div().w(px(360.)).child(label.input.clone()))
@@ -190,7 +193,7 @@ impl Viewer {
             .px_3()
             .h(px(FOOT_HEIGHT))
             .bg(rgb(p.surface));
-        if m.discard {
+        if m.discard.is_some() {
             return row
                 .justify_center()
                 .child("Discard these edits?")
@@ -200,7 +203,7 @@ impl Viewer {
                 )
                 .child(
                     self.markup_button("Discard", w)
-                        .on_click(cx.listener(|s, _, w, cx| s.close_markup(w, cx))),
+                        .on_click(cx.listener(|s, _, w, cx| s.discard_edits(w, cx))),
                 );
         }
         let status = if !self.status.is_empty() {
@@ -272,6 +275,12 @@ impl Viewer {
 
     pub(crate) fn render_markup(&self, m: &Markup, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let weak = cx.weak_entity();
+        let controls = crowbar_ui::window_controls(p, w, move |w, cx| {
+            if weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true) {
+                w.remove_window();
+            }
+        });
         let mut viewport = m.editor.viewport(canvas(w));
         viewport.origin.y -= canvas_top(w);
         let picture = rect(viewport.origin, viewport.size())
@@ -303,7 +312,7 @@ impl Viewer {
             .on_key_down(cx.listener(Self::markup_key))
             .child(crowbar_ui::titlebar(
                 "Markup",
-                crowbar_ui::window_controls(p, w, |w, _| w.remove_window()).focus(&self.window_controls_focus),
+                controls.focus(&self.window_controls_focus),
                 p,
             ))
             .child(self.markup_tools(m, w, cx))

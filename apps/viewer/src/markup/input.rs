@@ -55,7 +55,7 @@ impl Markup {
 impl Viewer {
     pub(super) fn pick_tool(&mut self, tool: Option<Tool>, cx: &mut Context<Self>) {
         let Some(m) = &mut self.markup else { return };
-        if self.busy || m.editor.label.is_some() || m.editor.dragging() || m.discard {
+        if self.busy || m.editor.label.is_some() || m.editor.dragging() || m.discard.is_some() {
             return;
         }
         m.lasso = tool.is_none();
@@ -68,7 +68,7 @@ impl Viewer {
 
     pub(super) fn markup_down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &mut self.markup else { return };
-        if self.busy || m.discard || m.editor.label.is_some() {
+        if self.busy || m.discard.is_some() || m.editor.label.is_some() {
             return;
         }
         self.focus.focus(w, cx);
@@ -207,13 +207,44 @@ impl Viewer {
         self.redraw_markup(cx);
     }
 
+    pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(m) = &mut self.markup else { return true };
+        if self.busy
+            || m.editor.dragging()
+            || m.selecting
+            || m.editor
+                .label
+                .as_ref()
+                .is_some_and(|label| label.input.read(cx).is_composing())
+        {
+            return false;
+        }
+        if !m.edited() && m.editor.label.is_none() {
+            return true;
+        }
+        m.discard = Some(Discard::CloseWindow);
+        self.focus.focus(w, cx);
+        cx.notify();
+        false
+    }
+
+    pub(super) fn discard_edits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.markup.as_ref().and_then(|m| m.discard) {
+            Some(Discard::CloseWindow) => w.remove_window(),
+            Some(Discard::LeaveMarkup) => self.close_markup(w, cx),
+            None => {}
+        }
+    }
+
     pub(super) fn dismiss_markup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &mut self.markup else { return };
         if self.busy {
             return;
         }
-        if m.discard {
-            m.discard = false;
+        if m.discard.take().is_some() {
+            if let Some(label) = &m.editor.label {
+                w.focus(&label.input.focus_handle(cx), cx);
+            }
         } else if m.editor.label.is_some() {
             return self.finish_label(false, w, cx);
         } else if m.editor.dragging() {
@@ -222,8 +253,8 @@ impl Viewer {
         } else if m.region.take().is_some() || m.editor.selected.take().is_some() {
             m.selecting = false;
             self.status.clear();
-        } else if m.editor.document.can_undo() {
-            m.discard = true;
+        } else if m.edited() {
+            m.discard = Some(Discard::LeaveMarkup);
         } else {
             return self.close_markup(w, cx);
         }
@@ -239,9 +270,13 @@ impl Viewer {
         let mods = event.keystroke.modifiers;
         if key == "escape" && !event.is_held {
             self.dismiss_markup(w, cx);
-        } else if m.discard {
+        } else if m.discard.is_some() {
             if key == "enter" && !event.is_held {
-                self.close_markup(w, cx);
+                self.discard_edits(w, cx);
+            }
+        } else if mods.control && key == "q" && !event.is_held {
+            if self.may_close(w, cx) {
+                w.remove_window();
             }
         } else if m.editor.label.is_some() {
             if key == "enter" && !event.is_held {

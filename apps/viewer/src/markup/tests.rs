@@ -185,3 +185,79 @@ fn area_selection_can_be_adjusted_from_the_keyboard_and_empty_gestures_do_nothin
     win.run_until_parked();
     assert!(viewer.read_with(win, |v, _| v.markup.is_none()));
 }
+
+#[gpui::test]
+fn closing_protects_open_labels_and_unsaved_marks(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.png");
+    image::RgbaImage::new(320, 200).save(&path).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-e");
+    win.run_until_parked();
+    win.simulate_keystrokes("t");
+    let center = win.update(|w, _| {
+        let p = canvas(w).center;
+        point(px(p.x), px(p.y))
+    });
+    win.simulate_click(center, Default::default());
+    win.run_until_parked();
+    win.simulate_input("First");
+    win.run_until_parked();
+    assert!(!win.simulate_close());
+    win.run_until_parked();
+    let confirming = |win: &mut gpui::VisualTestContext| {
+        crowbar_ui::assert_window_tree(win)
+            .find(gpui::Role::Button, "Keep editing")
+            .is_some()
+    };
+    assert!(confirming(win));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.simulate_input(" pass");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let m = v.markup.as_ref().unwrap();
+        let crowbar_markup::Shape::Text { text, .. } = &m.editor.picture().layers[0].shape else {
+            panic!("label expected");
+        };
+        assert_eq!(text.as_ref(), "First pass");
+    });
+    assert!(!win.simulate_close());
+    win.run_until_parked();
+    assert!(confirming(win));
+    win.simulate_keystrokes("escape ctrl-q");
+    win.run_until_parked();
+    assert!(confirming(win));
+    win.simulate_keystrokes("escape ctrl-z");
+    win.run_until_parked();
+    assert!(win.simulate_close());
+}
+
+#[test]
+fn exhausting_the_undo_history_keeps_the_remaining_redaction_in_the_quote() {
+    let request = quote::document("com.crowbaros.Viewer", Some(Path::new("/work/photo.png")), None, None).unwrap();
+    let raster = Raster::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
+    let mut m = Markup::new(raster, request, false).unwrap();
+    assert!(!m.edited());
+    let doc = &mut m.editor.document;
+    for i in 0..65 {
+        let mut next = doc.picture.clone();
+        next.layers.push(crowbar_markup::Mark {
+            shape: crowbar_markup::Shape::Redact { mosaic: false },
+            start: Pt::zero(),
+            end: Pt::from_xy(10., 10. + i as f32 / 32.),
+            color: 0x000000,
+            width: 2.,
+        });
+        doc.commit(next);
+    }
+    while doc.can_undo() {
+        doc.undo();
+    }
+    assert!(m.edited());
+    let QuoteRequest::Submit { images, .. } = visual_quote(m.request, m.editor.document.picture).unwrap();
+    assert_eq!(images.len(), 1);
+}
