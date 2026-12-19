@@ -37,6 +37,36 @@ pub(super) fn on_accent(accent: u32) -> u32 {
     if contrast_ratio(0, accent) >= 4.5 { 0 } else { 0xffffff }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LinkedFocus {
+    accent: u32,
+    line: u32,
+    surfaces: [u32; 3],
+    selection: Option<Rgb>,
+    fallback: u32,
+}
+
+impl LinkedFocus {
+    pub(super) fn new(colors: &ThemeColors, fallback: u32) -> Self {
+        Self {
+            accent: colors.accent,
+            line: colors.line,
+            surfaces: [colors.canvas, colors.surface, colors.surface_elevated],
+            selection: colors.details.selection,
+            fallback,
+        }
+    }
+
+    pub(super) fn initial(&self, text: u32) -> u32 {
+        mix(self.accent, text, 0.2)
+    }
+
+    pub(super) fn resolve(&self, initial: u32) -> u32 {
+        crate::accessibility::focus_ink(ensure_contrast(initial, self.line, 3.), &self.surfaces, self.selection)
+            .unwrap_or(self.fallback)
+    }
+}
+
 fn opposite(tone: Appearance) -> Appearance {
     if tone.is_dark() {
         Appearance::Light
@@ -200,14 +230,8 @@ impl ColorPlan {
                 colors.on_accent = on_accent(colors.accent);
             }
             if linked(Role::Focus) {
-                let target = mix(colors.accent, colors.text, 0.2);
-                let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
-                colors.focus = crate::accessibility::focus_ink(
-                    ensure_contrast(target, colors.line, 3.),
-                    &surfaces,
-                    colors.details.selection,
-                )
-                .unwrap_or(base.focus);
+                let focus = LinkedFocus::new(&colors, base.focus);
+                colors.focus = focus.resolve(focus.initial(colors.text));
             }
         }
         for (source, first, bright) in [

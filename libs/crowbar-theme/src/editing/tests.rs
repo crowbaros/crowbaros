@@ -229,3 +229,30 @@ fn the_guide_recalculates_automatic_button_fills_for_new_button_text() {
         ContrastTargets::role(&colors, Role::OnAccent, Vision::Standard)
     );
 }
+
+#[test]
+fn selected_rows_follow_the_focus_tint_derived_from_custom_accent_and_text() {
+    use Appearance::Dark;
+    let base = builtin::nullkeel_dark().colors;
+    let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
+    for (accent, text) in [(0xa2385d, 0x1fcd3c), (0x640132, 0x27c542)] {
+        let mut plan = ColorPlan::default();
+        plan.set(Dark, Role::Accent, Rgb::from_color(accent)).unwrap();
+        let mut trial = plan.clone();
+        trial.set(Dark, Role::Text, Rgb::from_color(text)).unwrap();
+        for vision in Vision::ALL {
+            let targets = plan.contrast_targets(Dark, Role::Text, vision, resolve);
+            let actual = measurements(&resolve(&trial))
+                .into_iter()
+                .filter(|pair| pair.uses(Role::Text))
+                .all(|pair| pair.simulate(vision).passes());
+            assert_eq!(targets.passes(text), actual, "{vision:?} {accent:06x} {text:06x}");
+            assert_eq!(targets, trial.contrast_targets(Dark, Role::Text, vision, resolve));
+            let plane = ColorPlane::render(19, 13, 140., &targets);
+            for (pixel, &passes) in plane.rgba.as_chunks::<4>().0.iter().zip(&plane.passes) {
+                let [r, g, b, _] = *pixel;
+                assert_eq!(passes, targets.passes(from_rgb(r, g, b)));
+            }
+        }
+    }
+}
