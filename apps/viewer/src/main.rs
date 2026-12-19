@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod animation;
 mod app;
 mod handoff;
 mod image_document;
@@ -73,6 +74,9 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        TogglePlayback,
+        NextFrame,
+        PreviousFrame,
         NextMatch,
         PreviousMatch,
         Confirm,
@@ -359,6 +363,85 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_animated_gif_plays_pauses_and_steps_frames(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Spinner.gif");
+        {
+            let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for color in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]] {
+                let buffer = image::RgbaImage::from_pixel(6, 4, image::Rgba(color));
+                let delay = image::Delay::from_numer_denom_ms(100, 1);
+                encoder
+                    .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let s = view.read(cx);
+                let playback = s.playback.expect("a GIF with three frames animates");
+                (
+                    playback.frame(),
+                    playback.playing(),
+                    s.raster.as_ref().unwrap().image.clone(),
+                )
+            })
+        };
+        let (frame, playing, first) = state(cx);
+        assert_eq!((frame, playing), (0, true));
+
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let (frame, playing, second) = state(cx);
+        assert_eq!((frame, playing), (1, true));
+        assert!(!Arc::ptr_eq(&first, &second), "the next frame is drawn");
+
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 1, "a paused animation keeps its frame");
+        assert!(!state(cx).1);
+
+        cx.simulate_keystrokes(". .");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 0, "stepping wraps past the last frame");
+        cx.simulate_keystrokes(",");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 2);
+        cx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            let raster = s.raster.as_ref().unwrap();
+            assert_eq!(
+                (raster.width, raster.height),
+                (4, 6),
+                "rotation keeps the stepped frame"
+            );
+            assert_eq!(s.playback.unwrap().frame(), 2);
+        });
+
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, true, state(cx).2));
+
+        cx.simulate_keystrokes("ctrl-i");
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            let Some(app::Document::Image(loaded, _, _)) = &s.document else {
+                panic!("an image is open");
+            };
+            assert!(loaded.metadata.iter().any(|(k, v)| k == "Frames" && v == "3"));
+        });
+    }
+
+    #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_viewer(cx: &mut gpui::TestAppContext) {
         use std::io::Write;
@@ -399,11 +482,12 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            animation: None,
         };
-        let rotated = rotated_pixels(&loaded, 1).unwrap();
+        let rotated = rotated_pixels(&loaded, 0, 1).unwrap();
         assert_eq!(rotated.dimensions(), (1, 2));
         assert_eq!(rotated.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(rotated.get_pixel(0, 1).0, [0, 0, 255, 255]);
-        assert_eq!(rotated_pixels(&loaded, 4).unwrap().into_raw(), loaded.rgba);
+        assert_eq!(rotated_pixels(&loaded, 0, 4).unwrap().into_raw(), loaded.rgba);
     }
 }

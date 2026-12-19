@@ -1045,6 +1045,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &ToggleChrome, _, cx| s.toggle_chrome(cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
             .on_action(cx.listener(|s, _: &Shortcuts, _, cx| s.toggle_sheet(cx)))
+            .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| s.toggle_playback(cx)))
+            .on_action(cx.listener(|s, _: &NextFrame, _, cx| s.step_frame(true, cx)))
+            .on_action(cx.listener(|s, _: &PreviousFrame, _, cx| s.step_frame(false, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
                 if s.text_page == Some(s.page) && !s.page_text.trim().is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(s.page_text.clone()));
@@ -1213,6 +1216,27 @@ impl Render for Viewer {
                                     )
                                     .aria_keyshortcuts("Control+Shift+A")
                                     .mr_2(),
+                                )
+                        })
+                        .when_some(self.playback, |footer, playback| {
+                            footer
+                                .child(
+                                    self.button(
+                                        "playback",
+                                        if playback.playing() { "Pause" } else { "Play" },
+                                        TogglePlayback,
+                                        true,
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Space")
+                                    .mr_1(),
+                                )
+                                .child(
+                                    div()
+                                        .mr_3()
+                                        .font(p.mono.font())
+                                        .text_size(p.mono.px(12.))
+                                        .child(format!("{} / {}", playback.frame() + 1, playback.count())),
                                 )
                         })
                         .when(has && !pdf, |footer| {

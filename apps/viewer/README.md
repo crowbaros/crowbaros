@@ -3,7 +3,7 @@
 Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens an image or PDF in a
 native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
-PNG, JPEG, WebP, BMP, TIFF, SVG, and PDF files.
+PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, and PDF files.
 
 Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
@@ -30,7 +30,12 @@ picture or page remains. `F` or a double-click enters fullscreen, which is
 also chrome-free. `Esc` closes one layer at a time: the shortcut sheet, a
 prompt, fullscreen, then hidden chrome. While the footer is hidden, zoom,
 position and outcomes such as a copy or a pinned wallpaper appear briefly in
-a small notice at the bottom. A mouse wheel zooms a picture around the
+a small notice at the bottom.
+
+Animated GIF and WebP pictures play when they open. `Space` plays or pauses,
+and `.` and `,` step one frame forward or back, which also pauses. The
+footer shows the frame, and the frame stays as you rotate, copy or pin it.
+A mouse wheel zooms a picture around the
 pointer, as does a pinch. A trackpad scroll pans it, and Ctrl+wheel zooms
 PDF pages. `?` lists every shortcut.
 
@@ -81,6 +86,8 @@ a field or a button has focus.
 | Up / Down | Scroll a PDF up or down |
 | N / P | Next / previous sibling image or PDF page |
 | Home / End | First / last sibling image or PDF page |
+| Space | Play or pause an animation |
+| . / , | Next / previous animation frame |
 | I or Ctrl+I | Show or hide Image tools |
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
@@ -185,7 +192,10 @@ records the passing full desktop run and its captures and recordings.
 ## Image limits
 
 Raster images are limited to 64 MiB on disk, 40 megapixels, 16,384 pixels on
-either side, and 160 MiB of native decoded pixels. Dimensions must be readable
+either side, and 160 MiB of native decoded pixels. An animation keeps every
+decoded frame within the same 40 megapixel budget and at most 2,000 frames;
+one with more is refused rather than cut short. Delays under 20 ms play at
+100 ms, as browsers do. Dimensions must be readable
 within the first 256 KiB before decoding begins. SVGs are limited to 4 MiB,
 20,000 drawing nodes, 200,000 path segments, and 128 nested groups, with the
 same final canvas size limits. Simple vectors, gradients, and text work.

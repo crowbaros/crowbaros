@@ -5,8 +5,8 @@ use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS, Status};
 
 /// Reduce before rotating so even a large source needs only one bounded output.
-fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String> {
-    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, image.rgba.as_slice())
+fn normalized(image: &LoadedImage, frame: usize, turns: u8) -> Result<image::RgbaImage, String> {
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, image.frame(frame))
         .ok_or("The image has invalid dimensions")?;
     if image.width == 0 || image.height == 0 {
         return Err("The image is empty".into());
@@ -25,15 +25,17 @@ fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String
     })
 }
 
-pub(crate) fn change(shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
+pub(crate) type Photo<'a> = (&'a LoadedImage, usize, u8);
+
+pub(crate) fn change(shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
     let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
     change_in(&paths, shown, photo)
 }
 
-fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
+fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
     let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
-    if let Some((image, turns)) = photo {
-        let pixels = normalized(image, turns)?;
+    if let Some((image, frame, turns)) = photo {
+        let pixels = normalized(image, frame, turns)?;
         appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
             .map_err(|e| e.to_string())
     } else {
@@ -59,7 +61,7 @@ mod tests {
             .display_appearance()
             .map_err(|e| e.to_string())?
             .wallpaper_status();
-        change_in(paths, shown, Some((image, turns)))
+        change_in(paths, shown, Some((image, 0, turns)))
     }
 
     fn example() -> LoadedImage {
@@ -68,6 +70,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            animation: None,
         }
     }
     #[test]
@@ -156,8 +159,24 @@ mod tests {
             height: 600,
             rgba: vec![128; 8192 * 600 * 4],
             metadata: vec![],
+            animation: None,
         };
-        let output = normalized(&source, 1).unwrap();
+        let output = normalized(&source, 0, 1).unwrap();
+        let animated = LoadedImage {
+            animation: Some(crate::animation::Animation {
+                width: 2,
+                height: 1,
+                frames: [[255, 0, 0, 255], [0, 0, 255, 255]]
+                    .map(|pixel| crate::animation::Frame {
+                        rgba: pixel.repeat(2),
+                        delay: std::time::Duration::from_millis(100),
+                    })
+                    .into(),
+            }),
+            ..example()
+        };
+        assert_eq!(normalized(&animated, 1, 0).unwrap().get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert_eq!(normalized(&animated, 0, 0).unwrap().get_pixel(1, 0).0, [255, 0, 0, 255]);
         assert!(output.width().max(output.height()) <= MAX_EDGE);
         assert!(u64::from(output.width()) * u64::from(output.height()) <= MAX_PIXELS);
     }

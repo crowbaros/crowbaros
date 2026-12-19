@@ -55,6 +55,9 @@ pub(crate) enum Command {
     ToggleFullscreen,
     Shortcuts,
     FindInField,
+    TogglePlayback,
+    NextFrame,
+    PreviousFrame,
 }
 
 pub(crate) struct Shortcut {
@@ -156,6 +159,21 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     hidden(&["left"], PLAIN, Command::Previous),
     key(&["down"], PLAIN, Command::PanDown, "Up / Down", "Pan a PDF"),
     hidden(&["up"], PLAIN, Command::PanUp),
+    key(
+        &["space"],
+        ON_CANVAS,
+        Command::TogglePlayback,
+        "Space",
+        "Play or pause an animation",
+    ),
+    key(
+        &["."],
+        ON_CANVAS,
+        Command::NextFrame,
+        ". / ,",
+        "Next / previous animation frame",
+    ),
+    hidden(&[","], ON_CANVAS, Command::PreviousFrame),
     key(&["home"], ON_CANVAS, Command::First, "Home", "First picture or page"),
     key(&["end"], ON_CANVAS, Command::Last, "End", "Last picture or page"),
     key(&["ctrl-o"], ANYWHERE, Command::Open, "Ctrl+O", "Open a picture or PDF"),
@@ -324,6 +342,9 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::ToggleChrome => KeyBinding::new(key, ToggleChrome, context),
         Command::ToggleFullscreen => KeyBinding::new(key, ToggleFullscreen, context),
         Command::Shortcuts => KeyBinding::new(key, Shortcuts, context),
+        Command::TogglePlayback => KeyBinding::new(key, TogglePlayback, context),
+        Command::NextFrame => KeyBinding::new(key, NextFrame, context),
+        Command::PreviousFrame => KeyBinding::new(key, PreviousFrame, context),
     }
 }
 
@@ -337,6 +358,19 @@ mod tests {
         let stroke = Keystroke::parse(key).unwrap();
         let modified = stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform;
         !modified && (stroke.key.chars().count() == 1 || matches!(stroke.key.as_str(), "space" | "tab"))
+    }
+
+    fn sheet_label(key: &str) -> String {
+        match key {
+            "tab" => "Tab".into(),
+            "space" => "Space".into(),
+            "escape" => "Esc".into(),
+            "home" => "Home".into(),
+            "end" => "End".into(),
+            "shift-r" => "Shift+R".into(),
+            single if single.chars().count() == 1 => single.to_uppercase(),
+            other => other.into(),
+        }
     }
 
     #[test]
@@ -373,9 +407,20 @@ mod tests {
 
     #[test]
     fn the_sheet_lists_every_single_key() {
+        let shown = SHORTCUTS
+            .iter()
+            .filter_map(|shortcut| shortcut.row.map(|(keys, _)| keys))
+            .collect::<Vec<_>>();
         for shortcut in SHORTCUTS.iter().filter(|shortcut| shortcut.context == ON_CANVAS) {
-            let (shown, does) = shortcut.row.expect("every canvas key has a row in the sheet");
-            assert!(!shown.is_empty() && !does.is_empty());
+            for key in shortcut.keys {
+                let label = sheet_label(key);
+                assert!(
+                    shown
+                        .iter()
+                        .any(|keys| keys.split(" / ").any(|part| part.split(" or ").any(|k| k == label))),
+                    "{key} is missing from the sheet"
+                );
+            }
         }
         let rows = rows().map(|(_, does)| does).collect::<Vec<_>>();
         let mut unique = rows.clone();

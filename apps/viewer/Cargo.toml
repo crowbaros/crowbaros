@@ -13,7 +13,7 @@ skrifa = { version = "0.44", default-features = false, features = ["std"] }
 flate2 = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }
-image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
 resvg = { workspace = true, features = ["svgz", "text", "system-fonts", "memmap-fonts", "raster-images"] }
 kamadak-exif = "=0.6.1"
 gpui = { workspace = true }

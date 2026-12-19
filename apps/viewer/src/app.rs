@@ -84,6 +84,7 @@ pub(crate) struct Viewer {
     pub(crate) sheet: bool,
     pub(crate) fullscreen: bool,
     pub(crate) hud: quiet::Hud,
+    pub(crate) playback: Option<animation::Playback>,
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
@@ -153,6 +154,7 @@ impl Viewer {
             sheet: false,
             fullscreen: w.is_fullscreen(),
             hud: quiet::Hud::default(),
+            playback: None,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
@@ -254,6 +256,12 @@ impl Viewer {
                     Ok((doc, raster, text, pdf_page0)) => {
                         s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
+                        if let Document::Image(loaded, _, _) = &doc {
+                            s.playback = loaded
+                                .animation
+                                .as_ref()
+                                .map(|animation| animation::Playback::new(animation.frames.len()));
+                        }
                         if pdf {
                             s.pages.insert(0, raster);
                             if let Some((size, width, layout)) = pdf_page0 {
@@ -285,6 +293,7 @@ impl Viewer {
                         s.fetch_pages(cx);
                         s.fetch_tiles(cx);
                         s.fetch_thumbnails(cx);
+                        s.schedule_frame(cx);
                     }
                     Err(e) => s.status = format!("Could not open this file. {e}"),
                 }
@@ -326,6 +335,7 @@ impl Viewer {
         self.page_layouts.clear();
         self.page_layout_failures.clear();
         self.page_selection = None;
+        self.playback = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retired.push(raster.image);
@@ -999,10 +1009,7 @@ impl Viewer {
         }
     }
     pub(crate) fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
-        let Some(Document::Image(loaded, _, _)) = &self.document else {
-            return;
-        };
-        if self.busy {
+        if self.busy || !matches!(self.document, Some(Document::Image(..))) {
             return;
         }
         if clockwise {
@@ -1010,23 +1017,45 @@ impl Viewer {
         } else {
             self.view.rotate_counterclockwise();
         }
-        let turns = self.view.quarter_turns;
-        let loaded = loaded.clone();
         self.busy = true;
+        self.present_frame(true, cx);
+    }
+
+    fn present_frame(&mut self, rotating: bool, cx: &mut Context<Self>) {
+        let Some(Document::Image(loaded, _, _)) = &self.document else {
+            return;
+        };
+        let loaded = loaded.clone();
+        let frame = self.playback.map_or(0, animation::Playback::frame);
+        let serial = self.playback.map(animation::Playback::serial);
+        let turns = self.view.quarter_turns;
+        let generation = self.generation;
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, turns)?;
+            let data = rotated_pixels(&loaded, frame, turns)?;
             Raster::new(data.width(), data.height(), data.into_raw())
         });
         cx.spawn(async move |this, cx| {
             let raster = task.await;
             let _ = this.update(cx, |s, cx| {
+                if rotating {
+                    s.busy = false;
+                }
+                let current = generation == s.generation
+                    && turns == s.view.quarter_turns
+                    && serial == s.playback.map(animation::Playback::serial);
+                if !current {
+                    cx.notify();
+                    return;
+                }
                 if let Some(raster) = raster
                     && let Some(old) = s.raster.replace(raster)
                 {
                     cx.drop_image(old.image, None);
-                    s.fit_image();
+                    if rotating {
+                        s.fit_image();
+                    }
                 }
-                s.busy = false;
+                s.schedule_frame(cx);
                 cx.notify();
             });
         })
@@ -1211,6 +1240,65 @@ impl Viewer {
         (!range.is_empty()).then(|| (input.text(), range))
     }
 
+    fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+        let (Some(playback), Some(Document::Image(loaded, _, _))) = (self.playback, &self.document) else {
+            return;
+        };
+        let Some(delay) = loaded
+            .animation
+            .as_ref()
+            .and_then(|animation| animation.frames.get(playback.frame()))
+            .map(|frame| frame.delay)
+            .filter(|_| playback.playing())
+        else {
+            return;
+        };
+        let serial = playback.serial();
+        let generation = self.generation;
+        let timer = cx.background_executor().timer(delay);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |s, cx| {
+                if generation == s.generation
+                    && let Some(playback) = &mut s.playback
+                    && playback.tick(serial)
+                {
+                    s.present_frame(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        playback.toggle();
+        let playback = *playback;
+        self.flash(
+            if playback.playing() {
+                "Playing".to_owned()
+            } else {
+                format!("Paused · frame {} / {}", playback.frame() + 1, playback.count())
+            },
+            cx,
+        );
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn step_frame(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        playback.step(forward);
+        let playback = *playback;
+        self.flash(format!("Frame {} / {}", playback.frame() + 1, playback.count()), cx);
+        self.present_frame(false, cx);
+        cx.notify();
+    }
+
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
@@ -1250,8 +1338,10 @@ impl Viewer {
         self.busy = true;
         let loaded = loaded.clone();
         let turns = self.view.quarter_turns;
+        let frame = self.playback.map_or(0, animation::Playback::frame);
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
+            let data =
+                rotated_pixels(&loaded, frame, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
             let mut bytes = Cursor::new(Vec::new());
             image::write_buffer_with_format(
                 &mut bytes,
@@ -1559,6 +1649,7 @@ impl Viewer {
         }
         let image = (!restore).then(|| image.clone());
         let turns = self.view.quarter_turns;
+        let frame = self.playback.map_or(0, animation::Playback::frame);
         self.busy = true;
         self.status = if restore {
             "Following theme wallpaper…"
@@ -1568,7 +1659,7 @@ impl Viewer {
         .into();
         let task = cx
             .background_executor()
-            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, turns))) });
+            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, frame, turns))) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -1741,8 +1832,8 @@ impl Viewer {
     }
 }
 
-pub(crate) fn rotated_pixels(loaded: &LoadedImage, turns: u8) -> Option<image::RgbaImage> {
-    let data = image::RgbaImage::from_raw(loaded.width, loaded.height, loaded.rgba.clone())?;
+pub(crate) fn rotated_pixels(loaded: &LoadedImage, frame: usize, turns: u8) -> Option<image::RgbaImage> {
+    let data = image::RgbaImage::from_raw(loaded.width, loaded.height, loaded.frame(frame).to_vec())?;
     Some(match turns % 4 {
         1 => image::imageops::rotate90(&data),
         2 => image::imageops::rotate180(&data),

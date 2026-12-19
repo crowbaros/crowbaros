@@ -5,6 +5,7 @@ application/json=com.crowbaros.Editor.desktop
 image/png=com.crowbaros.Viewer.desktop
 image/jpeg=com.crowbaros.Viewer.desktop
 image/webp=com.crowbaros.Viewer.desktop
+image/gif=com.crowbaros.Viewer.desktop
 image/bmp=com.crowbaros.Viewer.desktop
 image/tiff=com.crowbaros.Viewer.desktop
 image/svg+xml=com.crowbaros.Viewer.desktop

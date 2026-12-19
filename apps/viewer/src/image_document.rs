@@ -25,6 +25,7 @@ pub(crate) struct LoadedImage {
     /// Straight-alpha RGBA8 pixels, with the file's EXIF orientation applied.
     pub(crate) rgba: Vec<u8>,
     pub(crate) metadata: Vec<(String, String)>,
+    pub(crate) animation: Option<crate::animation::Animation>,
 }
 
 /// Open first and then inspect the descriptor, so replacing a regular path with
@@ -74,10 +75,15 @@ fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
         .filter(|f| {
             matches!(
                 f,
-                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff
+                ImageFormat::Png
+                    | ImageFormat::Jpeg
+                    | ImageFormat::WebP
+                    | ImageFormat::Bmp
+                    | ImageFormat::Tiff
+                    | ImageFormat::Gif
             )
         })
-        .ok_or_else(|| "Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".to_string())?;
+        .ok_or_else(|| "Supported images are PNG, JPEG, GIF, WebP, BMP, TIFF, and SVG.".to_string())?;
     reader.limits(limits());
     Ok(BoundedReader { reader, format })
 }
@@ -121,6 +127,16 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
     let BoundedReader { reader, format } = reader(&bytes)?;
+    let kind = match format {
+        ImageFormat::Gif => Some(crate::animation::Kind::Gif),
+        ImageFormat::WebP => Some(crate::animation::Kind::WebP),
+        _ => None,
+    };
+    if let Some(kind) = kind
+        && let Some(animation) = crate::animation::decode(&bytes, kind, limits())?
+    {
+        return Ok(animated(animation, dimensions, format, bytes.len()));
+    }
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
     // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
@@ -150,7 +166,40 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         height: rgba.height(),
         rgba: rgba.into_raw(),
         metadata,
+        animation: None,
     })
+}
+
+impl LoadedImage {
+    pub(crate) fn frame(&self, index: usize) -> &[u8] {
+        self.animation
+            .as_ref()
+            .and_then(|animation| animation.frames.get(index))
+            .map_or(&self.rgba, |frame| &frame.rgba)
+    }
+}
+
+fn animated(
+    animation: crate::animation::Animation,
+    dimensions: (u32, u32),
+    format: ImageFormat,
+    file_bytes: usize,
+) -> LoadedImage {
+    let total: std::time::Duration = animation.frames.iter().map(|frame| frame.delay).sum();
+    let metadata = vec![
+        ("Dimensions".into(), format!("{} × {}", dimensions.0, dimensions.1)),
+        ("Format".into(), format!("Animated {format:?}")),
+        ("Frames".into(), animation.frames.len().to_string()),
+        ("Duration".into(), format!("{:.2} s", total.as_secs_f32())),
+        ("File size".into(), format!("{file_bytes} bytes")),
+    ];
+    LoadedImage {
+        width: animation.width,
+        height: animation.height,
+        rgba: animation.frames[0].rgba.clone(),
+        metadata,
+        animation: Some(animation),
+    }
 }
 
 fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
@@ -242,6 +291,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
             ("Format".into(), "SVG".into()),
             ("File size".into(), format!("{} bytes", bytes.len())),
         ],
+        animation: None,
     })
 }
 
@@ -298,7 +348,7 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "svg"
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg"
         )
     })
 }

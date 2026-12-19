@@ -899,7 +899,7 @@ class Desktop(BuildFixture):
         self.assertIn('qpdf', rootfs.CFG['build_packages'])
         entry = (rootfs.ROOT / 'apps/viewer/packaging/com.crowbaros.Viewer.desktop').read_text()
         defaults = (rootfs.HERE / 'desktop/mimeapps.list').read_text()
-        for mime in ('image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/tiff',
+        for mime in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff',
                      'image/svg+xml', 'application/pdf'):
             self.assertIn(mime + ';', entry)
             self.assertIn(mime + '=com.crowbaros.Viewer.desktop', defaults)
