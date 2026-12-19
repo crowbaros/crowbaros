@@ -72,6 +72,7 @@ impl ProviderKind {
 
 /// Configured direct Provider stored in `lever.json` without any secret value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
     pub id: String,
     pub kind: ProviderKind,
@@ -122,7 +123,7 @@ impl ProviderConfig {
 
 /// Configured routing target for a named Capability slot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case")]
+#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CapabilityTarget {
     /// Select the sole unambiguous eligible Harness or ready Provider.
     #[default]
@@ -163,6 +164,7 @@ impl CapabilityTarget {
 
 /// Top-level capability slot selections stored in `lever.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapabilitySettings {
     #[serde(default, skip_serializing_if = "CapabilityTarget::is_auto")]
     pub image_generation: CapabilityTarget,

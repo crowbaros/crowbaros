@@ -521,6 +521,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 None => return refused("Expected a provider object."),
             };
             if op == "update-provider" {
+                if value.get("api_key").is_some() {
+                    return refused("Use set-provider-secret to replace a Provider's API key.");
+                }
                 ClientRequest::UpdateProvider { provider }
             } else {
                 let api_key = match value.get("api_key") {
@@ -2132,6 +2135,19 @@ mod tests {
                     assert!(request(op, &invalid).is_err(), "{op} {field}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn malformed_capability_choices_and_misplaced_keys_are_refused() {
+        for frame in [
+            json!({"op":"set-capabilities","capabilities":{"image_generaton":{"mode":"off"}}}),
+            json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"provider","provider":"art","modle":"paint"}}}),
+            json!({"op":"add-provider","provider":{"id":"art","kind":"openai-images","name":"Art","api_key":"example"}}),
+            json!({"op":"update-provider","provider":a_provider(),"api_key":"example"}),
+        ] {
+            let op = frame["op"].as_str().unwrap();
+            assert!(request(op, &frame).is_err(), "{op}");
         }
     }
 
