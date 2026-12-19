@@ -307,7 +307,10 @@ that reference go to the displayed Provider or Harness. The current draft
 and desktop stay private. Choose **Cancel** or press Escape while the
 picture is being made to stop the request and leave no new draft.
 After an error, **Check again** refreshes the destination without
-sending anything. Review it before choosing **Generate** again.
+sending your prompt or reference. If the destination changes, review
+the new one before choosing **Generate** again. If generation is
+unavailable, **Generate locally…** opens the pattern editor without
+using your prompt or reference.
 
 Studio requests a 16:9 wallpaper and opens the result for review. It asks
 before leaving unsaved edits. You can also [ask the Agent](../../libs/crowbar-actions/README.md#agent-artwork)

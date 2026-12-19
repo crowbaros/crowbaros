@@ -1,5 +1,6 @@
 use super::{Action, ControlSpec, Decision, Job, Proceed, Start, Studio, StudioControl as Control};
 use crowbar_actions::appearance::drafts::{self, ArtworkGeneration, ArtworkOffer};
+use crowbar_actions::{ActionError, ErrorKind};
 use crowbar_ui::{FocusPool, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
@@ -11,6 +12,7 @@ pub(super) enum Command {
     Choose,
     Remove,
     Check,
+    Local,
     Generate,
 }
 
@@ -111,6 +113,8 @@ impl Workspace {
             }
             if self.ready(cx) {
                 targets.push(controls.handle(Control::Generation(Command::Generate), cx));
+            } else if self.offer.is_err() {
+                targets.push(controls.handle(Control::Generation(Command::Local), cx));
             }
         }
         let count = targets.len();
@@ -142,6 +146,10 @@ impl Workspace {
             }
             _ if page.running.is_some() || Studio::single_row_only(w) => return,
             Command::Check => s.run_job(Job::CheckArtwork, w, cx),
+            Command::Local if page.offer.is_err() => {
+                s.generation = None;
+                s.local_wallpaper(w, cx);
+            }
             Command::Choose => {
                 s.busy = true;
                 let picker = crowbar_ui::choose_file("Use as reference", cx);
@@ -179,9 +187,7 @@ impl Workspace {
                 if std::thread::Builder::new()
                     .name("wallpaper-generation".into())
                     .spawn(move || {
-                        let result = drafts::generate_artwork(&paths, &worker, &|| false)
-                            .map(|draft| draft.id)
-                            .map_err(|e| e.message);
+                        let result = drafts::generate_artwork(&paths, &worker, &|| false).map(|draft| draft.id);
                         let _ = tx.try_send(result);
                     })
                     .is_err()
@@ -194,7 +200,7 @@ impl Workspace {
                         let result = rx
                             .recv()
                             .await
-                            .unwrap_or_else(|_| Err("Image generation stopped.".into()));
+                            .unwrap_or_else(|_| Err(ActionError::internal("Image generation stopped.")));
                         let _ = this.update_in(cx, |s, w, cx| Self::finish(s, result, w, cx));
                     });
                     page.running = Some(Running {
@@ -204,12 +210,12 @@ impl Workspace {
                     s.controls.handle(Control::Generation(Command::Cancel), cx).focus(w, cx);
                 }
             }
-            Command::Generate => return,
+            Command::Generate | Command::Local => return,
         }
         cx.notify();
     }
 
-    fn finish(s: &mut Studio, result: Result<String, String>, w: &mut Window, cx: &mut Context<Studio>) {
+    fn finish(s: &mut Studio, result: Result<String, ActionError>, w: &mut Window, cx: &mut Context<Studio>) {
         let Some(page) = &mut s.generation else { return };
         page.running = None;
         s.browsing = false;
@@ -221,8 +227,12 @@ impl Workspace {
                     s.run_job(Job::Refresh, w, cx);
                 }
             }
-            Err(reason) => {
-                page.error = Some(reason);
+            Err(error) => {
+                if error.kind == ErrorKind::Conflict {
+                    page.offer = Err(error.message);
+                } else {
+                    page.error = Some(error.message);
+                }
                 page.prompt.read(cx).focus_handle(cx).focus(w, cx);
             }
         }
@@ -348,7 +358,13 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             div()
                 .text_color(rgb(p.muted))
                 .line_height(px(19.))
-                .child("Review the 16:9 wallpaper in a private draft. Your desktop stays unchanged."),
+                .child(if recipient.is_ok() {
+                    "Lever requests 16:9 for a private draft. Your desktop stays unchanged."
+                } else if s.previews.len() == drafts::PICTURE_LIMIT {
+                    "This draft is full. Generate locally opens a new draft without the prompt or reference."
+                } else {
+                    "Generate locally uses colors and patterns without the prompt or reference."
+                }),
         );
     if !running {
         let mut actions = div().flex().flex_wrap().gap_1().justify_end();
@@ -359,6 +375,8 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             actions = actions.child(button(Command::Generate, "Generate", cx).aria_description(format!(
                 "Send the prompt and any chosen reference image to {recipient}."
             )));
+        } else {
+            actions = actions.child(button(Command::Local, "Generate locally…", cx));
         }
         content = content.child(actions);
     }

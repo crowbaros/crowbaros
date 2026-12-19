@@ -753,11 +753,16 @@ impl Studio {
         if confirm {
             match decision.proceed {
                 Proceed::Run(job) => self.run_job(job, w, cx),
-                Proceed::Generate if self.design.is_none() || self.previews.len() == PICTURE_LIMIT => {
-                    self.execute(Action::Start(Start::LocalWallpaper), w, cx);
-                }
-                Proceed::Generate => self.artwork_command(ArtCommand::Open, true, w, cx),
+                Proceed::Generate => self.local_wallpaper(w, cx),
             }
+        }
+    }
+
+    fn local_wallpaper(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.design.is_none() || self.previews.len() == PICTURE_LIMIT {
+            self.execute(Action::Start(Start::LocalWallpaper), w, cx);
+        } else {
+            self.artwork_command(ArtCommand::Open, true, w, cx);
         }
     }
 

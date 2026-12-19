@@ -367,6 +367,10 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
         assert!(drafts::summaries(&session.paths).unwrap().is_empty());
         session.unchanged();
     }
+    assert!(assert_window_tree(cx).find(Role::Button, "Generate").is_none());
+    cx.simulate_input(" at dusk");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Check again").is_some());
     for status in [fixture::inactive("ambiguous"), fixture::harness()] {
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -388,11 +392,52 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
     );
     assert_eq!(
         tree.find(Role::TextInput, "Wallpaper prompt").unwrap().value.as_deref(),
-        Some("Silver clouds")
+        Some("Silver clouds at dusk")
     );
     assert!(drafts::summaries(&session.paths).unwrap().is_empty());
     keys(cx, "escape");
     assert!(cx.read(|cx| studio.read(cx).generation.is_none()));
+}
+
+#[gpui::test]
+async fn an_unavailable_recheck_can_open_local_patterns_without_sending_the_prompt(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(init);
+    let session = Session::new();
+    let (studio, cx) = session.open(cx, false);
+    session.check(cx, &fixture::provider(), true);
+    cx.simulate_input("Winter fog");
+    cx.run_until_parked();
+    for button in ["Generate", "Check again"] {
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut peer = fixture::status(&session.listener, &fixture::inactive("off")).unwrap();
+                assert!(peer.read_frame_before::<Value>(Instant::now() + WAIT).is_err());
+            });
+            click(cx, button);
+        });
+        cx.condition(&studio, |s, _| {
+            !s.busy && s.generation.as_ref().is_some_and(|page| !page.running())
+        })
+        .await;
+        cx.run_until_parked();
+    }
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Generate").is_none());
+    assert!(!tree.find(Role::Button, "Generate locally…").unwrap().hidden);
+    assert!(tree.controls.iter().any(|node| node.name.contains("Lever Settings")));
+    keys(cx, "tab tab tab enter");
+    cx.read(|cx| {
+        let s = studio.read(cx);
+        assert!(s.generation.is_none() && s.art.open());
+    });
+    session.listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        session.listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+    session.unchanged();
 }
 
 #[gpui::test]
