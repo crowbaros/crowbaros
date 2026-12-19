@@ -7,11 +7,11 @@ use super::{
 };
 use crate::screenshot::{
     Output,
-    document::{Arrow, Spotlight},
     editor::{Editor, EditorLayout, Tool, canvas},
     input::Action,
     menu::EditMenu,
 };
+use crowbar_markup::{Arrow, Spotlight};
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 

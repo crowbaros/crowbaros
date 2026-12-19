@@ -22,7 +22,7 @@ use crate::{
     ui::{CAPTURE_LAYER, layer},
 };
 
-use crowbar_markup::{Document, document};
+use crowbar_markup::Document;
 use editor::Editor;
 pub(crate) use notice::close_notice;
 use notice::{Saved, notice};

@@ -203,7 +203,8 @@ fn check_output(
     peer: std::thread::JoinHandle<Vec<u8>>,
     expected: &str,
 ) {
-    use crate::screenshot::{document::Mark, editor::FONT};
+    use crate::screenshot::editor::FONT;
+    use crowbar_markup::Mark;
 
     let previous = cx.read_from_clipboard();
     let view = editing(&mut win);

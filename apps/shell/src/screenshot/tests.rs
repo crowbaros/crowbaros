@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 
-use crowbar_markup::Point as Pt;
+use crowbar_markup::{Document, Point as Pt, Shape};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ImageFormat, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -20,7 +20,6 @@ use image::{Rgba, RgbaImage};
 
 use super::{
     Frame, Overlay, Screen, Target,
-    document::{Document, Shape},
     editor::{Editor, Tool, canvas},
     open,
 };
@@ -856,7 +855,8 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
 
 #[test]
 fn resizing_labels_and_numbers_keeps_the_opposite_handle_fixed_at_both_limits() {
-    use super::{document::Mark, editor::FONT};
+    use super::editor::FONT;
+    use crowbar_markup::Mark;
     let text = "Hello world";
     let start = Pt::from_xy(400., 300.);
     let mut label = Mark {
@@ -1217,7 +1217,7 @@ fn tools_start_at_the_same_logical_size_on_scaled_displays() {
         let mut e = Editor::new(Document::new(Arc::new(pixels(200, 200)), scale, super::editor::FONT));
         draw(&mut e, Tool::Number, Pt::from_xy(100., 100.), Pt::from_xy(100., 100.));
         assert_eq!(e.picture().layers[0].radius() / scale, 18.);
-        assert_eq!(crowbar_markup::lettering::font_size(e.width) / scale, 22.);
+        assert_eq!(crowbar_markup::font_size(e.width) / scale, 22.);
         e.change_size(true, None);
         assert_eq!(e.width / scale, 5.);
     }

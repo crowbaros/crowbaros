@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use image::{GenericImageView, RgbaImage};
+use image::{GenericImageView, Pixel, RgbaImage};
 use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Rect, Stroke, Transform,
 };
@@ -25,7 +25,11 @@ impl Picture {
         if self.layers.is_empty() {
             return Ok(image);
         }
-        let canvas = Arc::make_mut(&mut image);
+        let mut overlay = image
+            .pixels()
+            .any(|p| p[3] != 255)
+            .then(|| RgbaImage::new(c.width, c.height));
+        let canvas = overlay.as_mut().unwrap_or_else(|| Arc::make_mut(&mut image));
         let mut pixmap =
             PixmapMut::from_bytes(canvas.as_mut(), c.width, c.height).context("Invalid image dimensions")?;
         let offset = Point::from_xy(c.x as f32, c.y as f32);
@@ -53,13 +57,23 @@ impl Picture {
                 draw(&mut pixmap, mark, offset, self.font)?;
             }
         }
-        if self.grid.is_some() {
-            for pixel in canvas.pixels_mut().filter(|p| p[3] != 255 && p[3] != 0) {
-                let alpha = u32::from(pixel[3]);
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+        if let Some(mut overlay) = overlay {
+            for (ink, &original) in overlay.pixels_mut().zip(image.pixels()) {
+                match ink[3] {
+                    0 => *ink = original,
+                    255 => {}
+                    alpha => {
+                        let alpha = u32::from(alpha);
+                        for channel in &mut ink.0[..3] {
+                            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                        }
+                        let mut blended = original;
+                        blended.blend(ink);
+                        *ink = blended;
+                    }
                 }
             }
+            return Ok(Arc::new(overlay));
         }
         Ok(image)
     }

@@ -20,7 +20,7 @@ fn draw(editor: &mut Editor, tool: Tool, start: Point, end: Point) {
 
 #[test]
 fn all_tool_shortcuts_select_their_original_tool() {
-    let keys: String = editor::TOOLS
+    let keys: String = TOOLS
         .iter()
         .map(|tool| {
             let key = tool.details().1;
@@ -212,5 +212,71 @@ proptest! {
                 prop_assert_eq!(*pixel, base);
             }
         }
+    }
+}
+
+#[test]
+fn highlights_on_transparent_artwork_export_straight_rgba_without_altering_uncovered_pixels() {
+    let mut source = RgbaImage::new(64, 32);
+    source[(1, 1)] = Rgba([46, 197, 77, 30]);
+    let mut e = editor(source);
+    e.color(0xff0000);
+    draw(
+        &mut e,
+        Tool::Highlighter,
+        Point::from_xy(10., 16.),
+        Point::from_xy(54., 16.),
+    );
+    let image = e.picture().render().unwrap();
+    assert_eq!(image[(32, 16)], Rgba([255, 0, 0, 96]));
+    assert_eq!(image[(1, 1)], Rgba([46, 197, 77, 30]));
+}
+
+#[test]
+fn label_edits_cannot_outlive_their_layer() {
+    let mut e = editor(RgbaImage::new(80, 40));
+    let mut picture = e.picture().clone();
+    picture.layers.push(Mark {
+        shape: Shape::Text {
+            text: "Label".into(),
+            pill: true,
+            wrap: 80.,
+        },
+        start: Point::zero(),
+        end: Point::from_xy(60., 20.),
+        color: 0xff0000,
+        width: 4.,
+    });
+    e.document.commit(picture);
+    e.begin_text(Point::zero(), Some(0), |_| ());
+    assert!(e.label.is_some());
+    e.history(false);
+    assert!(e.label.is_none());
+    assert!(e.finish_text("").is_ok());
+    assert!(e.picture().layers.is_empty());
+    e.history(true);
+    e.begin_text(Point::zero(), Some(0), |_| ());
+    e.document.undo();
+    assert!(e.finish_text("").is_err());
+}
+
+#[test]
+fn a_lasso_in_an_unmeasured_view_never_selects_pixels() {
+    let start = (0., 0.);
+    for bad in [0., -1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let logical_size = (bad, 120.);
+        let view = LassoView {
+            logical_size,
+            size: Point::from_xy(160., 120.),
+        };
+        assert_eq!(view.logical(Point::from_xy(10., 8.)), start);
+        assert_eq!(view.screen((10., 8.)), Point::zero());
+        assert_eq!(Aspect::Square.end(start, (10., 8.), logical_size), start);
+        let view = LassoView {
+            logical_size: (160., 120.),
+            size: Point::from_xy(160., bad as f32),
+        };
+        assert_eq!(view.logical(Point::from_xy(10., 8.)), start);
+        assert_eq!(view.screen((10., 8.)), Point::zero());
     }
 }

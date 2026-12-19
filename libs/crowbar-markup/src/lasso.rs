@@ -41,8 +41,19 @@ pub struct LassoView {
     pub size: Point,
 }
 
+fn measured((width, height): Position) -> bool {
+    width.is_finite() && width > 0. && height.is_finite() && height > 0.
+}
+
 impl LassoView {
+    fn measured(self) -> bool {
+        measured(self.logical_size) && measured((self.size.x.into(), self.size.y.into()))
+    }
+
     pub fn logical(self, point: Point) -> Position {
+        if !self.measured() {
+            return (0., 0.);
+        }
         let map = |value: f32, extent: f32, logical: f64| {
             (f64::from(value) * logical / f64::from(extent.max(1.))).clamp(0., logical)
         };
@@ -53,6 +64,9 @@ impl LassoView {
     }
 
     pub fn screen(self, point: Position) -> Point {
+        if !self.measured() {
+            return Point::zero();
+        }
         let sx = self.size.x / self.logical_size.0 as f32;
         let sy = self.size.y / self.logical_size.1 as f32;
         Point::from_xy(
@@ -134,6 +148,9 @@ impl Aspect {
     }
 
     pub fn end(self, start: Position, end: Position, (w, h): Position) -> Position {
+        if !measured((w, h)) {
+            return start;
+        }
         let (dx, dy) = (end.0.clamp(0., w) - start.0, end.1.clamp(0., h) - start.1);
         let ratio = match self {
             Self::Free => return (start.0 + dx, start.1 + dy),

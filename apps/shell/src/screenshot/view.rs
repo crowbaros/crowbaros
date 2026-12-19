@@ -4,12 +4,11 @@ mod edit;
 mod menus;
 mod sheets;
 
-use crowbar_markup::{Point as Pt, Region};
+use crowbar_markup::{Point as Pt, Region, Shape};
 use gpui::{prelude::*, *};
 
 use super::{
     Overlay, Screen, Sheet,
-    document::Shape,
     editor::{Editor, Tool, Viewport, canvas},
     input::window_size,
     picker::Picker,

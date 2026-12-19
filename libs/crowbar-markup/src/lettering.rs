@@ -10,10 +10,16 @@ pub fn font_size(width: f32) -> f32 {
 }
 
 /// A bundled label face supplied by the host application.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct Font {
     pub family: &'static str,
     pub bytes: &'static [u8],
+}
+
+impl PartialEq for Font {
+    fn eq(&self, other: &Self) -> bool {
+        self.family == other.family && std::ptr::eq(self.bytes, other.bytes)
+    }
 }
 
 thread_local! {
@@ -24,8 +30,7 @@ impl Font {
     fn with_fonts<T>(self, f: impl FnOnce(&mut FontSystem) -> T) -> T {
         FONTS.with_borrow_mut(|cache| {
             if let Some((font, system)) = cache
-                && font.family == self.family
-                && std::ptr::eq(font.bytes, self.bytes)
+                && *font == self
             {
                 return f(system);
             }

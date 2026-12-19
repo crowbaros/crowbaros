@@ -2,17 +2,17 @@
 #![forbid(unsafe_code)]
 
 mod band;
-pub mod document;
-pub mod editor;
+mod document;
+mod editor;
 mod lasso;
-pub mod lettering;
+mod lettering;
 mod raster;
 
 pub use band::Band;
 pub use document::{Arrow, Document, Mark, Picture, Shape, Spotlight};
-pub use editor::{Canvas, Editor, Tool, Viewport};
+pub use editor::{COLORS, Canvas, Editor, Label, TOOLS, Tool, Viewport, color_for_key, times};
 pub use lasso::{Aspect, LassoView, PixelRect, Region};
-pub use lettering::Font;
+pub use lettering::{Font, font_size};
 pub use tiny_skia::Point;
 
 #[cfg(test)]

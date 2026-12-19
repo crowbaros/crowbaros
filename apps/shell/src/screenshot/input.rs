@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-use crowbar_markup::Point as Pt;
+use crowbar_markup::{Point as Pt, Shape};
 use crowbar_ui::TextInput;
 use gpui::{prelude::*, *};
 
 use super::{
     Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
-    document::Shape,
     editor::{LabelInput, Tool, canvas, color_for_key},
     menu::{Choice, EditMenu, navigate},
     picker::Mode,

@@ -246,6 +246,16 @@ impl<I> Editor<I> {
 
     pub fn finish_text(&mut self, text: &str) -> Result<(), &'static str> {
         let Some(label) = &self.label else { return Ok(()) };
+        if let Some(index) = label.index
+            && !self
+                .document
+                .picture
+                .layers
+                .get(index)
+                .is_some_and(|mark| matches!(mark.shape, Shape::Text { .. }))
+        {
+            return Err("The label is no longer on the picture.");
+        }
         let text = text.trim();
         let mut picture = self.document.picture.clone();
         if text.is_empty() {
@@ -477,6 +487,7 @@ impl<I> Editor<I> {
     }
 
     pub fn history(&mut self, redo: bool) {
+        self.label = None;
         self.gesture = None;
         self.selected = None;
         let crop = self.document.picture.crop;

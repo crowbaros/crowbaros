@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pub(super) use crowbar_markup::editor::{COLORS, TOOLS, Tool, Viewport, color_for_key, times};
+pub(super) use crowbar_markup::{COLORS, TOOLS, Tool, Viewport, color_for_key, times};
 use crowbar_markup::{Canvas, Font, Point};
 use crowbar_ui::TextInput;
 use gpui::Entity;
