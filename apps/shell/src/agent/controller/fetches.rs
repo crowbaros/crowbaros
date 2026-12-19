@@ -253,10 +253,9 @@ impl CatalogFetches {
     }
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
-        if state.destination_chosen() && (state.draft_project().is_some() || state.offer_known()) {
+        if state.destination_chosen() && state.offer_known() {
             if !state.is_busy()
                 && !state.list_view()
-                && state.offer_known()
                 && state.modes_error().is_none()
                 && state.draft_problem().is_none()
             {
@@ -267,7 +266,7 @@ impl CatalogFetches {
         if state.configured()
             && !self.asked_offer
             && state.connected()
-            && (state.harness_started() || state.active_offer_loaded_before())
+            && (state.active_offer_loaded_before() || (state.harness_started() && state.draft_project().is_none()))
             && !state.loading()
             && state.active_instance_enabled()
             && !state.offer_known()

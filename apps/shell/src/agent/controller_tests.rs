@@ -10,6 +10,7 @@ mod forks;
 mod projects;
 mod requests;
 mod side;
+mod visibility;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{
@@ -4267,102 +4268,6 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     assert_eq!(ctrl.state().pending_instance(), None);
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
-}
-
-#[test]
-fn a_loaded_catalog_tracks_saved_visibility_and_defaults_without_reopening_the_picker() {
-    use super::wire::parse_agent_event;
-    use serde_json::json;
-    const PICKLE: &str = "opencode/big-pickle";
-    const FLINT: &str = "opencode/flint-v1.1-free";
-    let settings =
-        |default: &str, hidden: &[&str]| {
-            AgentEvent::Instances(serde_json::from_value(json!({
-            "instances":[{"id":"opencode","name":"OpenCode","enabled":true,"kind":"opencode","program":"opencode",
-                "state":"ready","free_hosted_models":true,"models":{"hidden":hidden}}],
-            "new_thread":{"instance":"opencode","model":default}
-        })).unwrap())
-        };
-    let offer = |scope, visible: bool| {
-        let mut models = vec![json!({"id":PICKLE,"name":"Big Pickle"})];
-        if visible {
-            models.push(json!({"id":FLINT,"name":"Flint 1.1 Free"}));
-        }
-        AgentEvent::Catalog {
-            scope,
-            instance: Some("opencode".into()),
-            reply: Box::new(
-                parse_agent_event(&json!({
-                    "reply":"models","instance":"opencode","supported":true,"free_hosted_models":true,
-                    "default":PICKLE,"models":models
-                }))
-                .unwrap(),
-            ),
-        }
-    };
-    let fetches = |effects: &[AgentEffect]| {
-        effects.iter().filter(|effect| matches!(
-        effect,AgentEffect::SendLeverCommand(AgentCommand::FetchModes {instance:Some(id),..}) if id=="opencode"
-    )).count()
-    };
-    let shown = |ctrl: &AgentController, id: &str, name: &str| {
-        assert_eq!(ctrl.state().shown_model().as_deref(), Some(id));
-        assert_eq!(ctrl.state().model_label(id), name);
-        assert!(ctrl.state().pending_model().is_none());
-    };
-    for drawer_closed in [false, true] {
-        let mut ctrl = connected_controller();
-        ctrl.handle_event(AgentEvent::Status(StatusInfo {
-            harness_started: false,
-            ..status(true, true)
-        }));
-        ctrl.handle_event(settings(PICKLE, &[FLINT]));
-        ctrl.handle_intent(AgentIntent::DrawerOpened);
-        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-        ctrl.handle_intent(AgentIntent::PickerOpened);
-        let stale = ctrl.state().catalog_scope();
-        ctrl.handle_event(offer(stale.clone(), false));
-        ctrl.handle_intent(AgentIntent::PickerClosed);
-        shown(&ctrl, PICKLE, "Big Pickle");
-        if drawer_closed {
-            ctrl.handle_intent(AgentIntent::DrawerClosed);
-        }
-        let change = ctrl.handle_event(settings(PICKLE, &[]));
-        let choose = ctrl.handle_event(settings(FLINT, &[]));
-        if drawer_closed {
-            assert_eq!(fetches(&change) + fetches(&choose), 0);
-            assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::DrawerOpened)), 1);
-        } else {
-            assert_eq!(fetches(&change) + fetches(&choose), 1);
-        }
-        assert_eq!(ctrl.state().new_thread_model().as_deref(), Some(FLINT));
-        ctrl.handle_event(offer(stale, false));
-        assert_eq!(ctrl.state().shown_model().as_deref(), Some(FLINT));
-        let refreshed = ctrl.state().catalog_scope();
-        let effects = ctrl.handle_event(offer(refreshed.clone(), true));
-        assert_eq!(fetches(&effects), 0);
-        shown(&ctrl, FLINT, "Flint 1.1 Free");
-        assert_eq!(ctrl.state().offer_models("opencode").unwrap().len(), 2);
-        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-        shown(&ctrl, FLINT, "Flint 1.1 Free");
-        let hide = ctrl.handle_event(settings(FLINT, &[FLINT]));
-        assert_eq!(fetches(&hide), 1);
-        assert_eq!(ctrl.state().new_thread_model(), None);
-        assert_ne!(ctrl.state().shown_model().as_deref(), Some(FLINT));
-        ctrl.handle_event(offer(refreshed, true));
-        assert!(ctrl.state().offer_models("opencode").is_none());
-        ctrl.handle_event(offer(ctrl.state().catalog_scope(), false));
-        shown(&ctrl, PICKLE, "Big Pickle");
-        assert_eq!(ctrl.state().offer_models("opencode").unwrap().len(), 1);
-        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-        shown(&ctrl, PICKLE, "Big Pickle");
-        ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickModel(PICKLE.into())));
-        ctrl.handle_event(settings(FLINT, &[]));
-        ctrl.handle_event(offer(ctrl.state().catalog_scope(), true));
-        assert_eq!(ctrl.state().pending_model(), Some(PICKLE));
-        assert_eq!(ctrl.state().shown_model().as_deref(), Some(PICKLE));
-        assert!(ctrl.state().turns().is_empty());
-    }
 }
 
 #[test]

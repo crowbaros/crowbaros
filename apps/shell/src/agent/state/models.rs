@@ -115,8 +115,12 @@ impl AgentState {
         }
         if model.is_none() {
             *model = match (project, instance.as_deref()) {
-                (Some(start), Some(id)) => self.defaults_for(start).model(id).map(|(model, _)| model.to_owned()),
-                (None, _) => self.last_model.clone(),
+                (Some(start), Some(id)) => self
+                    .defaults_for(start)
+                    .model(id)
+                    .filter(|(model, source)| *source == StartSource::Project || !self.model_hidden(Some(id), model))
+                    .map(|(model, _)| model.to_owned()),
+                (None, id) => self.last_model.clone().filter(|model| !self.model_hidden(id, model)),
                 _ => None,
             };
         }
@@ -222,10 +226,8 @@ impl AgentState {
         let project = self.draft_project()?;
         let target = self.inherited_instance(Some(&project.start))?;
         let model = project.start.model.as_ref()?;
-        self.instances
-            .iter()
-            .find(|i| i.config.id == target && i.config.models.hidden.contains(model))
-            .map(|_| (target.to_owned(), model.clone()))
+        self.model_hidden(Some(target), model)
+            .then(|| (target.to_owned(), model.clone()))
     }
 
     pub(super) fn filter_project_offer(&mut self, offer: &mut Offer, hidden: Option<(String, String)>) {
@@ -247,13 +249,15 @@ impl AgentState {
             .then_some(model.as_str())
     }
 
-    fn inherited_model_available(&self, model: &str) -> bool {
-        let active = self.active_instance();
-        !self
-            .instances
+    fn model_hidden(&self, instance: Option<&str>, model: &str) -> bool {
+        self.instances
             .iter()
-            .any(|i| Some(i.config.id.as_str()) == active && i.config.models.hidden.iter().any(|id| id == model))
-            && (!self.offer_known || self.offer_unsupported || self.models.iter().any(|m| m.id == model))
+            .any(|i| Some(i.config.id.as_str()) == instance && i.config.models.hidden.iter().any(|id| id == model))
+    }
+
+    fn inherited_model_available(&self, model: &str) -> bool {
+        !self.model_hidden(self.active_instance(), model)
+            && (self.models.is_empty() || self.offer_unsupported || self.models.iter().any(|m| m.id == model))
     }
 
     fn project_model(&self) -> Option<(&str, StartSource)> {

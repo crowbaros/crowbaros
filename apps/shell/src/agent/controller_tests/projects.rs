@@ -1279,6 +1279,65 @@ fn project_with_settings() -> AgentController {
 }
 
 #[test]
+fn a_loaded_project_catalog_refreshes_without_losing_its_own_model() {
+    let settings = |hidden: bool| {
+        let AgentEvent::Instances(mut snapshot) = settings_event() else {
+            unreachable!()
+        };
+        snapshot.new_thread.instance = Some("opencode".into());
+        snapshot.new_thread.model = Some("acme/large".into());
+        snapshot.new_thread.effort = None;
+        if hidden {
+            snapshot.instances[1].config.models.hidden.push("acme/large".into());
+        }
+        AgentEvent::Instances(snapshot)
+    };
+    let has_offer = |effects: &[AgentEffect]| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::FetchModes {instance:Some(id), ..} if id == "opencode"),
+        )
+    };
+    for (project, own) in [("one", true), ("two", false)] {
+        let mut ctrl = project_with_settings();
+        ctrl.handle_event(settings(false));
+        let opened = act(&mut ctrl, ThreadAction::NewInProject(project.into()));
+        assert!(!has_offer(&opened));
+        assert!(!has_offer(&ctrl.handle_event(settings(true))));
+        assert!(!has_offer(&ctrl.handle_event(settings(false))));
+        assert!(has_offer(&ctrl.handle_intent(AgentIntent::PickerOpened)));
+        let mut offer = sample_offer();
+        offer.instance = Some("opencode".into());
+        ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer.clone())));
+        ctrl.handle_intent(AgentIntent::PickerClosed);
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+        let hidden = ctrl.handle_event(settings(true));
+        assert!(has_offer(&hidden), "{project}: {hidden:?}");
+        assert_eq!(
+            ctrl.render_snapshot().unsent_threads[0].model.as_deref(),
+            own.then_some("acme/large")
+        );
+        let mut filtered = offer.clone();
+        if !own {
+            filtered.models.retain(|model| model.id != "acme/large");
+        }
+        let refreshed = ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(filtered)));
+        assert!(!has_offer(&refreshed));
+        assert_eq!(
+            ctrl.state().shown_model().as_deref(),
+            Some(if own { "acme/large" } else { "acme/small" })
+        );
+        assert!(ctrl.state().models().iter().all(|model| model.id != "acme/large"));
+        assert!(has_offer(&ctrl.handle_event(settings(false))));
+        ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
+        assert!(ctrl.state().pending_model().is_none());
+        assert!(ctrl.state().turns().is_empty());
+    }
+}
+
+#[test]
 fn an_open_picker_rechecks_a_changed_hidden_project_model_before_accepting_results() {
     let mut ctrl = project_with_settings();
     let AgentEvent::Instances(mut settings) = settings_event() else {
