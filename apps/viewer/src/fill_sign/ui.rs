@@ -74,11 +74,10 @@ impl Editor {
                     return Err("Remove a signature before adding another image.".into());
                 }
             }
-            let count = self.items.iter().filter(|i| i.page == page).count();
             let point = self
                 .anchor
                 .filter(|(p, _, _)| *p == page)
-                .map_or((0.5, 0.25 + 0.07 * (count % 9) as f32), |(_, x, y)| (x, y));
+                .map_or((0.5, 0.5), |(_, x, y)| (x, y));
             let area = mark.area(aspect, point, None)?;
             self.selected = Some(self.items.len());
             self.items.push(Item { page, area, mark });
@@ -124,7 +123,8 @@ impl Viewer {
             self.page_selection = None;
             self.text = false;
             self.text_focus_pending = false;
-            self.refresh_pdf_layout(cx);
+            self.clamp_pdf_scroll_x();
+            self.fetch_pages(cx);
             self.status = "Click a spot or drag an item. Arrows move · Shift+arrows resize".into();
         }
         self.focus.focus(w, cx);
@@ -172,6 +172,36 @@ impl Viewer {
             .unwrap_or(self.page)
     }
 
+    fn anchor_in_view(&mut self, page: usize) {
+        if self.fill.anchor.is_some() {
+            return;
+        }
+        let visible = view_model::visible_page_norm_rect(page, self.pdf_page_aspect(page), self.pdf_viewport());
+        let (left, top, right, bottom) = visible.unwrap_or((0., 0., 1., 1.));
+        let count = self.fill.items.iter().filter(|i| i.page == page).count();
+        let y = top + (bottom - top) * (0.3 + 0.1 * (count % 5) as f32);
+        self.fill.anchor = Some((page, f32::midpoint(left, right), y));
+    }
+
+    fn reveal_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Item { page, area, .. } = self.fill.items[index];
+        self.fill.anchor = None;
+        self.select_page(page, cx);
+        self.fill.selected = Some(index);
+        self.reanchor_pdf_horizontal(area.x + area.width / 2.);
+        let placement = self.pdf_page_placement(page);
+        let viewport = self.pdf_viewport();
+        let top = page as f32 * viewport.row_height;
+        let center = placement.top + placement.page_h * (area.y + area.height / 2.);
+        let offset = top + (center - viewport.pane_height / 2.).max(0.);
+        {
+            let mut scroll = self.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(Point::new(px(0.), px(-offset)));
+        }
+        self.fetch_tiles(cx);
+    }
+
     pub(super) fn fill_command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.fill.active || self.prompt.is_some() || self.fill.processing.is_some() {
             return;
@@ -179,6 +209,9 @@ impl Viewer {
         self.focus.focus(w, cx);
         self.end_fill_drag();
         let page = self.target_page();
+        if matches!(cmd, Command::Text | Command::Date | Command::Signature | Command::Keep) {
+            self.anchor_in_view(page);
+        }
         let result = match cmd {
             Command::Signature => {
                 if let Some(ink) = self.fill.signature.clone() {
@@ -242,9 +275,7 @@ impl Viewer {
                         if back { (i + n - 1) % n } else { (i + 1) % n }
                     });
                     let page = self.fill.items[index].page;
-                    self.fill.anchor = None;
-                    self.select_page(page, cx);
-                    self.fill.selected = Some(index);
+                    self.reveal_item(index, cx);
                     self.status = format!("Item {} of {n} · Page {}", index + 1, page + 1);
                 }
                 Ok(())

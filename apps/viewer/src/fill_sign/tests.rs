@@ -412,3 +412,62 @@ fn import_adjust_reuse_and_remove_a_signature_without_deleting_placements(cx: &m
     assert_eq!(ink::load(&paths[0]).unwrap().pixels, ink);
     assert_eq!(win.update(|_, cx| view.read(cx).fill.items.len()), 3);
 }
+
+#[gpui::test]
+fn placing_and_reselecting_items_keeps_them_in_view_on_a_zoomed_page(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.simulate_resize(size(px(720.), px(520.)));
+    win.run_until_parked();
+    win.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.zoom(3., cx);
+            s.set_pdf_scroll_x(0., cx);
+        });
+    });
+    win.run_until_parked();
+    win.update(|_, cx| view.update(cx, |s, cx| s.pan_pdf_vertical(1400., cx)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s d");
+    win.run_until_parked();
+    let scale = win.update(|w, _| w.scale_factor());
+    let is_visible = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::assert_window_tree(win);
+        let item = tree
+            .controls
+            .iter()
+            .find(|c| c.role == gpui::Role::Group && c.selected == Some(true))
+            .unwrap();
+        let pos = item.center_logical(scale).unwrap();
+        assert!(
+            !item.hidden && pos.x > px(0.) && pos.x < px(720.) && pos.y > px(75.) && pos.y < px(488.),
+            "{pos:?}"
+        );
+    };
+    let first = win.update(|_, cx| view.read(cx).fill.items[0].area);
+    assert!(first.y > 0.45 && first.x < 0.45, "{first:?}");
+    is_visible(win);
+    let spot = gpui::point(px(455.), px(310.));
+    win.simulate_click(spot, gpui::Modifiers::none());
+    win.simulate_keystrokes("t");
+    win.simulate_input("Here");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(win);
+    let pos = tree
+        .find(gpui::Role::Group, "Text Here, page 1, item 2")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    assert!(
+        f32::from(pos.x - spot.x).abs() < 2. && f32::from(pos.y - spot.y).abs() < 2.,
+        "{pos:?}"
+    );
+    win.simulate_keystrokes("pagedown");
+    win.run_until_parked();
+    click(win, "Next item");
+    is_visible(win);
+}
