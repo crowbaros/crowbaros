@@ -55,6 +55,23 @@ class FakeQmp:
         pass
 
 
+class ScreenshotChecks(unittest.TestCase):
+    def test_screenshot_alone_checks_matching_binaries_and_capture_paths_in_both_themes(self):
+        session = Mock()
+        programs = ['crowbaros-shell', 'crowbar-compositor', 'crowbaros-calc', 'crowbar-launcher']
+        built = {name: f'digest-{name}' for name in programs}
+        session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
+        session.check.side_effect = lambda name, passed, *_: self.assertTrue(passed, name)
+        events = []
+        with (patch.object(desktop_check, 'unlock_desktop') as unlock,
+              patch.object(notifications, 'use_theme', side_effect=lambda _, theme: events.append(('theme', theme))),
+              patch.object(desktop_check.screenshot, 'captures', side_effect=lambda _, theme: events.append(('capture', theme)))):
+            desktop_check.ONLY['screenshot'](session, built)
+        unlock.assert_called_once_with(session)
+        session.run.assert_called_once_with('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
+        self.assertEqual(events, [('theme', 'dark'), ('capture', 'dark'), ('theme', 'light'), ('capture', 'light')])
+
+
 class NotificationCardsReadTheirOwnLog(unittest.TestCase):
     """The cards scenario runs in Dark, and after a reboot in Light. The
     shell's log is kept across it, and the service's IDs start again, so a

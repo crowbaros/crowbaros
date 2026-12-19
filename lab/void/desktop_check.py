@@ -148,6 +148,15 @@ def run_editor(session, built):
     documents.editor(session)
 
 
+def run_screenshot(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbaros-calc', 'crowbar-launcher'),
+                   'Shell, Fulcrum, Calculator and the launcher match the build')
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+        screenshot.captures(session, theme)
+
+
 def run_viewer(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-viewer', 'crowbaros-shell', 'crowbar-compositor'),
@@ -205,7 +214,7 @@ ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer'
         'project-organization': run_project_organization,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
-        'notifications': run_notifications, 'side': run_side, 'thread-links': run_thread_links,
+        'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer}
 
 
