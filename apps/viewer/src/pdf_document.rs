@@ -38,6 +38,7 @@ pub(crate) struct PdfDocument {
     snapshot: NamedTempFile,
     pages: usize,
     pub(crate) encrypted: bool,
+    pub(crate) metadata: BTreeMap<String, String>,
     page_sizes: Mutex<BTreeMap<usize, (f32, f32)>>,
 }
 
@@ -261,6 +262,17 @@ impl PdfDocument {
             snapshot,
             pages,
             encrypted,
+            metadata: info
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| {
+                    matches!(
+                        *name,
+                        "Title" | "Author" | "Subject" | "Keywords" | "Creator" | "Producer" | "PDF version"
+                    )
+                })
+                .map(|(k, v)| (k.to_owned(), v.trim().to_owned()))
+                .collect(),
             page_sizes: Mutex::new(BTreeMap::new()),
         })
     }
@@ -374,11 +386,37 @@ impl PdfDocument {
     }
 
     pub(crate) fn render_tile(&self, tile: PdfTileSpec) -> Result<RenderedPage, String> {
+        self.render_crop(tile, TILE_SIZE)
+    }
+
+    pub(crate) fn region(
+        &self,
+        page: usize,
+        dpi: u32,
+        [x, y, width, height]: [u32; 4],
+    ) -> Result<RenderedPage, String> {
+        let (full_width, full_height) = page_pixel_size(self.page_size(page)?, dpi);
+        self.render_crop(
+            PdfTileSpec {
+                page,
+                dpi,
+                x,
+                y,
+                width,
+                height,
+                full_width,
+                full_height,
+            },
+            MAX_EDGE,
+        )
+    }
+
+    fn render_crop(&self, tile: PdfTileSpec, edge: u32) -> Result<RenderedPage, String> {
         let page = page_number(tile.page, self.pages)?;
         if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&tile.dpi) {
             return Err("Requested PDF tile DPI is out of bounds.".into());
         }
-        if tile.width == 0 || tile.height == 0 || tile.width > TILE_SIZE || tile.height > TILE_SIZE {
+        if tile.width == 0 || tile.height == 0 || tile.width > edge || tile.height > edge {
             return Err("Requested PDF tile dimensions are out of bounds.".into());
         }
         let size = self.page_size(tile.page)?;
@@ -392,7 +430,7 @@ impl PdfDocument {
         {
             return Err("Requested PDF tile falls outside the page bounds.".into());
         }
-        let tile_pixels = u64::from(TILE_SIZE) * u64::from(TILE_SIZE);
+        let tile_pixels = (u64::from(edge) * u64::from(edge)).min(MAX_PIXELS);
         let bytes = run_pdf_tool(
             "pdftoppm",
             &[
@@ -416,7 +454,7 @@ impl PdfDocument {
             ],
             tile_pixels * 4 + 1024 * 1024,
         )?;
-        decode_bounded_png(&bytes, TILE_SIZE, tile_pixels)
+        decode_bounded_png(&bytes, edge, tile_pixels)
     }
 
     pub(crate) fn render_tiles(&self, tiles: &[PdfTileSpec]) -> Vec<(PdfTileSpec, Result<RenderedPage, String>)> {
@@ -451,10 +489,7 @@ impl PdfDocument {
     }
 
     pub(crate) fn page_text_layout(&self, index: usize) -> Result<crate::pdf_layout::PageTextLayout, String> {
-        page_number(index, self.pages)?;
-        let xml = self
-            .layout_xml(index..index + 1, MAX_TEXT_BYTES, TOOL_TIMEOUT)?
-            .ok_or("This PDF exceeds the output limit.")?;
+        let xml = self.text_layout_xml(index, index)?;
         let layout = crate::pdf_layout::parse_bbox_layout(&xml)?;
         let (width, height) = self.page_size(index)?;
         Ok(layout.with_page_size(width, height))
@@ -483,6 +518,13 @@ impl PdfDocument {
             .iter()
             .map(|&page| (page, self.render_page(page, width)))
             .collect()
+    }
+
+    pub(crate) fn text_layout_xml(&self, start: usize, end: usize) -> Result<String, String> {
+        page_number(start, self.pages)?;
+        page_number(end, self.pages)?;
+        self.layout_xml(start..end + 1, MAX_TEXT_BYTES, TOOL_TIMEOUT)?
+            .ok_or_else(|| "This PDF exceeds the output limit.".into())
     }
 
     fn layout_xml(&self, pages: Range<usize>, limit: u64, timeout: Duration) -> Result<Option<String>, String> {
@@ -1568,7 +1610,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn fixture_with_outlines() -> NamedTempFile {
+    pub(crate) fn fixture_with_outlines() -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let stream = "BT /F1 18 Tf 40 240 Td (Outlined Page) Tj ET";
         let objects = [

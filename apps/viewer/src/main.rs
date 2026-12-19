@@ -4,6 +4,7 @@ mod app;
 mod child;
 mod file_kind;
 mod handoff;
+mod headless;
 mod image_document;
 mod lightbox;
 mod markup;
@@ -136,8 +137,15 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     if first.as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("crowbaros-viewer {}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "{} {}",
+            crowbar_actions::viewer::VIEWER_PROGRAM,
+            env!("CARGO_PKG_VERSION")
+        );
         return std::process::ExitCode::SUCCESS;
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new(crowbar_actions::viewer::HEADLESS)) {
+        return headless::run();
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
         let result = args

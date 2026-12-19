@@ -649,6 +649,55 @@ running, opens its window where that copy runs, whatever socket the thread's
 `gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
 own for this reason.
 
+## Viewer
+
+Use `crowbar describe` to discover the same actions Lever exposes as
+`viewer_info`, `viewer_frame`, `viewer_page`, `viewer_text`, `viewer_open`,
+`viewer_compare` and `viewer_jump`. Command-line paths resolve from the
+working directory. Give absolute paths with `--input` and through the tools.
+
+```sh
+crowbar viewer info file.pdf --json
+crowbar viewer frame clip.mp4 --at 12.5 -o frame.png --json
+crowbar viewer page file.pdf --page 2 --dpi 144 --region 10,30,400,90 -o crop.png --json
+crowbar viewer text file.pdf --search "table of contents" --json
+crowbar viewer open file.pdf --page 2 --json
+crowbar viewer compare before.png after.png --mode onion --json
+crowbar viewer jump 0x2 --page 2 --highlight "table of contents" --json
+```
+
+The first four commands run without a display. `info` reports image
+dimensions, animation and metadata, PDF page count, metadata and outline,
+or media streams, chapters and timing. Unknown times, including an
+unavailable resume position, are null. Times in reports use milliseconds.
+Give `--at` in seconds or `[HH:]MM:SS` with up to six fractional digits.
+
+Frame and page write a new PNG and return its path, width and height.
+Existing entries, including symlinks, stay untouched. Pages start at 1.
+The default is 144 dpi and the range is 36 to 432. A region is
+`x,y,width,height` in rendered pixels from the top left, up to 4096 pixels
+per side. Text returns pages with words or matches with boxes in PDF
+points from the displayed top left. Use `--page` to read one page or
+`--search` to query the document. Narrow the request if the result exceeds
+255 KiB. In JSON, use `path`, `output`, a string for `at` and a four-integer
+array for `region`.
+
+Open takes one folder or a list of files in order. Choose a page or media
+time. Compare takes two files in `side-by-side` (the default), `swipe` or
+`onion` mode. Use `grid` for two or more. The `--thread` quote destination
+defaults to the calling thread and a thread may name only itself. Jump
+takes a Viewer ID from `crowbar windows list` and a time or page. A page
+can carry a highlight query or a rectangle in PDF points.
+
+A person's command goes through Base's launcher. Inside a thread, open
+and compare default to `--for agent`. Use `--for person` to offer inspection.
+Jump follows the window's workspace. A thread targeting the person gets
+`status: offered` and an `inspect` request. Lever records **Inspect in Viewer**
+when it receives this result from its tool call. Running the CLI alone
+returns the offer without recording a card. Only a click or keyboard
+activation sends the card to the launcher. A launch reports `started`
+and an acknowledged jump reports `jumped`.
+
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`,

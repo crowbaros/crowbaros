@@ -180,6 +180,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["libs/crowbar-actions"],
     },
     OutsideInterface {
+        name: "crowbaros-viewer",
+        spelled_by: &["libs/crowbar-protocol"],
+        started_by: &["libs/crowbar-actions", "base/launcher"],
+    },
+    OutsideInterface {
         name: "crowbaros-files",
         spelled_by: &[],
         started_by: &["base/portal"],

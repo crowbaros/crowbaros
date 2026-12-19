@@ -907,3 +907,112 @@ fn only_an_explicit_person_launch_reaches_the_persons_socket_from_a_thread() {
     }
     assert_eq!(desktop.launches().len(), 2);
 }
+
+#[test]
+fn viewer_launches_follow_the_caller_and_a_person_offer_never_reaches_either_display() {
+    let desktop = AppsDesktop::new("viewer");
+    let bin = desktop.dir.0.join("bin");
+    fs::copy(bin.join("gio"), bin.join(crowbar_protocol::viewer::VIEWER_PROGRAM)).unwrap();
+    let input = desktop.dir.0.join("a draft.png");
+    fs::write(&input, b"draft").unwrap();
+    let path = input.to_str().unwrap();
+    let socket = desktop.dir.0.join("thread");
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
+        cmd.arg("viewer")
+            .args(args)
+            .arg("--json")
+            .env_clear()
+            .env("PATH", &bin)
+            .env("CROWBAR_LAUNCH_SOCKET", &desktop.launcher);
+        cmd
+    };
+    let agent = |args: &[&str]| {
+        command(args)
+            .env("CROWBAR_THREAD_ID", "t-7")
+            .env("WAYLAND_DISPLAY", &socket)
+            .output()
+            .unwrap()
+    };
+    let result = |o: Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let offer = result(agent(&["compare", path, path, "--mode=swipe", "--for", "person"]));
+    assert_eq!(
+        offer,
+        json!({"status":"offered","inspect":{"compare":{"paths":[input,input],"mode":"swipe","thread":"t-7","for":"person"}}})
+    );
+    assert_eq!(
+        json_error(&agent(&["compare", path, path, "--thread", "t-8"])).0,
+        "permission-denied"
+    );
+    assert_eq!(
+        json_error(&agent(&[
+            "open",
+            "--input",
+            &json!({"paths":[input],"requested":true}).to_string()
+        ]))
+        .0,
+        "invalid-input"
+    );
+    assert!(!desktop.gio_out.exists());
+    assert!(desktop.launches().is_empty());
+    let peer = Peer::start(&socket, Script::Done(Vec::new()));
+    assert_eq!(
+        result(agent(&["compare", path, path, "--mode", "onion"]))["target"],
+        "agent"
+    );
+    assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+    let ran = desktop.gio_run().unwrap();
+    assert_eq!(line(&ran, "display"), socket.to_str().unwrap());
+    assert_eq!(line(&ran, "thread"), "t-7");
+    assert_eq!(
+        line(&ran, "args"),
+        format!("compare {path} {path} --mode onion --thread t-7")
+    );
+    assert!(desktop.launches().is_empty());
+    assert_eq!(
+        result(command(&["open", path, "--page", "2"]).output().unwrap())["target"],
+        "person"
+    );
+    assert_eq!(desktop.launches()[0]["presentation"]["open"]["page"], 2);
+    let peer = Peer::start(
+        &socket,
+        Script::Done(vec![("0x77", "com.crowbaros.Viewer", "", 2, None, false, false)]),
+    );
+    let jump = result(agent(&["jump", "0x77", "--page", "4", "--highlight", "text"]));
+    assert_eq!(jump["status"], "offered");
+    assert_eq!(jump["inspect"]["jump"]["highlight"], "text");
+    assert_eq!(desktop.launches().len(), 1);
+    assert!(!peer.requests().iter().any(|op| op.contains("focus")));
+}
+
+#[test]
+fn viewer_help_and_bad_inputs_are_available_without_a_display_or_reader() {
+    for name in ["info", "page", "text", "frame", "open", "compare", "jump"] {
+        let help = crowbar(&["viewer", name, "--help"], &[], None);
+        assert!(help.status.success());
+        assert!(
+            String::from_utf8(help.stdout)
+                .unwrap()
+                .contains(&format!("crowbar viewer {name}"))
+        );
+    }
+    for input in [
+        vec!["page", "a", "--page", "0", "-o", "out.png"],
+        vec!["page", "a", "--page", "1", "--region", "1,1,2", "-o", "out.png"],
+        vec!["page", "a", "--page", "1", "--page", "2", "-o", "out.png"],
+        vec!["text", "a", "--page", "1", "--search", "word"],
+        vec!["frame", "a", "--at", "NaN", "-o", "out.png"],
+        vec!["frame", "a", "--at", "1", "-o", "out.jpg"],
+        vec!["jump", "0x2", "--highlight", "1,1,2,2"],
+        vec!["open", "a", "--at", "1", "--page", "1"],
+        vec!["compare", "a", "b", "--mode", "bad"],
+        vec!["info", "--input", r#"{"path":"relative"}"#],
+    ] {
+        let mut args = vec!["viewer", "--json"];
+        args.extend(input);
+        assert_eq!(json_error(&crowbar(&args, &[], None)).0, "invalid-input", "{args:?}");
+    }
+}

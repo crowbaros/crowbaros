@@ -44,6 +44,13 @@ pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
 
 pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
+        ActionId::ViewerInfo
+        | ActionId::ViewerFrame
+        | ActionId::ViewerPage
+        | ActionId::ViewerText
+        | ActionId::ViewerOpen
+        | ActionId::ViewerCompare
+        | ActionId::ViewerJump => viewer_flags(id, flags),
         ActionId::GitClone => match flags {
             [remote, destination] => Ok(json!({"remote": remote, "destination": destination})),
             _ => Err(ActionError::invalid_input("Provide a remote and a destination folder.")),
@@ -639,7 +646,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
     }
 }
 
-fn transfer_path(value: &str) -> Result<String, ActionError> {
+fn absolute_path(value: &str) -> Result<String, ActionError> {
     std::path::absolute(value)
         .ok()
         .and_then(|path| path.into_os_string().into_string().ok())
@@ -666,7 +673,7 @@ fn parse_transfer_set_flags(flags: &[String]) -> Result<Value, ActionError> {
         let (key, setting) = match flag {
             "--discoverable" => ("discoverable", json!(parse_bool(flag, value()?)?)),
             "--alias" => ("alias", json!(value()?)),
-            "--download-dir" => ("download_dir", json!(transfer_path(value()?)?)),
+            "--download-dir" => ("download_dir", json!(absolute_path(value()?)?)),
             "--revoke-peer" => ("revoke_peer", json!(value()?)),
             _ => {
                 return Err(ActionError::invalid_input(format!(
@@ -694,7 +701,7 @@ fn parse_transfer_send_flags(flags: &[String]) -> Result<Value, ActionError> {
         if !paths_only && arg == "--" {
             paths_only = true;
         } else if paths_only || !arg.starts_with('-') {
-            items.push(item_from_path(&transfer_path(arg)?)?);
+            items.push(item_from_path(&absolute_path(arg)?)?);
         } else {
             let (flag, inline) = split_flag(arg);
             match flag {
@@ -1278,4 +1285,70 @@ fn parse_software_search_flags(flags: &[String]) -> Result<Value, ActionError> {
         map.insert("limit".to_string(), json!(limit));
     }
     Ok(Value::Object(map))
+}
+
+fn viewer_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || {
+        ActionError::invalid_input(format!(
+            "Usage: crowbar viewer {} {}",
+            id.act(),
+            crowbar_actions::describe::viewer_usage(id)
+        ))
+    };
+    let mut args = flags.iter().map(String::as_str);
+    let mut options = Map::new();
+    let mut paths = Vec::new();
+    let mut literal = false;
+    while let Some(arg) = args.next() {
+        if !literal && arg == "--" {
+            literal = true;
+            continue;
+        }
+        if literal || !arg.starts_with('-') {
+            paths.push(arg);
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        let name = match flag {
+            "-o" | "--output" => "output",
+            "--page" | "--dpi" | "--region" | "--at" | "--mode" | "--highlight" | "--thread" | "--search" | "--for" => {
+                &flag[2..]
+            }
+            _ => return Err(usage()),
+        };
+        let value = inline
+            .or_else(|| args.next().filter(|v| !v.starts_with('-')))
+            .filter(|v| !v.is_empty())
+            .ok_or_else(usage)?;
+        let parsed = match name {
+            "page" | "dpi" => json!(parse_u32(flag, value)?),
+            "region" => json!(
+                value
+                    .split(',')
+                    .map(|v| parse_u32(flag, v))
+                    .collect::<Result<Vec<_>, _>>()?
+            ),
+            "output" => json!(absolute_path(value)?),
+            _ => json!(value),
+        };
+        if options.insert(name.to_owned(), parsed).is_some() {
+            return Err(usage());
+        }
+    }
+    match (id, paths.as_slice()) {
+        (ActionId::ViewerOpen | ActionId::ViewerCompare, [_, ..]) => {
+            options.insert(
+                "paths".into(),
+                json!(paths.iter().map(|p| absolute_path(p)).collect::<Result<Vec<_>, _>>()?),
+            );
+        }
+        (ActionId::ViewerJump, [window]) => {
+            options.insert("window".into(), json!(window));
+        }
+        (_, [path]) => {
+            options.insert("path".into(), json!(absolute_path(path)?));
+        }
+        _ => return Err(usage()),
+    }
+    Ok(Value::Object(options))
 }

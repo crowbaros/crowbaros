@@ -217,6 +217,24 @@ fn run_launch_request(
     Ok(done())
 }
 
+fn run_viewer_request(
+    presentation: &crowbar_protocol::viewer::Presentation,
+    person: &Account,
+) -> Result<Value, String> {
+    let command = app::app_command(
+        crowbar_protocol::viewer::VIEWER_PROGRAM,
+        person,
+        &app::system_locale(Path::new(app::LOCALE)),
+    );
+    crowbar_actions::viewer::launch_person(
+        presentation,
+        command,
+        &Path::new("/run/user").join(person.uid.to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(done())
+}
+
 fn run_folder_request(
     folder: &crowbar_protocol::launcher::FolderLaunch,
     person: &Account,
@@ -355,6 +373,7 @@ fn dispatch(
             &entries::Places::for_person(person),
             &app::app_path(person),
         )),
+        Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         Request::OpenTerminal {} => {
@@ -512,6 +531,7 @@ fn dispatch_person(
         PersonRequest::ThemeTrial { .. } | PersonRequest::WatchThemeTrial {} => {
             Err("A theme trial needs a connection".into())
         }
+        PersonRequest::InspectViewer { presentation } => run_viewer_request(&presentation, person),
         PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         PersonRequest::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         PersonRequest::SaveDrawerPlace { fraction, popped } => {
