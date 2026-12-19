@@ -842,6 +842,9 @@ pub(crate) fn enrich_quote_source(
         line_start: metadata.line_start.filter(|&n| n > 0),
         line_end: metadata.line_end.filter(|&n| n > 0),
         page: metadata.page.filter(|&n| n > 0),
+        timestamp_ms: metadata.timestamp_ms,
+        timestamp_end_ms: metadata.timestamp_end_ms,
+        region: metadata.region,
         from_clipboard: false,
     };
     (source, output)
@@ -976,6 +979,31 @@ mod tests {
     use super::{VIEWPORT_PAD, enrich_quote_source, place_popover};
     use crate::compositor::{Client, Snapshot, Workspace};
     use crowbar_protocol::quote::QuoteMetadata;
+
+    #[test]
+    fn visual_coordinates_survive_review_draft_recovery_and_send() {
+        let metadata = QuoteMetadata {
+            app: Some("com.crowbaros.Viewer".into()),
+            file_path: Some("/work/clip.mp4".into()),
+            timestamp_ms: Some(0),
+            timestamp_end_ms: Some(1400),
+            region: Some(crowbar_protocol::quote::QuoteRegion {
+                x: 14,
+                y: 22,
+                width: 160,
+                height: 90,
+            }),
+            ..Default::default()
+        };
+        let (source, _) = enrich_quote_source(&metadata, &Snapshot::default(), &[]);
+        let saved = serde_json::to_value(&source).unwrap();
+        let restored = serde_json::from_value::<super::QuoteSource>(saved).unwrap();
+        for label in [source.review_label(), restored.markdown_header().unwrap()] {
+            for detail in ["/work/clip.mp4", "0–1400 ms", "160 × 90 px at 14, 22"] {
+                assert!(label.contains(detail), "{label}");
+            }
+        }
+    }
 
     #[test]
     fn places_popover_near_pointer_and_clamps_to_viewport() {

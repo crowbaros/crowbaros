@@ -70,6 +70,46 @@ pub struct QuoteImage {
     pub label: Option<String>,
 }
 
+const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
+const MAX_REGION_EDGE: u32 = 16_384;
+const MAX_REGION_PIXELS: u64 = 40_000_000;
+
+/// Pixel rectangle in the displayed source orientation before the attachment is downscaled.
+/// The origin is the upper left, with the right and bottom edges excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl QuoteRegion {
+    fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= MAX_REGION_EDGE)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= MAX_REGION_EDGE)
+            && u64::from(self.width) * u64::from(self.height) <= MAX_REGION_PIXELS
+    }
+}
+
+fn valid_span(start: Option<u64>, end: Option<u64>) -> bool {
+    match (start, end) {
+        (None, None) => true,
+        (None, Some(_)) => false,
+        (Some(start), None) => start <= MAX_TIMESTAMP_MS,
+        (Some(start), Some(end)) => start <= end && end <= MAX_TIMESTAMP_MS,
+    }
+}
+
 /// Optional provenance metadata accompanying an external quote submission.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +135,15 @@ pub struct QuoteMetadata {
     /// 1-based page number (for example, in a PDF).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
+    /// Playback position or span start in milliseconds, exactly representable in JSON clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
+    /// End of a media span, at or after its required start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_end_ms: Option<u64>,
+    /// Selected pixels in the image, PDF page or video frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<QuoteRegion>,
     /// Optional Fulcrum window ID; when absent, the shell enriches from the active window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<String>,
@@ -232,6 +281,12 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
     {
         return Err(format!("Invalid line range {start}-{end}"));
     }
+    if !valid_span(metadata.timestamp_ms, metadata.timestamp_end_ms) {
+        return Err("Use a valid media position or an ordered span in milliseconds.".into());
+    }
+    if metadata.region.is_some_and(|region| !region.valid()) {
+        return Err("Choose a nonempty region within the image limits.".into());
+    }
     if metadata.page == Some(0) {
         return Err("Page number must be 1 or greater".to_string());
     }
@@ -286,6 +341,69 @@ mod tests {
     }
 
     #[test]
+    fn visual_provenance_round_trips_without_changing_plain_quotes() {
+        let plain = json!({"op":"submit","text":"notes","metadata":{}});
+        let mut request = serde_json::from_value::<QuoteRequest>(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), plain);
+        let QuoteRequest::Submit { metadata, .. } = &mut request;
+        metadata.timestamp_ms = Some(0);
+        metadata.timestamp_end_ms = Some(450);
+        metadata.region = Some(QuoteRegion {
+            x: 130,
+            y: 20,
+            width: 340,
+            height: 180,
+        });
+        validate_request(&request).unwrap();
+        let mut encoded = serde_json::to_value(&request).unwrap();
+        assert_eq!(encoded["metadata"]["region"]["width"], 340);
+        assert_eq!(
+            serde_json::from_value::<QuoteRequest>(encoded.clone()).unwrap(),
+            request
+        );
+        encoded["metadata"]["region"]["other"] = true.into();
+        assert!(serde_json::from_value::<QuoteRequest>(encoded).is_err());
+    }
+
+    #[test]
+    fn invalid_visual_provenance_never_reaches_the_socket() {
+        for metadata in [
+            json!({"timestamp_end_ms": 0}),
+            json!({"timestamp_ms": 20, "timestamp_end_ms": 19}),
+            json!({"timestamp_ms": u64::MAX}),
+            json!({"timestamp_ms": 0, "timestamp_end_ms": u64::MAX}),
+            json!({"region":{"x":0,"y":0,"width":0,"height":8}}),
+            json!({"region":{"x":u32::MAX,"y":0,"width":1,"height":1}}),
+            json!({"region":{"x":0,"y":0,"width":10000,"height":10000}}),
+        ] {
+            let request = serde_json::from_value(json!({"op":"submit","text":"check","metadata":metadata})).unwrap();
+            assert!(
+                matches!(
+                    submit_to(Path::new("unused"), &request, DEFAULT_TIMEOUT),
+                    Err(QuoteSubmitError::Validation(_))
+                ),
+                "{metadata}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn every_accepted_region_round_trips_on_the_wire(
+            x in 0..=MAX_REGION_EDGE, y in 0..=MAX_REGION_EDGE,
+            width in 0..=MAX_REGION_EDGE, height in 0..=MAX_REGION_EDGE,
+        ) {
+            let region = QuoteRegion { x, y, width, height };
+            let value = json!({"op":"submit","text":"detail","metadata":{"region": region}});
+            let decoded = serde_json::from_value::<QuoteRequest>(value.clone()).unwrap();
+            let fits = width != 0 && height != 0 && width <= MAX_REGION_EDGE - x && height <= MAX_REGION_EDGE - y
+                && u64::from(width) * u64::from(height) <= MAX_REGION_PIXELS;
+            proptest::prop_assert_eq!(validate_request(&decoded).is_ok(), fits);
+            proptest::prop_assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
+        }
+    }
+
+    #[test]
     fn wire_messages_round_trip_and_reject_unknown_fields() {
         let req = QuoteRequest::Submit {
             text: Some("hello world".into()),
@@ -304,6 +422,7 @@ mod tests {
                 page: Some(3),
                 window_id: Some("0x1".into()),
                 workspace: Some(2),
+                ..Default::default()
             },
         };
         let encoded = serde_json::to_value(&req).unwrap();
@@ -472,5 +591,41 @@ mod tests {
         let received = server.join().unwrap();
         assert_eq!(received, sent);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Contract: Only nonempty rectangles entirely within the side and area budgets are valid.
+    /// Domain: Every combination of four u32 values. No assumptions.
+    #[kani::proof]
+    fn region_bounds() {
+        let r = QuoteRegion {
+            x: kani::any(),
+            y: kani::any(),
+            width: kani::any(),
+            height: kani::any(),
+        };
+        let right = u64::from(r.x) + u64::from(r.width);
+        let bottom = u64::from(r.y) + u64::from(r.height);
+        let area = u64::from(r.width) * u64::from(r.height);
+        assert_eq!(
+            r.valid(),
+            right <= 16384 && bottom <= 16384 && area > 0 && area <= 40_000_000
+        );
+    }
+
+    /// Contract: An end needs a start, all present times are exact JSON integers and spans never run backwards.
+    /// Domain: Every pair of optional u64 timestamps. No assumptions.
+    #[kani::proof]
+    fn media_span_bounds() {
+        let start: Option<u64> = kani::any();
+        let end: Option<u64> = kani::any();
+        let limit = 9_007_199_254_740_991;
+        let expected =
+            start.is_none_or(|n| n <= limit) && end.is_none_or(|n| n <= limit && start.is_some_and(|s| s <= n));
+        assert_eq!(valid_span(start, end), expected);
     }
 }
