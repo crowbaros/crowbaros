@@ -372,3 +372,158 @@ fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestA
         });
     }
 }
+
+#[gpui::test]
+fn external_scale_changes_refresh_on_reentry_and_reselecting_stale_scale_applies_to_fulcrum(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let monitors = Arc::new(Monitors(Mutex::new(backends.fulcrum.fetch_outputs().unwrap())));
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    visible(cx, Role::Button, "Scale: 100%");
+
+    monitors.0.lock().unwrap()[0].scale = 156;
+    monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 156).0;
+    click_control(cx, Role::Tab, "About");
+    click_control(cx, Role::Tab, "Displays");
+    visible(cx, Role::Button, "Scale: 130%");
+
+    monitors.0.lock().unwrap()[0].scale = 168;
+    monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 168).0;
+    click_control(cx, Role::Button, "Scale: 130%");
+    click_control(cx, Role::RadioButton, "Scale: 130%");
+    assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 156);
+    visible(cx, Role::Button, "Scale: 130%");
+
+    monitors.0.lock().unwrap()[0].scale = 240;
+    monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 240).0;
+    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::Button, "Position: Right of DP-1");
+    click_control(cx, Role::RadioButton, "Position: Below DP-1");
+    let live = monitors.fetch_outputs().unwrap();
+    assert_eq!((live[1].x, live[1].y), (0, 540));
+}
+
+#[gpui::test]
+fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_revert(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FlakyModes {
+        outputs: Mutex<Vec<OutputInfo>>,
+        fail_next_reread: AtomicBool,
+        reject_revert: AtomicBool,
+        gate_apply: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        apply_started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl FulcrumControl for FlakyModes {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            if self.fail_next_reread.swap(false, Ordering::SeqCst) {
+                return Err(DisplayError::Failed("Reread unavailable".into()));
+            }
+            Ok(self.outputs.lock().unwrap().clone())
+        }
+
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            if let Some(tx) = self.apply_started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.gate_apply.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            let mut outputs = self.outputs.lock().unwrap();
+            let mut applied = Vec::new();
+            for index in 0..outputs.len().min(drafts.len()).min(live.len()) {
+                let draft = &drafts[index];
+                if draft.matches_output(&live[index]) {
+                    continue;
+                }
+                if self.reject_revert.load(Ordering::SeqCst) && draft.refresh == 60_000 {
+                    return Err(PartialApply {
+                        applied: Vec::new(),
+                        error: DisplayError::Failed("Revert refused".into()),
+                    });
+                }
+                applied.push(outputs[index].name.clone());
+                outputs[index].width = draft.width;
+                outputs[index].height = draft.height;
+                outputs[index].refresh = draft.refresh;
+            }
+            Ok(applied)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    outputs[0].modes.push(DisplayMode {
+        width: 1920,
+        height: 1080,
+        refresh: 59_940,
+    });
+    let flaky = Arc::new(FlakyModes {
+        outputs: Mutex::new(outputs),
+        fail_next_reread: AtomicBool::new(false),
+        reject_revert: AtomicBool::new(false),
+        gate_apply: Mutex::new(None),
+        apply_started: Mutex::new(None),
+    });
+    backends.fulcrum = flaky.clone();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+
+    let initial = "Resolution: 1920×1080 · 60 Hz";
+    let slower = "Resolution: 1920×1080 · 59.94 Hz";
+
+    click_control(cx, Role::Button, initial);
+    flaky.fail_next_reread.store(true, Ordering::SeqCst);
+    click_control(cx, Role::RadioButton, slower);
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    visible(cx, Role::Button, "Keep");
+    cx.executor().advance_clock(std::time::Duration::from_secs(16));
+    cx.run_until_parked();
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
+
+    click_control(cx, Role::Button, initial);
+    flaky.reject_revert.store(true, Ordering::SeqCst);
+    click_control(cx, Role::RadioButton, slower);
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    click_control(cx, Role::Button, "Revert");
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    visible(cx, Role::Button, "Revert");
+    assert!(!view.update(cx, |this, _| this.pages.displays.revert_pending_mode_sync()));
+    flaky.reject_revert.store(false, Ordering::SeqCst);
+    assert!(view.update(cx, |this, _| this.pages.displays.revert_pending_mode_sync()));
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    keypress(cx, "f5");
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *flaky.apply_started.lock().unwrap() = Some(started_tx);
+    *flaky.gate_apply.lock().unwrap() = Some(release_rx);
+    click_control(cx, Role::Button, initial);
+    let slower_pos = assert_window_tree(cx)
+        .find(Role::RadioButton, slower)
+        .unwrap()
+        .bounds
+        .unwrap();
+    cx.simulate_click(
+        gpui::point(
+            gpui::px((slower_pos.x0 + slower_pos.x1) as f32 / 2.0),
+            gpui::px((slower_pos.y0 + slower_pos.y1) as f32 / 2.0),
+        ),
+        gpui::Modifiers::none(),
+    );
+    let _ = started_rx.recv_timeout(std::time::Duration::from_secs(2));
+    click_control(cx, Role::Tab, "About");
+    let _ = release_tx.send(());
+    cx.run_until_parked();
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+}

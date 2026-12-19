@@ -852,8 +852,8 @@ impl State {
         let output = self.outputs().iter().find(|o| o.number == number)?;
         let (x, y) = self.pointer_at();
         let px = (
-            crate::cursor::scale_coord((x as i32).saturating_sub(output.position.0), output.scale_120),
-            crate::cursor::scale_coord((y as i32).saturating_sub(output.position.1), output.scale_120),
+            crate::cursor::scale_point(x, output.position.0, output.scale_120),
+            crate::cursor::scale_point(y, output.position.1, output.scale_120),
         );
         Some(match self.cursor_image_at_scale(shape, output.scale_120) {
             Some(cursor) => Element::Cursor {

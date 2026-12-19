@@ -289,8 +289,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   pruned to active output scales.
 - **The layout of displays**: each monitor's mode, place, and
   scale, kept by its identity from its EDID in the file `--layout` names,
-  and set only through the shell's control channel (`outputs` and
-  `configure_output`). A mode the kernel refuses in a test commit is
+  and updated through the shell's control channel (`outputs` and
+  `configure_output`) or interactively with `Super` + scroll over bare
+  desktop space. A mode the kernel refuses in a test commit is
   an error, and the display keeps the mode it shows. Of monitors
   connected at once that report one identity, the first keeps it and
   each further one is kept by the identity and its connector's name, so

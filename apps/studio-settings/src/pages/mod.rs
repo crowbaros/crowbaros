@@ -245,7 +245,7 @@ impl Pages {
                 window,
                 cx,
             ),
-            displays: displays::DisplaysPage::new(backends.fulcrum, cx),
+            displays: displays::DisplaysPage::new(backends.fulcrum, window, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),

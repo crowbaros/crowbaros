@@ -13,22 +13,41 @@ use crate::pages::choices::{self, Choices, Field};
 use crate::pages::common::{
     PageAction, device_button, message_card, page_header, tab_focus, toggled, unavailable_card,
 };
-use crate::pages::{FooterMode, SettingsPage};
+use crate::pages::{FooterMode, PageId, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 use crowbar_ui::{TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, card};
-use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Subscription, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const MODE_CONFIRM_SECS: u8 = 15;
 
+pub(crate) struct ScaleApplyRequest {
+    pub(crate) cached_live: Vec<OutputInfo>,
+    pub(crate) output_name: String,
+    pub(crate) scale: i32,
+    pub(crate) selected_name: Option<String>,
+}
+
+pub(crate) struct PositionApplyRequest {
+    pub(crate) cached_live: Vec<OutputInfo>,
+    pub(crate) output_name: String,
+    pub(crate) side: RelativeSide,
+    pub(crate) selected_name: Option<String>,
+}
+
 pub(crate) struct ModeApplyRequest {
     pub(crate) live: Vec<OutputInfo>,
-    pub(crate) drafts: Vec<OutputDraft>,
     pub(crate) selected_name: Option<String>,
     pub(crate) output_name: String,
     pub(crate) previous: DisplayMode,
+}
+
+pub(crate) struct ApplyOutcome {
+    pub(crate) live: Vec<OutputInfo>,
+    pub(crate) attempted: Vec<OutputDraft>,
+    pub(crate) result: Result<(Vec<String>, Vec<OutputInfo>), ApplyFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +149,9 @@ pub(crate) enum ApplyFailure {
 pub(crate) struct DisplaysState {
     pub(crate) async_state: AsyncState<DisplaysData>,
     pub(crate) mode_confirm: Option<PendingModeConfirm>,
+    reverting_confirm: Option<PendingModeConfirm>,
+    mode_apply_in_flight: bool,
+    revert_mode_on_arrival: bool,
     next_confirm_id: u64,
 }
 
@@ -138,6 +160,9 @@ impl DisplaysState {
         Self {
             async_state: AsyncState::new(),
             mode_confirm: None,
+            reverting_confirm: None,
+            mode_apply_in_flight: false,
+            revert_mode_on_arrival: false,
             next_confirm_id: 0,
         }
     }
@@ -182,33 +207,27 @@ impl DisplaysState {
         }
     }
 
-    pub(crate) fn begin_apply_scale(
-        &mut self,
-        selected: usize,
-        scale: i32,
-    ) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
+    pub(crate) fn begin_apply_scale(&mut self, selected: usize, scale: i32) -> Option<ScaleApplyRequest> {
         if self.mode_confirm.is_some() || self.async_state.is_in_flight() {
             return None;
         }
         let data = self.async_state.value()?;
         let output = data.outputs.get(selected)?;
-        if output.scale == scale {
-            return None;
-        }
-        let live = data.outputs.clone();
-        let mut drafts = data.drafts();
-        drafts[selected].scale = scale;
+        let cached_live = data.outputs.clone();
+        let output_name = output.name.clone();
         let selected_name = data.selected_name();
         if !self.async_state.begin_mutation("Applying…") {
             return None;
         }
-        Some((live, drafts, selected_name))
+        Some(ScaleApplyRequest {
+            cached_live,
+            output_name,
+            scale,
+            selected_name,
+        })
     }
 
-    pub(crate) fn begin_apply_position(
-        &mut self,
-        side: RelativeSide,
-    ) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
+    pub(crate) fn begin_apply_position(&mut self, side: RelativeSide) -> Option<PositionApplyRequest> {
         if self.mode_confirm.is_some() || self.async_state.is_in_flight() {
             return None;
         }
@@ -217,17 +236,18 @@ impl DisplaysState {
             return None;
         }
         let idx = data.selected.min(data.outputs.len().saturating_sub(1));
-        let mut drafts = data.drafts();
-        arrange_relative(&mut drafts, idx, side);
-        if data.outputs.iter().zip(&drafts).all(|(o, d)| d.matches_output(o)) {
-            return None;
-        }
-        let live = data.outputs.clone();
+        let cached_live = data.outputs.clone();
+        let output_name = data.outputs[idx].name.clone();
         let selected_name = data.selected_name();
         if !self.async_state.begin_mutation("Applying…") {
             return None;
         }
-        Some((live, drafts, selected_name))
+        Some(PositionApplyRequest {
+            cached_live,
+            output_name,
+            side,
+            selected_name,
+        })
     }
 
     pub(crate) fn begin_apply_mode(&mut self, selected: usize, mode: DisplayMode) -> Option<ModeApplyRequest> {
@@ -241,31 +261,49 @@ impl DisplaysState {
             return None;
         }
         let live = data.outputs.clone();
-        let mut drafts = data.drafts();
-        drafts[selected].width = mode.width;
-        drafts[selected].height = mode.height;
-        drafts[selected].refresh = mode.refresh;
         let selected_name = data.selected_name();
         let output_name = output.name.clone();
         if !self.async_state.begin_mutation("Applying…") {
             return None;
         }
+        self.mode_apply_in_flight = true;
+        self.revert_mode_on_arrival = false;
         Some(ModeApplyRequest {
             live,
-            drafts,
             selected_name,
             output_name,
             previous,
         })
     }
 
+    pub(crate) fn mark_revert_on_arrival(&mut self) {
+        if self.mode_apply_in_flight {
+            self.revert_mode_on_arrival = true;
+        }
+    }
+
+    pub(crate) fn clear_revert_on_arrival(&mut self) {
+        self.revert_mode_on_arrival = false;
+    }
+
+    pub(crate) fn take_revert_on_arrival(&mut self) -> bool {
+        std::mem::take(&mut self.revert_mode_on_arrival)
+    }
+
     fn settle_apply_error(
         &mut self,
         failure: ApplyFailure,
+        attempted_live: Option<&[OutputInfo]>,
         attempted: &[OutputDraft],
         previous_name: Option<&str>,
     ) -> String {
-        let data = self.async_state.value_mut();
+        let mut data = self.async_state.value_mut();
+        if let (Some(live), Some(data)) = (attempted_live, data.as_deref_mut())
+            && !live.is_empty()
+            && live.len() == attempted.len()
+        {
+            *data = DisplaysData::from_outputs(live.to_vec(), previous_name);
+        }
         let (error, status) = match (failure, data) {
             (
                 ApplyFailure::Apply {
@@ -311,46 +349,76 @@ impl DisplaysState {
     pub(crate) fn finish_immediate_apply(
         &mut self,
         result: Result<(Vec<String>, Vec<OutputInfo>), ApplyFailure>,
+        attempted_live: Option<&[OutputInfo]>,
         attempted: &[OutputDraft],
         previous_name: Option<&str>,
         success_status: &str,
     ) -> Result<Vec<String>, String> {
         match result {
             Ok((applied, refreshed)) => {
+                let status = if applied.is_empty() { "" } else { success_status };
                 self.async_state
-                    .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), success_status);
+                    .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), status);
                 Ok(applied)
             }
-            Err(failure) => Err(self.settle_apply_error(failure, attempted, previous_name)),
+            Err(failure) => Err(self.settle_apply_error(failure, attempted_live, attempted, previous_name)),
         }
     }
 
     pub(crate) fn finish_mode_apply(
         &mut self,
-        result: Result<(Vec<String>, Vec<OutputInfo>), ApplyFailure>,
-        attempted: &[OutputDraft],
+        outcome: ApplyOutcome,
         previous_name: Option<&str>,
         output_name: String,
         previous: DisplayMode,
         applied_mode: DisplayMode,
     ) -> Result<u64, String> {
+        self.mode_apply_in_flight = false;
+        let ApplyOutcome {
+            live,
+            attempted,
+            result,
+        } = outcome;
+        let arm_confirm = |this: &mut Self, output_name: String| -> u64 {
+            this.next_confirm_id = this.next_confirm_id.wrapping_add(1);
+            let id = this.next_confirm_id;
+            this.mode_confirm = Some(PendingModeConfirm {
+                id,
+                output_name,
+                previous,
+                applied: applied_mode,
+                seconds_left: MODE_CONFIRM_SECS,
+            });
+            id
+        };
         match result {
-            Ok((_, refreshed)) => {
-                self.next_confirm_id = self.next_confirm_id.wrapping_add(1);
-                let id = self.next_confirm_id;
+            Ok((applied, refreshed)) => {
+                if !applied.contains(&output_name) {
+                    self.async_state
+                        .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), "");
+                    return Err("Display resolution unchanged.".into());
+                }
                 let status = format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
                 self.async_state
                     .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), status);
-                self.mode_confirm = Some(PendingModeConfirm {
-                    id,
-                    output_name,
-                    previous,
-                    applied: applied_mode,
-                    seconds_left: MODE_CONFIRM_SECS,
-                });
-                Ok(id)
+                Ok(arm_confirm(self, output_name))
             }
-            Err(failure) => Err(self.settle_apply_error(failure, attempted, previous_name)),
+            Err(failure) => {
+                let target_applied = match &failure {
+                    ApplyFailure::Reread { applied, .. } | ApplyFailure::Apply { applied, .. } => {
+                        applied.contains(&output_name)
+                    }
+                };
+                let msg = self.settle_apply_error(failure, Some(&live), &attempted, previous_name);
+                if target_applied {
+                    self.async_state.status =
+                        format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
+                    Ok(arm_confirm(self, output_name))
+                } else {
+                    self.revert_mode_on_arrival = false;
+                    Err(msg)
+                }
+            }
         }
     }
 
@@ -396,24 +464,58 @@ impl DisplaysState {
         Some((live, drafts))
     }
 
-    pub(crate) fn begin_revert_mode(&mut self) -> Option<(Vec<OutputInfo>, Vec<OutputDraft>, Option<String>)> {
+    pub(crate) fn begin_revert_mode(&mut self) -> Option<(PendingModeConfirm, Vec<OutputInfo>, Option<String>)> {
         let confirm = self.mode_confirm.take()?;
         let data = self.async_state.value()?;
-        let Some((live, drafts)) = Self::revert_request_for_confirm(&data.outputs, &confirm) else {
-            self.async_state.status = "Display resolution reverted.".into();
-            return None;
-        };
+        let cached_live = data.outputs.clone();
         let selected_name = data.selected_name();
         if !self.async_state.begin_mutation("Reverting…") {
             self.mode_confirm = Some(confirm);
             return None;
         }
-        Some((live, drafts, selected_name))
+        self.reverting_confirm = Some(confirm.clone());
+        Some((confirm, cached_live, selected_name))
+    }
+
+    pub(crate) fn finish_revert_mode(
+        &mut self,
+        result: Result<(Vec<String>, Vec<OutputInfo>), ApplyFailure>,
+        attempted_live: Option<&[OutputInfo]>,
+        attempted: &[OutputDraft],
+        previous_name: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let confirm = self.reverting_confirm.take();
+        match result {
+            Ok((applied, refreshed)) => {
+                self.async_state.finish_mutation_ok(
+                    DisplaysData::from_outputs(refreshed, previous_name),
+                    "Display resolution reverted.",
+                );
+                Ok(applied)
+            }
+            Err(failure) => {
+                let reverted_on_compositor = matches!(
+                    &failure,
+                    ApplyFailure::Reread { applied, .. }
+                        if confirm.as_ref().is_some_and(|c| applied.contains(&c.output_name))
+                );
+                let msg = self.settle_apply_error(failure, attempted_live, attempted, previous_name);
+                if !reverted_on_compositor && let Some(mut c) = confirm {
+                    c.seconds_left = 0;
+                    self.mode_confirm = Some(c);
+                }
+                Err(msg)
+            }
+        }
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {
-        if self.mode_confirm.is_some() {
-            return Some("Keep mode?");
+        if let Some(confirm) = &self.mode_confirm {
+            return Some(if confirm.seconds_left == 0 {
+                "Revert failed"
+            } else {
+                "Keep mode?"
+            });
         }
         let state = &self.async_state;
         if state.is_in_flight() || state.error().is_some() || !state.status.is_empty() {
@@ -425,11 +527,18 @@ impl DisplaysState {
 
     pub(crate) fn footer_status(&self) -> String {
         if let Some(confirm) = &self.mode_confirm {
-            format!(
-                "Keep {}? Reverting in {}s.",
-                mode_label(confirm.applied),
-                confirm.seconds_left
-            )
+            if confirm.seconds_left == 0 {
+                format!(
+                    "Could not revert {} — choose Revert to try again.",
+                    mode_label(confirm.applied)
+                )
+            } else {
+                format!(
+                    "Keep {}? Reverting in {}s.",
+                    mode_label(confirm.applied),
+                    confirm.seconds_left
+                )
+            }
         } else if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -455,6 +564,7 @@ pub(crate) struct DisplaysPage {
     revert_focus: FocusHandle,
     focus_keep_pending: bool,
     choices: Choices,
+    _activation: Subscription,
 }
 
 impl Drop for DisplaysPage {
@@ -464,63 +574,105 @@ impl Drop for DisplaysPage {
 }
 
 impl DisplaysPage {
-    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && this.page == PageId::Displays
+                && this.pages.displays.state.async_state.value().is_some()
+                && this.pages.displays.can_refresh()
+            {
+                this.pages.displays.refresh(cx);
+            }
+        });
         Self {
             state: DisplaysState::new(),
             fulcrum,
             display: Field::new("Display", cx),
-            scale: Field::new("Scale", cx),
+            scale: Field::new("Scale", cx).reselectable(),
             resolution: Field::new("Resolution", cx),
             position: Field::new("Position", cx),
             keep_focus: tab_focus(cx),
             revert_focus: tab_focus(cx),
             focus_keep_pending: false,
             choices: Choices::default(),
+            _activation: activation,
         }
     }
 
     /// Synchronously reverts any unconfirmed resolution/refresh change before closing.
-    pub(crate) fn revert_pending_mode_sync(&mut self) {
-        let Some(confirm) = self.state.mode_confirm.take() else {
-            return;
+    /// Returns `true` if no revert was needed or the revert succeeded, `false` if rollback failed.
+    pub(crate) fn revert_pending_mode_sync(&mut self) -> bool {
+        let Some(confirm) = self
+            .state
+            .mode_confirm
+            .take()
+            .or_else(|| self.state.reverting_confirm.take())
+        else {
+            return true;
         };
-        let Some(data) = self.state.async_state.value() else {
-            return;
+        let outputs = self
+            .fulcrum
+            .fetch_outputs()
+            .ok()
+            .or_else(|| self.state.async_state.value().map(|data| data.outputs.clone()));
+        let Some(outputs) = outputs else {
+            self.state.mode_confirm = Some(confirm);
+            return false;
         };
-        if let Some((live, drafts)) = DisplaysState::revert_request_for_confirm(&data.outputs, &confirm) {
-            let _ = self.fulcrum.apply_outputs(&live, &drafts);
-            log::info!(
-                "STUDIO event=display-mode-reverted-on-close output={}",
-                confirm.output_name
-            );
+        let Some((live, drafts)) = DisplaysState::revert_request_for_confirm(&outputs, &confirm) else {
+            return true;
+        };
+        match self.fulcrum.apply_outputs(&live, &drafts) {
+            Ok(_) => {
+                log::info!(
+                    "STUDIO event=display-mode-reverted-on-close output={}",
+                    confirm.output_name
+                );
+                true
+            }
+            Err(err) => {
+                log::warn!(
+                    "STUDIO event=display-mode-revert-on-close-failed output={} error={}",
+                    confirm.output_name,
+                    err.error.message()
+                );
+                let mut retained = confirm;
+                retained.seconds_left = 0;
+                self.state.mode_confirm = Some(retained);
+                false
+            }
         }
     }
 
-    fn apply_immediate(
-        &mut self,
-        live: Vec<OutputInfo>,
-        drafts: Vec<OutputDraft>,
-        previous_name: Option<String>,
-        success_status: &'static str,
-        cx: &mut Context<Settings>,
-    ) {
+    fn apply_scale(&mut self, selected: usize, scale: i32, cx: &mut Context<Settings>) {
+        let Some(req) = self.state.begin_apply_scale(selected, scale) else {
+            return;
+        };
         let fulcrum = Arc::clone(&self.fulcrum);
-        let attempted = drafts.clone();
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { run_apply_outputs(fulcrum.as_ref(), &live, &drafts) });
+        let task = cx.background_executor().spawn(async move {
+            run_apply_with_fresh_outputs(fulcrum.as_ref(), &req.cached_live, |live| {
+                let idx = live.iter().position(|o| o.name == req.output_name)?;
+                let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+                drafts[idx].scale = req.scale;
+                Some(drafts)
+            })
+        });
+        let previous_name = req.selected_name;
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
                 match this.pages.displays.state.finish_immediate_apply(
-                    result,
-                    &attempted,
+                    outcome.result,
+                    Some(&outcome.live),
+                    &outcome.attempted,
                     previous_name.as_deref(),
-                    success_status,
+                    "Display scale updated.",
                 ) {
                     Ok(applied) => {
-                        log::info!("STUDIO event=display-applied outputs={}", applied.join(","));
+                        if !applied.is_empty() {
+                            log::info!("STUDIO event=display-applied outputs={}", applied.join(","));
+                        }
                     }
                     Err(msg) => {
                         log::warn!("STUDIO event=display-apply-failed {msg}");
@@ -532,52 +684,94 @@ impl DisplaysPage {
         .detach();
     }
 
-    fn apply_scale(&mut self, selected: usize, scale: i32, cx: &mut Context<Settings>) {
-        let Some((live, drafts, previous_name)) = self.state.begin_apply_scale(selected, scale) else {
-            return;
-        };
-        self.apply_immediate(live, drafts, previous_name, "Display scale updated.", cx);
-    }
-
     fn apply_position(&mut self, side: RelativeSide, cx: &mut Context<Settings>) {
-        let Some((live, drafts, previous_name)) = self.state.begin_apply_position(side) else {
+        let Some(req) = self.state.begin_apply_position(side) else {
             return;
         };
-        self.apply_immediate(live, drafts, previous_name, "Display position updated.", cx);
+        let fulcrum = Arc::clone(&self.fulcrum);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            run_apply_with_fresh_outputs(fulcrum.as_ref(), &req.cached_live, |live| {
+                if live.len() < 2 {
+                    return None;
+                }
+                let idx = live.iter().position(|o| o.name == req.output_name)?;
+                let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+                arrange_relative(&mut drafts, idx, req.side);
+                Some(drafts)
+            })
+        });
+        let previous_name = req.selected_name;
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match this.pages.displays.state.finish_immediate_apply(
+                    outcome.result,
+                    Some(&outcome.live),
+                    &outcome.attempted,
+                    previous_name.as_deref(),
+                    "Display position updated.",
+                ) {
+                    Ok(applied) => {
+                        if !applied.is_empty() {
+                            log::info!("STUDIO event=display-applied outputs={}", applied.join(","));
+                        }
+                    }
+                    Err(msg) => {
+                        log::warn!("STUDIO event=display-apply-failed {msg}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_mode(&mut self, selected: usize, mode: DisplayMode, cx: &mut Context<Settings>) {
         let Some(ModeApplyRequest {
-            live,
-            drafts,
+            live: cached_live,
             selected_name: previous_name,
             output_name,
-            previous,
+            previous: fallback_previous,
         }) = self.state.begin_apply_mode(selected, mode)
         else {
             return;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
-        let attempted = drafts.clone();
+        let target_name = output_name.clone();
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { run_apply_outputs(fulcrum.as_ref(), &live, &drafts) });
+        let task = cx.background_executor().spawn(async move {
+            let mut live_previous = fallback_previous;
+            let outcome = run_apply_with_fresh_outputs(fulcrum.as_ref(), &cached_live, |live| {
+                let idx = live.iter().position(|o| o.name == target_name)?;
+                live_previous = OutputDraft::from_output(&live[idx]).mode();
+                let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+                drafts[idx].width = mode.width;
+                drafts[idx].height = mode.height;
+                drafts[idx].refresh = mode.refresh;
+                Some(drafts)
+            });
+            (outcome, live_previous)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (outcome, previous) = task.await;
             let _ = this.update(cx, |this, cx| {
                 match this.pages.displays.state.finish_mode_apply(
-                    result,
-                    &attempted,
+                    outcome,
                     previous_name.as_deref(),
                     output_name,
                     previous,
                     mode,
                 ) {
                     Ok(id) => {
-                        this.pages.displays.focus_keep_pending = true;
-                        this.pages.displays.start_mode_countdown(id, cx);
-                        log::info!("STUDIO event=display-mode-applied awaiting-confirm=true");
+                        if this.pages.displays.state.take_revert_on_arrival() {
+                            log::info!("STUDIO event=display-mode-reverting-after-leave");
+                            this.pages.displays.revert_mode(cx);
+                        } else {
+                            this.pages.displays.focus_keep_pending = true;
+                            this.pages.displays.start_mode_countdown(id, cx);
+                            log::info!("STUDIO event=display-mode-applied awaiting-confirm=true");
+                        }
                     }
                     Err(msg) => {
                         log::warn!("STUDIO event=display-mode-apply-failed {msg}");
@@ -625,11 +819,37 @@ impl DisplaysPage {
 
     fn revert_mode(&mut self, cx: &mut Context<Settings>) {
         self.focus_keep_pending = false;
-        let Some((live, drafts, previous_name)) = self.state.begin_revert_mode() else {
+        let Some((confirm, cached_live, previous_name)) = self.state.begin_revert_mode() else {
             return;
         };
         log::info!("STUDIO event=display-mode-reverting");
-        self.apply_immediate(live, drafts, previous_name, "Display resolution reverted.", cx);
+        let fulcrum = Arc::clone(&self.fulcrum);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            run_apply_with_fresh_outputs(fulcrum.as_ref(), &cached_live, |live| {
+                DisplaysState::revert_request_for_confirm(live, &confirm).map(|(_, drafts)| drafts)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match this.pages.displays.state.finish_revert_mode(
+                    outcome.result,
+                    Some(&outcome.live),
+                    &outcome.attempted,
+                    previous_name.as_deref(),
+                ) {
+                    Ok(applied) => {
+                        log::info!("STUDIO event=display-mode-reverted outputs={}", applied.join(","));
+                    }
+                    Err(msg) => {
+                        log::warn!("STUDIO event=display-mode-revert-failed {msg}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn mode_confirm_card(
@@ -641,7 +861,17 @@ impl DisplaysPage {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
-        let message = if compact {
+        let message = if confirm.seconds_left == 0 {
+            if compact {
+                "Revert failed".into()
+            } else {
+                format!(
+                    "Could not revert {} for {} — choose Revert to try again.",
+                    mode_label(confirm.applied),
+                    confirm.output_name
+                )
+            }
+        } else if compact {
             format!("Keep {}? ({}s)", mode_label(confirm.applied), confirm.seconds_left)
         } else {
             format!(
@@ -701,6 +931,34 @@ impl DisplaysPage {
     }
 }
 
+fn run_apply_with_fresh_outputs(
+    fulcrum: &dyn FulcrumControl,
+    cached_live: &[OutputInfo],
+    build_drafts: impl FnOnce(&[OutputInfo]) -> Option<Vec<OutputDraft>>,
+) -> ApplyOutcome {
+    let live = fulcrum.fetch_outputs().unwrap_or_else(|_| cached_live.to_vec());
+    let Some(attempted) = build_drafts(&live) else {
+        return ApplyOutcome {
+            result: Ok((Vec::new(), live.clone())),
+            live,
+            attempted: Vec::new(),
+        };
+    };
+    if live.iter().zip(&attempted).all(|(o, d)| d.matches_output(o)) {
+        return ApplyOutcome {
+            result: Ok((Vec::new(), live.clone())),
+            live,
+            attempted,
+        };
+    }
+    let result = run_apply_outputs(fulcrum, &live, &attempted);
+    ApplyOutcome {
+        live,
+        attempted,
+        result,
+    }
+}
+
 fn run_apply_outputs(
     fulcrum: &dyn FulcrumControl,
     live: &[OutputInfo],
@@ -721,7 +979,12 @@ fn run_apply_outputs(
 
 impl SettingsPage for DisplaysPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
-        if self.state.async_state.is_idle() {
+        self.state.clear_revert_on_arrival();
+        if self.state.async_state.is_idle()
+            || (self.state.async_state.value().is_some()
+                && !self.state.async_state.is_in_flight()
+                && self.state.mode_confirm.is_none())
+        {
             self.refresh(cx);
         }
     }
@@ -780,6 +1043,8 @@ impl SettingsPage for DisplaysPage {
         self.choices.hide();
         if self.state.mode_confirm.is_some() {
             self.revert_mode(cx);
+        } else {
+            self.state.mark_revert_on_arrival();
         }
     }
 
@@ -1209,12 +1474,40 @@ mod tests {
         };
         let mut state = loaded(&fake);
         assert_eq!(state.footer_status(), "Display settings up to date");
-        assert!(state.begin_apply_scale(0, 120).is_none(), "same scale is a no-op");
 
-        let (live, drafts, sel) = state.begin_apply_scale(0, 132).unwrap();
-        let res = run_apply_outputs(&fake, &live, &drafts);
+        let req = state.begin_apply_scale(0, 120).unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.cached_live, |live| {
+            let idx = live.iter().position(|o| o.name == req.output_name)?;
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[idx].scale = req.scale;
+            Some(drafts)
+        });
         assert_eq!(
-            state.finish_immediate_apply(res, &drafts, sel.as_deref(), "Display scale updated."),
+            state.finish_immediate_apply(
+                outcome.result,
+                Some(&outcome.live),
+                &outcome.attempted,
+                req.selected_name.as_deref(),
+                "Display scale updated."
+            ),
+            Ok(Vec::new())
+        );
+
+        let req = state.begin_apply_scale(0, 132).unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.cached_live, |live| {
+            let idx = live.iter().position(|o| o.name == req.output_name)?;
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[idx].scale = req.scale;
+            Some(drafts)
+        });
+        assert_eq!(
+            state.finish_immediate_apply(
+                outcome.result,
+                Some(&outcome.live),
+                &outcome.attempted,
+                req.selected_name.as_deref(),
+                "Display scale updated."
+            ),
             Ok(vec!["DP-1".to_string()])
         );
         assert!(state.mode_confirm.is_none());
@@ -1222,11 +1515,22 @@ mod tests {
         assert_eq!(state.footer_status(), "Display scale updated.");
 
         state.select_display(1);
-        let (live, drafts, sel) = state.begin_apply_position(RelativeSide::Below).unwrap();
-        let res = run_apply_outputs(&fake, &live, &drafts);
+        let req = state.begin_apply_position(RelativeSide::Below).unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.cached_live, |live| {
+            let idx = live.iter().position(|o| o.name == req.output_name)?;
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            arrange_relative(&mut drafts, idx, req.side);
+            Some(drafts)
+        });
         assert!(
             state
-                .finish_immediate_apply(res, &drafts, sel.as_deref(), "Display position updated.")
+                .finish_immediate_apply(
+                    outcome.result,
+                    Some(&outcome.live),
+                    &outcome.attempted,
+                    req.selected_name.as_deref(),
+                    "Display position updated."
+                )
                 .is_ok()
         );
         assert!(state.mode_confirm.is_none());
@@ -1248,11 +1552,16 @@ mod tests {
             refresh: 60000,
         };
         let req = state.begin_apply_mode(0, next).unwrap();
-        let res = run_apply_outputs(&fake, &req.live, &req.drafts);
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.live, |live| {
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[0].width = next.width;
+            drafts[0].height = next.height;
+            drafts[0].refresh = next.refresh;
+            Some(drafts)
+        });
         let id = state
             .finish_mode_apply(
-                res,
-                &req.drafts,
+                outcome,
                 req.selected_name.as_deref(),
                 req.output_name,
                 req.previous,
@@ -1270,20 +1579,27 @@ mod tests {
         }
         assert_eq!(state.tick_mode_confirm(id), Some(true));
 
-        let (live, drafts, sel) = state.begin_revert_mode().unwrap();
-        let res = run_apply_outputs(&fake, &live, &drafts);
+        let (confirm, cached_live, sel) = state.begin_revert_mode().unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fake, &cached_live, |live| {
+            DisplaysState::revert_request_for_confirm(live, &confirm).map(|(_, drafts)| drafts)
+        });
         state
-            .finish_immediate_apply(res, &drafts, sel.as_deref(), "Display resolution reverted.")
+            .finish_revert_mode(outcome.result, Some(&outcome.live), &outcome.attempted, sel.as_deref())
             .unwrap();
         assert!(state.mode_confirm.is_none());
         assert_eq!(fake.fetch_outputs().unwrap()[0].width, 1920);
 
         let req = state.begin_apply_mode(0, next).unwrap();
-        let res = run_apply_outputs(&fake, &req.live, &req.drafts);
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.live, |live| {
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[0].width = next.width;
+            drafts[0].height = next.height;
+            drafts[0].refresh = next.refresh;
+            Some(drafts)
+        });
         let id2 = state
             .finish_mode_apply(
-                res,
-                &req.drafts,
+                outcome,
                 req.selected_name.as_deref(),
                 req.output_name,
                 req.previous,
@@ -1310,12 +1626,17 @@ mod tests {
             refresh: 60000,
         };
         let req = state.begin_apply_mode(0, next).unwrap();
-        let res = run_apply_outputs(&fake, &req.live, &req.drafts);
+        let outcome = run_apply_with_fresh_outputs(&fake, &req.live, |live| {
+            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[0].width = next.width;
+            drafts[0].height = next.height;
+            drafts[0].refresh = next.refresh;
+            Some(drafts)
+        });
         assert!(
             state
                 .finish_mode_apply(
-                    res,
-                    &req.drafts,
+                    outcome,
                     req.selected_name.as_deref(),
                     req.output_name,
                     req.previous,
@@ -1325,6 +1646,60 @@ mod tests {
         );
         assert!(state.mode_confirm.is_none());
         assert_eq!(state.async_state.error(), Some("mode rejected"));
+    }
+
+    #[test]
+    fn applied_mode_with_failed_reread_still_arms_rollback_and_failed_revert_retains_recovery() {
+        let fake = FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        };
+        let mut state = loaded(&fake);
+        let next = DisplayMode {
+            width: 1280,
+            height: 720,
+            refresh: 60000,
+        };
+        let req = state.begin_apply_mode(0, next).unwrap();
+        let mut attempted: Vec<OutputDraft> = req.live.iter().map(OutputDraft::from_output).collect();
+        attempted[0].width = next.width;
+        attempted[0].height = next.height;
+        attempted[0].refresh = next.refresh;
+        let outcome = ApplyOutcome {
+            live: req.live,
+            attempted,
+            result: Err(ApplyFailure::Reread {
+                applied: vec!["DP-1".into()],
+                error: DisplayError::Failed("reread timed out".into()),
+            }),
+        };
+        let id = state
+            .finish_mode_apply(
+                outcome,
+                req.selected_name.as_deref(),
+                req.output_name,
+                req.previous,
+                next,
+            )
+            .expect("acknowledged modeset must arm rollback even when reread fails");
+        assert!(state.mode_confirm.is_some());
+        assert_eq!(state.async_state.value().unwrap().outputs[0].width, 1280);
+        assert_eq!(state.tick_mode_confirm(id), Some(false));
+
+        let (confirm, cached_live, sel) = state.begin_revert_mode().unwrap();
+        let (_, drafts) = DisplaysState::revert_request_for_confirm(&cached_live, &confirm).unwrap();
+        let revert_err = Err(ApplyFailure::Apply {
+            applied: Vec::new(),
+            error: DisplayError::Failed("revert rejected".into()),
+            outputs: None,
+        });
+        assert!(
+            state
+                .finish_revert_mode(revert_err, Some(&cached_live), &drafts, sel.as_deref())
+                .is_err()
+        );
+        assert!(state.mode_confirm.is_some(), "failed revert must retain recovery state");
+        assert_eq!(state.compact_notice(), Some("Revert failed"));
     }
 
     #[test]

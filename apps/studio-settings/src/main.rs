@@ -798,12 +798,7 @@ impl Render for Settings {
                                 PageAction {
                                     id: "footer-save".into(),
                                     focus: &self.save_focus,
-                                    label: if compact && !save_busy {
-                                        if self.page == PageId::Displays { "Apply" } else { "Save" }
-                                    } else {
-                                        primary_label
-                                    }
-                                    .into(),
+                                    label: if compact && !save_busy { "Save" } else { primary_label }.into(),
                                     p,
                                     primary: true,
                                     enabled: can_primary && !save_busy,

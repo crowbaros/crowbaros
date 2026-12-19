@@ -796,3 +796,154 @@ fn display_scale_row_steps_with_buttons_keyboard_wheel_and_clamps(cx: &mut TestA
     model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
     let _ = peer.join();
 }
+
+#[gpui::test]
+fn osd_overlay_sets_empty_input_region_and_keeps_percentage_visible_at_compact_300_scale(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.osd_state = Some(
+            crate::quick_status::OsdState::new(
+                crate::quick_status::OsdKind::DisplayScale,
+                300,
+                false,
+                std::time::Instant::now(),
+                1,
+            )
+            .with_detail(Some("HDMI-A-1".into())),
+        );
+    });
+    let model_for_view = model.clone();
+    let (overlay, win) = cx.add_window_view(move |_, _| super::OsdOverlay {
+        model: model_for_view,
+        input_region_scheduled: false,
+        input_region_set: false,
+    });
+    win.simulate_resize(size(px(213.), px(44.)));
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(overlay.read_with(win, |o, _| o.input_region_set));
+    let pill = win.debug_bounds("osd-pill").unwrap();
+    let value = win.debug_bounds("osd-value").unwrap();
+    assert!(pill.left() >= px(0.) && pill.right() <= px(213.), "pill={pill:?}");
+    assert!(
+        value.left() >= pill.left() && value.right() <= pill.right() && value.size.width > px(0.),
+        "value={value:?} pill={pill:?}"
+    );
+}
+
+#[gpui::test]
+fn quick_settings_reads_outputs_on_open_and_syncs_display_scale_events(cx: &mut TestAppContext) {
+    use crate::compositor::{Compositor, CompositorClient, test_support};
+    use crowbar_ipc::line::{read_request_line, write_json_line};
+    use crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES;
+    use serde_json::{Value, json};
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let launcher_sock = dir.path().join("launcher.sock");
+    let server = UnixListener::bind(&launcher_sock).unwrap();
+    let launcher_peer = std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let Ok(bytes) = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES) else {
+                break;
+            };
+            let op: Value = serde_json::from_slice(&bytes).unwrap();
+            let response = match op["op"].as_str().unwrap_or("") {
+                "quick_status" => {
+                    json!({"ok": true, "audio": {"available": true, "volume": 65, "muted": false, "sink_name": "Speakers", "mic_available": true, "mic_muted": false}})
+                }
+                "transfer_status" => json!({"ok": true, "available": false, "discoverable": false}),
+                _ => json!({"ok": false, "error": "unexpected"}),
+            };
+            write_json_line(&mut stream, &response).unwrap();
+        }
+    });
+
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        test_support::exchange_versions(&mut theirs);
+        while let Ok(frame) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test_support::read_frame(&mut theirs)))
+        {
+            let req: Value = serde_json::from_str(&frame).unwrap();
+            let reply = match req["op"].as_str().unwrap_or("") {
+                "outputs" => json!({
+                    "reply": "outputs",
+                    "outputs": [
+                        {
+                            "name": "DP-1",
+                            "identity": "DP-1",
+                            "x": 0,
+                            "y": 0,
+                            "width": 1920,
+                            "height": 1080,
+                            "refresh": 60000,
+                            "scale": 120,
+                            "modes": [{"width": 1920, "height": 1080, "refresh": 60000}]
+                        },
+                        {
+                            "name": "HDMI-A-1",
+                            "identity": "HDMI-A-1",
+                            "x": 1920,
+                            "y": 0,
+                            "width": 1920,
+                            "height": 1080,
+                            "refresh": 60000,
+                            "scale": 150,
+                            "modes": [{"width": 1920, "height": 1080, "refresh": 60000}]
+                        }
+                    ]
+                }),
+                _ => json!({"reply": "ok"}),
+            };
+            theirs.write_all(&test_support::framed(&reply.to_string())).unwrap();
+        }
+    });
+
+    let model = test_model(LauncherClient::with_socket(launcher_sock.clone()), cx);
+    let adapter = Arc::new(Compositor::new(ours, None).unwrap());
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(adapter);
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        toggle(model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<QuickSettingsPopover>().unwrap());
+    let mut win = VisualTestContext::from_window(handle.into(), cx);
+    win.run_until_parked();
+
+    let outputs = model.read_with(cx, |m, _| m.quick_status.display_scale.outputs.clone());
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0].scale_120, 120);
+    assert_eq!(outputs[1].scale_120, 150);
+
+    let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+    let target_name = win.update(|window, cx| {
+        let status = model.read(cx).quick_status.clone();
+        panel.update(cx, |p, cx| {
+            p.resolve_target_output(&status, window, cx).map(|o| o.name.clone())
+        })
+    });
+    assert_eq!(target_name.as_deref(), Some("DP-1"));
+
+    model.update(cx, |m, _| {
+        assert!(m.quick_status.display_scale.update_scale("DP-1", 168));
+    });
+    panel.update(&mut win, |_, cx| cx.notify());
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.display_scale.scale_of("DP-1")),
+        Some(168)
+    );
+    let _ = crowbar_ui::assert_window_tree(&mut win);
+
+    model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+    let _ = peer.join();
+    drop(UnixStream::connect(launcher_sock).unwrap());
+    launcher_peer.join().unwrap();
+}

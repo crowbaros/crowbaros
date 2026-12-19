@@ -279,15 +279,25 @@ impl OsdKind {
 
 pub(crate) struct OsdOverlay {
     model: Entity<Model>,
+    input_region_scheduled: bool,
+    input_region_set: bool,
 }
 
 impl Render for OsdOverlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.input_region_scheduled {
+            self.input_region_scheduled = true;
+            cx.on_next_frame(window, |osd, window, _| {
+                osd.input_region_set = true;
+                window.set_input_region(Some(&[]));
+            });
+        }
         let m = self.model.read(cx);
         let p = m.palette();
         let Some(osd) = m.osd_state.clone() else {
             return div().size_full();
         };
+        let compact = window.viewport_size().width < px(280.);
         div()
             .size_full()
             .flex()
@@ -296,41 +306,69 @@ impl Render for OsdOverlay {
             .font(p.interface.font())
             .child(
                 div()
+                    .debug_selector(|| "osd-pill".into())
                     .h(px(38.))
-                    .px(px(12.))
+                    .max_w_full()
+                    .min_w_0()
+                    .px(px(if compact { 8. } else { 12. }))
                     .rounded(px(12.))
                     .bg(rgb(p.canvas))
                     .border_1()
                     .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if compact { 6. } else { 8. }))
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
-                    .child(p.icon(osd.kind.icon(osd.muted), p.text, 16.))
-                    .child(div().font_weight(p.interface.emphasis()).child(osd.kind.label()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(p.icon(osd.kind.icon(osd.muted), p.text, 16.)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(p.interface.emphasis())
+                            .child(osd.kind.label()),
+                    )
                     .when_some(osd.detail.clone(), |d, detail| {
-                        d.child(div().text_color(rgb(p.muted)).child(detail))
-                    })
-                    .when_some(osd.bar_fraction(), |d, fraction| {
                         d.child(
                             div()
-                                .w(px(80.))
-                                .h(px(5.))
-                                .rounded_full()
+                                .min_w_0()
                                 .overflow_hidden()
-                                .bg(rgba((p.text << 8) | 0x35))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction))
-                                        .rounded_full()
-                                        .bg(rgb(crowbar_ui::compact::signal(p.ui))),
-                                ),
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(p.muted))
+                                .child(detail),
                         )
+                    })
+                    .when(!compact, |d| {
+                        d.when_some(osd.bar_fraction(), |d, fraction| {
+                            d.child(
+                                div()
+                                    .w(px(80.))
+                                    .flex_shrink_0()
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgba((p.text << 8) | 0x35))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(fraction))
+                                            .rounded_full()
+                                            .bg(rgb(crowbar_ui::compact::signal(p.ui))),
+                                    ),
+                            )
+                        })
                     })
                     .child(
                         div()
+                            .debug_selector(|| "osd-value".into())
+                            .flex_shrink_0()
                             .text_color(rgb(p.muted))
                             .when(osd.level().is_some(), |d| d.w(px(40.)).text_right())
                             .child(osd.value_text()),
@@ -376,20 +414,29 @@ pub(crate) fn show_osd_with_detail(
         let _ = w.update(cx, |_, _, cx| cx.notify());
     } else {
         let model2 = model.clone();
+        let width = cx.displays().first().map_or(380.0_f32, |d| {
+            (f32::from(d.bounds().size.width) - 16.0).clamp(180.0, 380.0)
+        });
         match cx.open_window(
             with_margin(
                 layer(
                     "osd",
                     Layer::Overlay,
                     Anchor::BOTTOM,
-                    380.,
+                    width,
                     44.,
                     Some(-1.),
                     KeyboardInteractivity::None,
                 ),
                 (px(0.), px(0.), px(DOCK_HEIGHT + 20.), px(0.)),
             ),
-            move |_, cx| cx.new(|_| OsdOverlay { model: model2 }),
+            move |_, cx| {
+                cx.new(|_| OsdOverlay {
+                    model: model2,
+                    input_region_scheduled: false,
+                    input_region_set: false,
+                })
+            },
         ) {
             Ok(w) => model.update(cx, |m, _| m.osd = Some(w.into())),
             Err(e) => log::error!("Opening OSD overlay: {e}"),

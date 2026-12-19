@@ -9,8 +9,9 @@
 //! first takes the place kept under the identity (see `State::layout_key`).
 //!
 //! The layout is machine state. The compositor holds it, in a file of its
-//! own that the binary names with `--layout`, and changes it only when the
-//! shell asks over its control channel (see `control/requests.rs`). The file holds
+//! own that the binary names with `--layout`, and updates it when the
+//! shell asks over its control channel (see `control/requests.rs`) or when
+//! the person adjusts display scale interactively with `Super` + scroll. The file holds
 //! one flat object per monitor, as the control channel speaks, with the
 //! scale in 120ths as fractional scale counts:
 //!
@@ -130,6 +131,14 @@ impl Layout {
 
     pub(crate) fn take_pending(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.pending_save)
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending_save.is_empty()
+    }
+
+    pub(crate) fn save_timer(&self) -> Option<TimerId> {
+        self.save_timer
     }
 
     pub(crate) fn replace_timer(&mut self, timer: TimerId) -> Option<TimerId> {

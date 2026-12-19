@@ -292,7 +292,7 @@ impl State {
             && !self.dragging()
             && self.grab.is_none()
             && !self.seat.has_buttons_held()
-            && self.seat.any_key_held(&SUPER)
+            && self.seat.physical_modifier_held(&SUPER)
             && self.is_bare_desktop(self.pointer_at().0, self.pointer_at().1)
         {
             self.scale_output_by_scroll(vertical, time);
@@ -356,13 +356,16 @@ impl State {
         }
         if let Some(output) = self.outputs().iter().find(|output| output.number == number) {
             let rect = output.rect();
-            let ratio = f64::from(old_scale) / f64::from(target);
-            let max_x = (rect.x + rect.width - 1).max(rect.x);
-            let max_y = (rect.y + rect.height - 1).max(rect.y);
-            let new_x = (f64::from(output.position.0) + (px - f64::from(old_pos.0)) * ratio)
-                .clamp(f64::from(rect.x), f64::from(max_x));
-            let new_y = (f64::from(output.position.1) + (py - f64::from(old_pos.1)) * ratio)
-                .clamp(f64::from(rect.y), f64::from(max_y));
+            let phys_x = ((px - f64::from(old_pos.0)) * f64::from(old_scale) / f64::from(SCALE_ONE))
+                .clamp(0.0, f64::from((output.size.0 - 1).max(0)));
+            let phys_y = ((py - f64::from(old_pos.1)) * f64::from(old_scale) / f64::from(SCALE_ONE))
+                .clamp(0.0, f64::from((output.size.1 - 1).max(0)));
+            let max_x = (f64::from(rect.x + rect.width) - 1e-6).max(f64::from(rect.x));
+            let max_y = (f64::from(rect.y + rect.height) - 1e-6).max(f64::from(rect.y));
+            let new_x = (f64::from(output.position.0) + phys_x * f64::from(SCALE_ONE) / f64::from(target))
+                .clamp(f64::from(rect.x), max_x);
+            let new_y = (f64::from(output.position.1) + phys_y * f64::from(SCALE_ONE) / f64::from(target))
+                .clamp(f64::from(rect.y), max_y);
             self.pointer = (new_x, new_y);
             self.update_pointer_focus(time);
         }

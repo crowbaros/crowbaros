@@ -583,9 +583,9 @@ If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
 the status and includes the result of the last display operation.
 
-| Display summary | Browsing the scale list | Checking the draft |
+| Display summary | Browsing the scale list | Compact 300% layout |
 | --- | --- | --- |
-| ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing a 275% draft at 640×480 and 59.94 Hz above the active 300% at 640×400 and 74.98 Hz](docs/assets/displays-draft.webp) |
+| ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing the Displays page in a compact window at 300% scale](docs/assets/displays-draft.webp) |
 
 ## Network
 

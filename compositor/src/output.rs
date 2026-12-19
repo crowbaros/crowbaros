@@ -79,8 +79,10 @@ impl State {
         let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
         };
-        if self.layout.take_pending().into_iter().any(|pending| {
-            if pending == number {
+        let pending = self.layout.take_pending();
+        let mut flushed_removed = false;
+        for id in pending {
+            if id == number {
                 let output = &self.outputs[index];
                 let identity = output.identity.clone();
                 let placement = crate::layout::Placement {
@@ -89,13 +91,18 @@ impl State {
                     scale_120: Some(output.scale_120),
                 };
                 self.layout.stage(&identity, placement);
-                true
+                flushed_removed = true;
             } else {
-                self.layout.mark_pending(pending);
-                false
+                self.layout.mark_pending(id);
             }
-        }) {
+        }
+        if flushed_removed {
             self.layout.flush();
+        }
+        if !self.layout.has_pending()
+            && let Some(timer) = self.layout.take_timer()
+        {
+            self.cancel_timer(timer);
         }
         let output = self.outputs.remove(index);
         self.clear_output_redraw(number);
@@ -295,6 +302,15 @@ impl State {
         if let Some(previous) = self.layout.replace_timer(timer) {
             self.cancel_timer(previous);
         }
+    }
+
+    /// Handles expiry of the debounced display layout save timer, ignoring a
+    /// stale timer that was replaced earlier in the same turn.
+    pub(crate) fn layout_save_timer_expired(&mut self) {
+        if self.layout.save_timer().is_some_and(|id| self.timer_is_set(id)) {
+            return;
+        }
+        self.flush_pending_layout_persist();
     }
 
     /// Flushes any debounced display layout changes to disk immediately.

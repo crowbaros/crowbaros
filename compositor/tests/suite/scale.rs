@@ -13,7 +13,7 @@ use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
         fractional_scale_v1::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
-        wayland::{wl_output, wl_surface},
+        wayland::{wl_compositor, wl_output, wl_region, wl_surface},
         wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::anchor::{BOTTOM, LEFT, RIGHT, TOP},
         xdg_shell::{xdg_positioner, xdg_surface, xdg_wm_base},
     },
@@ -231,17 +231,16 @@ fn next_event(control: &mut Control, name: &str) -> Json {
 
 #[test]
 fn super_scroll_on_bare_desktop_scales_pins_pointer_clears_launcher_and_persists() {
-    let layout_path = std::env::temp_dir().join(format!("fulcrum-super-scroll-{}.layout", std::process::id()));
-    let _ = std::fs::remove_file(&layout_path);
-    let path_for_init = layout_path.clone();
     let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
-        state.keep_layout_in(&path_for_init);
         let first = state.add_output("DP-1", (1920, 1080), 60_000);
         state.identify_output(first, "MON-A", vec![(1920, 1080, 60_000)], (0, 0));
         let second = state.add_output("HDMI-A-1", (1920, 1080), 60_000);
         state.identify_output(second, "MON-B", vec![(1920, 1080, 60_000)], (0, 0));
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
     });
+    let layout_path = compositor.dir.join("super-scroll.layout");
+    let path_for_init = layout_path.clone();
+    compositor.with(move |state| state.keep_layout_in(&path_for_init));
     let mut control = Control::connect(&compositor);
     let _ = control.frame();
 
@@ -326,7 +325,6 @@ fn super_scroll_on_bare_desktop_scales_pins_pointer_clears_launcher_and_persists
         state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 200);
     });
     assert_eq!(compositor.with(|state| state.outputs()[1].scale_120), 120);
-    let _ = std::fs::remove_file(&layout_path);
 }
 
 #[test]
@@ -495,4 +493,158 @@ fn super_scroll_works_on_background_and_bottom_layers_and_ignores_non_desktop_su
     super::ask::wait_for_no_ask(&compositor);
 
     assert_eq!(try_scroll(700, 400, InputSource::Human), 138);
+
+    compositor.pointer(700, 400);
+    let synthetic_super = compositor.with(|state| {
+        state.handle_key_from(InputSource::Agent, KEY_LEFTMETA, true, 30);
+        state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 31);
+        state.handle_key_from(InputSource::Agent, KEY_LEFTMETA, false, 32);
+        state.outputs()[0].scale_120
+    });
+    assert_eq!(synthetic_super, 138);
+
+    let passthrough_osd = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "osd",
+                layer: OVERLAY,
+                anchor: BOTTOM,
+                size: (380, 44),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff55_6677,
+        )
+        .unwrap();
+    let wl_comp = shell.bind(wl_compositor::NAME, 4).unwrap();
+    let empty_region = shell.new_id(wl_region::NAME);
+    shell
+        .request(wl_comp, wl_compositor::Request::CreateRegion { id: empty_region })
+        .unwrap();
+    shell
+        .request(
+            passthrough_osd.surface,
+            wl_surface::Request::SetInputRegion {
+                region: Some(ObjectId(empty_region.0)),
+            },
+        )
+        .unwrap();
+    shell
+        .request(passthrough_osd.surface, wl_surface::Request::Commit)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let output_rect = compositor.with(|state| state.outputs()[0].rect());
+    assert_eq!(
+        try_scroll(output_rect.width / 2, output_rect.height - 20, InputSource::Human),
+        144
+    );
+
+    let mut control = Control::connect(&compositor);
+    let _ = control.frame();
+    control.send(r#"{"op":"configure_input","natural_scroll":true}"#);
+    loop {
+        let frame = control.frame().expect("configure_input reply");
+        if Json::read(&frame).get("reply") == Some(&Json::String("ok".into())) {
+            break;
+        }
+    }
+    compositor.pointer(700, 400);
+    let after_natural_up = compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, true, 40);
+        state.pointer_axis_from(InputSource::Human, 0.0, 15.0, 41);
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 42);
+        state.outputs()[0].scale_120
+    });
+    assert_eq!(after_natural_up, 150);
+    let after_natural_down = compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, true, 43);
+        state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 44);
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 45);
+        state.outputs()[0].scale_120
+    });
+    assert_eq!(after_natural_down, 144);
+}
+
+#[test]
+fn disconnecting_one_pending_output_preserves_other_pending_saves_and_configure_output_clears_pending() {
+    for remove_first in [true, false] {
+        let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+            let first = state.add_output("DP-1", (1920, 1080), 60_000);
+            state.identify_output(first, "MON-A", vec![(1920, 1080, 60_000)], (0, 0));
+            let second = state.add_output("HDMI-A-1", (1920, 1080), 60_000);
+            state.identify_output(second, "MON-B", vec![(1920, 1080, 60_000)], (0, 0));
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        });
+        let layout_path = compositor.dir.join("pending.layout");
+        let path_for_init = layout_path.clone();
+        compositor.with(move |state| state.keep_layout_in(&path_for_init));
+
+        compositor.pointer(400, 400);
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_LEFTMETA, true, 1);
+            state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 2);
+        });
+        let second_origin = compositor.with(|state| state.outputs()[1].position);
+        compositor.pointer(second_origin.0 + 400, second_origin.1 + 400);
+        compositor.with(|state| {
+            state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 3);
+            state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 4);
+        });
+
+        let (remove_idx, keep_id, keep_scale) = if remove_first {
+            (0, "MON-B", 132)
+        } else {
+            (1, "MON-A", 126)
+        };
+        let remove_num = compositor.with(move |state| state.outputs()[remove_idx].number);
+        compositor.with(move |state| state.remove_output(remove_num));
+
+        let saved_after_remove = std::fs::read_to_string(&layout_path).expect("removed output flushed");
+        let removed_id = if remove_first { "MON-A" } else { "MON-B" };
+        assert!(saved_after_remove.contains(removed_id), "{saved_after_remove}");
+
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 10);
+        });
+        let saved_after_release = std::fs::read_to_string(&layout_path).expect("remaining output flushed");
+        assert!(
+            saved_after_release.contains(&format!(r#""identity":"{keep_id}""#))
+                && saved_after_release.contains(&format!(r#""scale":{keep_scale}"#)),
+            "remove_first={remove_first}: {saved_after_release}"
+        );
+    }
+
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        let first = state.add_output("DP-1", (1920, 1080), 60_000);
+        state.identify_output(first, "MON-A", vec![(1920, 1080, 60_000)], (0, 0));
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    let layout_path = compositor.dir.join("configure-clears-pending.layout");
+    let path_for_init = layout_path.clone();
+    compositor.with(move |state| state.keep_layout_in(&path_for_init));
+    let mut control = Control::connect(&compositor);
+    let _ = control.frame();
+
+    compositor.pointer(400, 400);
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, true, 1);
+        state.pointer_axis_from(InputSource::Human, 0.0, -15.0, 2);
+    });
+    assert_eq!(compositor.with(|state| state.outputs()[0].scale_120), 126);
+
+    control.send(r#"{"op":"configure_output","name":"DP-1","scale":180}"#);
+    loop {
+        let frame = control.frame().expect("configure_output reply");
+        if Json::read(&frame).get("reply") == Some(&Json::String("ok".into())) {
+            break;
+        }
+    }
+    compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, KEY_LEFTMETA, false, 10);
+    });
+    let saved = std::fs::read_to_string(&layout_path).expect("configure_output persisted");
+    assert!(
+        saved.contains(r#""identity":"MON-A""#) && saved.contains(r#""scale":180"#),
+        "{saved}"
+    );
 }

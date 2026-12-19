@@ -88,7 +88,7 @@ impl State {
                 TimerKey::TreeIdle(surface) => self.tree_idle_timer(surface),
                 TimerKey::VirtualInput(queue) => self.virtual_input_timer(queue),
                 TimerKey::YoloDeadline => self.yolo_deadline_timer(),
-                TimerKey::LayoutSave => self.flush_pending_layout_persist(),
+                TimerKey::LayoutSave => self.layout_save_timer_expired(),
             }
         }
         self.pointer_follows_scene();
