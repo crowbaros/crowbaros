@@ -9,7 +9,9 @@ use super::{
 };
 use crowbar_actions::appearance::drafts::{ImportReport, PICTURE_LIMIT};
 use crowbar_theme::editing::{ColorFormat, Link, Role as Ink, measurements};
-use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
+use crowbar_ui::{
+    AccentGuide, ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls,
+};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use library::WIDTH as LIBRARY_WIDTH;
@@ -553,7 +555,7 @@ impl Studio {
                         .picker
                         .expanded(
                             draft.accent.rgb(),
-                            surfaces.as_ref(),
+                            surfaces.as_ref().map(AccentGuide::Sample),
                             p,
                             w,
                             cx.listener(Studio::pick_color),

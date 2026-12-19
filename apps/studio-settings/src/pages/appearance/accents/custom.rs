@@ -5,7 +5,7 @@ use crowbar_theme::{
     personalization::{Accent, Accents},
     store::DesignKey,
 };
-use crowbar_ui::{ColorPick, ColorPicker, TextInput, TextInputEvent};
+use crowbar_ui::{AccentGuide, ColorPick, ColorPicker, TextInput, TextInputEvent};
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, rgb};
 
 struct Session {
@@ -240,10 +240,13 @@ impl Custom {
                     }),
             )
             .when_some(colors.filter(|_| !state.displayed().studio), |d, colors| {
-                d.child(
-                    self.picker
-                        .expanded(session.color.rgb(), Some(colors), p, window, cx.listener(Self::pick)),
-                )
+                d.child(self.picker.expanded(
+                    session.color.rgb(),
+                    Some(AccentGuide::Personal(colors)),
+                    p,
+                    window,
+                    cx.listener(Self::pick),
+                ))
             })
     }
 }

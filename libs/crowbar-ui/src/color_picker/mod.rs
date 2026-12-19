@@ -29,9 +29,10 @@ pub enum ColorPick {
 
 type Listener = Rc<dyn Fn(&ColorPick, &mut Window, &mut App)>;
 
-enum Guide<'a> {
-    Role(ContrastTargets),
-    Sample(Option<&'a ThemeColors>),
+/// The color compared with the active surfaces in an expanded picker.
+pub enum AccentGuide<'a> {
+    Personal(&'a ThemeColors),
+    Sample(&'a ThemeColors),
 }
 
 struct Controls {
@@ -87,38 +88,55 @@ impl ColorPicker {
         window: &Window,
         on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
     ) -> Div {
-        self.controls(color, Guide::Role(targets), p, window, Rc::new(on_pick))
+        self.controls(
+            color,
+            targets,
+            Some(("Passes contrast", "Below target")),
+            p,
+            window,
+            Rc::new(on_pick),
+        )
     }
 
-    /// Compare the sample with the active surfaces. Pass None when the accent is set separately.
+    /// Compare an accent or starting sample with the active surfaces. Pass None for an independent accent.
     pub fn expanded(
         &self,
         color: u32,
-        surfaces: Option<&ThemeColors>,
+        guide: Option<AccentGuide<'_>>,
         p: UiPalette,
         window: &Window,
         on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        self.controls(color, Guide::Sample(surfaces), p, window, Rc::new(on_pick))
+        let (targets, labels) = match guide {
+            Some(AccentGuide::Personal(colors)) => {
+                (ContrastTargets::accent(colors), Some(("Meets 4.5:1", "Below 4.5:1")))
+            }
+            Some(AccentGuide::Sample(colors)) => (
+                ContrastTargets::accent(colors),
+                Some(("Sample meets 4.5:1", "Sample below 4.5:1")),
+            ),
+            None => (ContrastTargets::default(), None),
+        };
+        self.controls(color, targets, labels, p, window, Rc::new(on_pick))
             .id("custom-accent-picker")
             .role(Role::Group)
             .aria_label("Custom accent")
             .max_w(px(448.))
     }
 
-    fn controls(&self, color: u32, guide: Guide<'_>, p: UiPalette, window: &Window, listener: Listener) -> Div {
+    fn controls(
+        &self,
+        color: u32,
+        targets: ContrastTargets,
+        labels: Option<(&'static str, &'static str)>,
+        p: UiPalette,
+        window: &Window,
+        listener: Listener,
+    ) -> Div {
         if !self.dragging() {
             self.0.selection.set(self.0.selection.get().sync(color));
         }
         let selection = self.0.selection.get();
-        let (targets, labels) = match guide {
-            Guide::Role(targets) => (targets, Some(("Passes contrast", "Below target"))),
-            Guide::Sample(Some(colors)) => (
-                ContrastTargets::accent(colors),
-                Some(("Sample meets 4.5:1", "Sample below 4.5:1")),
-            ),
-            Guide::Sample(None) => (ContrastTargets::default(), None),
-        };
         let pass = targets.passes(selection.rgb);
         let status = labels.map(|(yes, no)| if pass { yes } else { no });
         let value = format!(

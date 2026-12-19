@@ -645,6 +645,16 @@ fn a_custom_hex_choice_shows_its_adjustment_and_escapes_to_the_previous_selectio
         cx,
         &format!("#{adjusted:06x} · Adjusted for contrast (keeps #112233 · This theme)"),
     );
+    let verdict = |cx: &mut VisualTestContext, label: &str| {
+        assert!(
+            assert_window_tree(cx)
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.ends_with(label)),
+            "{label}"
+        );
+    };
+    verdict(cx, "· Below 4.5:1");
     assert_eq!(appearance::get(&paths).unwrap(), before);
     keypress(cx, "escape");
     source(cx, "#49d7e8 · Theme default");
@@ -652,6 +662,7 @@ fn a_custom_hex_choice_shows_its_adjustment_and_escapes_to_the_previous_selectio
     assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
     click_control(cx, Role::RadioButton, "Accent: Custom");
     replace_hex(cx, "#Bada55");
+    verdict(cx, "· Meets 4.5:1");
     keypress(cx, "enter");
     source(cx, "#bada55 · This theme");
     click_control(cx, Role::Switch, "Lock across themes");
