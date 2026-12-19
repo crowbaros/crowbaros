@@ -323,8 +323,8 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
+        self.pages.appearance.cancel_accent_drag(cx);
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            self.pages.appearance.cancel_accent_drag(cx);
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
             false
@@ -519,6 +519,9 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::fit(window);
         self.prepare_frame(layout, window, cx);
+        if layout == Layout::SingleRow || self.navigation.panel.is_some() {
+            self.pages.appearance.cancel_accent_drag(cx);
+        }
         let compact = layout != Layout::Sidebar;
         let (p, preview) = self.pages.appearance.palettes(&FontBook::current(cx));
         let content_palette = if self.page == PageId::Appearance { preview } else { p };

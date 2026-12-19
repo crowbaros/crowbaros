@@ -1007,6 +1007,10 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let single = Self::single_row_only(w);
+        if single {
+            self.cancel_color_drag(w, cx);
+        }
         let picking = self.colors.picker.dragging();
         if !picking {
             let edit = self.live_edit(cx);
@@ -1015,7 +1019,6 @@ impl Render for Studio {
         let p = self.palette;
         let width = w.viewport_size().width;
         let short = w.viewport_size().height < px(260.);
-        let single = Self::single_row_only(w);
         if !single && let Some(focus) = self.compact_focus.take() {
             focus.focus(w, cx);
         }

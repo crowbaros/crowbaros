@@ -447,6 +447,9 @@ from those that miss one or more. It follows **Vision**.
 
 Drag to see the color, measurements and example together. Release to
 update **Desktop preview** and add one Undo step. Escape cancels a drag.
+If a close request or a resize hides the picker during a drag, Theme
+Studio restores the starting color and any unfinished entry.
+
 Use arrows on either control, or hold Shift for larger steps. Home and
 End choose gray and the gamut edge on the plane, or 0° and 360° on the
 strip. Page Up and Page Down move hue by 30°. Each key sets the color.

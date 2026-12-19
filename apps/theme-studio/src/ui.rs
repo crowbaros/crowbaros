@@ -879,6 +879,7 @@ impl Studio {
         if self.busy {
             return false;
         }
+        self.cancel_color_drag(w, cx);
         self.import = None;
         self.comparison = None;
         if self
@@ -928,6 +929,14 @@ impl Studio {
             self.browsing = false;
             self.with_colors(|e| e.pick(*event, w, cx));
         }
+    }
+
+    fn cancel_color_drag(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.colors.picker.cancel_drag() {
+            return false;
+        }
+        self.pick_color(&ColorPick::Cancel, w, cx);
+        true
     }
 
     fn with_colors<R>(&mut self, update: impl FnOnce(&mut colors::Editor<'_>) -> R) -> Option<R> {
@@ -1098,11 +1107,8 @@ impl Studio {
     }
 
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        if self.colors.picker.cancel_drag() {
-            self.pick_color(&ColorPick::Cancel, w, cx);
-            if matches!(action, Action::Color(ColorCommand::Back)) {
-                return;
-            }
+        if self.cancel_color_drag(w, cx) && matches!(action, Action::Color(ColorCommand::Back)) {
+            return;
         }
         if !matches!(action, Action::Color(ColorCommand::Custom | ColorCommand::Back)) {
             self.colors.finish_starting();

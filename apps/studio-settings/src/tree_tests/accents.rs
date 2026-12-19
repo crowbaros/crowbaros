@@ -705,6 +705,55 @@ fn close_confirmation_cancels_an_accent_drag_and_restores_the_entry(cx: &mut Tes
 }
 
 #[gpui::test]
+fn hiding_the_compact_picker_during_a_drag_keeps_the_committed_accent(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    super::compact::resize(cx, 636., 920.);
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#123456");
+    for pages in [true, false] {
+        let scale = cx.update(|w, _| w.scale_factor());
+        let center = assert_window_tree(cx)
+            .find(Role::Slider, "Lightness and chroma")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_ne!(hex_entry(cx), "#123456");
+        if pages {
+            keypress(cx, "ctrl-l");
+        } else {
+            super::compact::resize(cx, 636., 60.);
+        }
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Slider, "Lightness and chroma")
+                .is_none()
+        );
+        cx.simulate_mouse_up(center, Left, Modifiers::none());
+        if pages {
+            keypress(cx, "escape");
+        } else {
+            super::compact::resize(cx, 636., 920.);
+        }
+        assert_eq!(hex_entry(cx), "#123456");
+        assert!(
+            !assert_window_tree(cx)
+                .find(Role::Button, "Save changes")
+                .unwrap()
+                .disabled
+        );
+    }
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().theme_accent.unwrap().rgb(), 0x123456);
+}
+
+#[gpui::test]
 fn an_external_accent_during_close_confirmation_does_not_swallow_the_next_paste(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);

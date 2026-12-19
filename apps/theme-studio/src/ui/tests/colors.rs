@@ -895,6 +895,88 @@ async fn dragging_previews_the_measured_role_locally_and_releases_one_desktop_ed
 }
 
 #[gpui::test]
+fn a_window_close_checks_the_draft_without_the_drag_preview(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    let close = |cx: &mut VisualTestContext, clean| {
+        let center = slider(cx, "Hue");
+        cx.simulate_mouse_down(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        let allowed = cx.update(|w, cx| studio.update(cx, |s, cx| s.can_leave(None, w, cx)));
+        assert_eq!(allowed, clean);
+        assert!(!cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        cx.simulate_mouse_up(center, Left, Modifiers::none());
+        cx.run_until_parked();
+        if !allowed {
+            click(cx, "Keep editing");
+        }
+    };
+    cx.simulate_keystrokes("ctrl-n b a y ctrl-s");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-e");
+    let original = color_value(cx);
+    close(cx, true);
+    assert_eq!(color_value(cx), original);
+    click(cx, "HEX");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("#ab");
+    close(cx, false);
+    assert_eq!(color_value(cx), "#ab");
+    cx.simulate_keystrokes("escape escape");
+    click(cx, "Custom…");
+    cx.simulate_keystrokes("shift-down");
+    let committed = cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent);
+    close(cx, false);
+    assert_eq!(cx.read(|cx| studio.read(cx).design.as_ref().unwrap().accent), committed);
+    assert!(cx.read(|cx| studio.read(cx).colors.starting_preview().is_none()));
+}
+
+#[gpui::test]
+fn shrinking_to_one_row_during_a_pick_restores_the_sample_or_unfinished_entry(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(init);
+    let (studio, cx) = window(
+        cx,
+        ThemeStore::new(dir.path().join("config"), dir.path().join("system")),
+        None,
+    );
+    cx.simulate_keystrokes("ctrl-n");
+    let size = cx.update(|w, _| w.viewport_size());
+    let interrupt = |cx: &mut VisualTestContext| {
+        let point = slider(cx, "Lightness and chroma");
+        cx.simulate_mouse_down(point, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+        cx.simulate_resize(gpui::size(size.width, px(60.)));
+        cx.run_until_parked();
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Slider, "Lightness and chroma")
+                .is_none()
+        );
+        cx.simulate_mouse_up(point, Left, Modifiers::none());
+        cx.simulate_resize(size);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| studio.read(cx).colors.picker.dragging()));
+    };
+    click(cx, "Custom…");
+    interrupt(cx);
+    assert!(cx.read(|cx| studio.read(cx).colors.starting_preview().is_none()));
+    cx.simulate_keystrokes("escape ctrl-e ctrl-a");
+    cx.simulate_input("#ab");
+    interrupt(cx);
+    assert_eq!(color_value(cx), "#ab");
+}
+
+#[gpui::test]
 fn dragging_over_pending_or_invalid_text_keeps_the_plane_under_the_pointer(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let dir = tempfile::tempdir().unwrap();
