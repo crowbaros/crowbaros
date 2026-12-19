@@ -434,6 +434,29 @@ impl PdfDocument {
         String::from_utf8(bytes).map_err(|_| "The PDF text is not valid UTF-8.".into())
     }
 
+    /// Extract per-word and per-line bounding rectangles for one page via
+    /// `pdftotext -bbox-layout`.
+    pub(crate) fn page_text_layout(&self, index: usize) -> Result<crate::pdf_layout::PageTextLayout, String> {
+        let page = page_number(index, self.pages)?;
+        let bytes = run_poppler(
+            "pdftotext",
+            &[
+                "-f".into(),
+                page.clone().into(),
+                "-l".into(),
+                page.into(),
+                "-enc".into(),
+                "UTF-8".into(),
+                "-bbox-layout".into(),
+                self.snapshot.path().as_os_str().into(),
+                "-".into(),
+            ],
+            MAX_TEXT_BYTES,
+        )?;
+        let xml = String::from_utf8(bytes).map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())?;
+        crate::pdf_layout::parse_bbox_layout(&xml)
+    }
+
     /// A malformed neighboring page must not discard readable pages in a
     /// viewport batch. Keep each failure attached to its own page.
     pub(crate) fn render_pages(&self, pages: &[usize], width: u32) -> Vec<(usize, Result<RenderedPage, String>)> {
@@ -914,6 +937,138 @@ mod tests {
         win.update(|_, cx| {
             let viewer = view.read(cx);
             assert!(viewer.tile_cache.entries().is_empty());
+        });
+    }
+
+    fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        let page_count = streams.len();
+        let first_page_obj = 4 + page_count;
+        let kids = (0..page_count)
+            .map(|i| format!("{} 0 R", first_page_obj + i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        for stream in streams {
+            objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
+        }
+        for i in 0..page_count {
+            let content_obj = 4 + i;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>"
+            ));
+        }
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            write!(bytes, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+        }
+        let xref = bytes.len();
+        write!(bytes, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            bytes,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+
+    #[test]
+    fn poppler_bbox_layout_extracts_word_bounds_and_detects_scanned_pages() {
+        let file = fixture_with_streams(&[
+            "BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj 0 -30 Td (Hello again) Tj ET",
+            "",
+        ]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let layout = doc.page_text_layout(0).unwrap();
+        assert_eq!((layout.width, layout.height), (300.0, 300.0));
+        assert_eq!(layout.words.len(), 4);
+        assert_eq!(layout.plain_text, "Hello Viewer\nHello again");
+        let hits = layout.search_highlights("hello");
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.rects.len() == 1));
+        assert!(layout.search_highlights("viewer").len() == 1);
+
+        let scanned = doc.page_text_layout(1).unwrap();
+        assert!(scanned.is_empty());
+    }
+
+    #[gpui::test]
+    fn on_page_text_selection_copies_quotes_highlights_matches_and_notices_scanned_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crowbar_ui::quote::QuoteRequest;
+
+        let file = fixture_with_streams(&[
+            "BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj 0 -30 Td (Hello again) Tj ET",
+            "",
+        ]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+
+        win.simulate_keystrokes("shift-right shift-right");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.selected_page_text().as_deref(), Some("Hello Viewer"));
+            let QuoteRequest::Submit { text, metadata, .. } = viewer.quote(cx).unwrap();
+            assert_eq!(text.as_deref(), Some("Hello Viewer"));
+            assert_eq!(metadata.page, Some(1));
+        });
+
+        win.simulate_keystrokes("ctrl-c");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("Hello Viewer".into())
+            );
+        });
+
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).selected_page_text().is_none()));
+
+        win.simulate_keystrokes("ctrl-f");
+        win.simulate_input("Hello");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.search_query, "Hello");
+            assert_eq!(viewer.matches.len(), 2);
+            assert_eq!(viewer.active_match_index_on_page(0), Some(0));
+            let layout = viewer.page_layouts.get(&0).unwrap();
+            assert_eq!(layout.search_highlights(&viewer.search_query).len(), 2);
+        });
+
+        win.simulate_keystrokes("f3");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert_eq!(view.read(cx).active_match_index_on_page(0), Some(1));
+        });
+
+        win.simulate_keystrokes("ctrl-t pagedown");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert!(view.read(cx).is_current_page_scanned());
+        });
+        win.simulate_keystrokes("ctrl-a");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert!(view.read(cx).status.contains("scanned"));
         });
     }
 

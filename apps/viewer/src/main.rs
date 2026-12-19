@@ -3,6 +3,7 @@ mod app;
 mod image_document;
 mod markup;
 mod pdf_document;
+mod pdf_layout;
 mod render;
 mod view_model;
 mod wallpaper;
@@ -10,10 +11,10 @@ mod wallpaper;
 use app::{Viewer, is_pdf};
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle,
-    ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, div,
-    img, prelude::*, px, rgb, size, uniform_list,
+    Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
+    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
+    ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -53,6 +54,11 @@ actions!(
         SetWallpaper,
         FollowThemeWallpaper,
         CopyPageText,
+        SelectAll,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
         NextMatch,
         PreviousMatch,
         Confirm,
@@ -92,6 +98,11 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-f", Find, Some("Viewer > Input")),
         KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
         KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("Viewer && !Input")),
+        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input")),
+        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input")),
+        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input")),
+        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input")),
         KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
         KeyBinding::new("escape", Dismiss, Some("Viewer")),
     ]);

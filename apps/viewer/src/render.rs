@@ -2,6 +2,23 @@
 use super::app::{Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crowbar_ui::{ButtonLabel, Icon};
+use std::{cell::Cell, rc::Rc};
+
+fn pointer_to_pdf_points(
+    position: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    page_width_pts: f32,
+    page_height_pts: f32,
+) -> Option<(f32, f32)> {
+    let bw = f32::from(bounds.size.width);
+    let bh = f32::from(bounds.size.height);
+    if bw <= 0.0 || bh <= 0.0 || page_width_pts <= 0.0 || page_height_pts <= 0.0 {
+        return None;
+    }
+    let nx = ((f32::from(position.x) - f32::from(bounds.origin.x)) / bw).clamp(0.0, 1.0);
+    let ny = ((f32::from(position.y) - f32::from(bounds.origin.y)) / bh).clamp(0.0, 1.0);
+    Some((nx * page_width_pts, ny * page_height_pts))
+}
 
 impl Viewer {
     fn symbol(
@@ -103,7 +120,35 @@ impl Render for Viewer {
                     .or_default()
                     .push((*spec, raster.image.clone()));
             }
+            let page_layouts = self.page_layouts.clone();
+            let page_highlights: BTreeMap<usize, (Vec<pdf_layout::SearchMatchHighlight>, Option<usize>)> =
+                if self.search_query.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    self.page_layouts
+                        .iter()
+                        .map(|(&index, layout)| {
+                            (
+                                index,
+                                (
+                                    layout.search_highlights(&self.search_query),
+                                    self.active_match_index_on_page(index),
+                                ),
+                            )
+                        })
+                        .collect()
+                };
+            let page_selection = self.page_selection.and_then(|sel| {
+                let layout = self.page_layouts.get(&sel.page)?;
+                let rects = layout.selection_rects(sel.word_range());
+                (!rects.is_empty()).then_some((sel.page, rects))
+            });
+            let page_entity = cx.entity();
             let failures = self.page_failures.clone();
+            let match_bg = rgba((p.accent << 8) | 0x38);
+            let active_match_bg = rgba((p.accent << 8) | 0x70);
+            let active_match_border = rgb(p.focus);
+            let selection_bg = rgba((p.accent << 8) | 0x4c);
             let list = uniform_list("pages", count, move |range, _, _| {
                 range
                     .map(|i| {
@@ -116,11 +161,17 @@ impl Render for Viewer {
                                 } else {
                                     (max_h * aspect, max_h)
                                 };
+                                let layout = page_layouts.get(&i).cloned();
+                                let selectable = layout.as_ref().is_some_and(|l| !l.is_empty());
+                                let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+                                let paint_bounds = bounds.clone();
                                 let mut surface = div()
+                                    .id(("pdf-page", i))
                                     .relative()
                                     .w(px(page_w))
                                     .h(px(page_h))
                                     .overflow_hidden()
+                                    .when(selectable, |d| d.cursor(CursorStyle::IBeam))
                                     .child(img(image.clone()).size_full());
                                 if let Some(tiles) = page_tiles.get(&i) {
                                     for (spec, tile_image) in tiles {
@@ -135,6 +186,98 @@ impl Render for Viewer {
                                         );
                                     }
                                 }
+                                if let Some(layout_ref) = layout.as_ref() {
+                                    if let Some((highlights, active_idx)) = page_highlights.get(&i) {
+                                        for (occ, hit) in highlights.iter().enumerate() {
+                                            let is_active = *active_idx == Some(occ);
+                                            for rect in &hit.rects {
+                                                if let Some((nx, ny, nw, nh)) =
+                                                    rect.normalized(layout_ref.width, layout_ref.height)
+                                                {
+                                                    surface = surface.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(nx * page_w))
+                                                            .top(px(ny * page_h))
+                                                            .w(px((nw * page_w).max(2.)))
+                                                            .h(px((nh * page_h).max(2.)))
+                                                            .rounded(px(2.))
+                                                            .bg(if is_active { active_match_bg } else { match_bg })
+                                                            .when(is_active, |d| {
+                                                                d.border_1().border_color(active_match_border)
+                                                            }),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some((sel_page, rects)) = &page_selection
+                                        && *sel_page == i
+                                    {
+                                        for rect in rects {
+                                            if let Some((nx, ny, nw, nh)) =
+                                                rect.normalized(layout_ref.width, layout_ref.height)
+                                            {
+                                                surface = surface.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(nx * page_w))
+                                                        .top(px(ny * page_h))
+                                                        .w(px((nw * page_w).max(2.)))
+                                                        .h(px((nh * page_h).max(2.)))
+                                                        .rounded(px(2.))
+                                                        .bg(selection_bg),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    let down_bounds = bounds.clone();
+                                    let down_entity = page_entity.clone();
+                                    let down_dims = (layout_ref.width, layout_ref.height);
+                                    let move_bounds = bounds.clone();
+                                    let move_entity = page_entity.clone();
+                                    let move_dims = (layout_ref.width, layout_ref.height);
+                                    let up_entity = page_entity.clone();
+                                    surface = surface
+                                        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, cx| {
+                                            let Some(rect) = down_bounds.get() else {
+                                                return;
+                                            };
+                                            let Some((x_pts, y_pts)) =
+                                                pointer_to_pdf_points(e.position, rect, down_dims.0, down_dims.1)
+                                            else {
+                                                return;
+                                            };
+                                            down_entity.update(cx, |s, cx| {
+                                                s.focus.focus(w, cx);
+                                                s.start_page_selection(i, x_pts, y_pts, e.click_count, cx);
+                                            });
+                                        })
+                                        .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+                                            if e.pressed_button != Some(MouseButton::Left) {
+                                                return;
+                                            }
+                                            let Some(rect) = move_bounds.get() else {
+                                                return;
+                                            };
+                                            let Some((x_pts, y_pts)) =
+                                                pointer_to_pdf_points(e.position, rect, move_dims.0, move_dims.1)
+                                            else {
+                                                return;
+                                            };
+                                            move_entity.update(cx, |s, cx| {
+                                                s.drag_page_selection(i, x_pts, y_pts, cx);
+                                            });
+                                        })
+                                        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                                            up_entity.update(cx, |s, _| s.end_page_selection());
+                                        });
+                                }
+                                surface = surface.child(
+                                    canvas(move |b, _, _| paint_bounds.set(Some(b)), |_, (), _, _| ())
+                                        .absolute()
+                                        .inset_0(),
+                                );
                                 surface.into_any_element()
                             } else {
                                 div()
@@ -276,6 +419,7 @@ impl Render for Viewer {
                                     s.page = page;
                                     s.text_page = None;
                                     s.page_text.clear();
+                                    s.page_selection = None;
                                     s.fetch_pages(cx);
                                     cx.notify();
                                 } else {
@@ -322,7 +466,7 @@ impl Render for Viewer {
                         } else if self.page_text.trim().is_empty() {
                             div()
                                 .pt_3()
-                                .child("No selectable text on this page.")
+                                .child("No selectable text on this page — scanned or image-only page.")
                                 .into_any_element()
                         } else {
                             div()
@@ -530,6 +674,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &Find, w, cx| s.ask(Prompt::Find, w, cx)))
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Page, w, cx)))
             .on_action(cx.listener(|s, _: &CopyImage, _, cx| s.copy(cx)))
+            .on_action(cx.listener(|s, _: &SelectAll, _, cx| s.select_all_page_text(cx)))
+            .on_action(cx.listener(|s, _: &SelectLeft, _, cx| s.extend_page_selection(-1, 0, cx)))
+            .on_action(cx.listener(|s, _: &SelectRight, _, cx| s.extend_page_selection(1, 0, cx)))
+            .on_action(cx.listener(|s, _: &SelectUp, _, cx| s.extend_page_selection(0, -1, cx)))
+            .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
@@ -554,7 +703,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
-                s.prompt = None;
+                if s.prompt.take().is_none() {
+                    s.page_selection = None;
+                }
                 s.focus.focus(w, cx);
                 cx.notify();
             }))
@@ -617,8 +768,15 @@ impl Render for Viewer {
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
+        let footer_status = if !self.status.is_empty() {
+            self.status.clone()
+        } else if self.is_current_page_scanned() {
+            "Scanned page · No selectable text".into()
+        } else {
+            String::new()
+        };
         root.child(body)
-            .when(has || !self.status.is_empty(), |root| {
+            .when(has || !footer_status.is_empty(), |root| {
                 root.child(
                     div()
                         .h(px(FOOTER_HEIGHT))
@@ -630,7 +788,7 @@ impl Render for Viewer {
                         .bg(rgb(p.surface))
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
-                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(footer_status))
                         .when(has, |footer| {
                             let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
                             footer
