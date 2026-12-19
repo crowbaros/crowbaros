@@ -15,6 +15,12 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// The notification service's well-known name and interface on the person's
+/// session bus.
+pub const BUS_NAME: &str = "org.freedesktop.Notifications";
+/// The object the notification service serves on the session bus.
+pub const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
+
 /// Environment variable naming the link's socket. Base gives the shell the
 /// path to listen at in it, and the shell has no link without it; the
 /// service connects to the path it names in place of its own default.

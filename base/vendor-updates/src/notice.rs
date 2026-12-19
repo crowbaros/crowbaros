@@ -3,30 +3,28 @@
 
 use crowbar_actions::apps::{AppsStartArgs, StartFor};
 use crowbar_actions::vendor_apps::PACKAGES_VENDOR_APPS_LINK;
-use crowbar_protocol::notifications::CloseReason;
+use crowbar_protocol::notifications::{BUS_NAME as NAME, CloseReason, OBJECT_PATH as PATH};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::Value;
 
-const NAME: &str = "org.freedesktop.Notifications";
-const PATH: &str = "/org/freedesktop/Notifications";
 const PACKAGES: &str = "com.crowbaros.Software.desktop";
 
 /// The person's notification service, and what became of the last card.
 pub(crate) struct Notices {
     bus: Mutex<Option<Connection>>,
-    shown: Arc<AtomicU32>,
-    unseen: Arc<AtomicBool>,
+    /// The card showing, by its ID, or 0. Held while a card is sent, so its
+    /// close is matched only once its ID is known.
+    shown: Arc<Mutex<u32>>,
+    went: Arc<Mutex<Option<Went>>>,
 }
 
 impl Notices {
-    /// Whether the last card went away without the person seeing it since
-    /// this was last asked.
-    pub(crate) fn went_unseen(&self) -> bool {
-        self.unseen.swap(false, Ordering::SeqCst)
+    /// What became of the last card since this was last asked, if it went.
+    pub(crate) fn went(&self) -> Option<Went> {
+        self.went.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// Shows one card naming each app and its release, in place of the last.
@@ -47,6 +45,7 @@ impl Notices {
         };
         let actions: [&str; 0] = [];
         let hints = HashMap::<&str, Value<'_>>::new();
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         let reply = connection.call_method(
             Some(NAME),
             PATH,
@@ -54,7 +53,7 @@ impl Notices {
             "Notify",
             &(
                 "Packages",
-                self.shown.load(Ordering::SeqCst),
+                *shown,
                 "",
                 summary.as_str(),
                 body.as_str(),
@@ -72,7 +71,8 @@ impl Notices {
                 return Err(error.to_string());
             }
         };
-        self.shown.store(id, Ordering::SeqCst);
+        *shown = id;
+        drop(shown);
         eprintln!(
             "offered updates for {}",
             available.keys().cloned().collect::<Vec<_>>().join(", ")
@@ -92,7 +92,7 @@ impl Notices {
             .map_err(|e| e.to_string())?
             .build();
         let closes = MessageIterator::for_match_rule(rule, &connection, Some(16)).map_err(|e| e.to_string())?;
-        let (shown, unseen) = (Arc::clone(&self.shown), Arc::clone(&self.unseen));
+        let (shown, went_to) = (Arc::clone(&self.shown), Arc::clone(&self.went));
         std::thread::Builder::new()
             .name("vendor-updates-closes".into())
             .spawn(move || {
@@ -100,18 +100,18 @@ impl Notices {
                     let Ok((id, reason)) = message.body().deserialize::<(u32, u32)>() else {
                         continue;
                     };
-                    if id == 0
-                        || shown
-                            .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_err()
                     {
-                        continue;
+                        let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                        if id == 0 || *shown != id {
+                            continue;
+                        }
+                        *shown = 0;
                     }
-                    match went(reason) {
-                        Went::Clicked => open_packages(),
-                        Went::Unseen => unseen.store(true, Ordering::SeqCst),
-                        Went::Seen => {}
+                    let went = went(reason);
+                    if went == Went::Clicked {
+                        open_packages();
                     }
+                    *went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some(went);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -124,13 +124,13 @@ pub(crate) fn start() -> Notices {
     Notices {
         bus: Mutex::new(None),
         shown: Arc::default(),
-        unseen: Arc::default(),
+        went: Arc::default(),
     }
 }
 
 /// What a card's going away says of the person.
-#[derive(Debug, PartialEq, Eq)]
-enum Went {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Went {
     Clicked,
     Seen,
     Unseen,

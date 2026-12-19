@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The `crowbar` command, whose `vendor-apps check` this service runs.
-const CROWBAR: &str = "/usr/local/bin/crowbar";
 /// How often the service looks at its plan, so a check that came due while
 /// the machine slept runs soon after it wakes.
 const LOOK: Duration = Duration::from_secs(60);
@@ -29,13 +27,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let notices = notice::start();
     let mut plan = read_plan(&state);
     loop {
-        if notices.went_unseen() {
-            plan.unseen(now());
+        if let Some(went) = notices.went() {
+            match went {
+                notice::Went::Unseen => plan.unseen(now()),
+                notice::Went::Seen | notice::Went::Clicked => plan.seen(),
+            }
             keep(&state, &plan);
         }
         while let Some(act) = plan.next(now()) {
             match act {
-                Act::Check => match check(Path::new(CROWBAR)) {
+                Act::Check => match check(Path::new(crowbar_protocol::describe::CROWBAR_PROGRAM)) {
                     Ok(result) => plan.checked(now(), &result),
                     Err(error) => {
                         eprintln!("vendor-app check failed: {error}");
@@ -151,8 +152,6 @@ mod tests {
         path
     }
 
-    /// Runs [`check`], again while the script was just written and another
-    /// test's fork still holds it open for writing.
     fn checked(crowbar: &Path) -> Result<VendorAppCheckResult, String> {
         for _ in 0..50 {
             match check(crowbar) {

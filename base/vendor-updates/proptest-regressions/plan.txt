@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 16d72778b97eda004141a686192c279a175db329592b05d694fd1db89626e52d # shrinks to steps = [Wait(519), Wait(21081), Unseen, Wait(9810), Back(8911), Wait(0)], answers = [Some([None, None, Some((Available, 0))]), None, Some([None, None, None])]

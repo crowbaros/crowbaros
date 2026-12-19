@@ -301,14 +301,11 @@ enum Opening {
 }
 
 /// The view the arguments ask for: Vendor apps for its link, and the
-/// installed packages for none. Anything else is refused.
-fn opening(args: &[String]) -> Result<Opening, String> {
+/// installed packages for anything else.
+fn opening(args: &[String]) -> Opening {
     match args {
-        [] => Ok(Opening::Installed),
-        [link] if link.trim_end_matches('/') == PACKAGES_VENDOR_APPS_LINK => Ok(Opening::VendorApps),
-        _ => Err(format!(
-            "usage: crowbaros-software [--version] [{PACKAGES_VENDOR_APPS_LINK}]"
-        )),
+        [link] if link.trim_end_matches('/') == PACKAGES_VENDOR_APPS_LINK => Opening::VendorApps,
+        _ => Opening::Installed,
     }
 }
 
@@ -318,13 +315,7 @@ fn main() -> std::process::ExitCode {
         println!("crowbaros-software {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
     }
-    let open_on = match opening(&args) {
-        Ok(open_on) => open_on,
-        Err(usage) => {
-            eprintln!("{usage}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
+    let open_on = opening(&args);
     if rustix::process::geteuid().is_root() {
         eprintln!("Open Packages as the person's account.");
         return std::process::ExitCode::FAILURE;
@@ -363,14 +354,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_vendor_apps_link_opens_vendor_apps_and_anything_else_is_refused() {
-        assert_eq!(opening(&[]), Ok(Opening::Installed));
-        assert_eq!(opening(&[PACKAGES_VENDOR_APPS_LINK.into()]), Ok(Opening::VendorApps));
-        assert_eq!(
-            opening(&[format!("{PACKAGES_VENDOR_APPS_LINK}/")]),
-            Ok(Opening::VendorApps)
-        );
-        assert!(opening(&["crowbar-packages://elsewhere".into()]).is_err());
-        assert!(opening(&["a".into(), "b".into()]).is_err());
+    fn the_vendor_apps_link_opens_vendor_apps_and_anything_else_opens_the_installed_packages() {
+        assert_eq!(opening(&[]), Opening::Installed);
+        assert_eq!(opening(&[PACKAGES_VENDOR_APPS_LINK.into()]), Opening::VendorApps);
+        assert_eq!(opening(&[format!("{PACKAGES_VENDOR_APPS_LINK}/")]), Opening::VendorApps);
+        assert_eq!(opening(&["https://example.org".into()]), Opening::Installed);
+        assert_eq!(opening(&["crowbar-packages://elsewhere".into()]), Opening::Installed);
+        assert_eq!(opening(&["a".into(), "b".into()]), Opening::Installed);
     }
 }

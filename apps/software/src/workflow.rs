@@ -44,6 +44,8 @@ pub(super) struct Workflow {
     vendor_checks: BTreeMap<String, VendorAppCheckItem>,
     vendor_checking: bool,
     vendor_check_generation: u64,
+    /// Whether the vendors should be asked again the next time the list loads.
+    vendor_checks_stale: bool,
     output: VecDeque<char>,
     output_scroll: gpui::ScrollHandle,
     repository_scroll: UniformListScrollHandle,
@@ -86,6 +88,7 @@ impl Workflow {
             vendor_checks: BTreeMap::new(),
             vendor_checking: false,
             vendor_check_generation: 0,
+            vendor_checks_stale: true,
             output: VecDeque::new(),
             output_scroll: gpui::ScrollHandle::new(),
             repository_scroll: UniformListScrollHandle::default(),
@@ -254,7 +257,9 @@ impl Packages {
                         app.workflow.vendor_apps = list.apps;
                         app.workflow.vendor_warnings = list.warnings;
                         app.refilter_vendor_apps(cx);
-                        app.check_vendor_apps(cx);
+                        if app.workflow.vendor_checks_stale {
+                            app.check_vendor_apps(cx);
+                        }
                     }
                     Err(error) => {
                         app.workflow.error = Some(error);
@@ -270,6 +275,7 @@ impl Packages {
         self.workflow.vendor_check_generation += 1;
         self.workflow.vendor_checks.clear();
         self.workflow.vendor_checking = false;
+        self.workflow.vendor_checks_stale = false;
         if !self
             .workflow
             .vendor_apps
@@ -297,7 +303,10 @@ impl Packages {
                         .into_iter()
                         .map(|item| (item.name.clone(), item))
                         .collect(),
-                    Err(_) => BTreeMap::new(),
+                    Err(_) => {
+                        app.workflow.vendor_checks_stale = true;
+                        BTreeMap::new()
+                    }
                 };
                 cx.notify();
             });
@@ -362,6 +371,8 @@ impl Packages {
             let _ = this.update_in(cx, |app, w, cx| {
                 app.workflow.page = Page::VendorFinished(op);
                 app.workflow.pending = false;
+                app.workflow.vendor_checks.clear();
+                app.workflow.vendor_checks_stale = true;
                 app.workflow.error = result.err();
                 app.workflow
                     .buttons
@@ -730,7 +741,10 @@ impl Packages {
                             !self.workflow.pending,
                             w,
                             cx,
-                            |app, _, cx| app.load_vendor_apps(cx),
+                            |app, _, cx| {
+                                app.workflow.vendor_checks_stale = true;
+                                app.load_vendor_apps(cx);
+                            },
                         ))
                         .child(self.workflow_button(
                             "vendor-update-all".into(),

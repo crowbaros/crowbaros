@@ -9,10 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How long a check that reached a vendor holds.
 pub(crate) const INTERVAL: u64 = 6 * 60 * 60;
-/// How long after a check that reached no vendor the next one waits.
+/// How long after a first check that reached no vendor the next one waits.
+/// Each further one in a row waits twice as long, up to [`RETRY`].
+pub(crate) const FIRST_RETRY: u64 = 60;
+/// The longest wait after a check that reached no vendor.
 pub(crate) const RETRY: u64 = 15 * 60;
-/// How long after a card went unseen the person is told again.
+/// How long after a card went unseen the person is told again. Each further
+/// card in a row that goes unseen waits twice as long, up to [`INTERVAL`].
 pub(crate) const RESEND: u64 = 15 * 60;
+
+/// How long the `count`th of a run of misses waits: `first`, doubled for each
+/// miss before it, and never more than `most`.
+pub(crate) fn backoff(first: u64, most: u64, count: u32) -> u64 {
+    first
+        .saturating_mul(1u64.checked_shl(count.saturating_sub(1)).unwrap_or(u64::MAX))
+        .min(most)
+}
 
 /// What the service remembers between checks, and across restarts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,13 +34,17 @@ pub(crate) struct Plan {
     checked: Option<u64>,
     /// When the last check that reached no vendor ended, since the last that did.
     failed: Option<u64>,
+    /// How many checks in a row reached no vendor.
+    failures: u32,
     /// Each app with a release available, and that release.
     available: BTreeMap<String, String>,
     /// The releases of each app the person was told of since its card last
     /// went unseen, kept until the app is up to date or no longer installed.
     announced: BTreeMap<String, BTreeSet<String>>,
-    /// When the last card went unseen: none is shown for [`RESEND`] after.
+    /// When the last card went unseen.
     unseen: Option<u64>,
+    /// How many cards in a row went unseen since the person last saw one.
+    unseens: u32,
 }
 
 /// What to do now.
@@ -46,7 +62,8 @@ impl Plan {
         if self.due(now) {
             return Some(Act::Check);
         }
-        let quiet = self.unseen.is_some_and(|unseen| waited(now, unseen, RESEND));
+        let resend = backoff(RESEND, INTERVAL, self.unseens);
+        let quiet = self.unseen.is_some_and(|unseen| waited(now, unseen, resend));
         let news = self.available.iter().any(|(name, release)| !self.told(name, release));
         (news && !quiet).then(|| Act::Notify(self.available.clone()))
     }
@@ -58,7 +75,8 @@ impl Plan {
     }
 
     fn due(&self, now: u64) -> bool {
-        if self.failed.is_some_and(|failed| waited(now, failed, RETRY)) {
+        let retry = backoff(FIRST_RETRY, RETRY, self.failures);
+        if self.failed.is_some_and(|failed| waited(now, failed, retry)) {
             return false;
         }
         !self.checked.is_some_and(|checked| waited(now, checked, INTERVAL))
@@ -103,11 +121,13 @@ impl Plan {
         });
         self.checked = Some(now);
         self.failed = None;
+        self.failures = 0;
     }
 
     /// A check ended at `now` without reaching a vendor.
     pub(crate) fn check_failed(&mut self, now: u64) {
         self.failed = Some(now);
+        self.failures = self.failures.saturating_add(1);
     }
 
     /// The person was shown what [`Act::Notify`] named.
@@ -118,10 +138,17 @@ impl Plan {
     }
 
     /// The card went at `now` without the person seeing it, or could not be
-    /// shown: they are told again after [`RESEND`].
+    /// shown: they are told again after [`RESEND`], or longer if the cards
+    /// before it went unseen too.
     pub(crate) fn unseen(&mut self, now: u64) {
         self.announced.clear();
         self.unseen = Some(now);
+        self.unseens = self.unseens.saturating_add(1);
+    }
+
+    /// The person saw the last card.
+    pub(crate) fn seen(&mut self) {
+        self.unseens = 0;
     }
 }
 
@@ -190,6 +217,8 @@ mod tests {
         Back(u64),
         /// The card shown is dropped unseen.
         Unseen,
+        /// The person sees the card shown.
+        Seen,
     }
 
     fn step() -> impl Strategy<Value = Step> {
@@ -197,6 +226,7 @@ mod tests {
             8 => (0u64..2 * INTERVAL).prop_map(Step::Wait),
             1 => (1u64..INTERVAL).prop_map(Step::Back),
             1 => Just(Step::Unseen),
+            1 => Just(Step::Seen),
         ]
     }
 
@@ -220,6 +250,7 @@ mod tests {
         Unseen {
             at: u64,
         },
+        Seen,
         /// A check found these apps up to date, updating themselves, or not installed.
         Settles(Vec<&'static str>),
         Back,
@@ -287,6 +318,10 @@ mod tests {
                     plan.unseen(now);
                     done.push(Done::Unseen { at: now });
                 }
+                Step::Seen => {
+                    plan.seen();
+                    done.push(Done::Seen);
+                }
             }
         }
         (plan, done)
@@ -305,21 +340,54 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_check_that_reached_a_vendor_holds_for_the_interval_unless_the_clock_goes_back(
+        fn no_check_runs_before_the_last_one_s_wait_unless_the_clock_goes_back(
             steps in prop::collection::vec(step(), 1..40),
             answers in answers(),
         ) {
             let (_, done) = drive(&steps, &answers);
             let mut last: Option<(u64, bool)> = None;
+            let mut failures = 0u32;
             for event in &done {
                 match event {
                     Done::Back => last = None,
                     Done::Checked { at, reached } => {
                         if let Some((before, before_reached)) = last {
-                            let wait = if before_reached { INTERVAL } else { RETRY };
+                            let wait = if before_reached {
+                                INTERVAL
+                            } else {
+                                (FIRST_RETRY << (failures - 1).min(20)).min(RETRY)
+                            };
                             prop_assert!(at - before >= wait, "checked at {before} then {at}: {done:?}");
                         }
+                        failures = if *reached { 0 } else { failures + 1 };
                         last = Some((*at, *reached));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        #[test]
+        fn whenever_the_service_rests_no_check_is_due_by_the_schedule(
+            steps in prop::collection::vec(step(), 1..40),
+            answers in answers(),
+        ) {
+            let (_, done) = drive(&steps, &answers);
+            let (mut reached, mut failed, mut failures): (Option<u64>, Option<u64>, u32) = (None, None, 0);
+            let held = |now: u64, since: Option<u64>, wait: u64| since.is_some_and(|s| now >= s && now - s < wait);
+            for event in &done {
+                match event {
+                    Done::Checked { at, reached: true } => {
+                        (reached, failed, failures) = (Some(*at), None, 0);
+                    }
+                    Done::Checked { at, reached: false } => {
+                        failed = Some(*at);
+                        failures += 1;
+                    }
+                    Done::Settled { at, .. } => {
+                        let retry = (FIRST_RETRY << (failures.max(1) - 1).min(20)).min(RETRY);
+                        let due = !held(*at, failed, retry) && !held(*at, reached, INTERVAL);
+                        prop_assert!(!due, "a check was due at {at} and none ran: {done:?}");
                     }
                     _ => {}
                 }
@@ -357,12 +425,17 @@ mod tests {
             answers in answers(),
         ) {
             let (_, done) = drive(&steps, &answers);
-            let mut unseen: Option<u64> = None;
+            let (mut unseen, mut unseens): (Option<u64>, u32) = (None, 0);
             for event in &done {
                 match event {
-                    Done::Unseen { at } => unseen = Some(*at),
+                    Done::Unseen { at } => {
+                        unseen = Some(*at);
+                        unseens += 1;
+                    }
+                    Done::Seen => unseens = 0,
                     Done::Settled { at, untold: true } => {
-                        let quiet = unseen.is_some_and(|u| *at >= u && at - u < RESEND);
+                        let resend = (RESEND << (unseens.max(1) - 1).min(20)).min(INTERVAL);
+                        let quiet = unseen.is_some_and(|u| *at >= u && at - u < resend);
                         prop_assert!(quiet, "a release went untold at {at}: {done:?}");
                     }
                     _ => {}
@@ -378,7 +451,11 @@ mod tests {
             let mut plan = Plan::default();
             plan.checked(now, &result(&found));
             let mut failed = plan.clone();
-            failed.check_failed(now + 1);
+            let all_failed = VendorAppCheckResult {
+                results: APPS.iter().map(|name| item(name, VendorAppCheckStatus::Failed, None)).collect(),
+            };
+            failed.checked(now + 1, &all_failed);
+            prop_assert_eq!(failed.failed, Some(now + 1));
             prop_assert_eq!(&failed.available, &plan.available);
             prop_assert_eq!(&failed.announced, &plan.announced);
             prop_assert_eq!(failed.checked, plan.checked);
@@ -430,8 +507,51 @@ mod tests {
             },
         );
         assert_eq!(plan.checked, None);
-        assert_eq!(plan.next(100 + RETRY - 1), None);
-        assert_eq!(plan.next(100 + RETRY), Some(Act::Check));
+        assert_eq!(plan.next(100 + FIRST_RETRY - 1), None);
+        assert_eq!(plan.next(100 + FIRST_RETRY), Some(Act::Check));
+    }
+
+    #[test]
+    fn checks_that_reach_no_vendor_wait_1_2_4_and_8_minutes_then_15() {
+        let mut plan = Plan::default();
+        let mut now = 0;
+        for wait in [60, 120, 240, 480, 900, 900] {
+            plan.check_failed(now);
+            assert_eq!(plan.next(now + wait - 1), None, "after {} failures", plan.failures);
+            assert_eq!(
+                plan.next(now + wait),
+                Some(Act::Check),
+                "after {} failures",
+                plan.failures
+            );
+            now += wait;
+        }
+    }
+
+    #[test]
+    fn cards_unseen_in_a_row_wait_longer_each_time_until_one_is_seen() {
+        let mut plan = Plan::default();
+        plan.checked(
+            0,
+            &VendorAppCheckResult {
+                results: vec![item("codex", VendorAppCheckStatus::Available, Some("v2"))],
+            },
+        );
+        let mut now = 1;
+        for wait in [RESEND, 2 * RESEND, 4 * RESEND] {
+            let Some(Act::Notify(shown)) = plan.next(now) else {
+                panic!("no card at {now}")
+            };
+            plan.notified(shown);
+            plan.unseen(now);
+            assert_eq!(plan.next(now + wait - 1), None);
+            now += wait;
+        }
+        plan.seen();
+        plan.unseen(now);
+        assert_eq!(plan.next(now + RESEND - 1), None);
+        assert!(matches!(plan.next(now + RESEND), Some(Act::Notify(_))));
+        assert_eq!(backoff(RESEND, INTERVAL, 40), INTERVAL);
     }
 
     #[test]
