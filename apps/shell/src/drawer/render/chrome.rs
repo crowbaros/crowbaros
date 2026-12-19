@@ -2049,6 +2049,16 @@ impl AgentSurface {
         let quote_count = controller.staged_quotes.len();
         let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
         let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
+        let stop_room = match (stop_control.is_some(), with_children) {
+            (true, true) => 84.,
+            (true, false) => 36.,
+            (false, _) => 0.,
+        };
+        let quote_room = if show_quote_pill {
+            60. + style::SMALL * quote_count.ilog10() as f32
+        } else {
+            0.
+        };
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -2132,14 +2142,6 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let stop_room = if with_children {
-            84.
-        } else if state.can_stop() {
-            36.
-        } else {
-            0.
-        };
-        let quote_room = if show_quote_pill { 60. } else { 0. };
         let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let settings = state
             .thread_options_available()

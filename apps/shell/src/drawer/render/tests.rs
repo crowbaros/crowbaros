@@ -1721,13 +1721,13 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         });
         win.run_until_parked();
     };
-    for working in [false, true] {
-        if working {
-            resume(win, "read-only+automatic");
-        }
-        for width in [
-            360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
-        ] {
+    let check = |win: &mut gpui::VisualTestContext,
+                 widths: &[f32],
+                 working: bool,
+                 children: bool,
+                 quotes: bool,
+                 inline_at: f32| {
+        for &width in widths {
             win.simulate_resize(size(px(width), px(960.)));
             win.run_until_parked();
             let mut right = px(0.);
@@ -1758,11 +1758,17 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
                 assert!(control("mode").left() >= control("picker").right());
                 assert!(control("mode").right() >= right && right <= px(width));
-                let mut last = if control("attach-files").top() >= control("mode").bottom() {
-                    px(0.)
-                } else {
-                    control("mode").right()
-                };
+                if working {
+                    assert_eq!(control("stop").size.width > px(32.), children);
+                }
+                assert_eq!(control("send").size.width > px(32.), quotes);
+                let separate = control("attach-files").top() >= control("mode").bottom();
+                assert_eq!(
+                    separate,
+                    width.min(crate::drawer::style::COLUMN_MAX) < inline_at,
+                    "{width} at {inline_at}"
+                );
+                let mut last = if separate { px(0.) } else { control("mode").right() };
                 for id in [
                     "attach-files",
                     "reference-files",
@@ -1777,17 +1783,72 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                     }
                     let button = control(id);
                     assert!(
-                        button.left() >= last && button.right() <= px(width) && button.bottom() <= px(960.),
+                        button.left() >= last
+                            && button.right() <= px(width - crate::drawer::style::GUTTER)
+                            && button.bottom() <= px(960.),
                         "{width} {id} {button:?}"
                     );
                     last = button.right();
                 }
             });
         }
-    }
+    };
+    let stage = |win: &mut gpui::VisualTestContext, count: usize| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                for number in m.agent.render_snapshot().staged_quotes.len()..count {
+                    let excerpt = format!("Excerpt {number}");
+                    m.agent.handle_intent(AgentIntent::AddQuote {
+                        preview: excerpt.clone(),
+                        markdown: excerpt,
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                    });
+                }
+                m.agent.handle_intent(AgentIntent::DraftChanged("Compare these".into()));
+                assert_eq!(m.agent.render_snapshot().staged_quotes.len(), count);
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+    };
+    let widths = [
+        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
+    ];
+    check(win, &widths, false, false, false, 580.);
+    stage(win, 2);
+    check(win, &[520., 600., 639., 640.], false, false, true, 640.);
+    stage(win, 12);
+    check(win, &[639., 640., 651., 652.], false, false, true, 652.);
+    stage(win, 100);
+    check(win, &[640., 652., 663., 664.], false, false, true, 664.);
+    resume(win, "read-only+automatic");
+    check(win, &widths, true, false, false, 616.);
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Review the work"},
+                    {"thread":"child","title":"Check the tests","working":true,
+                     "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                ]}))
+                .unwrap(),
+            );
+            assert!(m.agent.state().attached_work());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
+    stage(win, 12);
+    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 736.);
     resume(win, "workspace-write+automatic+network+no-tmp");
     win.simulate_resize(size(px(360.), px(960.)));
     win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
+        && node.label() == Some("Workspace write + network · limited temp files · auto review")));
     let name = win.debug_bounds("composer-model").unwrap();
     let effort = win.debug_bounds("composer-effort").unwrap();
     let mode = win.debug_bounds("composer-access").unwrap();

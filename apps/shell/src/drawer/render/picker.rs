@@ -963,7 +963,7 @@ impl AgentSurface {
                         .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
                         .text_color(rgb(p.warning()))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("shield-off", p.warning(), 13.))
+                        .child(div().flex_none().child(icon("shield-off", p.warning(), 13.)))
                         .child(label)
                         .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
                 } else {
