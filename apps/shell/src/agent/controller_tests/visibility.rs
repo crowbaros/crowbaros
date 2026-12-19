@@ -135,6 +135,46 @@ fn a_loaded_catalog_tracks_saved_visibility_and_defaults_without_reopening_the_p
 }
 
 #[test]
+fn re_enabling_the_only_harness_refreshes_the_models_it_offers() {
+    for removed in [false, true] {
+        let mut ctrl = cold_composer();
+        let AgentEvent::Instances(mut snapshot) = settings(PICKLE, &[FLINT]) else {
+            unreachable!()
+        };
+        snapshot.new_thread = Default::default();
+        ctrl.handle_event(AgentEvent::Instances(snapshot.clone()));
+        ctrl.handle_intent(AgentIntent::PickerOpened);
+        let stale = ctrl.state().catalog_scope();
+        ctrl.handle_event(offer(stale.clone(), false));
+        ctrl.handle_intent(AgentIntent::PickerClosed);
+        shown(&ctrl, PICKLE, "Big Pickle");
+
+        if removed {
+            ctrl.handle_event(AgentEvent::Status(StatusInfo {
+                harness_started: false,
+                harnesses: vec![],
+                harness_ids: vec![],
+                ..status(false, false)
+            }));
+            snapshot.instances.clear();
+        } else {
+            snapshot.instances[0].config.enabled = false;
+            snapshot.instances[0].state = crowbar_protocol::lever::InstanceState::Off;
+        }
+        assert_eq!(fetches(&ctrl.handle_event(AgentEvent::Instances(snapshot))), 0);
+        assert_eq!(ctrl.state().active_instance(), None);
+        ctrl.handle_event(offer(stale, false));
+        assert!(ctrl.state().offer_models("opencode").is_none());
+
+        let effects = ctrl.handle_event(settings(FLINT, &[]));
+        assert_eq!(fetches(&effects), 1);
+        assert_eq!(ctrl.state().shown_model().as_deref(), Some(FLINT));
+        ctrl.handle_event(offer(ctrl.state().catalog_scope(), true));
+        shown(&ctrl, FLINT, "Flint 1.1 Free");
+    }
+}
+
+#[test]
 fn a_new_default_keeps_an_explicit_draft_pick_and_an_existing_threads_model() {
     let mut ctrl = cold_composer();
     ctrl.handle_intent(AgentIntent::PickerOpened);

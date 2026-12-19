@@ -617,10 +617,10 @@ historical behavior evidence, not a current Fedora workflow.
   or else the Model and effort last picked, which Lever keeps in SQLite across
   restarts (`set-last-pick`). Which harnesses, providers, and Models are offered
   comes from Lever's harness settings. Once the drawer has loaded a harness's
-  Models, it refreshes them when their visibility changes in Lever Settings.
-  An empty composer follows the saved default while it is available. An
-  explicit pick, a project's own Model or a thread's Model takes precedence.
-  If the harness cannot select a Model, the composer shows the harness’s
+  Models, it refreshes them when that harness's Model settings or availability
+  change. An empty composer follows the saved default while it is available.
+  An explicit pick, a project's own Model or a thread's Model takes precedence.
+  If the harness cannot select a Model, the composer shows the harness's
   name and leaves the inherited Model and effort out of the first message.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's

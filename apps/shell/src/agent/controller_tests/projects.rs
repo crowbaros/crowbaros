@@ -1401,11 +1401,14 @@ fn an_unavailable_inherited_model_only_changes_draft_labels_in_the_checked_folde
     ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("In project".into()));
+    assert_eq!(ctrl.state().shown_effort().as_deref(), Some("low"));
     ctrl.handle_intent(AgentIntent::PickerOpened);
     let mut offer = sample_offer();
     offer.instance = Some("other".into());
     offer.models.retain(|model| model.id != "beta/pro");
     ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/small"));
+    assert_eq!(ctrl.state().shown_effort(), None);
     let snapshot = ctrl.render_snapshot();
     assert_eq!(snapshot.unsent_threads.len(), 2);
     for draft in &snapshot.unsent_threads {
