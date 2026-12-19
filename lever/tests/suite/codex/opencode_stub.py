@@ -123,7 +123,8 @@ for line in sys.stdin:
         result = {"sessionId": "probe", "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
-        opts[0]["currentValue"] = params["value"]
+        selected = next(opt for opt in opts if opt["id"] == params["configId"])
+        selected["currentValue"] = params["value"]
         result = {"configOptions": opts}
     elif method == "session/resume":
         assert review and params["sessionId"] == sid and params["cwd"] == os.getcwd()
@@ -139,6 +140,12 @@ for line in sys.stdin:
         if case == "low":
             opts[1]["currentValue"] = "low"
         result = {"configOptions": opts}
+    elif method == "session/prompt" and not review and case == "side-parent":
+        assert params["prompt"][0]["text"] == "Check dates"
+        send(method="session/update", params={"sessionId": params["sessionId"], "update": {
+            "sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
+            "toolCallId": "parent-read", "status": "completed"}})
+        result = {"stopReason": "end_turn"}
     elif method == "session/prompt":
         assert review and params["sessionId"] == sid
         assert not params["prompt"][0]["text"].lstrip().startswith("/")

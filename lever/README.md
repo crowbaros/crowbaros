@@ -2173,11 +2173,17 @@ in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
-confirmation of access prevents the start. Side isn’t offered yet for a
-thread in a managed copy: Lever refuses `ask-side` when the parent owns a
-copy or its folder is inside one, before recording anything. Each Side
-gets its own session.
-It creates no assignment and delivers no result to the parent.
+confirmation of access prevents the start. Codex must confirm access for
+this session in this folder. The parent’s mode must allow a read-only
+session without sandbox requests. For the other supported harnesses,
+Lever can verify this only when the parent has Full access. A refusal
+explains which check failed. You can ask in the parent instead and keep
+its current access.
+
+Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
+the parent owns a copy or its folder is inside one, before recording
+anything. Each Side gets its own session. It creates no assignment and
+delivers no result to the parent.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`

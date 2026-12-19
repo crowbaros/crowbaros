@@ -759,7 +759,9 @@ historical behavior evidence, not a current Fedora workflow.
   reply. A handoff includes excerpts of recent text, including an answer
   in progress. Quote more from the parent if needed. Side takes text
   only. Attachments, Shares and root allowances stay with the parent.
-  Lever withholds the question if it cannot verify read-only access.
+  If Lever cannot verify read-only access, it explains why. The
+  unsent question and quote stay in a draft you can reopen and retry.
+  The Side list counts drafts separately from threads.
   Side isn’t available yet in a thread that works in a managed copy.
   The drawer leaves `/side`, `/btw` and **Ask in Side** out there, and
   **Side** explains why without touching the draft.

@@ -53,6 +53,22 @@ fn launch(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
+fn opencode_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_session() {
+    for mode in ["plan", "full-access"] {
+        let dir = TempDir::new();
+        fs::write(dir.0.join("case"), "side-parent").unwrap();
+        let (lever, mut peer, _) = setup(&dir.0);
+        crate::common::check_side_access(&lever, &mut peer, "work", MODEL, mode);
+        if mode == "plan" {
+            assert!(calls(&dir.0).is_empty());
+            assert!(!dir.0.join("pid").exists());
+        } else {
+            assert_eq!(calls(&dir.0).matches("session.create").count(), 1);
+        }
+    }
+}
+
+#[test]
 fn opencode_reassignment_loads_the_review_session_and_checks_the_policy_again() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0);

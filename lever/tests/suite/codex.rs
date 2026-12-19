@@ -1644,6 +1644,16 @@ fn review_stops_if_the_parents_harness_tightens_access_while_they_work() {
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
     let again = call(&mut peer, review(&parent, "next", "Still allowed?"));
     assert_eq!(again["code"], "refused", "{again}");
+    let reason = crowbar_protocol::lever::ReviewStatus::IncompatibleAccess.label();
+    assert_eq!(again["message"], reason);
+    let child = receipt["child"].as_str().unwrap();
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Check again"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    let events = turn_events(&mut peer, child, 2);
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "failed", "{events:?}");
+    assert_eq!(last["message"], reason);
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
 }
 
 #[test]

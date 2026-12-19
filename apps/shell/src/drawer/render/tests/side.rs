@@ -152,6 +152,90 @@ fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestA
 }
 
 #[gpui::test]
+fn unsent_side_questions_are_drafts_in_the_parent_and_the_switcher(cx: &mut TestAppContext) {
+    for saved in [false, true] {
+        let model = setup(cx, false);
+        if !saved {
+            model.update(cx, |m, _| {
+                let remove = json!({"event":"thread-changes","removed":["one","two"],"threads":[]});
+                m.agent.handle_event(parse_agent_event(&remove).unwrap());
+            });
+        }
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(800.)));
+        win.run_until_parked();
+        click_drawer_control(&view, win, "side");
+        win.simulate_input("When?");
+        win.run_until_parked();
+        let draft = model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "When?");
+            m.agent.render_snapshot().active_unsent.unwrap()
+        });
+        let return_to_parent = |win: &mut VisualTestContext| {
+            click_drawer_control(&view, win, "side-back");
+            model.update(win, |m, cx| {
+                let mut source = parent();
+                source["reply"] = json!("resumed");
+                m.agent.handle_event(parse_agent_event(&source).unwrap());
+                cx.notify();
+            });
+            win.run_until_parked();
+        };
+        return_to_parent(win);
+        let label = if saved {
+            "2 Side threads · 1 draft"
+        } else {
+            "1 Side draft"
+        };
+        for parent_view in [true, false] {
+            if !parent_view {
+                click_drawer_control(&view, win, "side");
+            }
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(label) && n.is_expanded() == Some(false)),
+                "{label}"
+            );
+            assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Switch Side (1)")));
+        }
+        win.simulate_input("Where?");
+        win.run_until_parked();
+        click_drawer_control(&view, win, "side-threads:0");
+        let expanded = if saved { "Hide Side list" } else { "Hide Side drafts" };
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(expanded) && n.is_expanded() == Some(true))
+        );
+        click_drawer_control(&view, win, &format!("side-open:{draft}"));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "When?");
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.draft_for("parent"), Some("Keep my draft"));
+        });
+        return_to_parent(win);
+        let plural = if saved {
+            "2 Side threads · 2 drafts"
+        } else {
+            "2 Side drafts"
+        };
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(plural) && n.is_expanded() == Some(false))
+        );
+    }
+}
+
+#[gpui::test]
 fn selected_text_moves_only_into_the_chosen_composer(cx: &mut TestAppContext) {
     for from_side in [false, true] {
         let model = setup(cx, from_side);
