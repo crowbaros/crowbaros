@@ -525,10 +525,17 @@ impl ShareLedger {
         self.turn_share_fingerprints.remove(thread_id);
     }
 
-    pub(super) fn act_output_blocked(&self, thread_id: &str, turn: u64, harness_call_id: &str, title: &str) -> bool {
+    pub(super) fn act_output_blocked(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        harness_call_id: &str,
+        kind: &str,
+        title: &str,
+    ) -> bool {
         let input_key = (thread_id.to_string(), harness_call_id.to_string());
         if self.input_act_suppressed(&input_key)
-            || crate::mcp::private_tool_detail(title)
+            || crate::mcp::private_tool_detail(kind, title)
             || fulcrum::share_tool_kind(title).is_some()
         {
             return true;

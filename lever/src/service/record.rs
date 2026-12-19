@@ -1804,7 +1804,7 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn discard_live_act_output_for_call(&mut self, thread_id: &str, turn: u64, harness_call_id: &str) {
-        if let Ok(Some((act_id, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
+        if let Ok(Some((act_id, _, _))) = self.store.act_id_for_call(thread_id, turn, harness_call_id, false) {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
             let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
             let _ = self.turns.take_pending_act_output(thread_id, &act_id);
@@ -1818,14 +1818,14 @@ impl<'a> Recorder<'a> {
         turn: u64,
         harness_call_id: &str,
     ) -> Option<String> {
-        let (act_id, title) = self
+        let (act_id, kind, title) = self
             .store
             .act_id_for_call(thread_id, turn, harness_call_id, false)
             .ok()??;
         let blocked = self
             .turns
             .shares()
-            .act_output_blocked(thread_id, turn, harness_call_id, &title);
+            .act_output_blocked(thread_id, turn, harness_call_id, &kind, &title);
         let pending = self.turns.take_pending_act_output(thread_id, &act_id);
         let redactor_tail = self
             .turns
@@ -1859,7 +1859,7 @@ impl<'a> Recorder<'a> {
         text: &str,
         log: &mut Log,
     ) -> Option<Broadcast> {
-        let (act_id, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
+        let (act_id, kind, title) = match self.store.act_id_for_call(thread_id, turn, harness_call_id, true) {
             Ok(Some(found)) => found,
             Ok(None) => return None,
             Err(err) => {
@@ -1870,7 +1870,7 @@ impl<'a> Recorder<'a> {
         if self
             .turns
             .shares()
-            .act_output_blocked(thread_id, turn, harness_call_id, &title)
+            .act_output_blocked(thread_id, turn, harness_call_id, &kind, &title)
         {
             let _ = self.turns.take_act_output_redactor(thread_id, &act_id);
             let _ = self.turns.take_act_output_fence_stripper(thread_id, &act_id);
@@ -2529,6 +2529,9 @@ impl<'a> Recorder<'a> {
     pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
         match self.store.upsert_act(patch, unix_now()) {
             Ok((turn, act)) => {
+                if crate::mcp::private_tool_detail(&act.kind, &act.title) {
+                    self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
+                }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
@@ -2619,7 +2622,7 @@ impl<'a> Recorder<'a> {
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
-                if crate::mcp::private_tool_detail(&record.title) {
+                if crate::mcp::private_tool_detail(&record.kind, &record.title) {
                     record.detail = None;
                 }
                 record.state = state;

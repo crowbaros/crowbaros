@@ -416,16 +416,17 @@ impl Store {
             .map_err(|e| format!("could not query subagent act: {e}"))?;
 
         let personal = super::withhold_act_detail(
+            patch.kind,
             patch.title,
-            existing.as_ref().map(|act| act.2.as_str()),
+            existing.as_ref().map(|act| (act.1.as_str(), act.2.as_str())),
             patch.replace_detail,
         );
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
         let record = if let Some((id, cur_kind, mut new_title, cur_state, cur_detail, at, seq)) = existing {
-            let new_kind = patch.kind.map_or(cur_kind, str::to_string);
-            crate::mcp::update_act_title(&mut new_title, safe_title);
+            let mut new_kind = cur_kind;
+            crate::mcp::update_act_identity(&mut new_kind, &mut new_title, patch.kind, safe_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail

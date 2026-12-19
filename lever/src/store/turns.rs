@@ -747,8 +747,9 @@ impl Store {
         };
 
         let personal = super::withhold_act_detail(
+            patch.kind,
             patch.title,
-            existing.as_ref().map(|act| act.3.as_str()),
+            existing.as_ref().map(|act| (act.2.as_str(), act.3.as_str())),
             patch.replace_detail,
         );
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
@@ -765,8 +766,8 @@ impl Store {
             seq,
         )) = existing
         {
-            let new_kind = patch.kind.map_or(cur_kind, str::to_string);
-            crate::mcp::update_act_title(&mut new_title, safe_title);
+            let mut new_kind = cur_kind;
+            crate::mcp::update_act_identity(&mut new_kind, &mut new_title, patch.kind, safe_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail
@@ -870,7 +871,7 @@ impl Store {
             .map_err(|e| format!("could not compute activity sequence: {e}"))
     }
 
-    /// Resolves Lever's own `(act_id, title)` for the most recent act on
+    /// Resolves Lever's own `(act_id, kind, title)` for the most recent act on
     /// `turn_number` matching `(thread_id, harness_call_id)`.
     pub fn act_id_for_call(
         &self,
@@ -878,17 +879,17 @@ impl Store {
         turn_number: u64,
         harness_call_id: &str,
         active_only: bool,
-    ) -> Result<Option<(String, String)>, String> {
+    ) -> Result<Option<(String, String, String)>, String> {
         let sql = if active_only {
-            "SELECT id, title FROM acts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_call_id = ?3 \
+            "SELECT id, kind, title FROM acts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_call_id = ?3 \
              AND state IN ('pending', 'working') ORDER BY seq DESC LIMIT 1"
         } else {
-            "SELECT id, title FROM acts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_call_id = ?3 \
+            "SELECT id, kind, title FROM acts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_call_id = ?3 \
              ORDER BY seq DESC LIMIT 1"
         };
         self.conn
             .query_row(sql, params![thread_id, turn_number as i64, harness_call_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()
             .map_err(|e| format!("could not look up act for output: {e}"))
@@ -1558,7 +1559,7 @@ impl Store {
                     request.subagent,
                     request.kind,
                     safe_title,
-                    safe_detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&safe_title)),
+                    safe_detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(request.kind, &safe_title)),
                     request.path,
                     answers,
                     questions_json,

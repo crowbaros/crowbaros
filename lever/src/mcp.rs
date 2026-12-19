@@ -394,10 +394,20 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     .any(|&tool| lower == tool || crowbar_protocol::lever::names_tool(&lower, tool))
 }
 
-pub(crate) fn update_act_title(title: &mut String, update: Option<String>) {
-    if let Some(update) = update
-        && !private_tool_detail(title)
-        && (!is_history_or_task_tool(title) || private_tool_detail(&update))
+pub(crate) fn update_act_identity(
+    kind: &mut String,
+    title: &mut String,
+    next_kind: Option<&str>,
+    next_title: Option<String>,
+) {
+    if private_tool_detail(kind, title) {
+        return;
+    }
+    if let Some(next_kind) = next_kind {
+        next_kind.clone_into(kind);
+    }
+    if let Some(update) = next_title
+        && (!is_history_or_task_tool(title) || private_tool_detail(kind, &update))
     {
         *title = update;
     }
@@ -613,13 +623,22 @@ pub(crate) fn is_placeholder_act_title(title: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("mcp")
 }
 
-pub(crate) fn private_tool_detail(title: &str) -> bool {
-    image_tool_title(title)
-        || title
-            .split_whitespace()
-            .next_back()
-            .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))
-        || crowbar_protocol::lever::is_personal_word_action(title)
+fn can_be_image_tool(kind: &str) -> bool {
+    !matches!(kind, "command" | "edit")
+}
+
+pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
+    can_be_image_tool(kind) && image_tool_title(title)
+}
+
+pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
+    crowbar_protocol::lever::is_personal_word_action(title)
+        || (can_be_image_tool(kind)
+            && (image_tool_title(title)
+                || title
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))))
 }
 
 fn generate_image_tool_definition() -> Value {
@@ -1886,7 +1905,8 @@ mod tests {
             "Worker Run Crowbar: generate_image",
         ] {
             assert!(image_tool_title(title), "{title}");
-            assert!(private_tool_detail(title), "{title}");
+            assert!(private_tool_detail("other", title), "{title}");
+            assert!(!private_tool_detail("command", title), "{title}");
         }
         for title in ["Run generate_image", "another_generate_image", "Generate image"] {
             assert!(!image_tool_title(title), "{title}");

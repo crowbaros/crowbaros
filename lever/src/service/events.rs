@@ -1513,7 +1513,7 @@ impl Service {
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
         if title.is_some_and(crate::fulcrum::is_input_tool_title)
-            || (title.is_some_and(crate::mcp::image_tool_title)
+            || (title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
                 && !self.recorded().has_subagent_act(&sub.id, harness_call_id))
         {
             self.turns.shares_mut().suppress_input_act(call_key);
@@ -1636,7 +1636,7 @@ impl Service {
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title)
             || (is_new
-                && title.is_some_and(crate::mcp::image_tool_title)
+                && title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
                 && !self.recorded().has_act(thread_id, turn, harness_call_id))
         {
             if !is_new {
@@ -1678,7 +1678,7 @@ impl Service {
             },
             effective_fields,
         );
-        if is_share || title.is_some_and(crate::mcp::private_tool_detail) {
+        if is_share {
             self.record()
                 .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
         }

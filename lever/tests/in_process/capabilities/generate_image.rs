@@ -213,7 +213,94 @@ fn an_image_tool_name_in_a_command_description_does_not_replace_the_permission_d
             .reply
             .unwrap();
         assert_eq!(resumed["turns"][0]["requests"][0]["detail"], detail);
+        if kind != "other" {
+            caller.harness.push_event(HarnessEvent::Act {
+                thread_id: caller.thread.clone(),
+                harness_call_id: "demo".into(),
+                is_new: false,
+                kind: None,
+                title: None,
+                state: Some("done".into()),
+                detail: Some("hello".into()),
+            });
+            caller.svc.on_harness_readable(&mut caller.log);
+            let saved: (Option<String>, Option<String>) = caller.db.query_row(
+                "SELECT a.detail, r.detail FROM acts a JOIN requests r ON r.act_id=a.id WHERE a.harness_call_id='demo'",
+                [], |row| Ok((row.get(0)?, row.get(1)?))
+            ).unwrap();
+            assert_eq!(saved, (Some("hello".into()), Some(detail.into())));
+        }
         assert_eq!(caller.keyring.read_count(), 0);
+    }
+}
+
+#[test]
+fn typed_commands_keep_their_output_even_when_the_description_names_the_image_tool() {
+    for kind in ["command", "edit"] {
+        let (_listener, url) = unused_destination();
+        let mut caller = Caller::new("full-access", &url);
+        let title = "Run crowbar_generate_image";
+        let act = |new, state: &str, title: Option<&str>| HarnessEvent::Act {
+            thread_id: caller.thread.clone(),
+            harness_call_id: "run".into(),
+            is_new: new,
+            kind: new.then(|| kind.into()),
+            title: title.map(str::to_owned),
+            state: Some(state.into()),
+            detail: None,
+        };
+        let child = |new: bool| HarnessEvent::SubagentAct {
+            thread_id: caller.thread.clone(),
+            harness_subagent_id: "worker".into(),
+            subagent_title: None,
+            harness_call_id: "run".into(),
+            kind: new.then(|| kind.into()),
+            title: new.then(|| title.into()),
+            state: Some(if new { "working" } else { "done" }.into()),
+            detail: Some("child detail".into()),
+        };
+        caller.harness.push_events([
+            act(true, "working", Some(title)),
+            HarnessEvent::ActOutput {
+                thread_id: caller.thread.clone(),
+                harness_call_id: "run".into(),
+                text: "hello from a command".into(),
+            },
+            act(false, "working", Some(title)),
+            child(true),
+            child(false),
+        ]);
+        let finished = act(false, "done", None);
+        let effects = caller.svc.on_harness_readable(&mut caller.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .any(|b| b.message["event"] == "act" && b.message["kind"] == kind)
+        );
+        let inspect = |caller: &mut Caller, state: &str| {
+            let resumed = caller
+                .svc
+                .handle_request(
+                    13,
+                    true,
+                    false,
+                    &json!({"op":"resume","thread":caller.thread}),
+                    &mut caller.log,
+                )
+                .reply
+                .unwrap();
+            let turn = &resumed["turns"][0];
+            let record = &turn["acts"][0];
+            assert_eq!(record["state"], state);
+            assert_eq!(record["title"], title);
+            assert_eq!(record["detail"], "hello from a command");
+            assert_eq!(turn["subagents"][0]["acts"][0]["detail"], "child detail");
+        };
+        inspect(&mut caller, "working");
+        caller.harness.push_event(finished);
+        caller.svc.on_harness_readable(&mut caller.log);
+        inspect(&mut caller, "done");
     }
 }
 
@@ -527,11 +614,16 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
     .enumerate()
     {
         let call = format!("late-image-{i}");
+        let reported_kind = |name: Option<&str>| match name {
+            Some("Writing the picture") => Some("command".to_owned()),
+            None => None,
+            _ => Some("other".to_owned()),
+        };
         let act = |is_new, name: Option<&str>, state: &str| HarnessEvent::Act {
             thread_id: caller.thread.clone(),
             harness_call_id: call.clone(),
             is_new,
-            kind: Some("other".into()),
+            kind: reported_kind(name),
             title: name.map(str::to_owned),
             state: Some(state.into()),
             detail: Some(FENCED.into()),
@@ -546,7 +638,7 @@ fn an_image_tool_named_after_the_first_output_keeps_its_brief_private() {
             harness_subagent_id: "child".into(),
             subagent_title: None,
             harness_call_id: call.clone(),
-            kind: Some("other".into()),
+            kind: reported_kind(name),
             title: name.map(str::to_owned),
             state: Some(state.into()),
             detail: Some(FENCED.into()),

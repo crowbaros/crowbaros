@@ -175,10 +175,17 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
     false
 }
 
-fn withhold_act_detail(title: Option<&str>, previous: Option<&str>, replaces_detail: bool) -> bool {
-    title.is_some_and(crate::mcp::private_tool_detail)
-        || previous.is_some_and(crate::mcp::private_tool_detail)
-        || (!replaces_detail && title.or(previous).is_none_or(crate::mcp::is_placeholder_act_title))
+fn withhold_act_detail(
+    kind: Option<&str>,
+    title: Option<&str>,
+    previous: Option<(&str, &str)>,
+    replaces_detail: bool,
+) -> bool {
+    let (previous_kind, previous_title) = previous.unwrap_or(("other", ""));
+    let title = title.unwrap_or(previous_title);
+    crate::mcp::private_tool_detail(previous_kind, previous_title)
+        || crate::mcp::private_tool_detail(kind.unwrap_or(previous_kind), title)
+        || (!replaces_detail && crate::mcp::is_placeholder_act_title(title))
 }
 
 /// Redacts an act detail at the SQLite persistence boundary if it contains a

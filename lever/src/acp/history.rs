@@ -148,8 +148,12 @@ impl HistoryBuilder {
                     .flatten();
                 let turn = &mut self.turns[turn_idx];
                 if let Some(existing) = turn.acts.iter_mut().find(|a| a.harness_call_id == call_id) {
-                    existing.kind = kind;
-                    crate::mcp::update_act_title(&mut existing.title, Some(tc.title));
+                    crate::mcp::update_act_identity(
+                        &mut existing.kind,
+                        &mut existing.title,
+                        Some(&kind),
+                        Some(tc.title),
+                    );
                     existing.state = state;
                     if is_share {
                         existing.detail = None;
@@ -230,10 +234,12 @@ impl HistoryBuilder {
                             .title
                             .as_deref()
                             .is_some_and(|title| crate::fulcrum::share_tool_kind(title).is_some());
-                    if let Some(k) = kind {
-                        existing.kind = k;
-                    }
-                    crate::mcp::update_act_title(&mut existing.title, tcu.fields.title);
+                    crate::mcp::update_act_identity(
+                        &mut existing.kind,
+                        &mut existing.title,
+                        kind.as_deref(),
+                        tcu.fields.title,
+                    );
                     if is_share {
                         self.share_act_calls.insert(share_key);
                     }

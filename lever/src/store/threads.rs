@@ -2048,7 +2048,7 @@ impl Store {
                     let act_id = format!("act-{}", sys::random_hex(6));
                     let safe_title = super::strip_base64_png_payloads(&act.title);
                     let safe_detail = super::sanitize_act_detail_for_storage(
-                        act.detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&safe_title)),
+                        act.detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&act.kind, &safe_title)),
                     );
                     self.conn
                         .execute(
