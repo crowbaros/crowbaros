@@ -413,7 +413,9 @@ the previous choice.
 **Lock across themes** keeps the color you chose. If a theme needs a
 different fill for contrast, the inspector shows the adjusted color
 and the one you chose. Studio Mode hides the color dots and picker,
-keeps the hex field and shows the neutral accent. You can still edit an individual theme under the lock.
+keeps the hex field and shows the neutral accent. You can still edit an
+individual theme under the lock. Toggling the lock leaves the picker as
+you had it. Escape can still restore the previous per-theme choice.
 Turn the lock off to reveal that theme's choice. **Default**
 removes its local adjustment and leaves any lock alone.
 
