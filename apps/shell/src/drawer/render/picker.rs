@@ -146,6 +146,93 @@ fn composer_harness(state: &agent::AgentState) -> Option<rows::HarnessMark> {
     Some(rows::move_endpoint_mark(id, name, kind, None, instances))
 }
 
+struct ComposerModel {
+    harness: Option<rows::HarnessMark>,
+    name: String,
+    effort: Option<String>,
+    has_model: bool,
+    moving: bool,
+}
+
+impl ComposerModel {
+    fn new(state: &agent::AgentState) -> Self {
+        let model = state.shown_model();
+        let harness = composer_harness(state);
+        let name = match &model {
+            Some(model) => state.model_label(model),
+            None => harness
+                .as_ref()
+                .map(|mark| mark.name.clone())
+                .or_else(|| state.harnesses().first().cloned())
+                .unwrap_or_else(|| "Model".into()),
+        };
+        let effort = state
+            .shown_effort()
+            .filter(|effort| effort != "default")
+            .map(|effort| state.effort_label(model.as_deref(), &effort));
+        let moving = harness.is_some()
+            && state
+                .pending_move()
+                .is_some_and(|m| state.active_instance() == Some(&m.to_instance));
+        Self {
+            harness,
+            name,
+            effort,
+            has_model: model.is_some(),
+            moving,
+        }
+    }
+
+    fn with_harness(&self, name: &str) -> String {
+        if self.has_model
+            && let Some(mark) = &self.harness
+            && !name.split_once(" / ").is_some_and(|(prefix, _)| prefix == mark.name)
+        {
+            format!("{} · {name}", mark.name)
+        } else {
+            name.to_owned()
+        }
+    }
+
+    fn description(&self) -> String {
+        let mut text = self.with_harness(&self.name);
+        if let Some(effort) = &self.effort {
+            text.push_str(" · ");
+            text.push_str(effort);
+        }
+        if self.moving {
+            text.insert_str(0, "Next message to ");
+        }
+        text
+    }
+
+    fn label(&self, compact: bool, narrow: bool) -> String {
+        let name = if compact {
+            short_model_name(&self.name)
+        } else {
+            &self.name
+        };
+        if !self.moving {
+            return name.to_owned();
+        }
+        let mut label = self.with_harness(name);
+        if !narrow {
+            label.insert_str(0, "Next · ");
+        }
+        label
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ComposerModelTip(pub(super) Entity<crate::model::Model>);
+
+impl Render for ComposerModelTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.0.read(cx);
+        style::Tip::new(ComposerModel::new(model.agent.state()).description(), model.palette()).element()
+    }
+}
+
 pub(crate) fn picker_panel_height(surface_height: f32) -> f32 {
     const HEADER_AND_COMPOSER: f32 = 232.;
     const MAX_PANEL: f32 = 644.;
@@ -659,7 +746,14 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. When the target
     /// harness instance is off, removed, or unusable, renders a lightweight
     /// muted harness chip and settings link instead of a stacked banner.
-    pub(super) fn settings(&self, state: &agent::AgentState, column: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings(
+        &self,
+        state: &agent::AgentState,
+        column: f32,
+        p: Palette,
+        model_tip: ComposerModelTip,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let compact = column < 520.;
         let fill = if p.is_dark() {
             style::mix(field_fill(p), p.text, 0.08)
@@ -822,48 +916,13 @@ impl AgentSurface {
             SettingsLine::Status => return self.status_line(state, p),
             SettingsLine::Controls { live } => live,
         };
-        let model = state.shown_model();
-        let harness = composer_harness(state);
-        let mut runs_on = match &model {
-            Some(model) => state.model_label(model),
-            None => harness
-                .as_ref()
-                .map(|mark| mark.name.clone())
-                .or_else(|| state.harnesses().first().cloned())
-                .unwrap_or_else(|| "Model".into()),
-        };
-        let mut description = runs_on.clone();
-        if compact {
-            runs_on = short_model_name(&runs_on).to_string();
-        }
-        let effort = state.shown_effort().filter(|effort| effort != "default").map(|effort| {
-            let label = state.effort_label(model.as_deref(), &effort);
-            description.push_str(" · ");
-            description.push_str(&label);
-            format!("· {label}")
-        });
         let narrow = column < 400.;
         let mode = state.shown_mode();
         let full_access = mode.as_deref().is_some_and(unrestricted_writes);
-        if let Some(mark) = &harness
-            && state
-                .pending_move()
-                .is_some_and(|m| state.active_instance() == Some(&m.to_instance))
-        {
-            let name = &mark.name;
-            if model.is_some() {
-                description = format!("{name} · {description}");
-                runs_on = format!("{name} · {runs_on}");
-            }
-            description = format!("Next message to {description}");
-            if column >= 400. {
-                runs_on.insert_str(0, "Next · ");
-            }
-        } else if let Some(mark) = &harness
-            && model.is_some()
-        {
-            description = format!("{} · {description}", mark.name);
-        }
+        let selection = ComposerModel::new(state);
+        let runs_on = selection.label(compact, narrow);
+        let description = selection.description();
+        let ComposerModel { harness, effort, .. } = selection;
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -901,8 +960,9 @@ impl AgentSurface {
             .when(!live, |row| row.opacity(0.6))
             .child(
                 chip("agent-picker-model", "picker")
-                    .aria_label(description.clone())
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
+                    .flex_1()
+                    .aria_label(description)
+                    .tooltip(move |_, cx| cx.new(|_| model_tip.clone()).into())
                     .bg(rgb(fill))
                     .text_color(rgb(p.muted))
                     .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))
@@ -925,7 +985,7 @@ impl AgentSurface {
                                 .flex_none()
                                 .max_w(px(84.))
                                 .truncate()
-                                .child(label),
+                                .child(format!("· {label}")),
                         )
                     })
                     .when(!narrow || mode.is_none(), |c| {

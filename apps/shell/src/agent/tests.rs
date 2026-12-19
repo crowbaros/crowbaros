@@ -3781,6 +3781,39 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
 }
 
 #[test]
+fn a_cold_model_uses_its_own_saved_name_or_a_readable_id_without_guessing_versions() {
+    let mut state = connected_state(true);
+    let mut instance = harness_instance("work", "opencode", "Work");
+    instance.config.models.added = serde_json::from_value(serde_json::json!([
+        {"id":"acme/big-pickle", "name":"My Pickle"},
+        {"id":"acme/green-apple", "name":"  "}
+    ]))
+    .unwrap();
+    state.apply(
+        AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+            instances: vec![instance],
+            ..Default::default()
+        }),
+        true,
+    );
+    assert_eq!(state.model_label_for(Some("work"), "acme/big-pickle"), "My Pickle");
+    assert_eq!(state.model_label_for(Some("other"), "acme/big-pickle"), "Big Pickle");
+    assert_eq!(state.model_label_for(Some("work"), "acme/green-apple"), "Green Apple");
+    for id in [
+        "GPT-6.1",
+        "scribe-pro-3-2",
+        "x-alpha",
+        "beta--alpha",
+        "été-test",
+        "nested/id",
+        "foo/",
+    ] {
+        assert_eq!(state.model_label(&format!("acme/{id}")), id);
+    }
+    assert_eq!(state.model_label("acme/"), "acme/");
+}
+
+#[test]
 fn a_model_can_use_the_catalogue_spelling_of_its_bare_versioned_id() {
     let mut state = connected_state(true);
     let mut catalogue = offer();

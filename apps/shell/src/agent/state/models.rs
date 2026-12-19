@@ -8,6 +8,27 @@ use super::super::types::{
 };
 use super::{AgentState, ModePick, SettingPick};
 
+fn model_id_label(id: &str) -> String {
+    let bare = id
+        .split_once('/')
+        .map_or(id, |(_, rest)| if rest.is_empty() { id } else { rest });
+    if !bare.contains('-')
+        || !bare
+            .split('-')
+            .all(|word| word.len() >= 2 && word.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return bare.to_owned();
+    }
+    bare.split('-')
+        .map(|word| {
+            let mut word = word.to_owned();
+            word[..1].make_ascii_uppercase();
+            word
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl AgentState {
     pub(crate) fn configured_access(&self, instance: Option<&str>) -> bool {
         self.instances
@@ -283,17 +304,13 @@ impl AgentState {
         })
     }
 
-    /// The name of a Model: the one Lever gave in `instance`'s cached offer,
-    /// the drawer's active offer, or the last any offer gave, else what its ID
-    /// has after its provider.
+    /// The Model's catalog or saved name, falling back to a readable ID.
     pub(crate) fn model_label_for(&self, instance: Option<&str>, id: &str) -> String {
         self.offered_model_label(instance, id)
-            .unwrap_or_else(|| id.split_once('/').map_or(id, |(_, rest)| rest).to_string())
+            .unwrap_or_else(|| model_id_label(id))
     }
 
-    /// The name of a Model: the one Lever gave in the drawer's offer, its
-    /// harness's, or the last any offer gave, else what its ID has after its
-    /// provider.
+    /// The Model name for the drawer's active harness.
     pub(crate) fn model_label(&self, id: &str) -> String {
         self.model_label_for(self.active_instance(), id)
     }
@@ -560,6 +577,16 @@ impl AgentState {
         instance
             .and_then(|inst| self.instance_offers.get(inst))
             .and_then(|offer| named(&offer.models))
+            .or_else(|| {
+                let instance = self.instances.iter().find(|i| Some(i.config.id.as_str()) == instance)?;
+                instance
+                    .config
+                    .models
+                    .added
+                    .iter()
+                    .find(|model| model.id == id && !model.name.trim().is_empty())
+                    .map(|model| model.name.clone())
+            })
             .or_else(|| named(&self.models))
             .or_else(|| self.model_names.get(id).cloned())
     }

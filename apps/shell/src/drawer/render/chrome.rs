@@ -2145,7 +2145,7 @@ impl AgentSurface {
         let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let settings = state
             .thread_options_available()
-            .then(|| self.settings(state, column, p, cx));
+            .then(|| self.settings(state, column, p, picker::ComposerModelTip(self.model.clone()), cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
         toolbar = if review && let Some(q) = &controller.pending_question {

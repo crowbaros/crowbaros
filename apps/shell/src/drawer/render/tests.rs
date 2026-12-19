@@ -1567,6 +1567,128 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
     (view, win)
 }
 
+#[gpui::test]
+fn the_composer_names_its_model_under_a_stationary_pointer_as_discovery_finishes(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
+    use gpui::{Role, Toggled, px, size};
+    use serde_json::json;
+    const PICKLE: &str = "opencode/big-pickle";
+    const FLINT: &str = "opencode/flint-v1.1-free";
+    cx.update(crate::ui::bind_keys);
+    let settings = |id: &str| {
+        AgentEvent::Instances(
+            serde_json::from_value(json!({
+                "instances":[{"id":"work","name":"OpenCode","kind":"opencode","enabled":true,
+                    "program":"opencode","state":"ready","free_hosted_models":true}],
+                "new_thread":{"instance":"work","model":id,"mode":"ask-first"}
+            }))
+            .unwrap(),
+        )
+    };
+    for width in [360., 427., 600.] {
+        let model = drawer_test_model(cx);
+        model.update(cx, |m, _| {
+            let ctrl = &mut m.agent;
+            ctrl.handle_event(AgentEvent::Connected {
+                status: StatusInfo {
+                    lever_version: "test".into(),
+                    harness_started: false,
+                    harnesses: vec!["OpenCode".into()],
+                    harness_ids: vec!["work".into()],
+                    free_hosted_models: true,
+                    models_chosen: true,
+                    default_mode: None,
+                    new_thread: Default::default(),
+                    last_pick: Default::default(),
+                    settings_error: None,
+                },
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            });
+            ctrl.handle_event(settings(PICKLE));
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::List));
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        let control = |win: &mut gpui::VisualTestContext, name: &str| {
+            view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == name)
+                    .unwrap()
+                    .1
+            })
+        };
+        let chip = control(win, "picker");
+        let mode = control(win, "mode");
+        let settle = |win: &mut gpui::VisualTestContext| {
+            win.executor().advance_clock(std::time::Duration::from_millis(800));
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+        };
+        const COLD: &str = "Tip: OpenCode · Big Pickle";
+        const LOADED: &str = "Tip: OpenCode / Big Pickle";
+        const REFRESHED: &str = "Tip: OpenCode · Flint 1.1 Free";
+        let check = |win: &mut gpui::VisualTestContext, name: &str, tip: &'static str, checked: bool| {
+            let label = tip.strip_prefix("Tip: ").unwrap();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(
+                tree.nodes.iter().any(|(_, node)| node.role() == Role::Button
+                    && node.toggled().is_none()
+                    && node.label() == Some(label)),
+                "{label}"
+            );
+            assert!(win.debug_bounds(tip).is_some(), "tooltip for {label} at {width}");
+            if checked {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(name) && node.toggled() == Some(Toggled::True))
+                );
+            }
+            assert_eq!(control(win, "mode"), mode);
+            assert_eq!(control(win, "picker"), chip);
+        };
+        win.simulate_mouse_move(chip.center(), None, Default::default());
+        settle(win);
+        check(win, "Big Pickle", COLD, false);
+        click_drawer_control(&view, win, "picker");
+        win.simulate_mouse_move(chip.center(), None, Default::default());
+        settle(win);
+        check(win, "Big Pickle", COLD, false);
+        let catalog = parse_agent_event(&json!({"reply":"models","instance":"work","supported":true,
+            "free_hosted_models":true,"models":[{"id":PICKLE,"name":"OpenCode / Big Pickle"},{"id":FLINT,"name":"Flint 1.1 Free"}],
+            "default":PICKLE,"modes":[{"id":"ask-first","name":"Ask first"}]})).unwrap();
+        for (event, label, tip, old) in [
+            (catalog, "OpenCode / Big Pickle", LOADED, COLD),
+            (settings(FLINT), "Flint 1.1 Free", REFRESHED, LOADED),
+        ] {
+            win.update(|w, cx| {
+                let effects = model.update(cx, |m, _| m.agent.handle_event(event));
+                view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+            });
+            settle(win);
+            check(win, label, tip, true);
+            assert!(win.debug_bounds(old).is_none());
+        }
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().shown_model().as_deref(), Some(FLINT));
+            assert!(m.agent.state().pending_model().is_none());
+            assert!(m.agent.state().turns().is_empty());
+        });
+    }
+}
+
 #[test]
 fn a_harness_stays_under_the_pointer_when_its_neighbors_models_arrive() {
     use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
