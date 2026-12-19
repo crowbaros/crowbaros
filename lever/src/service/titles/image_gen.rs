@@ -2,6 +2,7 @@ use super::super::instances::ResolvedImageTarget;
 use super::super::own_act::{ImageAct, ImageRecord};
 use super::super::wire::{PeerReply, error_reply, mcp_result};
 use super::super::{HarnessKey, HarnessPollFd, Service};
+use crate::attachments::GeneratedImage;
 use crate::factory;
 use crate::harness::{
     EphemeralImagePrompt, EphemeralImageSession, Harness, HarnessEvent, HarnessLaunchOptions, PromptAttachments,
@@ -93,13 +94,18 @@ impl HarnessImageRun {
     fn record_for_outcome(
         &mut self,
         status: &'static str,
-        output: Option<GeneratedImageResult>,
+        completion: Option<&mut ImageCompletion>,
     ) -> Option<ImageRecord> {
         if self.record_emitted {
             return None;
         }
         let act = self.act.clone()?;
         self.record_emitted = true;
+        let output = completion.map(|image| GeneratedImage {
+            metadata: image.metadata.clone(),
+            source: act.source.clone(),
+            thumbnail: std::mem::take(&mut image.thumbnail),
+        });
         Some(ImageRecord { act, status, output })
     }
 }
@@ -895,6 +901,7 @@ impl Service {
                             model,
                         },
                         preview,
+                        thumbnail: verified.thumbnail,
                     })
                 })();
                 drop(staging);
@@ -956,12 +963,12 @@ impl Service {
             harness.kill_tree(&keep);
         }
         self.titles.image_gen.discard_staging(run.staging.take());
-        let outcome = run
+        let mut outcome = run
             .outcome
             .take()
             .unwrap_or_else(|| Err(ImageGenError::provider("Image generation ended without a result.")));
-        let record = match &outcome {
-            Ok(completion) => run.record_for_outcome("done", Some(completion.metadata.clone())),
+        let record = match &mut outcome {
+            Ok(completion) => run.record_for_outcome("done", Some(completion)),
             Err(err) if err.kind == ImageGenErrorKind::Cancelled => run.record_for_outcome("cancelled", None),
             Err(_) => run.record_for_outcome("failed", None),
         };

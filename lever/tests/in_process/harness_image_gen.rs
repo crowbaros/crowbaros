@@ -1048,7 +1048,12 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
         );
 
         for (idx, inst_id) in ["claude-code", "builtin-codex", "opencode"].into_iter().enumerate() {
-            let (tid, auth, session) = rig.start_thread(inst_id, &format!("sess-{inst_id}"));
+            let mode = match inst_id {
+                "builtin-codex" => "workspace-write",
+                "claude-code" => "ask-first",
+                _ => "full-access",
+            };
+            let (tid, auth, session) = rig.start_thread_with_mode(inst_id, &format!("sess-{inst_id}"), mode);
             let list = rig
                 .tool(30 + idx as u64, json!({ "op": "mcp-list-tools", "auth": auth }))
                 .unwrap();
@@ -1063,26 +1068,63 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 "{inst_id} thread must expose generate_image when Antigravity is available"
             );
 
-            if inst_id == "claude-code" {
+            {
                 let threads_before = rig.thread_count();
-                let out_path = rig.dir.0.join("from-claude.png");
-                let call = rig.tool(
-                    50,
-                    json!({
-                        "op": "mcp-call",
-                        "auth": auth,
-                        "session": session,
-                        "tool": "generate_image",
-                        "arguments": {
-                            "prompt": "A geometric sunrise icon",
-                            "output_path": out_path.to_string_lossy(),
-                        },
-                    }),
-                );
-                assert!(call.is_none(), "valid MCP generate_image runs asynchronously");
+                let out_path = rig.dir.0.join(format!("from-{inst_id}.png"));
+                let request = json!({
+                    "op": "mcp-call",
+                    "auth": auth,
+                    "session": session,
+                    "tool": "generate_image",
+                    "arguments": {
+                        "prompt": "A geometric sunrise icon",
+                        "output_path": out_path.to_string_lossy(),
+                    },
+                });
+                let spawns_before = rig.harness.spawns();
+                if mode == "full-access" {
+                    let call = rig.tool(50, request);
+                    assert!(call.is_none(), "{inst_id} must generate asynchronously: {call:?}");
+                } else {
+                    for answer in ["no", "once"] {
+                        let outcome = rig.tool_outcome(50, request.clone());
+                        assert!(outcome.reply.is_none(), "{inst_id} {:?}", outcome.reply);
+                        assert_eq!(rig.harness.spawns(), spawns_before);
+                        let card = &outcome
+                            .broadcasts
+                            .iter()
+                            .find(|b| b.message["event"] == "request")
+                            .unwrap()
+                            .message;
+                        let detail = card["detail"].as_str().unwrap();
+                        for field in [
+                            "Harness    Antigravity (builtin-antigravity)",
+                            "Capability    image-generator",
+                            "Model    gemini-4-neon",
+                            "A geometric sunrise icon",
+                            out_path.to_str().unwrap(),
+                        ] {
+                            assert!(detail.contains(field), "{detail}");
+                        }
+                        let ack = rig
+                            .person(
+                                56,
+                                json!({
+                                    "op":"answer","thread":tid,"request":card["request"],"answer":answer
+                                }),
+                            )
+                            .unwrap();
+                        assert_eq!(ack["reply"], "ok", "{ack}");
+                        if answer == "no" {
+                            assert_eq!(rig.wait_for_peer_reply(50)["ok"], false);
+                            assert_eq!(rig.harness.spawns(), spawns_before);
+                            assert!(!out_path.exists());
+                        }
+                    }
+                }
 
                 let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
-                rig.drive_image_run_to_prompt(&run_name, "ephem-from-claude");
+                rig.drive_image_run_to_prompt(&run_name, &format!("ephem-from-{inst_id}"));
                 let png = sample_png(10, 10);
                 fs::write(output_dir.join("generated.png"), &png).unwrap();
                 rig.generated(&run_name);
@@ -1113,7 +1155,7 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 let db = rusqlite::Connection::open(rig.dir.0.join("lever.db")).unwrap();
                 let act_detail: String = db
                     .query_row(
-                        "SELECT detail FROM acts WHERE thread_id=?1 AND turn_number=1 AND kind='generate_image'",
+                        "SELECT detail FROM acts WHERE thread_id=?1 AND turn_number=1 AND kind='generate_image' AND state='done'",
                         [&tid],
                         |row| row.get(0),
                     )
@@ -1122,69 +1164,22 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 assert_eq!(act_json["status"], "done");
                 assert_eq!(act_json["provider"], "builtin-antigravity");
                 assert_eq!(act_json["sha256"], payload["sha256"]);
-            }
-
-            if inst_id == "builtin-codex" {
-                let (ask_tid, ask_auth, ask_session) =
-                    rig.start_thread_with_mode("builtin-codex", "sess-codex-ask", "workspace-write");
-                let spawns_before = rig.harness.spawns();
-                let out_path = rig.dir.0.join("codex-approved.png");
-                let outcome = rig.tool_outcome(
-                    55,
-                    json!({
-                        "op": "mcp-call",
-                        "auth": ask_auth,
-                        "session": ask_session,
-                        "tool": "generate_image",
-                        "arguments": {
-                            "prompt": "Minimalist mountain crest",
-                            "output_path": out_path.to_string_lossy(),
-                        },
-                    }),
-                );
-                assert!(outcome.reply.is_none());
-                assert_eq!(rig.harness.spawns(), spawns_before);
-                let card = &outcome
-                    .broadcasts
-                    .iter()
-                    .find(|b| b.message["event"] == "request")
-                    .unwrap()
-                    .message;
-                let detail = card["detail"].as_str().unwrap();
-                assert!(
-                    detail.contains("Harness    Antigravity (builtin-antigravity)"),
-                    "{detail}"
-                );
-                assert!(detail.contains("Capability    image-generator"), "{detail}");
-                assert!(detail.contains("Model    gemini-4-neon"), "{detail}");
-                assert!(detail.contains("Minimalist mountain crest"), "{detail}");
-                let req_id = card["request"].as_str().unwrap();
-                let approved = rig
-                    .person(
-                        56,
-                        json!({"op":"answer","thread":ask_tid,"request":req_id,"answer":"once"}),
-                    )
+                let resumed = rig
+                    .svc
+                    .handle_request(51, false, false, &json!({"op":"resume","thread":tid}), &mut rig.log)
+                    .reply
                     .unwrap();
-                assert_eq!(approved["reply"], "ok", "{approved}");
-                let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
-                rig.drive_image_run_to_prompt(&run_name, "ephem-codex-approved");
-                let png = sample_png(8, 8);
-                fs::write(output_dir.join("generated.png"), &png).unwrap();
-                rig.generated(&run_name);
-                rig.harness.push_event(HarnessEvent::PromptFinished {
-                    thread_id: run_name.clone(),
-                    turn: 1,
-                    outcome: TurnOutcome::Done,
-                });
-                assert!(rig.read_replies().is_empty());
-                rig.harness.push_event(HarnessEvent::SessionDeleted {
-                    thread_id: run_name,
-                    result: Ok(()),
-                });
-                let reply = rig.wait_for_peer_reply(55);
-                assert_eq!(reply["ok"], true, "{reply}");
-                assert_eq!(fs::read(&out_path).unwrap(), png);
-                Rig::wait_for_staging_removed(&staging_dir);
+                let acts = resumed["turns"][0]["acts"].as_array().unwrap();
+                let mut completed = acts.iter().filter(|a| a.get("generated_image").is_some());
+                let act = completed.next().unwrap();
+                assert!(completed.next().is_none());
+                let image = &act["generated_image"];
+                assert_eq!(image["source"], json!({"harness":"Antigravity"}));
+                assert_eq!(image["model"], "gemini-4-neon");
+                assert_eq!(image["width"], 10);
+                assert!(image["thumbnail_base64"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(!act.to_string().contains(out_path.to_str().unwrap()));
+                assert!(act.get("detail").is_none());
             }
 
             if inst_id == "opencode" {

@@ -7,7 +7,8 @@ use crate::image_gen::deferral::deferral_refusal_for_call;
 use crate::image_gen::{ValidatedImageRequest, validate_request};
 use crate::store::NewRequest;
 use crowbar_protocol::lever::{
-    AccessMode, GENERATED_IMAGES_DIR_NAME, GenerateImageRequest, GeneratedImageSource, MAX_IMAGE_PROMPT_BYTES, WriteScope,
+    AccessMode, GENERATED_IMAGES_DIR_NAME, GenerateImageRequest, GeneratedImageSource, MAX_IMAGE_PROMPT_BYTES,
+    WriteScope,
 };
 use serde::Deserialize;
 use serde_json::Value;

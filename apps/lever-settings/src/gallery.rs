@@ -408,6 +408,8 @@ fn resolve_gallery(image: &mut ImageGenerationStatusWire) {
                 .map(|h| CapabilityResolvedTarget::Harness {
                     instance: h.instance.clone(),
                     name: h.name.clone(),
+                    model: h.model.clone(),
+                    capability_label: h.capability_label.clone(),
                 })
         }
         Route::Resolved(CapabilityBackend::Provider, id) => {
@@ -718,6 +720,8 @@ fn sample_provider_snapshot() -> CapabilityStatus {
             harnesses: vec![CapabilityHarnessWire {
                 instance: "antigravity".into(),
                 name: "Antigravity".into(),
+                model: Some("gemini-4-neon".into()),
+                capability_label: Some("image-generator".into()),
                 ready: true,
             }],
         },
