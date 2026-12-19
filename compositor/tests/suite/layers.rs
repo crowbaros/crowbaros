@@ -234,10 +234,6 @@ fn the_layer_shell_errors() {
     );
 }
 
-/// A layer surface may commit state, such as its input region, before or
-/// after it acknowledges its first configure and before its first buffer.
-/// Only a mapped surface that loses its buffer unmaps, so that buffer still
-/// maps it.
 #[test]
 fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map() {
     for (before_ack, after_ack) in (0..=2).flat_map(|before| (0..=2).map(move |after| (before, after))) {
