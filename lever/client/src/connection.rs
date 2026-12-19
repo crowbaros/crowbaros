@@ -428,6 +428,31 @@ pub(crate) fn mock_lever(
     (Connection::over(ours, quiet.as_raw_fd()), handle, [quiet, kept])
 }
 
+#[cfg(test)]
+pub(crate) fn mock_lever_turns(
+    replies: Vec<String>,
+) -> (Connection, std::thread::JoinHandle<Vec<ClientRequest>>, [UnixStream; 2]) {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let (quiet, kept) = UnixStream::pair().unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut received = Vec::with_capacity(replies.len());
+        let mut length = [0u8; 4];
+        for reply in &replies {
+            theirs.read_exact(&mut length).unwrap();
+            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+            theirs.read_exact(&mut body).unwrap();
+            let req: ClientRequest = serde_json::from_slice(&body).unwrap();
+            received.push(req);
+            let framed = [&(reply.len() as u32).to_be_bytes(), reply.as_bytes()].concat();
+            theirs.write_all(&framed).unwrap();
+        }
+        let _ = theirs.shutdown(std::net::Shutdown::Write);
+        let _ = theirs.read(&mut length);
+        received
+    });
+    (Connection::over(ours, quiet.as_raw_fd()), handle, [quiet, kept])
+}
+
 pub(crate) fn current_cwd() -> Result<String> {
     std::env::current_dir()
         .ok()

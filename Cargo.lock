@@ -1590,6 +1590,7 @@ dependencies = [
  "fulcrum-wire",
  "git2",
  "ignore",
+ "image",
  "jpeg-encoder",
  "libc",
  "png",
@@ -1599,6 +1600,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "ureq",
  "zbus 5.19.0",
 ]
 

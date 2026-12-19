@@ -24,6 +24,22 @@ pub const MAX_PROVIDER_SECRET_BYTES: usize = 16 * 1024;
 /// The keyring secret name a Provider's API key is stored under when its
 /// configuration names none.
 pub const DEFAULT_PROVIDER_SECRET_NAME: &str = "API_KEY";
+/// Maximum UTF-8 byte length accepted for an image-generation prompt.
+pub const MAX_IMAGE_PROMPT_BYTES: usize = 16 * 1024;
+/// Maximum number of local reference images accepted in a single request.
+pub const MAX_REFERENCE_IMAGES: usize = 4;
+/// Maximum byte size accepted for a single local reference image.
+pub const MAX_REFERENCE_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum combined byte size across all reference images in one request.
+pub const MAX_TOTAL_REFERENCE_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum decoded byte size accepted for a returned generated image.
+pub const MAX_OUTPUT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// Maximum width or height (in pixels) accepted for input or output images.
+pub const MAX_IMAGE_DIMENSION: u32 = 8192;
+/// Maximum total pixel count (`width * height`) accepted for input or output images.
+pub const MAX_IMAGE_PIXELS: u64 = 33_554_432;
+/// Private directory name under Lever's store directory for managed generated images.
+pub const GENERATED_IMAGES_DIR_NAME: &str = "generated-images";
 
 /// Direct Provider protocol supported by Lever for specialized capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -316,6 +332,49 @@ pub struct CapabilityStatus {
     pub image_generation: ImageGenerationStatusWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_error: Option<String>,
+}
+
+/// Request payload for `generate-image`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerateImageRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Structured metadata returned when `generate-image` succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedImageResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    pub path: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+    pub bytes: u64,
+    pub provider: String,
+    pub model: String,
+}
+
+/// Request payload for `cancel-capability`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelCapabilityRequest {
+    pub request_id: String,
 }
 
 /// Which kind of backend serves a capability.

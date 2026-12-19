@@ -383,6 +383,137 @@ impl<'a> Capabilities<'a> {
         current == expected || &shown == expected
     }
 
+    pub(in super::super) fn provider_keys_busy(&self) -> bool {
+        self.instances.provider_keys.busy()
+    }
+
+    pub(in super::super) fn resolve_direct_image_target(
+        &self,
+        provider_override: Option<&str>,
+        model_override: Option<&str>,
+    ) -> Result<crate::image_gen::DirectProviderSpec, crate::image_gen::ImageGenError> {
+        use crate::image_gen::{DirectProviderSpec, ImageGenError, ImageGenErrorKind, validate};
+        use crate::keyring::ProviderKey;
+
+        if self.instances.provider_keys.busy() {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "Provider keyring status is still updating. Try again in a moment.",
+            ));
+        }
+
+        let settings = self.instances.settings();
+        let mut candidates: Vec<RouteCandidate<&str>> = settings
+            .instances
+            .iter()
+            .filter(|inst| {
+                Self::image_capable(inst) || settings.capabilities.image_generation.instance() == Some(&inst.id)
+            })
+            .map(|inst| RouteCandidate {
+                backend: CapabilityBackend::Harness,
+                id: inst.id.as_str(),
+                readiness: self.harness_readiness(inst),
+            })
+            .collect();
+        candidates.extend(settings.providers.iter().map(|p| RouteCandidate {
+            backend: CapabilityBackend::Provider,
+            id: p.id.as_str(),
+            readiness: provider_readiness(p, self.instances.provider_keys.status(p)),
+        }));
+
+        let configured = &settings.capabilities.image_generation;
+        let explicit_request = provider_override.map(|id| (CapabilityBackend::Provider, id));
+        let route = resolve_route(RouteChoice::of(configured), explicit_request, &candidates);
+
+        let provider_id = match route {
+            Route::Resolved(CapabilityBackend::Provider, id) => id,
+            Route::Resolved(CapabilityBackend::Harness, id) => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::Unsupported,
+                    format!(
+                        "Image generation resolved to harness '{id}', which requires harness-backed execution (Stage 2b)."
+                    ),
+                ));
+            }
+            Route::Off => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::Refused,
+                    describe_route(&route, settings).unwrap_or_else(|| "Image generation is off.".to_string()),
+                ));
+            }
+            Route::Missing(CapabilityBackend::Provider, id) if provider_override.is_some() => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::NoInstance,
+                    format!("There is no configured Provider '{id}'."),
+                ));
+            }
+            Route::NotReady(CapabilityBackend::Provider, id, readiness) if provider_override.is_some() => {
+                let target = settings
+                    .provider(id)
+                    .map_or_else(|| format!("Provider '{id}'"), |p| format!("Provider {}", p.name));
+                return match readiness {
+                    BackendReadiness::KeyringLocked => Err(ImageGenError::new(
+                        ImageGenErrorKind::Locked,
+                        format!("The keyring is locked. Unlock the desktop to use {target} for image generation."),
+                    )),
+                    BackendReadiness::Disabled => Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!("{target} is switched off."),
+                    )),
+                    BackendReadiness::KeyNotSet => Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!("{target} has no API key set in the keyring."),
+                    )),
+                    _ => Err(ImageGenError::new(
+                        ImageGenErrorKind::Refused,
+                        format!("{target} is not ready for image generation."),
+                    )),
+                };
+            }
+            Route::NotReady(_, _, BackendReadiness::KeyringLocked) => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::Locked,
+                    describe_route(&route, settings).unwrap_or_else(|| "The keyring is locked.".to_string()),
+                ));
+            }
+            Route::Missing(..) | Route::NotReady(..) | Route::NoBackend | Route::Ambiguous(_) => {
+                return Err(ImageGenError::new(
+                    ImageGenErrorKind::Refused,
+                    describe_route(&route, settings).unwrap_or_else(|| "Image generation is unavailable.".to_string()),
+                ));
+            }
+        };
+
+        let Some(provider_cfg) = settings.provider(provider_id) else {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::NoInstance,
+                format!("There is no configured Provider '{provider_id}'."),
+            ));
+        };
+
+        let pinned_model = match configured {
+            CapabilityTarget::Provider { provider, model } if provider == provider_id => model.as_deref(),
+            _ => None,
+        };
+        let chosen_model = model_override
+            .or(pinned_model)
+            .unwrap_or_else(|| provider_cfg.effective_default_model());
+        let model = validate::validate_model_id(chosen_model)?;
+        let base_url =
+            validate::validate_base_url(provider_cfg.effective_base_url(), provider_cfg.allow_insecure_http)?;
+
+        Ok(DirectProviderSpec {
+            provider_id: provider_cfg.id.clone(),
+            provider_name: provider_cfg.name.clone(),
+            kind: provider_cfg.kind,
+            base_url,
+            model,
+            keyring: self.instances.keyring(),
+            provider_key: ProviderKey::for_provider(provider_cfg),
+            allow_insecure_http: provider_cfg.allow_insecure_http,
+        })
+    }
+
     fn save(&mut self, next: LeverSettings) -> Result<(), RequestOutcome> {
         if !self.instances.settings.backing_file_unchanged() {
             return Err(settings_changed());

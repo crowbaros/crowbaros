@@ -20,6 +20,7 @@ pub mod fulcrum;
 pub mod handoff;
 pub mod harness;
 pub(crate) mod harness_process;
+pub(crate) mod image_gen;
 pub mod keyring;
 pub mod log;
 pub mod mcp;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::capabilities::{CapabilitySettings, CapabilityStatus, ProviderConfig};
+use super::capabilities::{
+    CancelCapabilityRequest, CapabilitySettings, CapabilityStatus, GenerateImageRequest, GeneratedImageResult,
+    ProviderConfig,
+};
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
@@ -516,6 +519,8 @@ pub enum ClientRequest {
     SetCapabilities {
         capabilities: CapabilitySettings,
     },
+    GenerateImage(GenerateImageRequest),
+    CancelCapability(CancelCapabilityRequest),
     Waits {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
@@ -763,6 +768,7 @@ pub enum Reply {
         titles: TitleModel,
     },
     CapabilityStatus(CapabilityStatus),
+    GeneratedImage(GeneratedImageResult),
     Transcript {
         thread: String,
         markdown: String,

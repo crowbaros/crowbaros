@@ -283,6 +283,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::CapabilityStatus
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
+        | ClientRequest::GenerateImage(_)
+        | ClientRequest::CancelCapability(_)
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
         | ClientRequest::EndWait { .. }
@@ -1072,6 +1074,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(e) => return refused(&format!("Invalid titles settings: {e}")),
             }
         }
+        "generate-image" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::GenerateImage(_)) => request,
+            Err(e) => return refused(&format!("Invalid generate-image request: {e}")),
+            _ => return refused("Invalid generate-image request."),
+        },
+        "cancel-capability" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::CancelCapability(_)) => request,
+            Err(e) => return refused(&format!("Invalid cancel-capability request: {e}")),
+            _ => return refused("Invalid cancel-capability request."),
+        },
         "waits" => {
             let thread = match value.get("thread") {
                 None | Some(Value::Null) => None,
@@ -2036,6 +2048,19 @@ mod tests {
             ClientRequest::SetCapabilities {
                 capabilities: CapabilitySettings::default(),
             },
+            ClientRequest::GenerateImage(crowbar_protocol::lever::GenerateImageRequest {
+                request_id: some("cap-1"),
+                prompt: "A minimal landscape".into(),
+                reference_images: vec!["/tmp/ref.png".into()],
+                aspect_ratio: some("16:9"),
+                size: some("2K"),
+                output_path: some("/tmp/out.png"),
+                provider: some("openai"),
+                model: some("gpt-image-1"),
+            }),
+            ClientRequest::CancelCapability(crowbar_protocol::lever::CancelCapabilityRequest {
+                request_id: "cap-1".into(),
+            }),
             ClientRequest::Waits {
                 thread: some("t-1"),
                 watch: true,

@@ -42,6 +42,7 @@ const ROOT_HELPER_DEPENDENCIES: &[(&str, &[&str])] = &[
 const DENY_WRAPPED_CRATES: &[&str] = &["gpui-pre", "ureq", "backhand", "liblzma", "ruzstd"];
 
 const INSTALLER: &str = "crowbar-vendor-apps";
+const LEVER: &str = "crowbar-lever";
 const TRANSFER: &str = "crowbar-transfer";
 const TRANSFER_SERVICE: &str = "crowbar-transfer-service";
 const VENDOR_UPDATES: &str = "crowbar-vendor-updates";
@@ -446,12 +447,14 @@ pub(crate) fn installer_reach_errors(resolved: &ResolvedGraph, root_members: &BT
             continue;
         }
         for &heavy in INSTALLER_DEPENDENCIES {
-            if heavy == "ureq" && (member == TRANSFER || (member == TRANSFER_SERVICE && closure.contains(TRANSFER))) {
+            if heavy == "ureq"
+                && (member == LEVER || member == TRANSFER || (member == TRANSFER_SERVICE && closure.contains(TRANSFER)))
+            {
                 continue;
             }
             if closure.contains(heavy) {
                 let allowed = if heavy == "ureq" {
-                    format!("`{INSTALLER}` or `{TRANSFER}`")
+                    format!("`{INSTALLER}`, `{TRANSFER}`, or `{LEVER}`")
                 } else {
                     format!("`{INSTALLER}`")
                 };

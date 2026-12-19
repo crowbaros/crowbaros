@@ -1,4 +1,4 @@
-use crate::commands::{AddHarnessArgs, Assignment, SetHarnessArgs};
+use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{HarnessKind, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest};
 use std::collections::BTreeMap;
 
@@ -58,6 +58,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
                                               show or set how new threads start
        crowbar-agent login [--harness ID]     sign in to a harness instance
+       crowbar-agent capabilities [--json]    show specialized capability status
+       crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
+                     [--size S] [--output PATH] [--provider ID] [--model M]
+                     [--json] \"<prompt>\"    generate or edit an image directly
        crowbar-agent status                   Lever's status and available harnesses
 
 Use the mode ID shown by `crowbar-agent modes` for the selected harness.
@@ -171,6 +175,10 @@ pub(crate) enum Command {
     Login {
         instance: Option<String>,
     },
+    CapabilityStatus {
+        json: bool,
+    },
+    GenerateImage(GenerateImageArgs),
     Status,
     Help,
     Version,
@@ -425,6 +433,69 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
     ))
 }
 
+fn parse_generate_image(args: &[String]) -> Result<Command, String> {
+    let mut reference_images = Vec::new();
+    let mut aspect_ratio = None;
+    let mut size = None;
+    let mut output_path = None;
+    let mut provider = None;
+    let mut model = None;
+    let mut json = false;
+    let mut prompt_words = Vec::new();
+    let mut rest_are_prompt = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if rest_are_prompt {
+            prompt_words.push(arg.clone());
+            continue;
+        }
+        match arg.as_str() {
+            "--" => rest_are_prompt = true,
+            "--reference" => {
+                let v = iter.next().ok_or("--reference needs a file path")?;
+                reference_images.push(v.clone());
+            }
+            "--aspect-ratio" => {
+                let v = iter.next().ok_or("--aspect-ratio needs a ratio like 16:9")?;
+                aspect_ratio = Some(v.clone());
+            }
+            "--size" => {
+                let v = iter.next().ok_or("--size needs a size like 1024x1024 or 2K")?;
+                size = Some(v.clone());
+            }
+            "--output" => {
+                let v = iter.next().ok_or("--output needs a file path")?;
+                output_path = Some(v.clone());
+            }
+            "--provider" => {
+                let v = iter.next().ok_or("--provider needs a Provider ID")?;
+                provider = Some(v.clone());
+            }
+            "--model" => {
+                let v = iter.next().ok_or("--model needs a Model ID")?;
+                model = Some(v.clone());
+            }
+            "--json" => json = true,
+            other if other.starts_with('-') => return Err(format!("unknown option `{other}` for generate-image")),
+            word => prompt_words.push(word.to_string()),
+        }
+    }
+    let prompt = prompt_words.join(" ");
+    if prompt.trim().is_empty() {
+        return Err("generate-image needs a prompt".to_string());
+    }
+    Ok(Command::GenerateImage(GenerateImageArgs {
+        prompt,
+        reference_images,
+        aspect_ratio,
+        size,
+        output_path,
+        provider,
+        model,
+        json,
+    }))
+}
+
 /// Parses CLI arguments after argv[0]; subcommands apply only as the first word (quote or use `--` for message text).
 pub(crate) fn command(args: &[String]) -> Result<Command, String> {
     if let Some(first) = args.first().map(String::as_str) {
@@ -440,6 +511,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "harnesses" {
             return parse_harnesses_subcommand(&args[1..]);
+        }
+        if matches!(first, "capabilities" | "capability-status") {
+            return match &args[1..] {
+                [] => Ok(Command::CapabilityStatus { json: false }),
+                [flag] if flag == "--json" => Ok(Command::CapabilityStatus { json: true }),
+                _ => Err(format!("{first} takes at most `--json`")),
+            };
+        }
+        if first == "generate-image" {
+            return parse_generate_image(&args[1..]);
         }
         if first == "default-start" {
             return parse_default_start(&args[1..]);
@@ -1668,5 +1749,53 @@ mod tests {
             parse_kind(""),
             Err("unknown harness kind `` (use opencode, claude-code, codex, antigravity, acp)".to_string())
         );
+    }
+
+    #[test]
+    fn capability_status_and_generate_image_parse_flags_cleanly() {
+        assert_eq!(read(&["capabilities"]), Ok(Command::CapabilityStatus { json: false }));
+        assert_eq!(
+            read(&["capability-status", "--json"]),
+            Ok(Command::CapabilityStatus { json: true })
+        );
+        assert!(read(&["capabilities", "--bogus"]).is_err());
+
+        let parsed = read(&[
+            "generate-image",
+            "--reference",
+            "a.png",
+            "--reference",
+            "b.jpg",
+            "--aspect-ratio",
+            "16:9",
+            "--size",
+            "2K",
+            "--output",
+            "out.png",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-image-1",
+            "--json",
+            "A",
+            "mountain",
+            "sunrise",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Command::GenerateImage(GenerateImageArgs {
+                prompt: "A mountain sunrise".to_string(),
+                reference_images: vec!["a.png".to_string(), "b.jpg".to_string()],
+                aspect_ratio: Some("16:9".to_string()),
+                size: Some("2K".to_string()),
+                output_path: Some("out.png".to_string()),
+                provider: Some("openai".to_string()),
+                model: Some("gpt-image-1".to_string()),
+                json: true,
+            })
+        );
+        assert!(read(&["generate-image"]).is_err());
+        assert!(read(&["generate-image", "--unknown", "prompt"]).is_err());
     }
 }

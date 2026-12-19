@@ -1753,9 +1753,10 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
 - **`deny.toml` restricts crates from outside the workspace.** Each
   `wrappers` list for `gpui-pre`, `ureq`, `backhand`, `liblzma` and `ruzstd`
   must match the direct workspace dependencies on that crate. Only
-  `crowbar-vendor-apps` and `crowbar-transfer` may use `ureq`. The installer
-  fetches releases. The LocalSend engine registers with a nearby device
-  over HTTPS, pins its certificate and disables proxies and redirects.
+  `crowbar-vendor-apps`, `crowbar-transfer` and `crowbar-lever` may use
+  `ureq`. The installer fetches releases, the LocalSend engine registers with
+  a nearby device over HTTPS, and Lever calls configured direct capability
+  Providers off its event loop.
 - **Public Omarchy imports use Base's `curl`.** Only `crowbar-actions`
   starts it, for bounded HTTPS reads from GitHub's API and raw file
   host at one revision. The reader clears the environment, disables
