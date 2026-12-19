@@ -46,9 +46,12 @@ fn open_quote(model: Entity<Model>, cx: &mut TestAppContext) -> (Entity<Model>, 
         &model,
         "Virtual-1".into(),
         (450, 545),
-        "Selected passage".into(),
-        source,
-        Vec::new(),
+        super::QuoteContent {
+            text: "Selected passage".into(),
+            source,
+            images: Vec::new(),
+            offer: None
+        },
         cx
     )));
     let handle = cx

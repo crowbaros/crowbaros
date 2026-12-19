@@ -1,5 +1,6 @@
-pub use crowbar_protocol::quote::QuoteRequest;
-use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteMetadata, QuoteSubmitError};
+use base64::Engine as _;
+use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
+pub use crowbar_protocol::quote::{QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;
 use std::path::Path;
 
@@ -88,14 +89,82 @@ pub fn document(
     request(text, metadata)
 }
 
+/// Encode a flattened selection for the shell without sending its original file or metadata.
+pub fn png(pixels: &image::RgbaImage, label: &str) -> Result<QuoteImage, String> {
+    use image::ImageEncoder as _;
+    if pixels.width() == 0 || pixels.height() == 0 {
+        return Err("Select a nonempty image.".into());
+    }
+    for edge in [1920, 1280, 960, 640] {
+        let scaled;
+        let image = if pixels.width().max(pixels.height()) > edge {
+            scaled = image::imageops::thumbnail(
+                pixels,
+                (u64::from(pixels.width()) * u64::from(edge) / u64::from(pixels.width().max(pixels.height()))).max(1)
+                    as u32,
+                (u64::from(pixels.height()) * u64::from(edge) / u64::from(pixels.width().max(pixels.height()))).max(1)
+                    as u32,
+            );
+            &scaled
+        } else {
+            pixels
+        };
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| "Could not encode the selected image.")?;
+        if bytes.len() <= quote::MAX_IMAGE_BYTES {
+            return Ok(QuoteImage {
+                mime_type: "image/png".into(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                label: Some(label.into()),
+            });
+        }
+    }
+    Err("Select a smaller image to quote.".into())
+}
+
+fn message(error: QuoteSubmitError) -> String {
+    match error {
+        QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
+        QuoteSubmitError::Validation(message) | QuoteSubmitError::Rejected { message, .. } => message,
+    }
+}
+
+/// Show a path or selection first and encode the frozen visible pixels only on request.
+pub fn offer<V: 'static>(
+    request: QuoteRequest,
+    kind: QuoteOffer,
+    snapshot: impl FnOnce() -> Result<QuoteImage, String> + Send + 'static,
+    cx: &mut Context<V>,
+    failed: fn(&mut V, String),
+) {
+    submit(
+        move || quote::offer_to(&quote::socket_path(), request, kind, snapshot).map_err(message),
+        cx,
+        failed,
+    );
+}
+
 pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>, failed: fn(&mut V, String)) {
-    let task = cx.background_executor().spawn(async move {
-        let request = quote?;
-        quote::submit_to(&quote::socket_path(), &request, quote::DEFAULT_TIMEOUT).map_err(|error| match error {
-            QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
-            QuoteSubmitError::Validation(message) | QuoteSubmitError::Rejected { message, .. } => message,
-        })
-    });
+    submit(
+        move || quote::submit_to(&quote::socket_path(), &quote?, quote::DEFAULT_TIMEOUT).map_err(message),
+        cx,
+        failed,
+    );
+}
+
+fn submit<V: 'static>(
+    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    cx: &mut Context<V>,
+    failed: fn(&mut V, String),
+) {
+    let task = cx.background_executor().spawn(async move { work() });
     cx.spawn(async move |this, cx| {
         if let Err(error) = task.await {
             let _ = this.update(cx, |view, cx| {

@@ -2,6 +2,8 @@
 //! OS-wide floating Quote popover (`Super+Q`) and right-edge confirmation pill.
 
 mod destination;
+mod snapshot;
+use snapshot::Snapshot as OfferedSnapshot;
 #[cfg(test)]
 mod destination_tests;
 
@@ -57,6 +59,13 @@ struct PendingImage {
     render: Arc<RenderImage>,
 }
 
+struct QuoteContent {
+    text: String,
+    source: QuoteSource,
+    images: Vec<PendingImage>,
+    offer: Option<crate::quote_intake::OfferedImage>,
+}
+
 struct GlobalQuotePopover {
     model: Entity<Model>,
     output: String,
@@ -64,6 +73,7 @@ struct GlobalQuotePopover {
     text: String,
     source: QuoteSource,
     images: Vec<PendingImage>,
+    snapshot: Option<OfferedSnapshot>,
     destination: QuoteChoice,
     picker: Option<destination::Picker>,
     notice: Option<&'static str>,
@@ -73,6 +83,9 @@ struct GlobalQuotePopover {
 
 impl Popover for GlobalQuotePopover {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OfferedSnapshot::Removed(_, image)) = self.snapshot.take() {
+            cx.drop_image(image.render, Some(w));
+        }
         for img in self.images.drain(..) {
             cx.drop_image(img.render, Some(w));
         }
@@ -83,6 +96,9 @@ impl Popover for GlobalQuotePopover {
 
 impl GlobalQuotePopover {
     fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preparing_image() || self.model.read(cx).snapshot.locked {
+            return;
+        }
         let agent = &self.model.read(cx).agent;
         if !agent.quote_target_options().contains(&self.destination) {
             self.notice = Some("The destination changed. Choose where to stage this quote.");
@@ -161,7 +177,12 @@ impl GlobalQuotePopover {
     fn remove_image(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(pos) = self.images.iter().position(|img| img.staged.id == id) {
             let removed = self.images.remove(pos);
-            cx.drop_image(removed.render, Some(w));
+            if let Some(OfferedSnapshot::Attached(kind)) = self.snapshot {
+                self.snapshot = Some(OfferedSnapshot::Removed(kind, removed));
+            } else {
+                cx.drop_image(removed.render, Some(w));
+            }
+            self.notice = None;
             cx.notify();
         }
     }
@@ -183,7 +204,7 @@ impl Render for GlobalQuotePopover {
         let has_preview = !preview.is_empty();
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
-        let can_confirm = !text_only && (!self.text.trim().is_empty() || has_images);
+        let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
         let menu_open = self.picker.is_some();
         let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
         let est_height = if menu_open {
@@ -200,12 +221,20 @@ impl Render for GlobalQuotePopover {
             est_height,
         );
 
-        let mut thumbs = div().flex().flex_wrap().items_center().gap(px(6.));
+        let mut thumbs = div().flex_none().flex().flex_wrap().items_center().gap(px(6.));
         for img_item in &self.images {
             let id = img_item.staged.id;
             let render = img_item.render.clone();
             thumbs = thumbs.child(
                 div()
+                    .id(("quote-preview", id))
+                    .role(Role::Image)
+                    .aria_label(format!(
+                        "{} · {} × {}",
+                        img_item.staged.label.as_deref().unwrap_or("Image"),
+                        img_item.staged.width,
+                        img_item.staged.height
+                    ))
                     .relative()
                     .w(px(76.))
                     .h(px(56.))
@@ -214,10 +243,12 @@ impl Render for GlobalQuotePopover {
                     .border_1()
                     .border_color(rgb(p.line))
                     .bg(rgb(p.canvas))
-                    .child(img(render).size_full().object_fit(ObjectFit::Cover))
+                    .child(img(render).size_full().object_fit(ObjectFit::Contain))
                     .child(
                         div()
                             .id(SharedString::from(format!("global-quote-img-rm-{id}")))
+                            .role(Role::Button)
+                            .aria_label(format!("Remove image {id}"))
                             .absolute()
                             .top(px(3.))
                             .right(px(3.))
@@ -308,6 +339,34 @@ impl Render for GlobalQuotePopover {
                 );
             }
 
+            if let Some(snapshot) = &self.snapshot {
+                let label = snapshot.label();
+                card = card.child(
+                    div()
+                        .id("quote-attach")
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_keyshortcuts("Control+I")
+                        .aria_disabled(self.preparing_image())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.))
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .bg(rgb(p.surface))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .child(label)
+                        .child(div().text_color(rgb(p.muted)).child("Ctrl+I"))
+                        .when(!self.preparing_image(), |el| {
+                            el.cursor_pointer()
+                                .hover(move |el| el.bg(rgb(p.line)))
+                                .on_click(cx.listener(|this, _, w, cx| this.toggle_snapshot(w, cx)))
+                        }),
+                );
+            }
             if has_images {
                 card = card.child(thumbs);
             }
@@ -689,7 +748,18 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
         ..Default::default()
     };
 
-    open_quote_popover(model, gesture.output, (gesture.x, gesture.y), text, source, images, cx);
+    open_quote_popover(
+        model,
+        gesture.output,
+        (gesture.x, gesture.y),
+        QuoteContent {
+            text,
+            source,
+            images,
+            offer: None,
+        },
+        cx,
+    );
 }
 
 fn clean_opt(value: Option<&str>, max_chars: usize) -> Option<String> {
@@ -868,23 +938,13 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
         return;
     }
     let text = intake.text.clone().unwrap_or_default();
-    let images: Vec<PendingImage> = intake
+    let images: Vec<_> = intake
         .images
         .iter()
         .take(MAX_SEND_IMAGES)
+        .cloned()
         .enumerate()
-        .map(|(idx, img)| PendingImage {
-            staged: StagedImage {
-                id: (idx as u64) + 1,
-                mime_type: "image/png".to_string(),
-                width: img.width,
-                height: img.height,
-                label: img.label.clone(),
-                data_base64: img.png_base64.clone().into(),
-                source_path: None,
-            },
-            render: img.thumbnail.clone(),
-        })
+        .map(|(idx, img)| PendingImage::prepared(idx as u64 + 1, img))
         .collect();
     if text.trim().is_empty() && images.is_empty() {
         intake.respond(Err((
@@ -895,7 +955,13 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
     }
 
     let (source, output) = enrich_quote_source(&intake.metadata, &snapshot, &displays);
-    if open_quote_popover(model, output, (0, 0), text, source, images, cx) {
+    let content = QuoteContent {
+        text,
+        source,
+        images,
+        offer: intake.offer.clone(),
+    };
+    if open_quote_popover(model, output, (0, 0), content, cx) {
         intake.respond(Ok(()));
     } else {
         intake.respond(Err((
@@ -909,11 +975,15 @@ fn open_quote_popover(
     model: &Entity<Model>,
     output: String,
     pointer: (i32, i32),
-    text: String,
-    source: QuoteSource,
-    images: Vec<PendingImage>,
+    content: QuoteContent,
     cx: &mut App,
 ) -> bool {
+    let QuoteContent {
+        text,
+        source,
+        images,
+        offer,
+    } = content;
     close_active_popover(model, cx);
     let (destination, palette) = {
         let m = model.read(cx);
@@ -951,6 +1021,7 @@ fn open_quote_popover(
                     text,
                     source,
                     images,
+                    snapshot: offer.map(OfferedSnapshot::Available),
                     destination,
                     picker: None,
                     notice: None,
@@ -1315,9 +1386,12 @@ mod tests {
                 &model,
                 "Virtual-1".into(),
                 (0, 0),
-                source.into(),
-                QuoteSource::default(),
-                vec![pending],
+                super::QuoteContent {
+                    text: source.into(),
+                    source: QuoteSource::default(),
+                    images: vec![pending],
+                    offer: None
+                },
                 cx
             )));
             let handle = cx

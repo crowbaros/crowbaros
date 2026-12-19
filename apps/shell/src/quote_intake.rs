@@ -10,8 +10,8 @@ use crate::channel::Sender;
 use base64::Engine as _;
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteReply, QuoteRequest,
-    SOCKET_ENV, validate_request,
+    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer, QuoteReply,
+    QuoteRequest, SOCKET_ENV, validate_request,
 };
 use gpui::RenderImage;
 use std::fmt;
@@ -106,12 +106,27 @@ impl fmt::Debug for PreparedQuoteImage {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct OfferedImage {
+    pub(crate) kind: QuoteOffer,
+    connection: async_channel::Receiver<FramedStream>,
+}
+
+impl OfferedImage {
+    pub(crate) fn request(self) -> Option<PreparedQuoteImage> {
+        let stream = self.connection.recv_blocking().ok()?;
+        let raw = crowbar_protocol::quote::attach(stream).ok()?;
+        normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref())
+    }
+}
+
 /// One validated, image-normalized quote submission received on the shell's quote intake socket.
 #[derive(Clone, Debug)]
 pub(crate) struct QuoteIntake {
     pub(crate) text: Option<String>,
     pub(crate) images: Vec<PreparedQuoteImage>,
     pub(crate) metadata: QuoteMetadata,
+    pub(crate) offer: Option<OfferedImage>,
     control: ControlHandle,
 }
 
@@ -413,7 +428,10 @@ fn handle_peer(
         state: AtomicU8::new(STATE_PENDING),
         pending,
     });
+    let (handoff, connection) = async_channel::bounded(1);
+    let offer = metadata.offer.map(|kind| OfferedImage { kind, connection });
     let intake = QuoteIntake {
+        offer,
         text,
         images: prepared_images,
         metadata,
@@ -449,6 +467,9 @@ fn handle_peer(
         }
     };
     write_reply(&mut framed, &reply);
+    if reply == QuoteReply::Ok && !handoff.is_closed() {
+        let _ = handoff.try_send(framed);
+    }
 }
 
 #[cfg(test)]
@@ -485,6 +506,35 @@ mod tests {
         assert!(!allowed(0, 1001, Some(1003)));
         assert!(!allowed(1002, 1001, Some(1003)));
         assert!(!allowed(1003, 1001, None));
+    }
+
+    #[test]
+    fn the_popover_gets_no_pixels_until_it_requests_an_offered_snapshot() {
+        let path = temp_sock("offer");
+        let (tx, mut rx) = channel();
+        start(&path, None, tx).unwrap();
+        let ui = std::thread::spawn(move || {
+            let item = next(&mut rx);
+            assert!(item.try_claim());
+            assert!(item.images.is_empty());
+            item.respond(Ok(()));
+            let offered = item.offer.unwrap();
+            assert_eq!(offered.kind, QuoteOffer::VisibleImage);
+            let image = offered.request().unwrap();
+            assert_eq!((image.width, image.height), (8, 3));
+            assert_eq!(image.label.as_deref(), Some("Visible image"));
+        });
+        let request = QuoteRequest::Submit {
+            text: Some("/work/photo.png".into()),
+            images: Vec::new(),
+            metadata: QuoteMetadata::default(),
+        };
+        crowbar_protocol::quote::offer_to(&path, request, QuoteOffer::VisibleImage, || {
+            crowbar_ui::quote::png(&image::RgbaImage::new(8, 3), "Visible image")
+        })
+        .unwrap();
+        ui.join().unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

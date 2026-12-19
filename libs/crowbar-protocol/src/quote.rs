@@ -8,7 +8,7 @@
 //! of its own ([`crowbar_ipc::frames`]). The peer sends one [`QuoteRequest`]
 //! frame and the shell answers with one [`QuoteReply`] frame.
 
-use crowbar_ipc::frames::{FramedStream, VERSION_1};
+use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -110,6 +110,20 @@ fn valid_span(start: Option<u64>, end: Option<u64>) -> bool {
     }
 }
 
+/// The sender can provide this one snapshot on the same connection after a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteOffer {
+    VisibleImage,
+    Frame,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum ImageChoice {
+    Attach,
+}
+
 /// Optional provenance metadata accompanying an external quote submission.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +158,9 @@ pub struct QuoteMetadata {
     /// Selected pixels in the image, PDF page or video frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<QuoteRegion>,
+    /// An optional source snapshot available only by explicit request in the popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<QuoteOffer>,
     /// Optional Fulcrum window ID; when absent, the shell enriches from the active window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<String>,
@@ -230,6 +247,27 @@ pub fn is_supported_image_mime(mime: &str) -> bool {
     )
 }
 
+fn validate_image(image: &QuoteImage, number: usize) -> Result<(), String> {
+    if !is_supported_image_mime(&image.mime_type) {
+        return Err(format!(
+            "Image {} has unsupported MIME type {:?} (expected image/png, image/jpeg, or image/webp)",
+            number, image.mime_type
+        ));
+    }
+    let b64 = image.data_base64.trim();
+    if b64.is_empty() {
+        return Err(format!("Image {number} has empty data"));
+    }
+    if b64.len() > MAX_IMAGE_BASE64_BYTES {
+        return Err(format!(
+            "Image {} exceeds the {} MiB limit",
+            number,
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 /// Validates a [`QuoteRequest`] against protocol bounds before sending or
 /// forwarding it into the shell's UI loop.
 pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
@@ -243,28 +281,14 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
     {
         return Err(format!("Quoted text exceeds the {} KiB limit", MAX_TEXT_BYTES / 1024));
     }
+    if metadata.offer.is_some() && !images.is_empty() {
+        return Err("A quote with attached images cannot also offer a snapshot.".into());
+    }
     if images.len() > MAX_IMAGES {
         return Err(format!("Quote cannot attach more than {MAX_IMAGES} images"));
     }
     for (idx, image) in images.iter().enumerate() {
-        if !is_supported_image_mime(&image.mime_type) {
-            return Err(format!(
-                "Image {} has unsupported MIME type {:?} (expected image/png, image/jpeg, or image/webp)",
-                idx + 1,
-                image.mime_type
-            ));
-        }
-        let b64 = image.data_base64.trim();
-        if b64.is_empty() {
-            return Err(format!("Image {} has empty data", idx + 1));
-        }
-        if b64.len() > MAX_IMAGE_BASE64_BYTES {
-            return Err(format!(
-                "Image {} exceeds the {} MiB limit",
-                idx + 1,
-                MAX_IMAGE_BYTES / (1024 * 1024)
-            ));
-        }
+        validate_image(image, idx + 1)?;
     }
     let has_file = metadata.file_path.as_deref().is_some_and(|p| !p.trim().is_empty());
     if (metadata.line_start.is_some() || metadata.line_end.is_some()) && !has_file {
@@ -299,6 +323,50 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
 /// Validates and sends a [`QuoteRequest`] to the shell's quote intake socket
 /// at `path`, returning `Ok(())` when the shell accepts it.
 pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<(), QuoteSubmitError> {
+    let QuoteRequest::Submit { metadata, .. } = request;
+    if metadata.offer.is_some() {
+        return Err(QuoteSubmitError::Validation(
+            "An image offer needs a snapshot provider.".into(),
+        ));
+    }
+    submit(path, request, timeout).map(drop)
+}
+
+/// Opens a text quote, then waits for the person's choice. Closing the popover or
+/// timing out drops the snapshot without encoding or transmitting any pixels.
+pub fn offer_to(
+    path: &Path,
+    mut request: QuoteRequest,
+    offer: QuoteOffer,
+    snapshot: impl FnOnce() -> Result<QuoteImage, String>,
+) -> Result<(), QuoteSubmitError> {
+    let QuoteRequest::Submit { metadata, .. } = &mut request;
+    metadata.offer = Some(offer);
+    let mut stream = submit(path, &request, DEFAULT_TIMEOUT)?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    match stream.read_frame_before::<ImageChoice>(deadline) {
+        Ok(ImageChoice::Attach) => {}
+        Err(FrameError::Closed | FrameError::TimedOut) => return Ok(()),
+        Err(error) => return Err(QuoteSubmitError::Transport(error.to_string())),
+    }
+    let image = snapshot().map_err(QuoteSubmitError::Validation)?;
+    validate_image(&image, 1).map_err(QuoteSubmitError::Validation)?;
+    stream
+        .write_frame_before(&image, Instant::now() + DEFAULT_TIMEOUT)
+        .map_err(|e| QuoteSubmitError::Transport(e.to_string()))
+}
+
+/// Requests the snapshot offered on this connection once, after the person opts in.
+pub fn attach(mut stream: FramedStream) -> Result<QuoteImage, FrameError> {
+    let deadline = Instant::now() + DEFAULT_TIMEOUT;
+    stream.write_frame_before(&ImageChoice::Attach, deadline)?;
+    let image: QuoteImage = stream.read_frame_before(deadline)?;
+    validate_image(&image, 1)
+        .map_err(|msg| FrameError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)))?;
+    Ok(image)
+}
+
+fn submit(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<FramedStream, QuoteSubmitError> {
     validate_request(request).map_err(QuoteSubmitError::Validation)?;
     let deadline = Instant::now() + timeout;
     let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).map_err(|e| {
@@ -317,7 +385,7 @@ pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Resu
         .read_frame_before(deadline)
         .map_err(|e| QuoteSubmitError::Transport(format!("Failed to read quote reply: {e}")))?;
     match reply {
-        QuoteReply::Ok => Ok(()),
+        QuoteReply::Ok => Ok(stream),
         QuoteReply::Error { kind, message } => Err(QuoteSubmitError::Rejected { kind, message }),
     }
 }
@@ -561,6 +629,45 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_snapshot_is_produced_only_after_a_positive_choice_on_the_original_connection() {
+        for accept in [false, true] {
+            let path = temp_sock("offer");
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(states_version(&read_frame_bytes(&mut stream, 64).unwrap(), VERSION_1));
+                stream.write_all(&version_frame(VERSION_1)).unwrap();
+                let QuoteRequest::Submit { images, metadata, .. } = read_frame(&mut stream, MAX_FRAME).unwrap();
+                assert!(images.is_empty());
+                assert_eq!(metadata.offer, Some(QuoteOffer::VisibleImage));
+                write_frame(&mut stream, &QuoteReply::Ok).unwrap();
+                if accept {
+                    let image = attach(FramedStream::from_stream(stream, MAX_FRAME)).unwrap();
+                    assert_eq!(image.data_base64, "AQID");
+                }
+            });
+            let mut called = false;
+            let request = QuoteRequest::Submit {
+                text: Some("/work/photo.png".into()),
+                images: Vec::new(),
+                metadata: QuoteMetadata::default(),
+            };
+            offer_to(&path, request, QuoteOffer::VisibleImage, || {
+                called = true;
+                Ok(QuoteImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "AQID".into(),
+                    label: None,
+                })
+            })
+            .unwrap();
+            server.join().unwrap();
+            assert_eq!(called, accept);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

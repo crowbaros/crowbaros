@@ -37,6 +37,9 @@ impl Picker {
 
 impl GlobalQuotePopover {
     pub(super) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preparing_image() {
+            return;
+        }
         let model = self.model.read(cx);
         let palette = model.palette().ui;
         let mut choices = model.agent.quote_target_options();
@@ -97,6 +100,13 @@ impl GlobalQuotePopover {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         if mods.alt || mods.platform || mods.function || mods.shift {
+            return;
+        }
+        if mods.control && key == "i" && self.snapshot.is_some() && self.picker.is_none() {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.toggle_snapshot(window, cx);
+            }
             return;
         }
         if mods.control && key == "p" && !event.is_held {
