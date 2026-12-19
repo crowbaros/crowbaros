@@ -301,6 +301,7 @@ pub enum CapabilityAvailability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CapabilityReason {
+    /// An enclosing folder rule excludes the selected backend or Model.
     ProjectRestricted,
     /// The person turned the slot off.
     Off,

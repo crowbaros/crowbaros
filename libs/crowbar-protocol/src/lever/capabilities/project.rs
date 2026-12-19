@@ -93,7 +93,8 @@ impl ProjectCapabilityRule {
         Some(if combined.is_off() { Self::Off {} } else { combined })
     }
 
-    fn is_off(&self) -> bool {
+    /// Whether the rule forbids every target, including through an empty allowlist.
+    pub fn is_off(&self) -> bool {
         match self {
             Self::Off {} => true,
             Self::Allow { providers, harnesses } => providers.is_empty() && harnesses.is_empty(),

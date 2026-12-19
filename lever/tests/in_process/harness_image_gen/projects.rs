@@ -122,11 +122,39 @@ fn discovery_and_native_deferral_obey_the_project_default_and_an_explicit_kind()
             "{text}"
         );
     }
-    rig.limit_images(json!({"mode":"off"}));
-    assert!(rig.project_tool(&auth).is_none());
-    let off = rig.project_image(&auth, &session, json!({}));
-    assert_eq!(off["ok"], false, "{off}");
-    assert!(off["text"].as_str().unwrap().contains("off"));
+    for rule in [json!({"mode":"off"}), json!({"mode":"allow"})] {
+        rig.limit_images(rule);
+        assert!(rig.project_tool(&auth).is_none());
+        for args in [json!({}), json!({"provider":SHARED})] {
+            assert_eq!(rig.project_route(&thread, args.clone())["state"], "off");
+            let off = rig.project_image(&auth, &session, args);
+            assert_eq!(off["ok"], false, "{off}");
+            assert!(off["text"].as_str().unwrap().contains("off"), "{off}");
+        }
+    }
+    assert_eq!(rig.harness.spawns(), spawns);
+}
+
+#[test]
+fn a_model_override_does_not_make_an_unsupported_harness_an_image_generator() {
+    let mut rig = Rig::shared_id(CapabilityTarget::Auto);
+    rig.limit_images(json!({"mode":"allow","harnesses":[SHARED,"opencode"]}));
+    let (thread, auth, session) = rig.start_thread("claude-code", "main");
+    let spawns = rig.harness.spawns();
+    for request in [
+        json!({"backend":"harness","provider":"opencode","model":"ink"}),
+        json!({"backend":"harness","provider":"opencode"}),
+    ] {
+        let route = rig.project_route(&thread, request.clone());
+        assert_eq!(route["reason_code"], "not-capable", "{route}");
+        assert!(route["reason"].as_str().unwrap().contains("cannot generate images"));
+        let reply = rig.project_image(&auth, &session, request);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap().contains("cannot generate images"),
+            "{reply}"
+        );
+    }
     assert_eq!(rig.harness.spawns(), spawns);
 }
 

@@ -356,7 +356,7 @@ impl<'a> Capabilities<'a> {
             (None, Some(id)) if settings.instance(id).is_some() => {
                 if settings.provider(id).is_some()
                     && !matches!(configured, CapabilityTarget::Off)
-                    && !matches!(limit, Some(ProjectCapabilityRule::Off {}))
+                    && !limit.is_some_and(ProjectCapabilityRule::is_off)
                 {
                     return ImageSelection {
                         route: Route::Ambiguous(2),
@@ -550,27 +550,27 @@ impl<'a> Capabilities<'a> {
         request: &crate::image_gen::ValidatedImageRequest,
         limit: Option<&ProjectCapabilityRule>,
     ) -> Result<ResolvedImageTarget, &'static str> {
-        use crowbar_protocol::lever::CapabilityReason;
-
         let selection = self.image_selection(
             limit,
             request.backend,
             request.provider.as_deref(),
             request.model.as_deref(),
         );
-        let reason = selection.route.reason();
+        let route = selection.route;
         self.resolve_image_selection(selection, request.provider.is_some(), request.model.is_some())
-            .map_err(|error| match reason {
-                Some(CapabilityReason::Off | CapabilityReason::TargetOff) => {
+            .map_err(|error| match route {
+                Route::Off | Route::NotReady(_, _, BackendReadiness::Disabled) => {
                     "Image generation is switched off for this destination."
                 }
-                Some(CapabilityReason::MissingTarget) => "The selected image generator is not configured.",
-                Some(CapabilityReason::ProjectRestricted) => "The project does not allow this image target or Model.",
-                Some(CapabilityReason::Ambiguous) => "Specify an image backend and target to resolve the ambiguity.",
-                Some(CapabilityReason::NotCapable)
-                    if error.kind == crate::image_gen::ImageGenErrorKind::Unsupported && request.model.is_some() =>
-                {
-                    "The requested image Model is not verified for this Harness."
+                Route::Missing(..) => "The selected image generator is not configured.",
+                Route::Restricted => "The project does not allow this image target or Model.",
+                Route::Ambiguous(_) => "Specify an image backend and target to resolve the ambiguity.",
+                Route::NotReady(CapabilityBackend::Harness, id, BackendReadiness::NotCapable) => {
+                    if self.instances.settings().instance(id).is_some_and(Self::image_capable) {
+                        "The requested image Model is not verified for this Harness."
+                    } else {
+                        "The selected Harness cannot generate images."
+                    }
                 }
                 _ => error.kind.image_tool_message(),
             })
