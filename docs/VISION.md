@@ -192,6 +192,14 @@ Nothing else is installed.
     person decides what the Agent may learn, remember, change and share.
     They can see what it used, correct it and have it forget.
 
+## Capabilities and specialized Models
+
+Harnesses remain responsible for threads, coding tools and their own sign-ins. For specialized work that harnesses do not uniformly provide—starting with image generation—Lever offers a **Capability** backed by either an eligible harness or a configured cloud or local **Provider** and **Model**.
+
+Every harness reaches the same capability through Lever's `crowbar` MCP bridge, and CrowbarOS apps (such as Theme Studio) and CLI clients invoke it directly over Lever's person socket without starting a thread. When a thread is already on the harness chosen for a capability, Lever defers to that harness's native tool instead of spawning a second copy of it. Provider API keys stay in the person's desktop keyring, Agent thread calls follow thread mode with explicit disclosure before anything leaves the machine, and Stop cancels in-flight work immediately.
+
+The [capabilities plan](development/lever-capabilities.md) describes the Providers, routing rules, image-generation contract and [delivery checks](development/lever-capabilities-issues.md).
+
 ## Projects
 
 A project is a place to come back to. A person can open a folder, create
@@ -329,9 +337,11 @@ Agent's reach makes a real risk, a new record decides what to do about it.
 ## Open questions
 
 - **Voice.** Whether the person can summon the Agent and speak to it by voice.
-- **Models.** Whether CrowbarOS helps a person run a model on the machine
-  itself, and on what hardware. The rest is decided: each harness reaches the
-  Models its person signed it in to, and CrowbarOS holds no sign-in.
+- **Models.** Whether CrowbarOS helps a person install and run a model on the
+  machine itself, and on what hardware. Harnesses still own threads and
+  their own sign-ins; for specialized capabilities such as image generation,
+  Lever can also reach cloud or local Providers the person configures in Lever
+  Settings with credentials kept in the desktop keyring.
 - **Life without a model.** Beyond browsing projects, reading saved work
   and preparing drafts, what can the person do when no Model is reachable?
 - **What the Agent remembers.** Beyond the project notes the person keeps,

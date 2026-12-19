@@ -183,11 +183,14 @@ The CrowbarOS service that drives the harnesses and keeps the record of every th
 _Avoid_: Daemon, orchestrator, control surface
 
 **Model**:
-The language model a harness calls. It is not part of what CrowbarOS trusts.
+A language or specialized model called by a harness or, for a Lever capability, by Lever directly. It is not part of what CrowbarOS trusts.
 
 **Provider**:
-Whoever serves a Model to a harness, and whom the harness signs in to. A harness may have several. It is never a harness.
+Whoever serves a Model—either to a harness, or directly to Lever through a configured cloud or local endpoint for specialized capabilities. A harness may have several. It is never a harness.
 _Avoid_: Vendor, backend
+
+**Capability**:
+A specialized operation Lever offers to every harness, app and CLI client through one interface—starting with image generation—satisfied by either an eligible harness instance or a configured Provider and Model.
 
 **Summon**:
 Bringing the Agent up with one gesture, from anywhere. The same gesture puts it away.
@@ -205,7 +208,7 @@ A program the person runs to talk with the Agent, as themselves. It relays what 
 _Avoid_: Frontend, chat app
 
 **Lever Settings**:
-The app where the person sets up the Agent, including harness instances, project preferences, where a new thread starts, which Model writes a thread's title and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
+The app where the person sets up the Agent, including harness instances, specialized Providers and Capabilities, project preferences, where a new thread starts, which Model writes a thread's title and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
 _Avoid_: Agent settings, preferences
 
 **Person socket**:
