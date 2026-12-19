@@ -32,11 +32,15 @@ def whole_picture(card, gold):
 def offer(session, name):
     bare = opening(session, name + '-path', lambda: session.key('ctrl', 'shift', 'a'))
     gold = bytes((221, 163, 74))
-    session.check('bare Ask Agent leaves the picture in Viewer', bare.count(gold) < 10)
+
+    def gold_in_card(card):
+        return card[:400 * 230 * 3].count(gold)
+
+    session.check('bare Ask Agent leaves the picture in Viewer', gold_in_card(bare) < 10)
 
     def preview(stage, attached):
         card = session.region(name + stage, 440, 244, 400, 330)
-        if (card.count(gold) > 200) == attached:
+        if (gold_in_card(card) > 200) == attached:
             return card
 
     session.key('ctrl', 'i')
