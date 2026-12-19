@@ -90,10 +90,15 @@ impl ProjectCapabilityRule {
             (_, Self::Harness { instance }) if limit.permits(CapabilityBackend::Harness, instance) => rule.clone(),
             _ => Self::Off {},
         });
-        Some(match combined {
-            Self::Allow { providers, harnesses } if providers.is_empty() && harnesses.is_empty() => Self::Off {},
-            other => other,
-        })
+        Some(if combined.is_off() { Self::Off {} } else { combined })
+    }
+
+    fn is_off(&self) -> bool {
+        match self {
+            Self::Off {} => true,
+            Self::Allow { providers, harnesses } => providers.is_empty() && harnesses.is_empty(),
+            _ => false,
+        }
     }
 }
 
@@ -165,7 +170,7 @@ pub fn resolve_image_route<'a>(
     candidates: &[RouteCandidate<&'a str>],
 ) -> (Route<&'a str>, Option<&'a str>) {
     use ProjectCapabilityRule as Rule;
-    if matches!(configured, CapabilityTarget::Off) || matches!(limit, Some(Rule::Off {})) {
+    if matches!(configured, CapabilityTarget::Off) || limit.is_some_and(Rule::is_off) {
         return (Route::Off, None);
     }
     let (choice, pinned_model) = match limit {
@@ -383,6 +388,13 @@ mod tests {
             CapabilityTarget::Harness { instance: "a".into() },
         ];
         for rule in rules() {
+            let permits_any = [Harness, Provider].into_iter().any(|backend| {
+                ["a", "b"].into_iter().any(|id| {
+                    ["ink", "chalk"]
+                        .into_iter()
+                        .any(|name| allows(&rule, backend, id, name))
+                })
+            });
             for configured in &choices {
                 for request in [
                     None,
@@ -394,8 +406,8 @@ mod tests {
                     for model in [None, Some("ink"), Some("chalk")] {
                         let (route, selected) =
                             resolve_image_route(configured, Some(&rule), request, model, &candidates);
-                        if matches!(configured, CapabilityTarget::Off) || matches!(rule, Rule::Off {}) {
-                            assert_eq!(route, Route::Off);
+                        if matches!(configured, CapabilityTarget::Off) || !permits_any {
+                            assert_eq!(route, Route::Off, "{configured:?}, {rule:?}");
                         }
                         if let Route::Resolved(backend, id) = route {
                             assert!(allows(&rule, backend, id, selected.unwrap_or("default")));
