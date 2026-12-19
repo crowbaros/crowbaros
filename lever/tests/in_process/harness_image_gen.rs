@@ -1,6 +1,6 @@
 use crate::common::TempDir;
 use crate::common::fake_harness::{FakeHarnessHandle, RecordedCall};
-use crowbar_lever::harness::{HarnessCapabilities, HarnessEvent, TurnOutcome};
+use crowbar_lever::harness::{HarnessCapabilities, HarnessEvent, ModelCatalog, TurnOutcome};
 use crowbar_lever::keyring::{Keyring, MemoryKeyring, ProviderKey};
 use crowbar_lever::log::Log;
 use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
@@ -397,7 +397,13 @@ impl Rig {
             thread_id: run_name.into(),
             turn: None,
             model: "gemini-4-neon".into(),
-            catalog: None,
+            catalog: Some(ModelCatalog {
+                supported: true,
+                models: Vec::new(),
+                efforts: Default::default(),
+                default_model: Some("gemini-4-neon".into()),
+                modes: Vec::new(),
+            }),
         });
         self.read_replies();
 
@@ -447,6 +453,31 @@ fn default_antigravity_settings() -> LeverSettings {
         },
         ..LeverSettings::default()
     }
+}
+
+#[test]
+fn disabling_images_while_preparing_the_brief_prevents_a_harness_launch() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+    assert!(
+        rig.person(7, json!({"op":"generate-image","prompt":"A paper kite"}))
+            .is_none()
+    );
+    let off = rig
+        .person(
+            8,
+            json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"off"}}}),
+        )
+        .unwrap();
+    assert_eq!(off["image_generation"]["state"], "off", "{off}");
+    let reply = rig.wait_for_peer_reply(7);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert!(
+        rig.harness
+            .launch_options()
+            .iter()
+            .all(|(_, opts)| opts.image_generation.is_none())
+    );
+    assert_eq!(rig.thread_count(), 0);
 }
 
 #[test]

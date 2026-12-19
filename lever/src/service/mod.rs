@@ -1087,7 +1087,8 @@ impl Service {
     /// and tells each tool that waits on one why.
     fn cancel_turn_work(&mut self, thread_id: &str, turn: u64, capture_why: &str, action_why: &str) {
         self.captures.cancel_for_turn(thread_id, Some(turn), capture_why);
-        self.cancel_native_images(thread_id, Some(turn), None, action_why);
+        let cancelled_images = self.titles.cancel_turn_images(thread_id, turn, action_why);
+        self.reply_later_all(cancelled_images);
         let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);
         self.reply_later_all(cancelled_actions);
     }
@@ -1557,7 +1558,7 @@ impl Service {
 
     fn image_request_id(&self, requested: Option<&str>) -> Result<String, crate::image_gen::ImageGenError> {
         let id = requested.map_or_else(|| format!("cap-{}", crate::sys::random_hex(6)), str::to_owned);
-        if self.pending_actions.has_capability_request(&id) || self.has_native_image_request(&id) {
+        if self.pending_actions.has_capability_request(&id) || self.titles.has_native_image_request(&id) {
             return Err(crate::image_gen::ImageGenError::already_exists(
                 "A capability request with that ID is already running.",
             ));

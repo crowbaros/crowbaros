@@ -19,6 +19,112 @@ pub enum SpawnHarnessError {
     Spawn(io::Error),
 }
 
+pub(crate) fn image_confinement_available() -> bool {
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0_usize,
+            linux_raw_sys::landlock::LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    abi >= 3
+}
+
+pub(crate) fn confine_image_command(cmd: &mut Command, staging: &Path, writable: &[&Path]) -> io::Result<()> {
+    use linux_raw_sys::landlock::*;
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::fd::FromRawFd;
+
+    const READ: u32 = LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_READ_FILE;
+    const WRITE: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE;
+    const RUNTIME: u32 = READ
+        | WRITE
+        | LANDLOCK_ACCESS_FS_MAKE_DIR
+        | LANDLOCK_ACCESS_FS_MAKE_REG
+        | LANDLOCK_ACCESS_FS_REMOVE_FILE
+        | LANDLOCK_ACCESS_FS_REMOVE_DIR
+        | LANDLOCK_ACCESS_FS_REFER;
+    const EXECUTABLE: u32 = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE;
+    const HANDLED: u64 = (RUNTIME
+        | LANDLOCK_ACCESS_FS_EXECUTE
+        | LANDLOCK_ACCESS_FS_MAKE_CHAR
+        | LANDLOCK_ACCESS_FS_MAKE_BLOCK
+        | LANDLOCK_ACCESS_FS_MAKE_SOCK
+        | LANDLOCK_ACCESS_FS_MAKE_FIFO
+        | LANDLOCK_ACCESS_FS_MAKE_SYM) as u64;
+
+    let fd = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &HANDLED, size_of::<u64>(), 0_u32) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let rules = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    let allow = |path: &Path, access: u32| -> io::Result<()> {
+        let parent = open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+        let rule = landlock_path_beneath_attr {
+            allowed_access: u64::from(access),
+            parent_fd: parent.as_raw_fd(),
+        };
+        if unsafe {
+            libc::syscall(
+                libc::SYS_landlock_add_rule,
+                rules.as_raw_fd(),
+                landlock_rule_type::LANDLOCK_RULE_PATH_BENEATH as u32,
+                &rule,
+                0_u32,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    allow(Path::new(cmd.get_program()), EXECUTABLE)?;
+    allow(staging, READ)?;
+    for dir in writable {
+        allow(dir, RUNTIME)?;
+    }
+    for (path, access) in [
+        ("/lib64/ld-linux-x86-64.so.2", EXECUTABLE),
+        ("/lib/ld-linux-aarch64.so.1", EXECUTABLE),
+        ("/usr/lib", READ),
+        ("/usr/lib64", READ),
+        ("/lib", READ),
+        ("/lib64", READ),
+        ("/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE),
+        ("/etc/resolv.conf", LANDLOCK_ACCESS_FS_READ_FILE),
+        ("/etc/nsswitch.conf", LANDLOCK_ACCESS_FS_READ_FILE),
+        ("/etc/hosts", LANDLOCK_ACCESS_FS_READ_FILE),
+        ("/etc/localtime", LANDLOCK_ACCESS_FS_READ_FILE),
+        ("/etc/ssl/certs", READ),
+        ("/etc/ca-certificates", READ),
+        ("/usr/share/ca-certificates", READ),
+        ("/usr/share/zoneinfo", READ),
+        (
+            "/dev/null",
+            LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+        ),
+        ("/dev/urandom", LANDLOCK_ACCESS_FS_READ_FILE),
+    ] {
+        if let Err(e) = allow(Path::new(path), access)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+    }
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                || libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0_u32) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 struct PreparedCgroup {
     procs: File,
     err_pipe: (OwnedFd, OwnedFd),

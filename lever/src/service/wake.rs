@@ -69,6 +69,7 @@ impl Service {
     /// Descriptors that wake Lever for waits, actions and project folder checks.
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
+        fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
         if !self.checking_instances() {
@@ -76,9 +77,6 @@ impl Service {
             fds.extend(self.catalog_key_fds());
         }
         fds.extend(self.change_fds());
-        if let Some(fd) = self.image_gen_wake_fd() {
-            fds.push(fd);
-        }
         fds
     }
 

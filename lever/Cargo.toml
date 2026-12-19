@@ -32,6 +32,7 @@ ignore = "0.4"
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
 jpeg-encoder = "0.7"
 libc = { workspace = true }
+linux-raw-sys = { version = "0.12.1", features = ["landlock"] }
 png = "0.18"
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }

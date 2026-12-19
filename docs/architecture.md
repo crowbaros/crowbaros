@@ -1333,7 +1333,13 @@ proposed work from what Lever supports today.
     [`titles.rs`](../lever/src/service/titles.rs)), with reference decoding,
     staging setup, output verification, atomic publication, and staging cleanup
     off Lever's event loop, writing no thread record and tearing down on
-    completion, timeout or Stop. `capability-status` discloses each harness's
+    completion, timeout or Stop. The [verified Antigravity adapter](development/lever-antigravity-images-2026-12-19.md)
+    requires Linux Landlock ABI 3 or later. Its child can execute the
+    resolved CLI and its loader, read runtime dependencies and staged
+    references, and write files only in private runtime and output folders.
+    It keeps network access and desktop sign-in through Secret Service.
+    Lever verifies the selected Model and destination before sending the
+    brief. `capability-status` discloses each Harness's
     product capability label and verified underlying model, and
     `generate-image` accepts an explicit `backend` (`provider` or `harness`) so
     colliding IDs fail closed instead of guessing.

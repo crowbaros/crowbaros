@@ -42,4 +42,6 @@ pub use spawn::{
     BoundedOutput, SpawnHarnessError, TIMED_OUT, WorkerChild, bounded_output, harness_command, spawn_harness_in_cgroup,
     spawn_harness_in_cgroup_cwd,
 };
-pub(crate) use spawn::{bounded_output_until, spawn_harness_command};
+pub(crate) use spawn::{
+    bounded_output_until, confine_image_command, image_confinement_available, spawn_harness_command,
+};

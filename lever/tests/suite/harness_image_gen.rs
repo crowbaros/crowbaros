@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,231 +18,19 @@ fn sample_jpeg_bytes() -> Vec<u8> {
     out
 }
 
-fn write_scripted_agy_stub(dir: &Path, report_path: &Path, jpeg_path: &Path, request_shell: bool) -> PathBuf {
-    let script_path = dir.join("scripted-agy");
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import json
-import os
-import shutil
-import sys
+fn scripted_agy(dir: &Path, name: &str) -> (PathBuf, UnixDatagram) {
+    let program = dir.join(name);
+    fs::copy(crate::common::built_example("crowbar-stub-image"), &program).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let report = UnixDatagram::bind(program.with_extension("report")).unwrap();
+    report.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    (program, report)
+}
 
-if "--version" in sys.argv[1:]:
-    print("1.6.1")
-    sys.exit(0)
-
-report_path = {report_path:?}
-jpeg_source = {jpeg_path:?}
-request_shell = {request_shell}
-
-cwd = os.getcwd()
-gemini_dir = None
-agent_name = None
-args = sys.argv[1:]
-for idx, arg in enumerate(args):
-    if arg == "--gemini-dir" and idx + 1 < len(args):
-        gemini_dir = args[idx + 1]
-    elif arg == "--agent" and idx + 1 < len(args):
-        agent_name = args[idx + 1]
-
-settings = {{}}
-agent_md = ""
-if gemini_dir:
-    with open(os.path.join(gemini_dir, "antigravity-cli", "settings.json"), "r", encoding="utf-8") as fh:
-        settings = json.load(fh)
-    if agent_name:
-        with open(os.path.join(gemini_dir, "config", "agents", agent_name, "agent.md"), "r", encoding="utf-8") as fh:
-            agent_md = fh.read()
-
-report = {{
-    "args": args,
-    "cwd": cwd,
-    "cwd_mode": oct(os.stat(cwd).st_mode & 0o777),
-    "home": os.environ.get("HOME"),
-    "xdg_config": os.environ.get("XDG_CONFIG_HOME"),
-    "xdg_cache": os.environ.get("XDG_CACHE_HOME"),
-    "xdg_data": os.environ.get("XDG_DATA_HOME"),
-    "has_crowbar_env": any(k.startswith("CROWBAR_") for k in os.environ),
-    "has_wayland": "WAYLAND_DISPLAY" in os.environ,
-    "settings": settings,
-    "agent_md": agent_md,
-    "mcp_servers": None,
-    "model_set": None,
-    "permission_outcome": None,
-}}
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
-
-def save_report():
-    with open(report_path, "w", encoding="utf-8") as fh:
-        json.dump(report, fh)
-
-session_id = "scripted-agy-ephem-1"
-prompt_id = None
-
-for raw in sys.stdin:
-    raw = raw.strip()
-    if not raw:
-        continue
-    msg = json.loads(raw)
-    method = msg.get("method")
-    msg_id = msg.get("id")
-    params = msg.get("params") or {{}}
-
-    if method == "initialize":
-        send({{
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": {{
-                "protocolVersion": 1,
-                "agentInfo": {{"name": "Antigravity ACP Server", "version": "1.6.1"}},
-                "agentCapabilities": {{
-                    "loadSession": True,
-                    "sessionCapabilities": {{"list": {{}}, "close": {{}}}},
-                }},
-            }},
-        }})
-    elif method == "session/new":
-        report["mcp_servers"] = params.get("mcpServers", [])
-        save_report()
-        send({{
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": {{
-                "sessionId": session_id,
-                "configOptions": [
-                    {{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": "default-model",
-                        "options": [
-                            {{"value": "default-model", "name": "Default"}},
-                            {{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}},
-                        ],
-                    }},
-                    {{
-                        "id": "mode",
-                        "name": "Mode",
-                        "category": "mode",
-                        "type": "select",
-                        "currentValue": "default",
-                        "options": [{{"value": "default", "name": "Ask first"}}],
-                    }},
-                ],
-            }},
-        }})
-    elif method == "session/set_config_option":
-        if params.get("configId") == "model":
-            report["model_set"] = params.get("value")
-            save_report()
-        send({{
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": {{
-                "configOptions": [
-                    {{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": params.get("value", "gemini-4-neon"),
-                        "options": [{{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}}],
-                    }},
-                ],
-            }},
-        }})
-    elif method == "session/prompt":
-        prompt_id = msg_id
-        if request_shell:
-            send({{
-                "jsonrpc": "2.0",
-                "id": 9001,
-                "method": "session/request_permission",
-                "params": {{
-                    "sessionId": session_id,
-                    "toolCall": {{
-                        "toolCallId": "bad-shell-1",
-                        "title": "Run shell command",
-                        "kind": "execute",
-                        "rawInput": {{"CommandLine": "cat /etc/passwd"}},
-                    }},
-                    "options": [
-                        {{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}},
-                        {{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}},
-                    ],
-                }},
-            }})
-        else:
-            send({{
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {{
-                    "sessionId": session_id,
-                    "update": {{
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": "img-1",
-                        "title": "generate_image",
-                        "kind": "other",
-                        "status": "in_progress",
-                    }},
-                }},
-            }})
-            brain_dir = os.path.join(gemini_dir, "antigravity-cli", "brain", session_id)
-            os.makedirs(brain_dir, exist_ok=True)
-            out_file = os.path.join(brain_dir, "generated.jpg")
-            shutil.copyfile(jpeg_source, out_file)
-            send({{
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {{
-                    "sessionId": session_id,
-                    "update": {{
-                        "sessionUpdate": "tool_call_update",
-                        "toolCallId": "img-1",
-                        "status": "completed",
-                    }},
-                }},
-            }})
-            send({{
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {{
-                    "sessionId": session_id,
-                    "update": {{
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {{"type": "text", "text": f"IMAGE_PATH: {{out_file}}\n"}},
-                    }},
-                }},
-            }})
-            send({{
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "result": {{"stopReason": "end_turn"}},
-            }})
-    elif msg_id == 9001 and "result" in msg:
-        report["permission_outcome"] = msg["result"].get("outcome")
-        save_report()
-        if prompt_id is not None:
-            send({{
-                "jsonrpc": "2.0",
-                "id": prompt_id,
-                "result": {{"stopReason": "cancelled"}},
-            }})
-            prompt_id = None
-    elif method == "session/close":
-        send({{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}})
-"#,
-        report_path = report_path.to_string_lossy(),
-        jpeg_path = jpeg_path.to_string_lossy(),
-        request_shell = if request_shell { "True" } else { "False" },
-    );
-    fs::write(&script_path, script).unwrap();
-    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).unwrap();
-    script_path
+fn read_report(socket: &UnixDatagram) -> Value {
+    let mut buf = vec![0; 16 * 1024];
+    let len = socket.recv(&mut buf).unwrap();
+    serde_json::from_slice(&buf[..len]).unwrap()
 }
 
 fn start_lever_with_antigravity(dir: &Path, program: &Path) -> RunningLever {
@@ -297,8 +86,7 @@ fn scripted_antigravity_acp_ephemeral_run_enforces_isolation_publishes_and_clean
     let jpeg = sample_jpeg_bytes();
     let jpeg_source = dir.0.join("fixture.jpg");
     fs::write(&jpeg_source, &jpeg).unwrap();
-    let report_path = dir.0.join("stub-report.json");
-    let stub = write_scripted_agy_stub(&dir.0, &report_path, &jpeg_source, false);
+    let (stub, report) = scripted_agy(&dir.0, "scripted-agy");
 
     let mut lever = start_lever_with_antigravity(&dir.0, &stub);
     let mut person = handshake(&lever.person);
@@ -329,6 +117,7 @@ fn scripted_antigravity_acp_ephemeral_run_enforces_isolation_publishes_and_clean
             "request_id": "e2e-1",
             "prompt": "A quiet pine forest under moonlight",
             "aspect_ratio": "4:3",
+            "reference_images": [jpeg_source],
             "output_path": output_path.to_string_lossy(),
         }),
     )
@@ -345,8 +134,13 @@ fn scripted_antigravity_acp_ephemeral_run_enforces_isolation_publishes_and_clean
     assert_eq!(fs::read(&output_path).unwrap(), jpeg);
     assert_eq!(fs::metadata(&output_path).unwrap().permissions().mode() & 0o777, 0o600);
 
-    let report: Value = serde_json::from_str(&fs::read_to_string(&report_path).unwrap()).unwrap();
+    let report = read_report(&report);
     let staging_dir = PathBuf::from(report["cwd"].as_str().unwrap());
+    assert_eq!(report["reference_ok"], true);
+    assert_eq!(
+        report["denied"],
+        json!({"read":true,"write":true,"reference":true,"command":true})
+    );
     assert_eq!(report["cwd_mode"], "0o700");
     assert_eq!(report["has_crowbar_env"], false);
     assert_eq!(report["has_wayland"], false);
@@ -391,10 +185,7 @@ fn scripted_antigravity_acp_ephemeral_run_enforces_isolation_publishes_and_clean
 #[test]
 fn scripted_antigravity_acp_denies_shell_permission_and_cleans_staging() {
     let dir = TempDir::new();
-    let jpeg_source = dir.0.join("fixture.jpg");
-    fs::write(&jpeg_source, sample_jpeg_bytes()).unwrap();
-    let report_path = dir.0.join("stub-shell-report.json");
-    let stub = write_scripted_agy_stub(&dir.0, &report_path, &jpeg_source, true);
+    let (stub, report) = scripted_agy(&dir.0, "request-shell");
 
     let mut lever = start_lever_with_antigravity(&dir.0, &stub);
     let mut person = handshake(&lever.person);
@@ -422,7 +213,7 @@ fn scripted_antigravity_acp_denies_shell_permission_and_cleans_staging() {
     assert!(!msg.contains("/etc/passwd"), "{msg}");
     assert!(!output_path.exists());
 
-    let report: Value = serde_json::from_str(&fs::read_to_string(&report_path).unwrap()).unwrap();
+    let report = read_report(&report);
     assert_eq!(report["permission_outcome"]["outcome"], "cancelled");
     let staging_dir = PathBuf::from(report["cwd"].as_str().unwrap());
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -432,4 +223,30 @@ fn scripted_antigravity_acp_denies_shell_permission_and_cleans_staging() {
     assert!(!staging_dir.exists());
 
     lever.kill_and_wait();
+}
+
+#[test]
+fn scripted_antigravity_must_confirm_the_exact_model_before_receiving_the_brief() {
+    for variant in ["wrong-model", "missing-model"] {
+        let dir = TempDir::new();
+        let (stub, report) = scripted_agy(&dir.0, variant);
+        let mut lever = start_lever_with_antigravity(&dir.0, &stub);
+        let mut person = handshake(&lever.person);
+        person.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        wait_until_ready(&mut person);
+        write_frame(&mut person, &json!({"op":"generate-image","prompt":"A red balloon"})).unwrap();
+        let reply = read_frame(&mut person).unwrap();
+        assert_eq!(reply["reply"], "error", "{variant}: {reply}");
+        report.set_nonblocking(true).unwrap();
+        assert_eq!(
+            report.recv(&mut [0; 8]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{variant}"
+        );
+        assert!(
+            reply["message"].as_str().unwrap().contains("Model"),
+            "{variant}: {reply}"
+        );
+        lever.kill_and_wait();
+    }
 }

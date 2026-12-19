@@ -1,10 +1,11 @@
+use super::super::instances::ResolvedImageTarget;
 use super::super::own_act::{ImageAct, ImageRecord};
 use super::super::wire::{PeerReply, error_reply, mcp_result};
 use super::super::{HarnessKey, HarnessPollFd, Service};
 use crate::factory;
 use crate::harness::{
-    EphemeralImagePrompt, EphemeralImageSession, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions,
-    PromptAttachments, TurnOutcome,
+    EphemeralImagePrompt, EphemeralImageSession, Harness, HarnessEvent, HarnessLaunchOptions, PromptAttachments,
+    TurnOutcome,
 };
 use crate::image_gen::deferral::{ImageToolPolicy, evaluate_in_thread_policy};
 use crate::image_gen::staging::{PrivateStagingDir, is_expected_native_image_act};
@@ -12,7 +13,7 @@ use crate::image_gen::storage::{OutputDestination, publish_verified_image};
 use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images, verify_output_image};
 use crate::image_gen::{CancelHandle, ImageCompletion, ImageGenError, ImageGenErrorKind, image_preview};
 use crate::log::{Event, Log};
-use crowbar_protocol::lever::{GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
+use crowbar_protocol::lever::{CapabilityBackend, GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -56,10 +57,11 @@ struct HarnessImageRun {
     peer_id: u64,
     act: Option<ImageAct>,
     request_id: String,
-    instance_id: String,
+    instance: HarnessInstanceConfig,
+    requested_backend: Option<CapabilityBackend>,
+    requested_provider: Option<String>,
     native_tool: &'static str,
     target_model: String,
-    config: HarnessConfig,
     free_hosted_models: bool,
     prompt: String,
     destination: Option<OutputDestination>,
@@ -105,6 +107,8 @@ impl HarnessImageRun {
 pub(in crate::service) struct HarnessImageCoordinator {
     runs: BTreeMap<u64, HarnessImageRun>,
     records: Vec<ImageRecord>,
+    workers: BTreeMap<u64, std::thread::JoinHandle<()>>,
+    cleanup: Vec<std::thread::JoinHandle<()>>,
     wake_rx: Option<UnixStream>,
     wake_tx: Option<UnixStream>,
     worker_tx: mpsc::Sender<ImageWorkerEvent>,
@@ -127,6 +131,8 @@ impl Default for HarnessImageCoordinator {
         Self {
             runs: BTreeMap::new(),
             records: Vec::new(),
+            workers: BTreeMap::new(),
+            cleanup: Vec::new(),
             wake_rx,
             wake_tx,
             worker_tx,
@@ -140,6 +146,29 @@ impl Default for HarnessImageCoordinator {
 impl HarnessImageCoordinator {
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
         self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    fn has_capacity(&mut self) -> bool {
+        self.cleanup.retain(|worker| !worker.is_finished());
+        let abandoned = self.workers.keys().filter(|id| !self.runs.contains_key(id)).count();
+        self.runs.len() + abandoned + self.cleanup.len() < MAX_IMAGE_GEN_RUNS
+    }
+
+    fn take_worker_event(&mut self) -> Option<ImageWorkerEvent> {
+        let event = self.worker_rx.try_recv().ok()?;
+        let (ImageWorkerEvent::Prepared { run_id, .. } | ImageWorkerEvent::Finalized { run_id, .. }) = &event;
+        self.workers.remove(run_id);
+        Some(event)
+    }
+
+    fn discard_staging(&mut self, staging: Option<PrivateStagingDir>) {
+        if let Some(staging) = staging
+            && let Ok(worker) = std::thread::Builder::new()
+                .name("image-gen-cleanup".into())
+                .spawn(move || drop(staging))
+        {
+            self.cleanup.push(worker);
+        }
     }
 
     fn wake_sender(&self) -> Option<UnixStream> {
@@ -174,6 +203,56 @@ impl HarnessImageCoordinator {
             .collect()
     }
 
+    pub(super) fn has_request(&self, id: &str) -> bool {
+        self.runs.values().any(|run| run.request_id == id)
+    }
+
+    fn cancel_matching(
+        &mut self,
+        predicate: impl Fn(&HarnessImageRun) -> bool,
+        reason: &str,
+        suppress_reply: bool,
+    ) -> (Vec<u64>, Vec<PeerReply>) {
+        let mut ids = Vec::new();
+        let mut replies = Vec::new();
+        for (&id, run) in &mut self.runs {
+            if !predicate(run) {
+                continue;
+            }
+            if run.outcome.is_some() || !run.cancel.cancel() {
+                run.reply_sent |= suppress_reply;
+                continue;
+            }
+            run.ready_to_finalize = false;
+            if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
+                harness.cancel_session(session);
+            }
+            run.outcome = Some(Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)));
+            if let Some(record) = run.record_for_outcome("cancelled", None) {
+                self.records.push(record);
+            }
+            if !suppress_reply && !run.reply_sent {
+                replies.push(reply_for_caller(
+                    run.peer_id,
+                    run.act.is_some(),
+                    Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)),
+                ));
+            }
+            run.reply_sent = true;
+            run.deadline = run.deadline.min(Instant::now() + DELETE_TIMEOUT);
+            ids.push(id);
+        }
+        (ids, replies)
+    }
+
+    pub(super) fn cancel_for_turn(&mut self, thread_id: &str, turn: u64, reason: &str) -> Vec<PeerReply> {
+        let (ids, replies) = self.cancel_matching(|run| run.matches_thread(thread_id, Some(turn)), reason, false);
+        if !ids.is_empty() {
+            wake_loop(&mut self.wake_tx);
+        }
+        replies
+    }
+
     pub(in crate::service) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.runs.values().any(|run| run.matches_thread(thread_id, None))
     }
@@ -198,15 +277,6 @@ fn wake_loop(wake: &mut Option<UnixStream>) {
     if let Some(stream) = wake.as_mut() {
         let _ = stream.write_all(&[1]);
     }
-}
-
-fn drop_staging_off_loop(staging: Option<PrivateStagingDir>) {
-    let Some(staging) = staging else {
-        return;
-    };
-    let _ = std::thread::Builder::new()
-        .name("image-gen-cleanup".into())
-        .spawn(move || drop(staging));
 }
 
 fn size_label(size: crate::image_gen::validate::SizeSpec) -> String {
@@ -279,7 +349,7 @@ impl Service {
         validated: ValidatedImageRequest,
         log: &mut Log,
     ) -> Result<String, ImageGenError> {
-        if self.titles.image_gen.runs.len() >= MAX_IMAGE_GEN_RUNS {
+        if !self.titles.image_gen.has_capacity() {
             return Err(ImageGenError::new(
                 ImageGenErrorKind::Refused,
                 "Too many image-generation runs are already in flight.",
@@ -319,7 +389,6 @@ impl Service {
         let store_dir = self
             .store_dir()
             .ok_or_else(|| ImageGenError::storage("Lever store directory is unavailable."))?;
-        let config = crate::settings::to_harness_config(&inst);
         let free_hosted_models = self.free_hosted_models_for(&target_id);
         let run_id = self.titles.image_gen.next_id;
         self.titles.image_gen.next_id += 1;
@@ -329,8 +398,10 @@ impl Service {
         let tx = self.titles.image_gen.worker_tx.clone();
         let mut wake = self.titles.image_gen.wake_sender();
         let build_prompt = spec.build_prompt;
+        let requested_backend = validated.backend;
+        let requested_provider = validated.provider.clone();
 
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("image-gen-prep".into())
             .spawn(move || {
                 let result = (|| -> Result<PreparedStaging, ImageGenError> {
@@ -368,19 +439,21 @@ impl Service {
             })
             .map_err(|_| ImageGenError::storage("Could not spawn image staging worker."))?;
 
+        self.titles.image_gen.workers.insert(run_id, worker);
         let _ = log.write(
             Event::Harness,
-            &format!("queued ephemeral {} image-generation run {request_id}", config.name),
+            &format!("queued ephemeral {} image-generation run {request_id}", inst.name),
         );
 
         let run = HarnessImageRun {
             peer_id,
             act,
             request_id: request_id.clone(),
-            instance_id: target_id,
+            instance: inst,
+            requested_backend,
+            requested_provider,
             native_tool: spec.native_tool,
             target_model: spec.model.to_string(),
-            config,
             free_hosted_models,
             prompt: String::new(),
             destination: None,
@@ -405,13 +478,37 @@ impl Service {
         Ok(request_id)
     }
 
+    fn image_destination_current(&mut self, id: u64) -> bool {
+        let Some(run) = self.titles.image_gen.runs.get(&id) else {
+            return false;
+        };
+        if run.outcome.is_some() || run.cancel.is_cancelled() || !self.settings_file_unchanged() {
+            return false;
+        }
+        let backend = run.requested_backend;
+        let provider = run.requested_provider.clone();
+        let target = self
+            .capabilities()
+            .resolve_image_target(backend, provider.as_deref(), None);
+        matches!(target, Ok(ResolvedImageTarget::Harness {instance, model, ..})
+            if self.titles.image_gen.runs.get(&id).is_some_and(|run|
+                *instance == run.instance && model == run.target_model))
+    }
+
     fn spawn_prepared_image_run(&mut self, id: u64, prepared: PreparedStaging, log: &mut Log) -> Option<PeerReply> {
+        let destination_current = self.image_destination_current(id);
         let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
-            drop_staging_off_loop(Some(prepared.staging));
+            self.titles.image_gen.discard_staging(Some(prepared.staging));
             return None;
         };
+        if !destination_current && run.outcome.is_none() {
+            run.outcome = Some(Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "The image destination changed. Request image generation again.",
+            )));
+        }
         if !matches!(run.phase, Phase::Preparing) || run.cancel.is_cancelled() || run.outcome.is_some() {
-            drop_staging_off_loop(Some(prepared.staging));
+            self.titles.image_gen.discard_staging(Some(prepared.staging));
             return self.settle_image_gen_run(id, Some(log));
         }
 
@@ -432,7 +529,7 @@ impl Service {
             ..HarnessLaunchOptions::default()
         };
 
-        let config = run.config.clone();
+        let config = crate::settings::to_harness_config(&run.instance);
         let request_id = run.request_id.clone();
         match self.harness_factory.spawn(&config, options) {
             Ok(harness) => {
@@ -441,7 +538,7 @@ impl Service {
                     &format!("started ephemeral {} image-generation run {request_id}", config.name),
                 );
                 let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
-                    drop_staging_off_loop(Some(prepared.staging));
+                    self.titles.image_gen.discard_staging(Some(prepared.staging));
                     let keep = self.active_harness_pids(None);
                     harness.kill_tree(&keep);
                     return None;
@@ -458,7 +555,7 @@ impl Service {
                 None
             }
             Err(_) => {
-                drop_staging_off_loop(Some(prepared.staging));
+                self.titles.image_gen.discard_staging(Some(prepared.staging));
                 if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
                     run.outcome = Some(Err(ImageGenError::provider(
                         "Could not start isolated image-generation harness.",
@@ -543,6 +640,13 @@ impl Service {
         else {
             return Vec::new();
         };
+        let selecting = events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::ModelSet { .. }));
+        let destination_current = !selecting || self.image_destination_current(id);
+        let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
+            return Vec::new();
+        };
         let mut sessions_to_ignore = Vec::new();
         for event in events {
             match event {
@@ -586,12 +690,21 @@ impl Service {
                         )));
                     }
                 }
-                HarnessEvent::ModelSet { model, .. } if matches!(run.phase, Phase::Model) => {
+                HarnessEvent::ModelSet { model, catalog, .. } if matches!(run.phase, Phase::Model) => {
                     if run.outcome.is_none() {
-                        if model == run.target_model {
+                        if !destination_current {
+                            run.outcome = Some(Err(ImageGenError::new(
+                                ImageGenErrorKind::Refused,
+                                "The image destination changed. Request image generation again.",
+                            )));
+                        } else if model == run.target_model
+                            && catalog.and_then(|c| c.default_model).as_ref() == Some(&model)
+                        {
                             Self::send_image_gen_prompt(run);
                         } else {
-                            run.outcome = Some(Err(ImageGenError::provider("The Harness selected a different Model.")));
+                            run.outcome = Some(Err(ImageGenError::provider(
+                                "The Harness did not confirm the requested Model.",
+                            )));
                         }
                     }
                 }
@@ -716,7 +829,7 @@ impl Service {
                 _ => {}
             }
         }
-        let instance_id = run.instance_id.clone();
+        let instance_id = run.instance.id.clone();
         for session in sessions_to_ignore {
             self.ignore_session(&instance_id, &session, "image-generation", log);
         }
@@ -752,7 +865,7 @@ impl Service {
         let answer_text = std::mem::take(&mut run.answer_text);
         let brain_session = run.brain_session.clone();
         let request_id = run.request_id.clone();
-        let instance_id = run.instance_id.clone();
+        let instance_id = run.instance.id.clone();
         let model = run.target_model.clone();
 
         let spawned = std::thread::Builder::new()
@@ -788,7 +901,9 @@ impl Service {
                 let _ = tx.send(ImageWorkerEvent::Finalized { run_id: id, result });
                 wake_loop(&mut wake);
             });
-        if spawned.is_err() {
+        if let Ok(worker) = spawned {
+            self.titles.image_gen.workers.insert(id, worker);
+        } else {
             if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
                 run.outcome = Some(Err(ImageGenError::storage(
                     "Could not spawn image finalization worker.",
@@ -840,7 +955,7 @@ impl Service {
             harness.prepare_stop();
             harness.kill_tree(&keep);
         }
-        drop_staging_off_loop(run.staging.take());
+        self.titles.image_gen.discard_staging(run.staging.take());
         let outcome = run
             .outcome
             .take()
@@ -853,7 +968,7 @@ impl Service {
         let is_mcp = run.act.is_some();
         let peer_id = run.peer_id;
         let reply_sent = run.reply_sent;
-        let instance_id = run.instance_id.clone();
+        let instance_id = run.instance.id.clone();
         let request_id = run.request_id.clone();
         if let Some(log) = log {
             match &outcome {
@@ -894,45 +1009,8 @@ impl Service {
         suppress_reply: bool,
         mut log: Option<&mut Log>,
     ) -> Vec<PeerReply> {
-        let ids: Vec<u64> = self
-            .titles
-            .image_gen
-            .runs
-            .iter()
-            .filter(|(_, run)| predicate(run))
-            .map(|(id, _)| *id)
-            .collect();
-        let mut replies = Vec::new();
+        let (ids, mut replies) = self.titles.image_gen.cancel_matching(predicate, reason, suppress_reply);
         for id in ids {
-            let mut record = None;
-            if let Some(run) = self.titles.image_gen.runs.get_mut(&id) {
-                if run.outcome.is_some() || !run.cancel.cancel() {
-                    run.reply_sent |= suppress_reply;
-                    continue;
-                }
-                run.ready_to_finalize = false;
-                if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
-                    harness.cancel_session(session);
-                }
-                if run.outcome.is_none() {
-                    run.outcome = Some(Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)));
-                }
-                record = run.record_for_outcome("cancelled", None);
-                if suppress_reply {
-                    run.reply_sent = true;
-                } else if !run.reply_sent {
-                    run.reply_sent = true;
-                    replies.push(reply_for_caller(
-                        run.peer_id,
-                        run.act.is_some(),
-                        Err(ImageGenError::new(ImageGenErrorKind::Cancelled, reason)),
-                    ));
-                }
-                run.deadline = run.deadline.min(Instant::now() + DELETE_TIMEOUT);
-            }
-            if let Some(record) = record {
-                self.titles.image_gen.records.push(record);
-            }
             if let Some(reply) = self.settle_image_gen_run(id, log.as_deref_mut()) {
                 replies.push(reply);
             }
@@ -950,10 +1028,6 @@ impl Service {
         let accepted = !replies.is_empty();
         self.reply_later_all(replies);
         accepted
-    }
-
-    pub(in crate::service) fn has_native_image_request(&self, id: &str) -> bool {
-        self.titles.image_gen.runs.values().any(|run| run.request_id == id)
     }
 
     pub(in crate::service) fn cancel_native_images(
@@ -1012,7 +1086,7 @@ impl Service {
     pub(in crate::service) fn process_image_gen_runs(&mut self, log: &mut Log) -> Vec<PeerReply> {
         self.titles.image_gen.drain_wake();
         let mut replies = Vec::new();
-        while let Ok(event) = self.titles.image_gen.worker_rx.try_recv() {
+        while let Some(event) = self.titles.image_gen.take_worker_event() {
             match event {
                 ImageWorkerEvent::Prepared { run_id, result } => match result {
                     Ok(prepared) => {
@@ -1092,5 +1166,42 @@ impl Service {
             }
             drop(run.staging.take());
         }
+        let images = &mut self.titles.image_gen;
+        for worker in std::mem::take(&mut images.workers)
+            .into_values()
+            .chain(images.cleanup.drain(..))
+        {
+            let _ = worker.join();
+        }
+        while images.worker_rx.try_recv().is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_preparations_still_count_until_the_loop_collects_their_results() {
+        let mut images = HarnessImageCoordinator::default();
+        for run_id in 1..=MAX_IMAGE_GEN_RUNS as u64 {
+            let tx = images.worker_tx.clone();
+            let worker = std::thread::spawn(move || {
+                tx.send(ImageWorkerEvent::Prepared {
+                    run_id,
+                    result: Err(ImageGenError::cancelled()),
+                })
+                .unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !worker.is_finished() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            images.workers.insert(run_id, worker);
+        }
+        assert!(!images.has_capacity());
+        assert!(images.take_worker_event().is_some());
+        assert!(images.has_capacity());
     }
 }

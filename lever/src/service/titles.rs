@@ -146,6 +146,19 @@ impl TitleCoordinator {
         pids
     }
 
+    pub(super) fn has_native_image_request(&self, id: &str) -> bool {
+        self.image_gen.has_request(id)
+    }
+
+    pub(super) fn cancel_turn_images(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        reason: &str,
+    ) -> Vec<super::wire::PeerReply> {
+        self.image_gen.cancel_for_turn(thread_id, turn, reason)
+    }
+
     pub(super) fn has_image_work_for_thread(&self, thread_id: &str) -> bool {
         self.image_gen.has_work_for_thread(thread_id)
     }

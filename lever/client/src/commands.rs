@@ -324,8 +324,7 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
     };
     let endpoint = expected
         .as_ref()
-        .map(|p| format!(" · {}", plain(&p.base_url)))
-        .unwrap_or_default();
+        .map_or_default(|p| format!(" · {}", plain(&p.base_url)));
     eprintln!(
         "Generating image via {} ({}) · {}{endpoint}",
         plain(&target.name),

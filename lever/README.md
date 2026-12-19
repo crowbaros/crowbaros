@@ -1924,13 +1924,15 @@ Then select it for image generation.
   non-symlink, single-link (`nlink == 1`) regular file inside that session's
   private `.gemini/antigravity-cli/brain/<session-id>/` directory (or
   `output/` for scripted test harnesses), and removes the staging directory
-  without symlink-following `chmod`. Because `agy acp` does not advertise ACP
-  `session/delete` and runs under the person's account without a mount
-  namespace, the Antigravity adapter fails closed on unverified versions, extra
-  CLI flags, unverified model overrides, or disallowed environment overrides,
-  redirects `--gemini-dir`, `HOME`, and `XDG_*` into the private staging
-  directory (sharing only desktop Secret Service sign-in via
-  `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`), passes
+  without symlink-following `chmod`. Lever requires Linux Landlock ABI 3 or
+  later to restrict reads to staging and runtime dependencies, execution
+  to the Harness and loader, and file creation, writes and truncation to
+  the run's runtime and output directories. Staged references stay read-only.
+  The Harness retains network access and receives the desktop D-Bus address
+  and runtime directory for Secret Service sign-in. The Antigravity adapter
+  refuses unverified versions, extra CLI flags, unverified Model overrides
+  and environment overrides. It redirects `--gemini-dir`, `HOME`, and XDG
+  data, cache and configuration into the private staging directory, passes
   `--disable-telemetry --sandbox --include-default-customizations=false` with a
   restricted `--agent` (`mainAgent: true`, `excludeDefaultComponents: true`,
   `inheritCustomizations: false`, `subagent: false`,
@@ -1938,7 +1940,8 @@ Then select it for image generation.
   `settings.json` denying `command(*)`, `mcp(*)`, `read_url(*)`,
   `execute_url(*)`, and `download_url(*)` and disabling non-workspace access,
   marks the ephemeral session ignored in Lever's store, and removes the staging
-  directory on completion, error, timeout, or Stop.
+  directory on completion, error, timeout, or Stop. The verified CLI lacks
+  ACP session deletion. See the [live generation and edit check](../docs/development/lever-antigravity-images-2026-12-19.md).
 - **In-thread native deferral.** When a thread runs on an image-capable
   harness instance that is itself the active `image_generation` backend, Lever
   omits `generate_image` from that thread's MCP tool list and refuses

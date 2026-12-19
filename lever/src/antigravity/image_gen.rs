@@ -64,6 +64,7 @@ pub(crate) fn supported(instance: &HarnessInstanceConfig, version: Option<&str>)
         && allowed_args(&instance.args)
         && instance.env.is_empty()
         && instance.sensitive_env.is_empty()
+        && crate::sys::image_confinement_available()
 }
 
 fn sanitize_brief_fence(text: &str) -> String {
@@ -230,6 +231,19 @@ fn build_isolated_command(
         }
     }
 
+    crate::sys::confine_image_command(
+        &mut cmd,
+        &session.staging_dir,
+        &[
+            &home,
+            &gemini_dir,
+            &xdg_config,
+            &xdg_cache,
+            &xdg_data,
+            &session.output_dir,
+        ],
+    )
+    .map_err(|_| refused("Isolated image generation requires Linux Landlock with file truncation protection."))?;
     Ok((resolved_config, cmd, home))
 }
 
