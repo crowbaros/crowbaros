@@ -366,7 +366,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
 ## Generating and editing images
 
-Use `crowbar-agent capability-status` to see the selected image generator,
+Use `crowbar-agent capability-status` (also `crowbar-agent capabilities`)
+to see the selected image generator,
 configured Providers and any reason generation is unavailable. Choose a
 Provider and Model in Lever Settings or pass `--provider` and `--model` for
 one request. Off blocks requests even with an override.
@@ -380,7 +381,8 @@ These commands run without a chat thread. Before sending, the terminal
 shows the destination and the reference paths. Each `--reference` shares
 one local image with that destination. Use up to four. `--output` must
 name a new file. Omit it to let Lever keep the image in private storage.
-Press Ctrl-C to cancel. Use `--json` for machine-readable results on
+Press Ctrl-C to request cancellation. The image may already be saved if
+publication has started. Use `--json` for machine-readable results on
 standard output. See [Lever's image contract](../README.md#generate-image-and-cancel-capability)
 for size presets, limits and result fields.
 

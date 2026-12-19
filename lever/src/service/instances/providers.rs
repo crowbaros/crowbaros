@@ -493,6 +493,9 @@ impl<'a> Capabilities<'a> {
             .or(pinned_model)
             .unwrap_or_else(|| provider_cfg.effective_default_model());
         let model = validate::validate_model_id(chosen_model)?;
+        if provider_cfg.kind == crowbar_protocol::lever::ProviderKind::GoogleGemini {
+            crate::image_gen::gemini_model_id(&model)?;
+        }
         let base_url =
             validate::validate_base_url(provider_cfg.effective_base_url(), provider_cfg.allow_insecure_http)?;
 

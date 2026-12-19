@@ -58,7 +58,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
                                               show or set how new threads start
        crowbar-agent login [--harness ID]     sign in to a harness instance
-       crowbar-agent capabilities [--json]    show specialized capability status
+       crowbar-agent capability-status [--json]    show specialized capability status
        crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
                      [--size S] [--output PATH] [--provider ID] [--model M]
                      [--json] \"<prompt>\"    generate or edit an image directly

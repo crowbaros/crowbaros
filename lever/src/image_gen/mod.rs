@@ -7,6 +7,7 @@ pub(crate) mod validate;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use gemini::model_id as gemini_model_id;
 pub(crate) use http::{CancelHandle, HttpTimeouts};
 pub(crate) use validate::{ValidatedImageRequest, validate_request};
 

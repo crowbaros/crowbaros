@@ -97,7 +97,7 @@ struct ResponseInlineData {
     data: Option<String>,
 }
 
-fn endpoint_url(base_url: &str, model: &str) -> Result<String, ImageGenError> {
+pub(crate) fn model_id(model: &str) -> Result<&str, ImageGenError> {
     let model = model.strip_prefix("models/").unwrap_or(model);
     if matches!(model, "" | "." | "..")
         || !model
@@ -108,6 +108,11 @@ fn endpoint_url(base_url: &str, model: &str) -> Result<String, ImageGenError> {
             "Use a Gemini Model ID such as gemini-2.5-flash-image, optionally prefixed with models/.",
         ));
     }
+    Ok(model)
+}
+
+fn endpoint_url(base_url: &str, model: &str) -> Result<String, ImageGenError> {
+    let model = model_id(model)?;
     let base = base_url.trim_end_matches('/');
     Ok(if base.ends_with("/v1beta") || base.ends_with("/v1") {
         format!("{base}/models/{model}:generateContent")

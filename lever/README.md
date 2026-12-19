@@ -1924,7 +1924,9 @@ on another Provider.
   mode `0700` and publishes with mode `0600` without replacing another file.
   Without a path Lever chooses a name in its private `generated-images`
   folder. Images must decode within 8,192 pixels per side and 33,554,432
-  pixels in total. Output is limited to 20 MiB.
+  pixels in total. The decoder also has a 128 MiB allocation limit, so
+  a high bit depth image can exceed the budget below those dimensions.
+  Output is limited to 20 MiB.
 - To cancel from another connection, give the original call a unique
   `request_id` of 1–64 ASCII letters, digits, underscores, hyphens or dots,
   with no leading dot. Send `cancel-capability` with that ID. Disconnecting

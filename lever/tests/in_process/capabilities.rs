@@ -1176,3 +1176,37 @@ fn a_settings_edit_awaiting_reload_prevents_generation_on_the_old_destination() 
     assert_eq!(keyring.read_calls.load(Ordering::SeqCst), 0);
     assert!(!dir.0.join("generated-images").exists());
 }
+
+#[test]
+fn invalid_gemini_model_stops_before_reading_a_reference_or_key() {
+    let dir = TempDir::new();
+    let mut settings = LeverSettings::default();
+    let provider = ProviderConfig {
+        id: "paint".into(),
+        name: "Paint".into(),
+        kind: ProviderKind::GoogleGemini,
+        base_url: Some("http://127.0.0.1:1".into()),
+        api_key_secret: Some("API_KEY".into()),
+        default_model: None,
+        models: Vec::new(),
+        enabled: true,
+        allow_insecure_http: false,
+    };
+    let keys = SpyKeyring::unlocked();
+    keys.seed(&provider, "fixture-only");
+    settings.providers.push(provider);
+    let (mut service, mut log) = build_service(&dir, settings, keys.clone());
+    assert_eq!(
+        ask_capability_status(&mut service, &mut log, 1)["image_generation"]["state"],
+        "ready"
+    );
+    for model in ["org/model", "models/", "a b", "models/.."] {
+        let req =
+            json!({"op":"generate-image","model":model,"prompt":"Lake","reference_images":[dir.0.join("missing.png")]});
+        let result = service.handle_request(2, true, false, &req, &mut log);
+        let error = result.reply.expect("invalid Model rejected before worker submission");
+        assert_eq!(error["code"], "invalid-request", "{error}");
+        assert!(error["message"].as_str().unwrap().contains("Gemini Model"));
+    }
+    assert_eq!(keys.read_count(), 0);
+}
