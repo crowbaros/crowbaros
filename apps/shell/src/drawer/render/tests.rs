@@ -1692,7 +1692,7 @@ fn a_harness_stays_under_the_pointer_when_its_neighbors_models_arrive() {
             settings.bottom() <= panel.bottom() && panel.bottom() <= picker.top() - px(40.),
             "{width} × {height} {kind} {settings:?} {picker:?}"
         );
-        if height == 960. {
+        if height >= 960. {
             let last = control(win, "picker-model:example-10");
             assert!(last.bottom() <= lists.bottom() - px(8.), "{last:?} {lists:?}");
         }
