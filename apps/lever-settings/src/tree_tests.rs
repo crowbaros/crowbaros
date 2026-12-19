@@ -2883,3 +2883,52 @@ fn provider_choices_identify_a_disabled_pin_without_offering_it_as_a_target(cx: 
     assert_eq!(pin.selected, Some(true));
     assert!(pin.disabled);
 }
+
+#[gpui::test]
+fn a_key_clear_for_the_old_address_cannot_disable_auth_at_the_new_one(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-configured", cx);
+    click(window, Role::Button, "Clear API key");
+    window.update(|_, cx| {
+        view.read(cx).provider_base_url_input.clone().update(cx, |i, cx| {
+            i.set_text("https://images.example.org", cx);
+        });
+    });
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Button, "Clear API key")
+            .unwrap()
+            .disabled
+    );
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        let provider = v.providers.selected_status().unwrap();
+        assert_eq!(provider.base_url, "https://images.example.org");
+        assert_eq!(provider.key_status, crowbar_protocol::lever::ProviderKeyStatus::NotSet);
+        assert!(provider.api_key_secret.is_some());
+    });
+}
+
+#[gpui::test]
+fn a_pinned_harness_outside_the_enabled_list_keeps_its_selection(cx: &mut TestAppContext) {
+    let (view, window) = open("capabilities-harness", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let image = &mut status.image_generation;
+            image.harnesses.clear();
+            image.state = crowbar_protocol::lever::CapabilityAvailability::Unavailable;
+            image.resolved = None;
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let pin = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::RadioButton && c.selected == Some(true))
+        .unwrap();
+    assert!(pin.disabled && pin.name.to_lowercase().contains("antigravity"));
+}

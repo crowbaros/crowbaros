@@ -425,7 +425,7 @@ pub(crate) fn render(
             "Clear API key",
             false,
             false,
-            can_save && key_status == ProviderKeyStatus::Set && !state.secret_clear,
+            can_save && !new_address && key_status == ProviderKeyStatus::Set && !state.secret_clear,
             WidgetCtx::new(&clear, clear.is_focused(window), palette),
             view.action_cb(cx, |this, w, cx| {
                 this.providers.secret_clear = true;

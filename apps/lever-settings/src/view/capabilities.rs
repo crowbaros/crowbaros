@@ -40,6 +40,12 @@ pub(crate) fn render(
             true,
         ));
     }
+    if let CapabilityTarget::Harness { instance } = &configured
+        && !image.harnesses.iter().any(|h| &h.instance == instance)
+    {
+        let name = view.state.instance(instance).map_or(instance, |h| &h.config.name);
+        choices.push((format!("Harness · {name} (unavailable)"), configured.clone(), false));
+    }
     for p in &image.providers {
         let pinned = match &configured {
             CapabilityTarget::Provider { provider, model } if provider == &p.id => model.as_ref(),

@@ -282,6 +282,7 @@ impl LeverSettingsView {
         let mut pending = !self.provider_secret_input.read(cx).is_empty();
         let address_changed = draft.base_url.as_deref() != Some(base);
         if address_changed {
+            state.secret_clear = false;
             draft.allow_insecure_http = false;
             draft.base_url = Some(base.into());
             if draft.requires_secret() {
