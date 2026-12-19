@@ -98,6 +98,48 @@ fn a_turn_keeps_the_net_edits_and_no_binary_contents() {
 }
 
 #[test]
+fn watcher_startup_and_cleanup_do_not_count_as_project_edits() {
+    let p = Project::new();
+    let scratch = format!("claude-{}", crate::sys::current_uid());
+    let empty = p.capture();
+    for id in ["0123456789ab", "fedcba987654"] {
+        p.write(&format!("{scratch}/fswatch-probe-{id}/probe"), "x");
+    }
+    let started = compare(empty, p.capture());
+    assert!(!started.incomplete && started.files.is_empty());
+    let before = p.capture();
+    fs::remove_dir_all(p.root.join(scratch)).unwrap();
+    let finished = compare(before, p.capture());
+    assert!(!finished.incomplete && finished.files.is_empty());
+}
+
+#[test]
+fn files_alongside_a_watcher_probe_and_similar_names_still_have_diffs() {
+    let p = Project::new();
+    let scratch = format!("tmp/claude-{}", crate::sys::current_uid());
+    let probe = format!("{scratch}/fswatch-probe-abcdef012345");
+    let mut files = vec![
+        format!("{probe}/notes"),
+        format!("{scratch}/fswatch-probe-123/probe"),
+        format!("{scratch}/fswatch-probe-abcdef01234g/probe"),
+        format!("{scratch}/fswatch-probe-abcdef0123456/probe"),
+        "src/fswatch-probe-abcdef012345/probe".into(),
+        "fswatch-probe-notes.txt".into(),
+    ];
+    files.sort();
+    p.write(&format!("{probe}/probe"), "x");
+    let before = p.capture();
+    fs::remove_file(p.root.join(&probe).join("probe")).unwrap();
+    for path in &files {
+        p.write(path, "kept");
+    }
+    let result = compare(before, p.capture());
+    assert!(!result.incomplete);
+    let changed = result.files.iter().map(|(file, _)| &file.path).collect::<Vec<_>>();
+    assert_eq!(changed, files.iter().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched() {
     let p = Project::new();
     let repo = Repository::init(&p.root).unwrap();

@@ -177,6 +177,27 @@ fn unavailable() -> ProjectError {
     ProjectError::Filesystem("The project could not be read completely.".into())
 }
 
+fn is_watcher_probe(path: &Path) -> bool {
+    if !path.ends_with("probe") {
+        return false;
+    }
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Some(nonce) = dir
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|s| s.strip_prefix("fswatch-probe-"))
+    else {
+        return false;
+    };
+    nonce.len() == 12
+        && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && dir
+            .parent()
+            .is_some_and(|root| root.ends_with(format!("claude-{}", crate::sys::current_uid())))
+}
+
 fn is_text(text: &str) -> bool {
     !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
@@ -302,6 +323,9 @@ impl Scan<'_> {
                 self.visit(&child, full, depth + 1)?;
             }
             FileType::RegularFile if stat.st_nlink == 1 => {
+                if is_watcher_probe(full) {
+                    return Ok(true);
+                }
                 let (file, meta) = open_entry(dir, name, READ_FILE, &stat)?;
                 let len = usize::try_from(meta.len()).map_err(|_| unavailable())?;
                 if len > MAX_FILE || len > MAX_READ - self.read {
