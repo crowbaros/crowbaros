@@ -163,7 +163,7 @@ struct Submission;
 impl Submission {
     fn reserve() -> Result<Self, String> {
         ACTIVE_SUBMISSIONS
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
             .map(|_| Self)
             .map_err(|_| "Finish an open quote before asking again.".to_owned())
     }

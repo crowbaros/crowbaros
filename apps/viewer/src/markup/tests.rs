@@ -62,3 +62,105 @@ fn saving_a_copy_refuses_existing_files_links_and_special_files() {
     }
     assert_eq!(std::fs::read(source).unwrap(), b"source");
 }
+
+#[test]
+fn selection_uses_the_original_page_coordinates_and_only_the_flattened_pixels() {
+    let source = RgbaImage::from_pixel(64, 48, image::Rgba([26, 170, 96, 255]));
+    let mut request = quote::document(
+        "com.crowbaros.Viewer",
+        Some(Path::new("/work/report.pdf")),
+        None,
+        Some(8),
+    )
+    .unwrap();
+    let raster = Raster::new(64, 48, source.into_raw()).unwrap();
+    let mut m = Markup::new(raster, request.clone(), true).unwrap();
+    m.editor.document.picture.crop = PixelRect {
+        x: 10,
+        y: 4,
+        width: 50,
+        height: 40,
+    };
+    m.region = Some(Region {
+        start: (18., 16.),
+        end: (3., 2.),
+    });
+    let mut picture = m.editor.picture().clone();
+    picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(9., 3.),
+        end: Pt::from_xy(32., 24.),
+        color: 0x000000,
+        width: 2.,
+    });
+    picture.crop = m.selection().unwrap();
+    request = visual_quote(request, picture).unwrap();
+    let QuoteRequest::Submit { text, images, metadata } = request;
+    assert_eq!(text.as_deref(), Some("/work/report.pdf"));
+    assert_eq!(metadata.page, Some(8));
+    assert_eq!(
+        metadata.region,
+        Some(QuoteRegion {
+            x: 13,
+            y: 6,
+            width: 15,
+            height: 14
+        })
+    );
+    let expected = RgbaImage::from_pixel(15, 14, image::Rgba([0, 0, 0, 255]));
+    assert_eq!(images, [quote::png(&expected, "Viewer selection").unwrap()]);
+}
+
+#[gpui::test]
+fn area_selection_can_be_adjusted_from_the_keyboard_and_empty_gestures_do_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.png");
+    image::RgbaImage::new(160, 120).save(&path).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-l");
+    win.run_until_parked();
+    let center = win.update(|w, _| {
+        let c = canvas(w).center;
+        point(px(c.x), px(c.y))
+    });
+    for pos in [point(px(10.), px(165.)), center] {
+        win.simulate_click(pos, Default::default());
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            let view = v.markup.as_ref().unwrap();
+            assert!(view.lasso && view.region.is_none() && !view.selecting);
+            assert!(!v.busy && v.status.is_empty());
+        });
+    }
+    win.simulate_keystrokes("right shift-down");
+    win.simulate_mouse_up(center, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let view = v.markup.as_ref().unwrap();
+        assert_eq!(
+            view.selection(),
+            Some(PixelRect {
+                x: 41,
+                y: 30,
+                width: 80,
+                height: 61
+            })
+        );
+        assert!(!v.busy && v.status.is_empty());
+    });
+    win.simulate_keystrokes("escape");
+    for tool in crowbar_markup::TOOLS {
+        win.simulate_keystrokes(tool.details().1);
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            let view = v.markup.as_ref().unwrap();
+            assert_eq!(view.editor.tool, tool);
+            assert!(!view.lasso && view.region.is_none());
+        });
+    }
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(viewer.read_with(win, |v, _| v.markup.is_none()));
+}
