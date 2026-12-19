@@ -532,6 +532,47 @@ fn disabling_images_while_preparing_the_brief_prevents_a_harness_launch() {
 }
 
 #[test]
+fn exiting_with_a_completed_prompt_leaves_the_reply_to_the_publication_worker() {
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+    let output = rig.dir.0.join("kite.png");
+    let request = json!({
+        "op": "generate-image", "request_id": "leaving", "prompt": "A paper kite", "output_path": output
+    });
+    assert!(rig.person(71, request).is_none());
+    let (run, staging, folder, _) = rig.latest_image_run();
+    rig.drive_image_run_to_prompt(&run, "last-prompt");
+    let png = sample_png(18, 12);
+    fs::write(folder.join("kite.png"), &png).unwrap();
+    rig.generated(&run);
+    rig.harness.push_events([
+        HarnessEvent::PromptFinished {
+            thread_id: run.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+        HarnessEvent::Exited,
+    ]);
+    rig.harness.mark_exited(&run);
+
+    let mut replies = rig.wake_replies();
+    if replies.is_empty() {
+        replies.push((71, rig.wait_for_peer_reply(71)));
+    }
+    Rig::wait_for_staging_removed(&staging);
+    replies.extend(rig.wake_replies());
+    let [(peer, reply)] = replies.as_slice() else {
+        panic!("expected one reply, got {replies:?}");
+    };
+    assert_eq!(*peer, 71);
+    assert_eq!(reply["reply"], "generated-image", "{reply}");
+    assert_eq!(reply["request_id"], "leaving");
+    assert_eq!(reply["provider"], "builtin-antigravity");
+    assert_eq!(reply["model"], "gemini-4-neon");
+    assert_eq!(fs::read(output).unwrap(), png);
+    assert_eq!(rig.thread_count(), 0);
+}
+
+#[test]
 fn person_socket_ephemeral_run_validates_publishes_cleans_up_and_writes_zero_threads() {
     let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
 

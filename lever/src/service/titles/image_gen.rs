@@ -1183,7 +1183,7 @@ impl Service {
                 continue;
             };
             let now = Instant::now();
-            if gone {
+            if gone && run.harness.is_some() {
                 run.disconnected();
             } else if matches!(run.phase, Phase::Deleting) && now >= run.deadline {
                 run.session = None;

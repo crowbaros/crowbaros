@@ -105,7 +105,7 @@ impl PrivateStagingDir {
         }
         allowed_parents.push(PathBuf::from("output"));
 
-        let reported = extract_reported_paths(answer_text);
+        let reported = extract_reported_paths(answer_text)?;
         let candidates = if !reported.is_empty() {
             reported
         } else {
@@ -256,7 +256,7 @@ fn is_safe_session_segment(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn extract_reported_paths(answer_text: &str) -> Vec<PathBuf> {
+fn extract_reported_paths(answer_text: &str) -> Result<Vec<PathBuf>, ImageGenError> {
     let mut paths = Vec::new();
     for line in answer_text.lines() {
         let trimmed = line.trim();
@@ -266,12 +266,13 @@ fn extract_reported_paths(answer_text: &str) -> Vec<PathBuf> {
             .map(str::trim);
         if let Some(raw) = rest {
             let cleaned = raw.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '<' | '>'));
-            if !cleaned.is_empty() && !cleaned.chars().any(char::is_control) {
-                paths.push(PathBuf::from(cleaned));
+            if cleaned.is_empty() || cleaned.chars().any(char::is_control) {
+                return Err(ImageGenError::provider("The Harness reported an invalid image path."));
             }
+            paths.push(PathBuf::from(cleaned));
         }
     }
-    paths
+    Ok(paths)
 }
 
 pub(crate) fn is_expected_native_image_act(
@@ -477,6 +478,13 @@ mod tests {
         let cancel = CancelHandle::new();
         let got = stage.extract_generated_image("", Some("current"), &cancel).unwrap();
         assert_eq!(got.bytes, png);
+        for malformed in ["IMAGE_PATH:", "image_path: <>", "IMAGE_PATH: image\0.png"] {
+            assert!(
+                stage
+                    .extract_generated_image(malformed, Some("current"), &cancel)
+                    .is_err()
+            );
+        }
         let reported = format!("IMAGE_PATH: {}", session.join("01-partial.png").display());
         assert!(
             stage
