@@ -312,7 +312,7 @@ impl LeverBackend for GalleryBackend {
                     allow_insecure_http: provider.allow_insecure_http,
                 });
             }
-            ClientRequest::UpdateProvider { provider } => {
+            ClientRequest::UpdateProvider { provider, .. } => {
                 if let Some(existing) = image.providers.iter_mut().find(|p| p.id == provider.id) {
                     if existing.base_url != provider.effective_base_url() {
                         existing.key_status = ProviderKeyStatus::NotSet;
@@ -334,7 +334,7 @@ impl LeverBackend for GalleryBackend {
                     }
                 }
             }
-            ClientRequest::RemoveProvider { id } => {
+            ClientRequest::RemoveProvider { id, .. } => {
                 image.providers.retain(|p| p.id != id);
                 if image.configured.provider() == Some(&id) {
                     image.configured = CapabilityTarget::Off;
@@ -347,7 +347,7 @@ impl LeverBackend for GalleryBackend {
                         .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
                 }
             }
-            ClientRequest::RemoveProviderSecret { provider } => {
+            ClientRequest::RemoveProviderSecret { provider, .. } => {
                 if let Some(p) = image.providers.iter_mut().find(|p| p.id == provider) {
                     if ProviderSettingsState::from_wire(p).requires_secret() {
                         p.key_status = ProviderKeyStatus::NotSet;

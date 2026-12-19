@@ -182,7 +182,13 @@ impl Service {
         {
             return outcome;
         }
-        if capability_settings && writes_settings && !self.settings_file_unchanged() {
+        if capability_settings
+            && writes_settings
+            && (!self.settings_file_unchanged()
+                || request
+                    .as_ref()
+                    .is_ok_and(|request| !self.capabilities().matches_edit(request)))
+        {
             return error_outcome(
                 ErrorCode::Refused,
                 "Lever settings changed. Check the current settings before trying again.",
@@ -423,14 +429,14 @@ impl Service {
             ClientRequest::AddProvider { provider, api_key } => {
                 self.capabilities().handle_add_provider(peer_id, provider, api_key, log)
             }
-            ClientRequest::UpdateProvider { provider } => {
+            ClientRequest::UpdateProvider { provider, .. } => {
                 self.capabilities().handle_update_provider(peer_id, provider, log)
             }
-            ClientRequest::RemoveProvider { id } => self.capabilities().handle_remove_provider(peer_id, &id, log),
-            ClientRequest::SetProviderSecret { provider, value } => self
+            ClientRequest::RemoveProvider { id, .. } => self.capabilities().handle_remove_provider(peer_id, &id, log),
+            ClientRequest::SetProviderSecret { provider, value, .. } => self
                 .capabilities()
                 .handle_set_provider_secret(peer_id, &provider, value),
-            ClientRequest::RemoveProviderSecret { provider } => {
+            ClientRequest::RemoveProviderSecret { provider, .. } => {
                 self.capabilities().handle_remove_provider_secret(peer_id, &provider)
             }
             ClientRequest::SetCapabilities { capabilities } => {

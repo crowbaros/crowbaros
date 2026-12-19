@@ -144,20 +144,38 @@ pub(crate) trait LeverBackend: Send + Sync {
     ) -> Result<CapabilityStatus, BackendError> {
         self.capability_request(ClientRequest::AddProvider { provider, api_key })
     }
-    fn update_provider(&self, provider: ProviderConfig) -> Result<CapabilityStatus, BackendError> {
-        self.capability_request(ClientRequest::UpdateProvider { provider })
+    fn update_provider(
+        &self,
+        provider: ProviderConfig,
+        expected: &ProviderConfig,
+    ) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::UpdateProvider {
+            provider,
+            expected: Some(Box::new(expected.clone())),
+        })
     }
-    fn remove_provider(&self, id: &str) -> Result<CapabilityStatus, BackendError> {
-        self.capability_request(ClientRequest::RemoveProvider { id: id.into() })
+    fn remove_provider(&self, expected: &ProviderConfig) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::RemoveProvider {
+            id: expected.id.clone(),
+            expected: Some(Box::new(expected.clone())),
+        })
     }
-    fn set_provider_secret(&self, id: &str, value: SecretValue) -> Result<CapabilityStatus, BackendError> {
+    fn set_provider_secret(
+        &self,
+        expected: &ProviderConfig,
+        value: SecretValue,
+    ) -> Result<CapabilityStatus, BackendError> {
         self.capability_request(ClientRequest::SetProviderSecret {
-            provider: id.into(),
+            provider: expected.id.clone(),
+            expected: Some(Box::new(expected.clone())),
             value,
         })
     }
-    fn remove_provider_secret(&self, id: &str) -> Result<CapabilityStatus, BackendError> {
-        self.capability_request(ClientRequest::RemoveProviderSecret { provider: id.into() })
+    fn remove_provider_secret(&self, expected: &ProviderConfig) -> Result<CapabilityStatus, BackendError> {
+        self.capability_request(ClientRequest::RemoveProviderSecret {
+            provider: expected.id.clone(),
+            expected: Some(Box::new(expected.clone())),
+        })
     }
     fn set_capabilities(&self, capabilities: CapabilitySettings) -> Result<CapabilityStatus, BackendError> {
         self.capability_request(ClientRequest::SetCapabilities { capabilities })
@@ -1296,21 +1314,23 @@ mod tests {
                         matches!(request, ClientRequest::AddProvider {provider, api_key:Some(value)} if provider == expected_provider && value.as_str() == "placeholder")
                     ),
                     2 => assert!(
-                        matches!(request, ClientRequest::UpdateProvider {provider} if provider == expected_provider)
+                        matches!(request, ClientRequest::UpdateProvider {provider, expected} if provider == expected_provider && expected.as_deref() == Some(&expected_provider))
                     ),
                     3 => assert_eq!(
                         request,
                         ClientRequest::RemoveProvider {
-                            id: "openai-images".into()
+                            id: "openai-images".into(),
+                            expected: Some(Box::new(expected_provider.clone()))
                         }
                     ),
                     4 => assert!(
-                        matches!(request, ClientRequest::SetProviderSecret { provider, value } if provider == "openai-images" && value.as_str() == "replacement")
+                        matches!(request, ClientRequest::SetProviderSecret { provider, value, expected } if provider == "openai-images" && expected.as_deref() == Some(&expected_provider) && value.as_str() == "replacement")
                     ),
                     5 => assert_eq!(
                         request,
                         ClientRequest::RemoveProviderSecret {
-                            provider: "openai-images".into()
+                            provider: "openai-images".into(),
+                            expected: Some(Box::new(expected_provider.clone()))
                         }
                     ),
                     6 => assert!(
@@ -1330,12 +1350,12 @@ mod tests {
         backend
             .add_provider(provider.clone(), Some(SecretValue::new("placeholder")))
             .unwrap();
-        backend.update_provider(provider).unwrap();
-        backend.remove_provider("openai-images").unwrap();
+        backend.update_provider(provider.clone(), &provider).unwrap();
+        backend.remove_provider(&provider).unwrap();
         backend
-            .set_provider_secret("openai-images", SecretValue::new("replacement"))
+            .set_provider_secret(&provider, SecretValue::new("replacement"))
             .unwrap();
-        backend.remove_provider_secret("openai-images").unwrap();
+        backend.remove_provider_secret(&provider).unwrap();
         backend.set_capabilities(settings).unwrap();
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

@@ -9,7 +9,7 @@ use crate::settings::{self, LeverSettings};
 use crate::store::Store;
 use crowbar_protocol::lever::{
     BackendReadiness, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilitySettings,
-    CapabilityStatus, CapabilityTarget, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
+    CapabilityStatus, CapabilityTarget, ClientRequest, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
     ImageGenerationStatusWire, InstanceState, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus,
     ProviderStatusWire, Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url,
     resolve_route,
@@ -359,6 +359,28 @@ impl<'a> Capabilities<'a> {
             self.instances.refresh_provider_keys();
         }
         self.reply(peer)
+    }
+
+    pub(in super::super) fn matches_edit(&self, request: &ClientRequest) -> bool {
+        let (id, expected) = match request {
+            ClientRequest::UpdateProvider { provider, expected } => (&provider.id, expected),
+            ClientRequest::RemoveProvider { id, expected }
+            | ClientRequest::SetProviderSecret {
+                provider: id, expected, ..
+            }
+            | ClientRequest::RemoveProviderSecret { provider: id, expected } => (id, expected),
+            _ => return true,
+        };
+        let Some(expected) = expected.as_deref() else {
+            return true;
+        };
+        let Some(current) = self.instances.settings().provider(id) else {
+            return false;
+        };
+        let mut shown = current.clone();
+        shown.base_url = Some(current.effective_base_url().into());
+        shown.default_model = Some(current.effective_default_model().into());
+        current == expected || &shown == expected
     }
 
     fn save(&mut self, next: LeverSettings) -> Result<(), RequestOutcome> {

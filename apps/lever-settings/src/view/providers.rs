@@ -1,15 +1,142 @@
 // SPDX-License-Identifier: MIT
 
 use super::{LeverSettingsView, inputs, widgets::*};
-use crate::state::{PendingConfirm, ProviderDestination};
+use crate::backend::{BackendError, LeverBackend};
+use crate::state::{PageId, PendingConfirm, ProviderDestination, ProviderSettingsState};
 use crowbar_protocol::lever::{
-    DEFAULT_PROVIDER_SECRET_NAME, ProviderKeyStatus, ProviderKind, SecretValue, check_base_url,
+    CapabilityStatus, DEFAULT_PROVIDER_SECRET_NAME, ProviderConfig, ProviderKeyStatus, ProviderKind, SecretValue,
+    check_base_url,
 };
 use crowbar_ui::{TextInput, UiPalette};
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
 
+pub(super) enum Change {
+    Save(String),
+    Remove,
+    Choose,
+}
+
+type ResultSnapshot = Result<CapabilityStatus, BackendError>;
+
+struct Form {
+    provider: ProviderConfig,
+    base: Option<ProviderConfig>,
+    secret: Option<SecretValue>,
+    clear: bool,
+}
+
+impl Form {
+    fn save(self, backend: &dyn LeverBackend, partial: &mut Option<CapabilityStatus>) -> ResultSnapshot {
+        let Self {
+            provider,
+            base,
+            secret,
+            clear,
+        } = self;
+        let Some(mut expected) = base else {
+            return backend.add_provider(provider, secret);
+        };
+        if provider != expected {
+            let destination = provider.effective_base_url().to_owned();
+            let saved = backend.update_provider(provider, &expected)?;
+            if secret.is_none() && !clear {
+                return Ok(saved);
+            }
+            let target = saved
+                .image_generation
+                .providers
+                .iter()
+                .find(|p| p.id == expected.id)
+                .ok_or_else(|| BackendError::Transport("The Provider is no longer configured.".into()))?;
+            if target.kind != expected.kind || target.base_url != destination.trim() {
+                *partial = Some(saved);
+                return Err(BackendError::Transport(
+                    "The Provider address changed. Check the current address and try again.".into(),
+                ));
+            }
+            expected = ProviderSettingsState::from_wire(target);
+            *partial = Some(saved);
+        }
+        if let Some(value) = secret {
+            backend.set_provider_secret(&expected, value)
+        } else if clear {
+            backend.remove_provider_secret(&expected)
+        } else {
+            backend.capability_request(crowbar_protocol::lever::ClientRequest::CapabilityStatus)
+        }
+    }
+}
+
+impl LeverSettingsView {
+    pub(super) fn change_provider(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: Change,
+        apply: impl FnOnce(&dyn LeverBackend, &mut Option<CapabilityStatus>) -> ResultSnapshot + Send + 'static,
+    ) {
+        if self.providers.saving {
+            return;
+        }
+        self.providers.saving = true;
+        self.state.refusal_error = None;
+        self.state.notice = Some("Saving…".into());
+        self.sync_provider_disabled(cx);
+        cx.notify();
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (result, partial) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut partial = None;
+                    let result = apply(backend.as_ref(), &mut partial);
+                    (result, partial)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.providers.saving = false;
+                this.state.notice = None;
+                let snapshot = match result {
+                    Ok(status) => {
+                        this.state.notice = match &change {
+                            Change::Save(_) => Some("Saved Provider settings.".into()),
+                            Change::Remove => Some("Removed the Provider and its API key.".into()),
+                            Change::Choose => None,
+                        };
+                        Some(status)
+                    }
+                    Err(err) => {
+                        this.state.refusal_error = Some(if partial.is_some() {
+                            format!("Provider saved, but the API key could not be changed. {err}")
+                        } else {
+                            err.to_string()
+                        });
+                        partial
+                    }
+                };
+                if let Some(snapshot) = snapshot {
+                    this.providers.apply_status(snapshot);
+                    if let Change::Save(id) = change {
+                        this.providers.select(Some(id));
+                    }
+                    this.sync_provider_inputs(cx);
+                }
+                this.sync_provider_disabled(cx);
+                if this.state.page == PageId::Providers {
+                    this.focus_provider(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) {
     let state = &mut view.providers;
+    if state.saving || state.conflict() || !state.draft_is_dirty() {
+        return;
+    }
     let Some(mut provider) = state.draft.clone() else {
         return;
     };
@@ -18,55 +145,22 @@ fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Con
         .secret_pending
         .then(|| SecretValue::new(view.provider_secret_input.update(cx, TextInput::take_text)));
     state.secret_pending = false;
-    view.state.refusal_error = None;
     if secret.is_some() && !provider.needs_secret() {
         provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.into());
     }
     let clear = state.secret_clear
         || (!provider.needs_secret()
             && !provider.requires_secret()
-            && state.draft_base.as_ref().is_some_and(|base| base.needs_secret()));
-    let mut saved_config = false;
-    let result = if let Some(base) = &state.draft_base {
-        let updated = if &provider != base {
-            view.backend.update_provider(provider).map(|status| {
-                saved_config = true;
-                state.apply_status(status);
-                state.reset_draft();
-            })
-        } else {
-            Ok(())
-        };
-        updated.and_then(|()| {
-            if let Some(value) = secret {
-                view.backend.set_provider_secret(&id, value)
-            } else if clear {
-                view.backend.remove_provider_secret(&id)
-            } else {
-                Ok(state.status.clone())
-            }
-        })
-    } else {
-        view.backend.add_provider(provider, secret)
+            && state.draft_base.as_ref().is_some_and(ProviderConfig::needs_secret));
+    let form = Form {
+        provider,
+        base: state.draft_base.clone(),
+        secret,
+        clear,
     };
-    match result {
-        Ok(status) => {
-            state.apply_status(status);
-            state.select(Some(id));
-            view.state.notice = Some("Saved Provider settings.".into());
-            view.sync_provider_inputs(cx);
-            view.focus_provider(window, cx);
-        }
-        Err(error) => {
-            view.state.refusal_error = Some(if saved_config {
-                view.sync_provider_inputs(cx);
-                format!("Provider saved, but the API key could not be changed. {error}")
-            } else {
-                error.to_string()
-            });
-        }
-    }
-    cx.notify();
+    view.change_provider(window, cx, Change::Save(id), move |backend, partial| {
+        form.save(backend, partial)
+    });
 }
 
 fn key_label(status: ProviderKeyStatus) -> &'static str {
@@ -84,7 +178,7 @@ pub(crate) fn render(
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let state = &view.providers;
-    let enabled = view.state.connected && state.connected && state.error.is_none();
+    let enabled = view.state.connected && state.connected && state.error.is_none() && !state.saving;
     let mut list = settings_group(palette);
     if state.status.image_generation.providers.is_empty() && enabled {
         list = list.child(
@@ -319,7 +413,7 @@ pub(crate) fn render(
             "Discard",
             false,
             false,
-            dirty,
+            dirty && !state.saving,
             WidgetCtx::new(&discard, discard.is_focused(window), palette),
             view.action_cb(cx, |this, w, cx| {
                 this.open_provider(ProviderDestination::Discard, w, cx);

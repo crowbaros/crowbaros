@@ -771,3 +771,37 @@ fn a_failed_cleanup_record_is_reported_and_retried_while_the_keyring_is_locked()
     assert!(!keyring.holds_value(SENTINEL));
     rig.assert_no_leak(&[&error, &pending]);
 }
+
+#[test]
+fn stale_provider_forms_cannot_change_the_key_or_configuration_of_a_retargeted_id() {
+    for action in [
+        "set-provider-secret",
+        "remove-provider-secret",
+        "update-provider",
+        "remove-provider",
+    ] {
+        let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+        rig.ask(json!({"op":"add-provider","provider":local("art","Art"),"api_key":"example-value"}));
+        let expected = rig.file()["providers"][0].clone();
+        let mut changed = expected.clone();
+        changed["base_url"] = "https://example.org".into();
+        rig.ask(json!({"op":"update-provider","provider":changed}));
+        rig.ask(json!({"op":"set-provider-secret","provider":"art","value":"replacement-value"}));
+        let saved = rig.file();
+        let mut stale = json!({"op":action,"expected":expected});
+        match action {
+            "update-provider" => stale["provider"] = expected,
+            "remove-provider" => stale["id"] = "art".into(),
+            _ => stale["provider"] = "art".into(),
+        }
+        if action == "set-provider-secret" {
+            stale["value"] = SENTINEL.into();
+        }
+        let (reply, _) = rig.ask(stale);
+        assert_eq!(reply["code"], "refused", "{action} {reply}");
+        assert_eq!(rig.file(), saved);
+        assert!(rig.keyring.holds_value("replacement-value"));
+        assert!(!rig.keyring.holds_value(SENTINEL));
+        rig.assert_no_leak(&[&reply]);
+    }
+}

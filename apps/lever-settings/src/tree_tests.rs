@@ -283,6 +283,49 @@ fn provider_http_warning_requires_consent_only_off_loopback(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn provider_keys_do_not_follow_an_address_edit_and_auth_is_optional_only_on_custom_servers(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProviderKeyStatus;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-empty", cx);
+    tab_to(window, "Add OpenAI Images");
+    window.simulate_keystrokes("enter");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Require an API key")
+            .is_none()
+    );
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    window.update(|_, cx| {
+        view.read(cx)
+            .provider_base_url_input
+            .clone()
+            .update(cx, |i, cx| i.set_text("http://localhost:9876", cx));
+    });
+    view.read_with(window, |v, cx| {
+        assert!(v.provider_secret_input.read(cx).is_empty());
+        assert!(!v.providers.secret_pending);
+    });
+    tab_to(window, "Require an API key");
+    window.simulate_keystrokes("space");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    for expected in [
+        ProviderKeyStatus::NotRequired,
+        ProviderKeyStatus::NotSet,
+        ProviderKeyStatus::NotRequired,
+    ] {
+        view.read_with(window, |v, _| {
+            assert_eq!(v.providers.selected_status().unwrap().key_status, expected);
+        });
+        tab_to(window, "Require an API key");
+        window.simulate_keystrokes("space");
+        tab_to(window, "Save Provider");
+        window.simulate_keystrokes("enter");
+    }
+}
+
+#[gpui::test]
 fn provider_capability_choices_switch_by_keyboard(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("capabilities-ambiguous", cx);

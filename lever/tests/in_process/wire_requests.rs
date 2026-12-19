@@ -508,6 +508,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             api_key: None,
         },
         ClientRequest::UpdateProvider {
+            expected: None,
             provider: ProviderConfig {
                 id: "no-such-provider".into(),
                 kind: ProviderKind::GoogleGemini,
@@ -521,13 +522,16 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             },
         },
         ClientRequest::RemoveProvider {
+            expected: None,
             id: "no-such-provider".into(),
         },
         ClientRequest::SetProviderSecret {
+            expected: None,
             provider: "no-such-provider".into(),
             value: SecretValue::new("not-a-secret"),
         },
         ClientRequest::RemoveProviderSecret {
+            expected: None,
             provider: "no-such-provider".into(),
         },
         ClientRequest::SetCapabilities {

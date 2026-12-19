@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use crate::state::CapabilityTarget;
-use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, page, page_title, section_title, settings_group, settings_row, subtle_button};
+use crate::view::{LeverSettingsView, providers::Change};
 use crowbar_protocol::lever::{CapabilityAvailability, CapabilityResolvedTarget, CapabilitySettings};
 use crowbar_ui::UiPalette;
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
@@ -14,7 +14,7 @@ pub(crate) fn render(
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let settings = &view.providers;
-    let enabled = view.state.connected && settings.connected && settings.error.is_none();
+    let enabled = view.state.connected && settings.connected && settings.error.is_none() && !settings.saving;
     let image = &settings.status.image_generation;
     let mut configured = image.configured.clone();
     if let CapabilityTarget::Provider { provider, model } = &mut configured
@@ -91,15 +91,11 @@ pub(crate) fn render(
             false,
             enabled,
             WidgetCtx::new(&focus, focus.is_focused(window), palette),
-            view.action_cb(cx, move |this, _, cx| {
-                this.state.refusal_error = None;
-                match this.backend.set_capabilities(CapabilitySettings {
-                    image_generation: target.clone(),
-                }) {
-                    Ok(status) => this.apply_provider_update(status, cx),
-                    Err(error) => this.state.refusal_error = Some(error.to_string()),
-                }
-                cx.notify();
+            view.action_cb(cx, move |this, window, cx| {
+                let image_generation = target.clone();
+                this.change_provider(window, cx, Change::Choose, move |backend, _| {
+                    backend.set_capabilities(CapabilitySettings { image_generation })
+                });
             }),
         )
         .role(Role::RadioButton)

@@ -252,6 +252,25 @@ impl LeverSettingsView {
                 cx.notify();
             });
         }
+        self.sync_provider_disabled(cx);
+    }
+
+    pub(super) fn sync_provider_disabled(&self, cx: &mut Context<Self>) {
+        let disabled = !self.state.connected
+            || !self.providers.connected
+            || self.providers.saving
+            || self.providers.error.is_some();
+        for input in [
+            &self.provider_name_input,
+            &self.provider_model_id_input,
+            &self.provider_base_url_input,
+            &self.provider_secret_input,
+        ] {
+            input.update(cx, |i, cx| {
+                i.set_disabled(disabled);
+                cx.notify();
+            });
+        }
     }
 
     pub(super) fn pull_provider_inputs(&mut self, cx: &mut Context<Self>) {

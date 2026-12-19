@@ -507,6 +507,16 @@ pub(super) fn request(op: &str, value: &Value) -> Result<ClientRequest, RequestO
     decode(op, value).map_err(|outcome| *outcome)
 }
 
+fn expected_provider(value: &Value) -> Decoded<Option<Box<crowbar_protocol::lever::ProviderConfig>>> {
+    match value.get("expected") {
+        None => Ok(None),
+        Some(expected) => match serde_json::from_value(expected.clone()) {
+            Ok(provider) => Ok(Some(provider)),
+            Err(_) => refused("Expected the Provider settings shown when the edit began."),
+        },
+    }
+}
+
 fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
@@ -524,7 +534,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 if value.get("api_key").is_some() {
                     return refused("Use set-provider-secret to replace a Provider's API key.");
                 }
-                ClientRequest::UpdateProvider { provider }
+                ClientRequest::UpdateProvider {
+                    expected: expected_provider(value)?,
+                    provider,
+                }
             } else {
                 let api_key = match value.get("api_key") {
                     None | Some(Value::Null) => None,
@@ -535,6 +548,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "remove-provider" => ClientRequest::RemoveProvider {
+            expected: expected_provider(value)?,
             id: instance_id(value)?,
         },
         "set-provider-secret" => {
@@ -545,6 +559,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Expected a string value field.");
             };
             ClientRequest::SetProviderSecret {
+                expected: expected_provider(value)?,
                 provider: provider.to_string(),
                 value: SecretValue::new(secret),
             }
@@ -554,6 +569,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Expected a non-empty string provider field.");
             };
             ClientRequest::RemoveProviderSecret {
+                expected: expected_provider(value)?,
                 provider: provider.to_string(),
             }
         }
@@ -1980,13 +1996,21 @@ mod tests {
                 },
                 api_key: None,
             },
-            ClientRequest::UpdateProvider { provider: a_provider() },
-            ClientRequest::RemoveProvider { id: "images".into() },
+            ClientRequest::UpdateProvider {
+                expected: Some(Box::new(a_provider())),
+                provider: a_provider(),
+            },
+            ClientRequest::RemoveProvider {
+                expected: Some(Box::new(a_provider())),
+                id: "images".into(),
+            },
             ClientRequest::SetProviderSecret {
+                expected: Some(Box::new(a_provider())),
                 provider: "images".into(),
                 value: SecretValue::new("not-a-secret"),
             },
             ClientRequest::RemoveProviderSecret {
+                expected: Some(Box::new(a_provider())),
                 provider: "images".into(),
             },
             ClientRequest::SetCapabilities {

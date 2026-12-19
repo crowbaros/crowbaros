@@ -378,6 +378,9 @@ impl LeverSettingsView {
                             LiveEvent::ProviderError(message) => {
                                 this.providers.connected = false;
                                 this.providers.error = Some(message);
+                                this.providers.secret_pending = false;
+                                inputs::clear_entry(&this.provider_secret_input, cx);
+                                this.sync_provider_disabled(cx);
                             }
                         }
                         cx.notify();
@@ -561,6 +564,7 @@ impl LeverSettingsView {
     pub(crate) fn apply_provider_update(&mut self, status: CapabilityStatus, cx: &mut Context<Self>) {
         let previous = self.providers.draft_base.clone();
         self.providers.apply_status(status);
+        self.sync_provider_disabled(cx);
         if matches!(self.state.confirm, Some(PendingConfirm::RemoveProvider { .. }))
             && (previous != self.providers.draft_base || self.providers.locked())
         {
@@ -597,6 +601,9 @@ impl LeverSettingsView {
     }
 
     fn guard_provider_close(&mut self) -> bool {
+        if self.providers.saving {
+            return false;
+        }
         if self.providers.draft_is_dirty() {
             self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
             return false;
@@ -604,7 +611,7 @@ impl LeverSettingsView {
         true
     }
 
-    fn accept_confirm(&mut self) -> bool {
+    fn accept_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.state.confirm.as_ref() {
             Some(PendingConfirm::DiscardUnsavedProvider { target }) => {
                 let target = target.clone();
@@ -626,17 +633,12 @@ impl LeverSettingsView {
                 {
                     return false;
                 }
-                match self.backend.remove_provider(&id) {
-                    Ok(status) => {
-                        self.providers.apply_status(status);
-                        self.state.notice = Some("Removed the Provider and its API key.".into());
-                        true
-                    }
-                    Err(error) => {
-                        self.state.refusal_error = Some(error.to_string());
-                        false
-                    }
+                if let Some(expected) = self.providers.selected() {
+                    self.change_provider(window, cx, providers::Change::Remove, move |backend, _| {
+                        backend.remove_provider(&expected)
+                    });
                 }
+                false
             }
             _ => self.state.execute_confirm(self.backend.as_ref()),
         }
@@ -791,7 +793,7 @@ impl LeverSettingsView {
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
-                    if this.state.page == page {
+                    if this.state.page == page || this.providers.saving {
                         return;
                     }
                     if this.providers.draft_is_dirty() {
@@ -869,7 +871,6 @@ impl LeverSettingsView {
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
             let is_unsaved_provider = matches!(confirm, PendingConfirm::DiscardUnsavedProvider { .. });
-            let is_remove_provider = matches!(confirm, PendingConfirm::RemoveProvider { .. });
             let is_project_limit = matches!(confirm, PendingConfirm::RemoveProjectLimit(_));
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add || is_unsaved_provider;
             let (message, cancel_label, action_label, danger) = match confirm {
@@ -983,7 +984,7 @@ impl LeverSettingsView {
                                 is_local_discard || self.state.connected,
                                 WidgetCtx::new(&accept_focus, accept_focused, palette),
                                 self.action_cb(cx, move |this, w, cx| {
-                                    if this.accept_confirm() {
+                                    if this.accept_confirm(w, cx) {
                                         if is_unsaved_close {
                                             w.remove_window();
                                             cx.quit();
@@ -997,7 +998,7 @@ impl LeverSettingsView {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
                                             this.focus_wizard(w, cx);
-                                        } else if is_unsaved_provider || is_remove_provider {
+                                        } else if is_unsaved_provider {
                                             this.sync_provider_inputs(cx);
                                             if this.state.page == PageId::Providers {
                                                 this.focus_provider(w, cx);

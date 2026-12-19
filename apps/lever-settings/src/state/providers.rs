@@ -22,6 +22,7 @@ pub(crate) struct ProviderSettingsState {
     pub(crate) secret_pending: bool,
     pub(crate) secret_clear: bool,
     pub(crate) connected: bool,
+    pub(crate) saving: bool,
     pub(crate) error: Option<String>,
 }
 
@@ -46,6 +47,7 @@ impl Default for ProviderSettingsState {
             secret_pending: false,
             secret_clear: false,
             connected: false,
+            saving: false,
             error: None,
         }
     }
