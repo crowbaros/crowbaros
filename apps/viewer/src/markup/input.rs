@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_markup::{Shape, editor::color_for_key};
+use crowbar_markup::{Shape, color_for_key};
 use gpui::{Focusable, KeyDownEvent, MouseUpEvent};
 
-pub(super) fn point_at(at: Point<Pixels>) -> Pt {
+fn point_at(at: Point<Pixels>) -> Pt {
     Pt::from_xy(at.x.into(), at.y.into())
 }
 
@@ -15,6 +15,43 @@ fn local(view: Viewport, at: Pt) -> (f64, f64) {
     )
 }
 
+impl Markup {
+    fn move_region(&mut self, key: &str, resize: bool) {
+        let crop = self.editor.picture().crop;
+        let (w, h) = (f64::from(crop.width), f64::from(crop.height));
+        let r = self.region.get_or_insert(Region {
+            start: ((w * 0.25).floor(), (h * 0.25).floor()),
+            end: ((w * 0.75).ceil(), (h * 0.75).ceil()),
+        });
+        let (mut x, mut y) = (
+            r.start.0.min(r.end.0).clamp(0., w - 1.),
+            r.start.1.min(r.end.1).clamp(0., h - 1.),
+        );
+        let mut right = r.start.0.max(r.end.0).clamp(x + 1., w);
+        let mut bottom = r.start.1.max(r.end.1).clamp(y + 1., h);
+        let (dx, dy): (f64, f64) = match key {
+            "left" => (-1., 0.),
+            "right" => (1., 0.),
+            "up" => (0., -1.),
+            _ => (0., 1.),
+        };
+        if resize {
+            right = (right + dx).clamp(x + 1., w);
+            bottom = (bottom + dy).clamp(y + 1., h);
+        } else {
+            let (dx, dy) = (dx.clamp(-x, (w - right).max(0.)), dy.clamp(-y, (h - bottom).max(0.)));
+            x += dx;
+            y += dy;
+            right += dx;
+            bottom += dy;
+        }
+        *r = Region {
+            start: (x, y),
+            end: (right, bottom),
+        };
+    }
+}
+
 impl Viewer {
     pub(super) fn pick_tool(&mut self, tool: Option<Tool>, cx: &mut Context<Self>) {
         let Some(m) = &mut self.markup else { return };
@@ -22,6 +59,7 @@ impl Viewer {
             return;
         }
         m.lasso = tool.is_none();
+        m.selecting = false;
         m.region = None;
         m.editor.choose(tool.unwrap_or(Tool::Select));
         self.status.clear();
@@ -47,6 +85,7 @@ impl Viewer {
         let p = view.image(at);
         let tolerance = 6. / view.scale;
         if m.lasso {
+            m.selecting = true;
             let start = local(view, at);
             m.region = Some(Region { start, end: start });
         } else if editor.tool == Tool::Sample {
@@ -83,7 +122,9 @@ impl Viewer {
         let Some(m) = &mut self.markup else { return };
         let at = point_at(event.position);
         let view = m.editor.viewport(canvas(w));
-        if let Some(region) = &mut m.region {
+        if m.selecting
+            && let Some(region) = &mut m.region
+        {
             region.end = local(view, at);
             cx.notify();
         } else if m.editor.dragging() {
@@ -100,8 +141,11 @@ impl Viewer {
         let Some(m) = &mut self.markup else { return };
         let view = m.editor.viewport(canvas(w));
         let at = point_at(event.position);
-        if let Some(region) = &mut m.region {
+        if m.selecting
+            && let Some(region) = &mut m.region
+        {
             region.end = local(view, at);
+            m.selecting = false;
             let (width, height) = region.size();
             if width.min(height) * f64::from(view.scale) >= 3. && m.selection().is_some() {
                 self.ask_markup(cx);
@@ -176,6 +220,7 @@ impl Viewer {
             m.editor.cancel();
             return self.redraw_markup(cx);
         } else if m.region.take().is_some() || m.editor.selected.take().is_some() {
+            m.selecting = false;
             self.status.clear();
         } else if m.editor.document.can_undo() {
             m.discard = true;
@@ -204,7 +249,7 @@ impl Viewer {
             } else {
                 return;
             }
-        } else if m.editor.dragging() || mods.platform || mods.function {
+        } else if m.editor.dragging() || m.selecting || mods.platform || mods.function {
             return;
         } else if mods.control && !event.is_held {
             match key {
@@ -225,6 +270,11 @@ impl Viewer {
                 }
                 _ => return,
             }
+        } else if m.lasso && !mods.control && matches!(key, "left" | "right" | "up" | "down") {
+            m.move_region(key, mods.shift);
+            cx.notify();
+        } else if m.lasso && key == "enter" && !event.is_held {
+            self.ask_markup(cx);
         } else if !mods.control {
             let editor = &mut m.editor;
             match key {

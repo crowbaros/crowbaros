@@ -36,6 +36,7 @@ pub(crate) struct Markup {
     editor: Editor<Entity<TextInput>>,
     preview: Arc<RenderImage>,
     lasso: bool,
+    selecting: bool,
     region: Option<Region>,
     rendering: bool,
     dirty: bool,
@@ -63,6 +64,7 @@ impl Markup {
             preview: raster.image,
             lasso,
             region: None,
+            selecting: false,
             rendering: false,
             dirty: false,
             discard: false,
@@ -232,7 +234,7 @@ impl Viewer {
 
     fn ask_markup(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.markup.as_ref() else { return };
-        if self.busy || m.editor.dragging() || m.editor.label.is_some() {
+        if self.busy || m.selecting || m.editor.dragging() || m.editor.label.is_some() {
             return;
         }
         let mut picture = m.editor.picture().clone();
@@ -272,7 +274,20 @@ impl Viewer {
         let Some(raster) = self.visible_raster().cloned() else {
             return;
         };
-        let picture = self.markup.as_ref().map(|m| m.editor.picture().clone());
+        if self
+            .markup
+            .as_ref()
+            .is_some_and(|m| m.selecting || m.editor.dragging() || m.editor.label.is_some())
+        {
+            return;
+        }
+        let picture = self.markup.as_ref().map(|m| {
+            let mut picture = m.editor.picture().clone();
+            if let Some(crop) = m.selection() {
+                picture.crop = crop;
+            }
+            picture
+        });
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Picture");
         let name = format!("{stem}-edited.png");
         let picker = cx.prompt_for_new_path(dir, Some(&name));

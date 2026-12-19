@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_markup::editor::{COLORS, TOOLS};
+use crowbar_markup::{COLORS, TOOLS};
 use crowbar_ui::{ButtonLabel, ButtonVariant, Icon, button};
 use gpui::{Div, Role, Stateful};
 
@@ -208,7 +208,11 @@ impl Viewer {
         let status = if !self.status.is_empty() {
             self.status.clone()
         } else if m.lasso {
-            "Drag to ask about an area".into()
+            if let Some(area) = m.selection() {
+                format!("{} × {} · Enter to ask", area.width, area.height)
+            } else {
+                "Drag to ask · Arrows move · Shift resizes".into()
+            }
         } else {
             format!("{} · {:.0} px", m.editor.tool.details().0, m.editor.width)
         };
