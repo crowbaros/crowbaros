@@ -222,15 +222,13 @@ impl ComposerModel {
     }
 }
 
-struct ComposerModelTip {
-    model: Entity<crate::model::Model>,
-    palette: Palette,
-}
+#[derive(Clone)]
+pub(super) struct ComposerModelTip(pub(super) Entity<crate::model::Model>);
 
 impl Render for ComposerModelTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.model.read(cx).agent.state();
-        style::Tip::new(ComposerModel::new(state).description(), self.palette).element()
+        let model = self.0.read(cx);
+        style::Tip::new(ComposerModel::new(model.agent.state()).description(), model.palette()).element()
     }
 }
 
@@ -747,7 +745,14 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. When the target
     /// harness instance is off, removed, or unusable, renders a lightweight
     /// muted harness chip and settings link instead of a stacked banner.
-    pub(super) fn settings(&self, state: &agent::AgentState, column: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings(
+        &self,
+        state: &agent::AgentState,
+        column: f32,
+        p: Palette,
+        model_tip: ComposerModelTip,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let compact = column < 520.;
         let fill = if p.is_dark() {
             style::mix(field_fill(p), p.text, 0.08)
@@ -917,7 +922,6 @@ impl AgentSurface {
         let runs_on = selection.label(compact, narrow);
         let description = selection.description();
         let ComposerModel { harness, effort, .. } = selection;
-        let model = self.model.clone();
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -957,13 +961,7 @@ impl AgentSurface {
                 chip("agent-picker-model", "picker")
                     .flex_1()
                     .aria_label(description)
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| ComposerModelTip {
-                            model: model.clone(),
-                            palette: p,
-                        })
-                        .into()
-                    })
+                    .tooltip(move |_, cx| cx.new(|_| model_tip.clone()).into())
                     .bg(rgb(fill))
                     .text_color(rgb(p.muted))
                     .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))

@@ -1674,7 +1674,6 @@ fn the_composer_names_its_model_under_a_stationary_pointer_as_discovery_finishes
             win.update(|w, cx| {
                 let effects = model.update(cx, |m, _| m.agent.handle_event(event));
                 view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
-                w.refresh();
             });
             settle(win);
             check(win, label, tip, true);
