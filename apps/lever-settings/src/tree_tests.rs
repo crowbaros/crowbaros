@@ -2930,5 +2930,57 @@ fn a_pinned_harness_outside_the_enabled_list_keeps_its_selection(cx: &mut TestAp
         .iter()
         .find(|c| c.role == Role::RadioButton && c.selected == Some(true))
         .unwrap();
-    assert!(pin.disabled && pin.name.to_lowercase().contains("antigravity"));
+    assert!(pin.disabled);
+    assert_eq!(pin.name.to_lowercase(), "harness · antigravity (unavailable)");
+}
+
+#[gpui::test]
+fn restoring_a_saved_address_preserves_its_key_after_disabling_auth_elsewhere(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProviderKeyStatus;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-empty", cx);
+    tab_to(window, "Add OpenAI Images");
+    window.simulate_keystrokes("enter");
+    let set_address = |window: &mut VisualTestContext, url: &str| {
+        window.update(|_, cx| {
+            view.read(cx)
+                .provider_base_url_input
+                .clone()
+                .update(cx, |i, cx| i.set_text(url, cx));
+        });
+    };
+    let saved = "https://images.example.org";
+    set_address(window, saved);
+    tab_to(window, "Provider API key");
+    window.simulate_input("sample");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        assert_eq!(
+            v.providers.selected_status().unwrap().key_status,
+            ProviderKeyStatus::Set
+        );
+    });
+    set_address(window, "https://other.example.org");
+    tab_to(window, "Require an API key");
+    window.simulate_keystrokes("space");
+    view.read_with(window, |v, _| {
+        assert!(!v.providers.draft.as_ref().unwrap().needs_secret());
+    });
+    set_address(window, saved);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Require an API key")
+            .is_none()
+    );
+    tab_to(window, "Provider name");
+    window.simulate_input(" renamed");
+    tab_to(window, "Save Provider");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |v, _| {
+        let provider = v.providers.selected_status().unwrap();
+        assert_eq!(provider.base_url, saved);
+        assert_eq!(provider.key_status, ProviderKeyStatus::Set);
+        assert!(provider.api_key_secret.is_some());
+    });
 }

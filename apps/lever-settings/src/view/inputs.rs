@@ -280,19 +280,27 @@ impl LeverSettingsView {
         let name = self.provider_name_input.read(cx).text();
         let model = self.provider_model_id_input.read(cx).text();
         let mut pending = !self.provider_secret_input.read(cx).is_empty();
-        let address_changed = draft.base_url.as_deref() != Some(base);
-        if address_changed {
-            state.secret_clear = false;
-            draft.allow_insecure_http = false;
-            draft.base_url = Some(base.into());
-            if draft.requires_secret() {
-                draft
-                    .api_key_secret
-                    .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
-            }
-        } else if name == draft.name && draft.default_model.as_deref() == Some(model) && pending == state.secret_pending
+        if draft.base_url.as_deref() == Some(base)
+            && name == draft.name
+            && draft.default_model.as_deref() == Some(model)
+            && pending == state.secret_pending
         {
             return;
+        }
+        let previous = draft.effective_base_url().to_owned();
+        draft.base_url = Some(base.into());
+        let address_changed = draft.effective_base_url() != previous;
+        if address_changed {
+            state.secret_clear = false;
+            let original = state
+                .draft_base
+                .as_ref()
+                .filter(|saved| draft.effective_base_url() == saved.effective_base_url());
+            draft.allow_insecure_http = original.is_some_and(|saved| saved.allow_insecure_http);
+            draft.api_key_secret = original.map_or_else(
+                || Some(crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into()),
+                |saved| saved.api_key_secret.clone(),
+            );
         }
         draft.name = name.into();
         draft.default_model = Some(model.into());
