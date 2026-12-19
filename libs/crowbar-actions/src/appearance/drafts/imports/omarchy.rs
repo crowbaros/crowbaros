@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Palette, backgrounds, invalid, local};
-use crowbar_theme::{Appearance, ThemeColors, color::Rgb, extract, mix, validation::public_label_issue};
+use super::{ActionError, MAX_FIELDS, MAX_KEY, MAX_PALETTE, Mapping, Palette, backgrounds, invalid, local};
+use crowbar_theme::{
+    Appearance, ThemeColors, color::Rgb, contrast_ratio, extract, mix, relative_luminance,
+    validation::public_label_issue,
+};
 use std::path::Path;
 
 pub(super) const FILE: &str = "colors.toml";
+const MARKER: &str = "light.mode";
+const LICENSE: &str = "LICENSE";
+const MAX_LICENSE: u64 = 64 * 1024;
+const MAX_MARKER: u64 = 4096;
 const ANSI: [&str; 16] = [
     "background",
     "red",
@@ -67,8 +74,14 @@ fn label(table: &mut toml::Table, key: &str) -> Result<Option<String>, ActionErr
 }
 
 fn color(table: &mut toml::Table, key: &str) -> Result<Option<u32>, ActionError> {
+    let value = peek(table, key)?;
+    table.remove(key);
+    Ok(value)
+}
+
+fn peek(table: &toml::Table, key: &str) -> Result<Option<u32>, ActionError> {
     table
-        .remove(key)
+        .get(key)
         .map(|value| super::rgb(key, value.as_str().ok_or_else(malformed)?))
         .transpose()
 }
@@ -104,13 +117,51 @@ fn terminal(table: &mut toml::Table) -> Result<[Option<u32>; 16], ActionError> {
     Ok(ansi)
 }
 
-fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appearance, ThemeColors), ActionError> {
+fn elevated(canvas: u32, surface: u32, text: u32) -> u32 {
+    let base = relative_luminance(canvas);
+    let panel = relative_luminance(surface);
+    let next = mix(surface, text, 0.06);
+    if panel > base && relative_luminance(next) <= panel {
+        mix(surface, 0xffffff, 0.5)
+    } else if panel < base && relative_luminance(next) >= panel {
+        mix(surface, 0, 0.5)
+    } else {
+        next
+    }
+}
+
+#[test]
+fn elevation_never_reverses_a_gray_ramp_even_when_the_text_is_on_the_other_side() {
+    for canvas in 0..=255 {
+        for surface in 0..=255 {
+            for text in [0, 0xffffff] {
+                let raised = elevated(canvas * 0x010101, surface * 0x010101, text);
+                if canvas < surface {
+                    assert!(raised >= surface * 0x010101);
+                } else if canvas > surface {
+                    assert!(raised <= surface * 0x010101);
+                }
+            }
+        }
+    }
+}
+
+fn convert(
+    table: &mut toml::Table,
+    marker: bool,
+    inferred: &mut Vec<String>,
+    mapped: &mut Vec<&'static str>,
+) -> Result<(Appearance, ThemeColors), ActionError> {
     let ansi = terminal(table)?;
     let canvas = ansi[0].ok_or_else(malformed)?;
     let text = ansi[7].ok_or_else(malformed)?;
     let tone = match label(table, "mode")?.as_deref() {
         Some("light") => Appearance::Light,
         Some("dark") => Appearance::Dark,
+        None if marker => {
+            inferred.push("Light from light.mode".into());
+            Appearance::Light
+        }
         None => super::tone(canvas, text, inferred),
         _ => return Err(malformed()),
     };
@@ -126,17 +177,68 @@ fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appea
     colors.accent = accent;
     colors.on_accent = super::on_accent(accent);
     colors.focus = accent;
-    colors.surface = color(table, "lighter_background")?.unwrap_or_else(|| {
+    let lighter = color(table, "lighter_background")?;
+    let dark = peek(table, "dark_background")?;
+    let darker = peek(table, "darker_background")?;
+    colors.surface = if let Some(value) = lighter {
+        mapped.push("lighter_background → Surface");
+        value
+    } else if !tone.is_dark()
+        && let Some(value) = dark
+    {
+        table.remove("dark_background");
+        mapped.push("dark_background → Surface");
+        value
+    } else {
         inferred.push("Surface".into());
         mix(canvas, text, 0.06)
-    });
-    colors.surface_elevated = mix(colors.surface, text, 0.06);
+    };
+    let lower = |v: &u32| {
+        !tone.is_dark()
+            && relative_luminance(colors.surface) <= relative_luminance(canvas)
+            && relative_luminance(*v) < relative_luminance(colors.surface)
+    };
+    colors.surface_elevated = if let Some(value) = dark.filter(lower) {
+        table.remove("dark_background");
+        mapped.push("dark_background → Elevated");
+        value
+    } else if let Some(value) = darker.filter(lower) {
+        table.remove("darker_background");
+        mapped.push("darker_background → Elevated");
+        value
+    } else {
+        inferred.push("Elevated".into());
+        elevated(canvas, colors.surface, text)
+    };
     colors.muted = color(table, "dark_foreground")?.unwrap_or_else(|| {
         inferred.push("Muted".into());
         mix(canvas, text, 0.68)
     });
     colors.line = ansi[8].unwrap_or_else(|| mix(canvas, text, 0.4));
     colors.details.selection = color(table, "selection")?.map(Rgb::from_color);
+    if let Some(value) = color(table, "light_foreground")? {
+        colors.details.comment = Some(Rgb::from_color(value));
+        mapped.push("light_foreground → Comment");
+    } else {
+        inferred.push("Comment".into());
+    }
+    if let Some(value) = color(table, "orange")? {
+        colors.details.number = Some(Rgb::from_color(value));
+        mapped.push("orange → Number");
+    } else {
+        inferred.push("Number".into());
+    }
+    if let Some(value) = peek(table, "brown")?
+        && [canvas, colors.surface]
+            .into_iter()
+            .all(|bg| contrast_ratio(value, bg) >= 4.5)
+    {
+        table.remove("brown");
+        colors.details.punctuation = Some(Rgb::from_color(value));
+        mapped.push("brown → Punctuation");
+    } else {
+        inferred.push("Punctuation".into());
+    }
     for (i, entry) in ansi.into_iter().enumerate() {
         if let Some(value) = entry {
             colors.ansi[i] = value;
@@ -153,12 +255,111 @@ fn convert(table: &mut toml::Table, inferred: &mut Vec<String>) -> Result<(Appea
     colors.danger = colors.ansi[1];
     colors.success = colors.ansi[2];
     colors.warning = colors.ansi[3];
-    inferred
-        .push("Elevated, On accent, Focus, Line, Danger, Warning, Success, Hover, Pressed and syntax colors".into());
+    inferred.push("On accent, Focus, Line, Danger, Warning, Success, Hover, Pressed, Keyword and String".into());
     if colors.details.selection.is_none() {
         inferred.push("Selection".into());
     }
     Ok((tone, colors))
+}
+
+fn display_name(slug: Option<&str>) -> String {
+    let Some(slug) = slug.filter(|s| !s.starts_with('.') && public_label_issue(s).is_none()) else {
+        return "Imported colors".into();
+    };
+    let Some(name) = slug.strip_prefix("omarchy-").and_then(|s| s.strip_suffix("-theme")) else {
+        return slug.trim().to_owned();
+    };
+    name.split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut word = word.to_owned();
+            if let Some(first) = word.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            word
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn credits(table: &mut toml::Table, owner: Option<&str>, notice: Option<&[u8]>) -> Result<String, ActionError> {
+    let mut parts = vec!["Omarchy".to_owned()];
+    let author = label(table, "author")?;
+    let license = label(table, "license")?;
+    parts.extend(author.clone());
+    parts.extend(label(table, "credits")?);
+    parts.extend(license.clone());
+    let mut credit = parts.join(" · ");
+    let mut add = |s: &str| {
+        let candidate = format!("{credit} · {}", s.trim());
+        if public_label_issue(s).is_none() && public_label_issue(&candidate).is_none() {
+            credit = candidate;
+        }
+    };
+    if let Some(owner) = owner.filter(|_| author.is_none()) {
+        add(&format!("GitHub {owner}"));
+    }
+    if let Some(bytes) = notice.filter(|_| license.is_none()) {
+        let text = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|text| !text.trim_start().starts_with("#!") && !text.contains('\0'))
+            .ok_or_else(|| ActionError::invalid_input("Choose a plain UTF-8 LICENSE notice."))?;
+        let title = text.lines().find(|s| !s.trim().is_empty());
+        if let Some(title) =
+            title.filter(|s| s.len() <= 128 && (s.to_ascii_lowercase().contains("license") || s.trim() == "MIT"))
+        {
+            add(title);
+        }
+        if let Some(line) = text
+            .lines()
+            .find(|s| s.trim_start().starts_with("Copyright") || s.trim_start().starts_with('©'))
+        {
+            add(line);
+        }
+        if credit == "Omarchy" {
+            credit.push_str(" · See LICENSE");
+        }
+    }
+    if credit == "Omarchy" {
+        credit.push_str(" · No credit supplied");
+    }
+    Ok(credit)
+}
+
+fn palette(
+    bytes: &[u8],
+    slug: Option<&str>,
+    owner: Option<&str>,
+    marker: bool,
+    notice: Option<&[u8]>,
+    executable: bool,
+) -> Result<Palette, ActionError> {
+    let mut table = parse(bytes)?;
+    let name = label(&mut table, "name")?.unwrap_or_else(|| display_name(slug));
+    let credits = credits(&mut table, owner, notice)?;
+    let mut inferred = Vec::new();
+    let mut mapped = Vec::new();
+    let (tone, colors) = convert(&mut table, marker, &mut inferred, &mut mapped)?;
+    let mut skipped = table.keys().cloned().collect::<Vec<_>>();
+    skipped.sort();
+    skipped.push("All scripts and app settings".into());
+    if executable {
+        skipped.push("Ignored executable bits on colors.toml".into());
+    }
+    Ok(Palette {
+        source: format!("Omarchy · {name} · {FILE}"),
+        mapping: (!mapped.is_empty()).then(|| Mapping {
+            desktop: mapped.join(" · "),
+            terminal: "Named ANSI colors take priority over color0 through color15.".into(),
+        }),
+        name,
+        credits,
+        tone,
+        colors,
+        inferred,
+        skipped,
+        pictures: Vec::new(),
+    })
 }
 
 pub(super) fn read(path: &Path) -> Result<super::Draft, ActionError> {
@@ -170,44 +371,25 @@ pub(super) fn read(path: &Path) -> Result<super::Draft, ActionError> {
     } else {
         return Err(malformed());
     };
-    let (_, bytes) = super::read(root, Path::new(FILE), MAX_PALETTE).map_err(|_| {
-        ActionError::invalid_input(
-            "Choose a folder with a readable colors.toml up to 256 KiB, without links or executable permissions.",
-        )
+    let data = super::read(root, Path::new(FILE), MAX_PALETTE).map_err(|_| {
+        ActionError::invalid_input("Choose a folder with a readable colors.toml up to 256 KiB, without links.")
     })?;
-    let mut table = parse(&bytes)?;
-    let name = label(&mut table, "name")?.unwrap_or_else(|| {
-        root.file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.starts_with('.') && public_label_issue(s).is_none())
-            .unwrap_or("Imported colors")
-            .into()
-    });
-    let mut credit = vec!["Omarchy".to_owned()];
-    for key in ["author", "credits", "license"] {
-        if let Some(value) = label(&mut table, key)? {
-            credit.push(value);
-        }
-    }
-    if credit.len() == 1 {
-        credit.push("No credit supplied".into());
-    }
-    let mut inferred = Vec::new();
-    let (tone, colors) = convert(&mut table, &mut inferred)?;
-    let mut skipped = table.keys().cloned().collect::<Vec<_>>();
-    skipped.sort();
-    let mut palette = Palette {
-        source: format!("Omarchy · {name} · {FILE}"),
-        mapping: None,
-        name,
-        credits: credit.join(" · "),
-        tone,
-        colors,
-        inferred,
-        skipped,
-        pictures: Vec::new(),
+    let optional = |name: &str, limit| match super::read(root, Path::new(name), limit) {
+        Ok(data) if !data.executable => Ok(Some(data.bytes)),
+        Err(crowbar_fs::ReadError::NotFound(_)) => Ok(None),
+        _ => Err(invalid()),
     };
-    palette.skipped.push("All scripts and app settings".into());
-    backgrounds(root, &mut palette)?;
+    let mut palette = palette(
+        &data.bytes,
+        root.file_name().and_then(|s| s.to_str()),
+        None,
+        optional(MARKER, MAX_MARKER)?.is_some(),
+        optional(LICENSE, MAX_LICENSE)?.as_deref(),
+        data.executable,
+    )?;
+    let folder = root.join("backgrounds");
+    backgrounds(&mut palette, &folder, super::entries(&folder)?, |name, limit| {
+        super::read(root, &Path::new("backgrounds").join(name), limit).map_err(|_| invalid())
+    })?;
     super::draft(palette)
 }

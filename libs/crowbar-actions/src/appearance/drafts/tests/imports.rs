@@ -157,6 +157,126 @@ fn omarchy(path: &Path) -> Result<Draft, crate::ActionError> {
 }
 
 #[test]
+fn marketplace_palettes_keep_the_direction_of_depth_and_name_their_syntax_inks() {
+    use crowbar_theme::{Appearance, relative_luminance};
+    let home = tempfile::tempdir().unwrap();
+    for (slug, data, name, tone, number, comment, rising) in [
+        (
+            "bebop",
+            include_str!("omarchy/bebop.toml"),
+            "Bebop",
+            Appearance::Dark,
+            0xe07c3a,
+            0xefe3c8,
+            true,
+        ),
+        (
+            "harbor",
+            include_str!("omarchy/harbor.toml"),
+            "Harbor",
+            Appearance::Light,
+            0x9d4b25,
+            0x253631,
+            true,
+        ),
+        (
+            "coffee-day",
+            include_str!("omarchy/coffee-day.toml"),
+            "Coffee Day",
+            Appearance::Light,
+            0xb35f38,
+            0x453528,
+            false,
+        ),
+    ] {
+        let root = home.path().join(format!("omarchy-{slug}-theme"));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("colors.toml"), data).unwrap();
+        fs::write(
+            root.join("LICENSE"),
+            "MIT License\n\nCopyright (c) Palette Authors\n\nOther terms",
+        )
+        .unwrap();
+        let draft = omarchy(&root).unwrap();
+        assert_eq!(draft.name, name);
+        assert_eq!(draft.variant, tone);
+        let c = draft.colors();
+        assert_eq!(c.inks().number, number);
+        assert_eq!(c.inks().comment, comment);
+        let [base, panel, raised] = [c.canvas, c.surface, c.surface_elevated].map(relative_luminance);
+        assert!(if rising {
+            base < panel && panel < raised
+        } else {
+            base > panel && panel > raised
+        });
+        let report = serde_json::to_value(draft.import_report()).unwrap();
+        assert_eq!(
+            report["credits"],
+            "Omarchy · MIT License · Copyright (c) Palette Authors"
+        );
+        assert!(report["source"].as_str().unwrap().contains(name));
+        let mapping = report["mapping"]["desktop"].as_str().unwrap();
+        assert!(mapping.contains("orange → Number"));
+        assert!(!report["skipped"].as_str().unwrap().contains("orange"));
+        if slug == "coffee-day" {
+            assert_eq!(c.surface_elevated, 0xded2be);
+            assert_eq!(c.inks().punctuation, 0x6b4227);
+            assert!(mapping.contains("darker_background → Elevated"));
+        }
+    }
+}
+
+#[test]
+fn explicit_mode_wins_over_a_legacy_marker_then_luminance_breaks_the_tie() {
+    use crowbar_theme::Appearance;
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    let marker = home.path().join("light.mode");
+    fs::write(&marker, "").unwrap();
+    fs::write(&file, CURRENT).unwrap();
+    assert_eq!(omarchy(&file).unwrap().variant, Appearance::Dark);
+    fs::write(&file, CURRENT.replace("mode = \"dark\"", "")).unwrap();
+    let light = omarchy(&file).unwrap();
+    assert_eq!(light.variant, Appearance::Light);
+    assert!(
+        serde_json::to_string(light.import_report().unwrap())
+            .unwrap()
+            .contains("light.mode")
+    );
+    fs::remove_file(marker).unwrap();
+    assert_eq!(omarchy(&file).unwrap().variant, Appearance::Dark);
+}
+
+#[test]
+fn optional_notices_cannot_leak_paths_or_addresses_or_overflow_the_public_credit() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    let license = home.path().join("LICENSE");
+    fs::write(&file, LEGACY).unwrap();
+    for notice in [
+        "MIT License\nCopyright (c) unused@example.org".into(),
+        "MIT License\nCopyright /unused/path".into(),
+        format!("MIT License\nCopyright {}", "é".repeat(112)),
+    ] {
+        fs::write(&license, notice).unwrap();
+        let report = serde_json::to_value(omarchy(&file).unwrap().import_report()).unwrap();
+        assert_eq!(report["credits"], "Omarchy · MIT License");
+    }
+    let linked = home.path().join("other");
+    fs::write(&linked, "MIT License").unwrap();
+    for name in ["LICENSE", "light.mode"] {
+        let path = home.path().join(name);
+        let _ = fs::remove_file(&path);
+        symlink(&linked, &path).unwrap();
+        assert!(omarchy(&file).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&linked, &path).unwrap();
+        assert!(omarchy(&file).is_err());
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn named_omarchy_colors_take_precedence_over_numbered_fallbacks_and_accept_short_names() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("colors.toml");
@@ -269,7 +389,7 @@ fn omarchy_checks_labels_and_mapped_colors_before_trimming_spaces() {
 }
 
 #[test]
-fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
+fn import_refuses_links_and_special_permissions_and_treats_execute_bits_as_data_only() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("theme");
     let folder = root.join("backgrounds");
@@ -292,6 +412,14 @@ fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
     fs::remove_file(&alias).unwrap();
     for path in [&file, &picture] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        let draft = omarchy(&root).unwrap();
+        assert_eq!(draft.pictures().len(), 1);
+        assert!(
+            serde_json::to_string(draft.import_report().unwrap())
+                .unwrap()
+                .contains("executable")
+        );
+        fs::set_permissions(path, fs::Permissions::from_mode(0o4600)).unwrap();
         refused();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         fs::hard_link(path, &alias).unwrap();
@@ -305,7 +433,7 @@ fn import_refuses_links_and_executable_or_invalid_palette_and_art_files() {
         fs::remove_file(path).unwrap();
         fs::rename(&alias, path).unwrap();
     }
-    for name in ["wrong.jpg", ".hidden.png", "bad:name.png", "bad\nname.png"] {
+    for name in [".hidden.png", "bad:name.png", "bad\nname.png"] {
         let bad = folder.join(name);
         fs::rename(&picture, &bad).unwrap();
         refused();
@@ -334,10 +462,24 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
     for i in 0..16 {
         fs::write(folder.join(format!("{i:02}.PNG")), ONE_BLUE_PIXEL_PNG).unwrap();
     }
-    let extra = folder.join("another.png");
-    fs::write(&extra, ONE_BLUE_PIXEL_PNG).unwrap();
-    assert!(omarchy(root).is_err());
-    fs::remove_file(&extra).unwrap();
+    for name in ["another.png", "last.png", "film.mp4", "movie.WEBM", "00-wrong.jpg"] {
+        fs::write(folder.join(name), ONE_ORANGE_PIXEL_PNG).unwrap();
+    }
+    let draft = omarchy(root).unwrap();
+    let names = draft.pictures().iter().map(|p| p.name()).collect::<Vec<_>>();
+    assert_eq!(names, (0..16).map(|i| format!("{i:02}.PNG")).collect::<Vec<_>>());
+    let report = serde_json::to_value(draft.import_report()).unwrap();
+    for label in [
+        "Video wallpapers (2)",
+        "Beyond 16 wallpapers (2)",
+        "Mismatched extensions (1)",
+        "Other background entries (1)",
+    ] {
+        assert!(report["skipped"].as_str().unwrap().contains(label), "{report}");
+    }
+    for name in ["another.png", "last.png", "film.mp4", "movie.WEBM", "00-wrong.jpg"] {
+        fs::remove_file(folder.join(name)).unwrap();
+    }
     for i in 0..47 {
         fs::write(folder.join(format!("setting-{i}")), "unused").unwrap();
     }
