@@ -22,7 +22,10 @@ fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Con
     if secret.is_some() && !provider.needs_secret() {
         provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.into());
     }
-    let clear = state.secret_clear;
+    let clear = state.secret_clear
+        || (!provider.needs_secret()
+            && !provider.requires_secret()
+            && state.draft_base.as_ref().is_some_and(|base| base.needs_secret()));
     let mut saved_config = false;
     let result = if let Some(base) = &state.draft_base {
         let updated = if &provider != base {
@@ -183,30 +186,39 @@ pub(crate) fn render(
     let key_status = state
         .selected_status()
         .map_or(ProviderKeyStatus::NotSet, |p| p.key_status);
-    let status = if state.secret_clear {
+    let new_address = state
+        .draft_base
+        .as_ref()
+        .is_some_and(|base| provider.effective_base_url() != base.effective_base_url());
+    let status = if new_address && key_status == ProviderKeyStatus::Set {
+        "Saving this address removes the old key."
+    } else if state.secret_clear {
         "Remove on save"
     } else {
         key_label(key_status)
     };
+    let width = px(320.);
     let secret_control = if state.locked() {
         div()
             .text_color(rgb(palette.muted))
             .child("Unlock the keyring to edit this key.")
             .into_any_element()
     } else {
-        input_field(view.provider_secret_input.clone()).into_any_element()
+        input_field(view.provider_secret_input.clone())
+            .w(width)
+            .into_any_element()
     };
     let mut body = settings_group(palette)
         .child(settings_row(
             "Provider name",
             Some(provider.kind.label()),
-            input_field(view.provider_name_input.clone()),
+            input_field(view.provider_name_input.clone()).w(width),
             palette,
         ))
         .child(settings_row(
             "Base URL",
             Some("Leave blank for the standard endpoint."),
-            input_field(view.provider_base_url_input.clone()),
+            input_field(view.provider_base_url_input.clone()).w(width),
             palette,
         ));
     let warning = check_base_url(provider.effective_base_url()).is_ok_and(|url| url.is_insecure());
@@ -240,13 +252,13 @@ pub(crate) fn render(
         .child(settings_row(
             "Default Model ID",
             None,
-            input_field(view.provider_model_id_input.clone()),
+            input_field(view.provider_model_id_input.clone()).w(width),
             palette,
         ))
         .child(settings_row("API key", Some(status), secret_control, palette));
-    if provider.kind == ProviderKind::OpenaiImages
+    if !provider.requires_secret()
         && !state.locked()
-        && key_status != ProviderKeyStatus::Set
+        && (new_address || key_status != ProviderKeyStatus::Set)
         && !state.secret_pending
     {
         let focus = view.focus_for("providers-auth", cx);

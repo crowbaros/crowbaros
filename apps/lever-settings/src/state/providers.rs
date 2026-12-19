@@ -90,7 +90,11 @@ impl ProviderSettingsState {
     }
 
     pub(crate) fn selected(&self) -> Option<ProviderConfig> {
-        self.selected_status().map(|provider| ProviderConfig {
+        self.selected_status().map(Self::from_wire)
+    }
+
+    pub(crate) fn from_wire(provider: &crowbar_protocol::lever::ProviderStatusWire) -> ProviderConfig {
+        ProviderConfig {
             id: provider.id.clone(),
             kind: provider.kind,
             name: provider.name.clone(),
@@ -100,7 +104,7 @@ impl ProviderSettingsState {
             models: provider.models.clone(),
             enabled: provider.enabled,
             allow_insecure_http: provider.allow_insecure_http,
-        })
+        }
     }
 
     pub(crate) fn selected_status(&self) -> Option<&crowbar_protocol::lever::ProviderStatusWire> {

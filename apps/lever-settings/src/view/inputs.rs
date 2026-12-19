@@ -260,16 +260,26 @@ impl LeverSettingsView {
         let base = self.provider_base_url_input.read(cx).text();
         let name = self.provider_name_input.read(cx).text();
         let model = self.provider_model_id_input.read(cx).text();
-        let pending = !self.provider_secret_input.read(cx).is_empty();
-        if draft.base_url.as_deref() != Some(base) {
+        let mut pending = !self.provider_secret_input.read(cx).is_empty();
+        let address_changed = draft.base_url.as_deref() != Some(base);
+        if address_changed {
             draft.allow_insecure_http = false;
             draft.base_url = Some(base.into());
+            if draft.requires_secret() {
+                draft
+                    .api_key_secret
+                    .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
+            }
         } else if name == draft.name && draft.default_model.as_deref() == Some(model) && pending == state.secret_pending
         {
             return;
         }
         draft.name = name.into();
         draft.default_model = Some(model.into());
+        if address_changed && pending {
+            clear_entry(&self.provider_secret_input, cx);
+            pending = false;
+        }
         state.secret_pending = pending;
         if pending {
             state.secret_clear = false;

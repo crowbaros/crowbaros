@@ -191,7 +191,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Enter or replace an API key in the masked field, or choose **Clear API key**,
   then **Save Provider**. Lever keeps the key in the keyring. Settings shows
   **Set in keyring**, **Not set** or **Locked**. Removing a Provider also
-  removes its key and returns a selection that used it to **Automatic**.
+  removes its key and switches any slot pinned to it **Off**.
+  Changing the server address removes the old key. Enter the new server's
+  address before entering a replacement key.
   Switching Providers, leaving the page or closing asks before discarding
   edits. If another window changes the same Provider, discard the draft to
   load the latest settings.

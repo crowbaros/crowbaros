@@ -82,6 +82,21 @@ fn provider_and_capability_gallery_scenes_expose_accessible_controls(cx: &mut Te
             if role == Role::RadioButton {
                 assert_eq!(target.selected, Some(true));
             }
+            if scene.starts_with("providers-") && scene != "providers-empty" {
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                for label in ["Provider name", "Base URL", "Model ID", "Provider API key"] {
+                    if label == "Provider API key" && scene == "providers-locked" {
+                        continue;
+                    }
+                    let role = if label == "Provider API key" {
+                        Role::PasswordInput
+                    } else {
+                        Role::TextInput
+                    };
+                    let bounds = tree.find(role, label).unwrap().bounds.unwrap();
+                    assert!(bounds.x1 - bounds.x0 >= 240. * scale, "{scene} {label} {bounds:?}");
+                }
+            }
             if scene == "providers-locked" {
                 assert!(tree.find(Role::PasswordInput, "Provider API key").is_none());
                 for label in ["Clear API key", "Remove Provider"] {
@@ -261,7 +276,9 @@ fn provider_http_warning_requires_consent_only_off_loopback(cx: &mut TestAppCont
     tab_to(window, "Save Provider");
     window.simulate_keystrokes("enter");
     view.read_with(window, |v, _| {
-        assert!(v.providers.selected_status().unwrap().allow_insecure_http);
+        let saved = v.providers.selected_status().unwrap();
+        assert!(saved.allow_insecure_http);
+        assert_eq!(saved.key_status, crowbar_protocol::lever::ProviderKeyStatus::NotSet);
     });
 }
 
@@ -290,7 +307,7 @@ fn provider_capability_choices_switch_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn removing_a_pinned_provider_shows_the_new_automatic_route(cx: &mut TestAppContext) {
+fn removing_a_pinned_provider_switches_image_generation_off(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("capabilities-provider", cx);
     click(window, Role::Tab, "Providers");
@@ -298,15 +315,12 @@ fn removing_a_pinned_provider_shows_the_new_automatic_route(cx: &mut TestAppCont
     window.simulate_keystrokes("enter tab enter");
     click(window, Role::Tab, "Capabilities");
     let tree = assert_window_tree(window);
-    assert_eq!(tree.find(Role::RadioButton, "Automatic").unwrap().selected, Some(true));
+    assert_eq!(tree.find(Role::RadioButton, "Off").unwrap().selected, Some(true));
     assert!(
         tree.find(Role::RadioButton, "Provider · OpenAI Images / gpt-image-1")
             .is_none()
     );
-    assert!(
-        tree.find(Role::Status, "Image generation uses Harness · Antigravity.")
-            .is_some()
-    );
+    assert!(tree.find(Role::Status, "Image generation is off.").is_some());
 }
 
 #[gpui::test]

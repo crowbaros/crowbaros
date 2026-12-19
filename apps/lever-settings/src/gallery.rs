@@ -314,12 +314,17 @@ impl LeverBackend for GalleryBackend {
             }
             ClientRequest::UpdateProvider { provider } => {
                 if let Some(existing) = image.providers.iter_mut().find(|p| p.id == provider.id) {
+                    if existing.base_url != provider.effective_base_url() {
+                        existing.key_status = ProviderKeyStatus::NotSet;
+                    }
                     existing.base_url = provider.effective_base_url().into();
                     existing.default_model = provider.effective_default_model().into();
                     existing.name = provider.name;
                     existing.models = provider.models;
                     existing.enabled = provider.enabled;
-                    existing.api_key_secret = provider.api_key_secret;
+                    if provider.api_key_secret.is_some() {
+                        existing.api_key_secret = provider.api_key_secret;
+                    }
                     existing.allow_insecure_http = provider.allow_insecure_http;
                     existing.insecure_http_warning = provider.allow_insecure_http;
                     if existing.api_key_secret.is_none() {
@@ -332,7 +337,7 @@ impl LeverBackend for GalleryBackend {
             ClientRequest::RemoveProvider { id } => {
                 image.providers.retain(|p| p.id != id);
                 if image.configured.provider() == Some(&id) {
-                    image.configured = CapabilityTarget::Auto;
+                    image.configured = CapabilityTarget::Off;
                 }
             }
             ClientRequest::SetProviderSecret { provider, .. } => {
@@ -344,7 +349,12 @@ impl LeverBackend for GalleryBackend {
             }
             ClientRequest::RemoveProviderSecret { provider } => {
                 if let Some(p) = image.providers.iter_mut().find(|p| p.id == provider) {
-                    p.key_status = ProviderKeyStatus::NotSet;
+                    if ProviderSettingsState::from_wire(p).requires_secret() {
+                        p.key_status = ProviderKeyStatus::NotSet;
+                    } else {
+                        p.key_status = ProviderKeyStatus::NotRequired;
+                        p.api_key_secret = None;
+                    }
                 }
             }
             ClientRequest::SetCapabilities { capabilities } => image.configured = capabilities.image_generation,
