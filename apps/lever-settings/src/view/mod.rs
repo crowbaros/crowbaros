@@ -634,7 +634,7 @@ impl LeverSettingsView {
                     return false;
                 }
                 if let Some(expected) = self.providers.selected() {
-                    self.change_provider(window, cx, providers::Change::Remove, move |backend, _| {
+                    providers::change_provider(self, window, cx, providers::Change::Remove, move |backend, _| {
                         backend.remove_provider(&expected)
                     });
                 }

@@ -67,69 +67,67 @@ impl Form {
     }
 }
 
-impl LeverSettingsView {
-    pub(super) fn change_provider(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        change: Change,
-        apply: impl FnOnce(&dyn LeverBackend, &mut Option<CapabilityStatus>) -> ResultSnapshot + Send + 'static,
-    ) {
-        if self.providers.saving {
-            return;
-        }
-        self.providers.saving = true;
-        self.state.refusal_error = None;
-        self.state.notice = Some("Saving…".into());
-        self.sync_provider_disabled(cx);
-        cx.notify();
-        let backend = self.backend.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let (result, partial) = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut partial = None;
-                    let result = apply(backend.as_ref(), &mut partial);
-                    (result, partial)
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.providers.saving = false;
-                this.state.notice = None;
-                let snapshot = match result {
-                    Ok(status) => {
-                        this.state.notice = match &change {
-                            Change::Save(_) => Some("Saved Provider settings.".into()),
-                            Change::Remove => Some("Removed the Provider and its API key.".into()),
-                            Change::Choose => None,
-                        };
-                        Some(status)
-                    }
-                    Err(err) => {
-                        this.state.refusal_error = Some(if partial.is_some() {
-                            format!("Provider saved, but the API key could not be changed. {err}")
-                        } else {
-                            err.to_string()
-                        });
-                        partial
-                    }
-                };
-                if let Some(snapshot) = snapshot {
-                    this.providers.apply_status(snapshot);
-                    if let Change::Save(id) = change {
-                        this.providers.select(Some(id));
-                    }
-                    this.sync_provider_inputs(cx);
-                }
-                this.sync_provider_disabled(cx);
-                if this.state.page == PageId::Providers {
-                    this.focus_provider(window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+pub(super) fn change_provider(
+    view: &mut LeverSettingsView,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+    change: Change,
+    apply: impl FnOnce(&dyn LeverBackend, &mut Option<CapabilityStatus>) -> ResultSnapshot + Send + 'static,
+) {
+    if view.providers.saving {
+        return;
     }
+    view.providers.saving = true;
+    view.state.refusal_error = None;
+    view.state.notice = Some("Saving…".into());
+    view.sync_provider_disabled(cx);
+    cx.notify();
+    let backend = view.backend.clone();
+    cx.spawn_in(window, async move |this, cx| {
+        let (result, partial) = cx
+            .background_executor()
+            .spawn(async move {
+                let mut partial = None;
+                let result = apply(backend.as_ref(), &mut partial);
+                (result, partial)
+            })
+            .await;
+        let _ = this.update_in(cx, |this, window, cx| {
+            this.providers.saving = false;
+            this.state.notice = None;
+            let snapshot = match result {
+                Ok(status) => {
+                    this.state.notice = match &change {
+                        Change::Save(_) => Some("Saved Provider settings.".into()),
+                        Change::Remove => Some("Removed the Provider and its API key.".into()),
+                        Change::Choose => None,
+                    };
+                    Some(status)
+                }
+                Err(err) => {
+                    this.state.refusal_error = Some(if partial.is_some() {
+                        format!("Provider saved, but the API key could not be changed. {err}")
+                    } else {
+                        err.to_string()
+                    });
+                    partial
+                }
+            };
+            if let Some(snapshot) = snapshot {
+                this.providers.apply_status(snapshot);
+                if let Change::Save(id) = change {
+                    this.providers.select(Some(id));
+                }
+                this.sync_provider_inputs(cx);
+            }
+            this.sync_provider_disabled(cx);
+            if this.state.page == PageId::Providers {
+                this.focus_provider(window, cx);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) {
@@ -158,7 +156,7 @@ fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Con
         secret,
         clear,
     };
-    view.change_provider(window, cx, Change::Save(id), move |backend, partial| {
+    change_provider(view, window, cx, Change::Save(id), move |backend, partial| {
         form.save(backend, partial)
     });
 }

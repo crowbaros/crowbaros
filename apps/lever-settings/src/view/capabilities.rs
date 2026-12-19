@@ -2,7 +2,10 @@
 
 use crate::state::CapabilityTarget;
 use crate::view::widgets::{WidgetCtx, page, page_title, section_title, settings_group, settings_row, subtle_button};
-use crate::view::{LeverSettingsView, providers::Change};
+use crate::view::{
+    LeverSettingsView,
+    providers::{self, Change},
+};
 use crowbar_protocol::lever::{CapabilityAvailability, CapabilityResolvedTarget, CapabilitySettings};
 use crowbar_ui::UiPalette;
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
@@ -93,7 +96,7 @@ pub(crate) fn render(
             WidgetCtx::new(&focus, focus.is_focused(window), palette),
             view.action_cb(cx, move |this, window, cx| {
                 let image_generation = target.clone();
-                this.change_provider(window, cx, Change::Choose, move |backend, _| {
+                providers::change_provider(this, window, cx, Change::Choose, move |backend, _| {
                     backend.set_capabilities(CapabilitySettings { image_generation })
                 });
             }),
