@@ -1632,6 +1632,10 @@ impl Service {
         broadcasts.extend(self.record().break_thought(thread_id, turn, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(|t| crate::fulcrum::is_input_tool_title(t) || crate::mcp::image_tool_title(t)) {
+            if !is_new {
+                self.record()
+                    .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
+            }
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
@@ -1667,7 +1671,7 @@ impl Service {
             },
             effective_fields,
         );
-        if is_share || title.is_some_and(crowbar_protocol::lever::is_personal_word_action) {
+        if is_share || title.is_some_and(crate::mcp::private_tool_detail) {
             self.record()
                 .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
         }

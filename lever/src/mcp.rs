@@ -596,10 +596,12 @@ pub fn is_builtin_tool(name: &str) -> bool {
 pub(crate) fn image_tool_title(title: &str) -> bool {
     let name = title.trim().to_ascii_lowercase();
     name == TOOL_GENERATE_IMAGE
-        || crowbar_protocol::lever::names_tool(&name, TOOL_GENERATE_IMAGE)
-        || name
-            .split_once(' ')
-            .is_some_and(|(_, tool)| crowbar_protocol::lever::names_tool(tool, TOOL_GENERATE_IMAGE))
+        || std::iter::once(name.as_str())
+            .chain(
+                name.match_indices(char::is_whitespace)
+                    .map(|(at, space)| &name[at + space.len()..]),
+            )
+            .any(|suffix| crowbar_protocol::lever::names_tool(suffix, TOOL_GENERATE_IMAGE))
 }
 
 pub(crate) fn private_tool_detail(title: &str) -> bool {
@@ -1868,8 +1870,14 @@ mod tests {
             "Crowbar:generate_image",
             "Run crowbar_generate_image",
             "Worker mcp__crowbar__generate_image",
+            "Run tool crowbar_generate_image",
+            "Worker: Run mcp__crowbar__generate_image",
+            "Run  CROWBAR_generate_image",
+            "Worker Run Crowbar generate_image",
+            "Worker Run Crowbar: generate_image",
         ] {
             assert!(image_tool_title(title), "{title}");
+            assert!(private_tool_detail(title), "{title}");
         }
         for title in ["Run generate_image", "another_generate_image", "Generate image"] {
             assert!(!image_tool_title(title), "{title}");

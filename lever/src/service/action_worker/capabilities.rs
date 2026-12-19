@@ -147,10 +147,14 @@ impl CapabilityWorkers {
     }
 
     pub(super) fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
+        self.cancel_matching(why, |entry| entry.matches_thread(thread_id, turn))
+    }
+
+    fn cancel_matching(&mut self, why: &str, matches: impl Fn(&RunningCapability) -> bool) -> Vec<PeerReply> {
         let matching: Vec<u64> = self
             .active
             .iter()
-            .filter(|(_, entry)| entry.matches_thread(thread_id, turn))
+            .filter(|(_, entry)| matches(entry))
             .map(|(id, _)| *id)
             .collect();
         let mut replies = Vec::new();
@@ -206,6 +210,15 @@ impl PendingActions {
 
     pub(in crate::service) fn cancel_thread_images(&mut self, thread: &str, why: &str) -> Vec<PeerReply> {
         self.capabilities.cancel_for_turn(thread, None, why)
+    }
+
+    pub(in crate::service) fn cancel_subagent_images(&mut self, thread: &str, subagent: &str) -> Vec<PeerReply> {
+        self.capabilities.cancel_matching("The subagent stopped.", |entry| {
+            entry
+                .act
+                .as_ref()
+                .is_some_and(|act| act.thread == thread && act.subagent.as_deref() == Some(subagent))
+        })
     }
 
     pub(in crate::service) fn take_image_records(&mut self) -> Vec<ImageRecord> {
@@ -377,18 +390,13 @@ impl PendingActions {
                     });
                     mcp_result(true, text, preview)
                 }
-                (Some(act), Err(_)) => {
+                (Some(act), Err(error)) => {
                     self.capabilities.records.push(ImageRecord {
                         act,
                         status: "failed",
                         output: None,
                     });
-                    mcp_result(
-                        false,
-                        "Image generation failed. Check the reference images, destination and Provider settings."
-                            .into(),
-                        None,
-                    )
+                    mcp_result(false, error.kind.image_tool_message().into(), None)
                 }
             };
             replies.push(PeerReply {

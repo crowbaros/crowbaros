@@ -1101,7 +1101,7 @@ fn explicit_nested_folders_are_private_and_created_only_for_ready_images() {
 }
 
 #[test]
-fn preview_is_optional_above_the_byte_budget() {
+fn preview_is_optional_above_the_byte_or_dimension_budget() {
     let mut image = validate::VerifiedOutputImage {
         format: validate::VerifiedImageFormat::Png,
         width: 1,
@@ -1109,7 +1109,13 @@ fn preview_is_optional_above_the_byte_budget() {
         sha256: String::new(),
         bytes: vec![0; MAX_PREVIEW_BYTES],
     };
-    assert!(image_preview(&image).is_some());
+    for (width, height, preview) in [(1920, 1920, true), (1921, 1, false), (1, 1921, false)] {
+        image.width = width;
+        image.height = height;
+        assert_eq!(image_preview(&image).is_some(), preview);
+    }
+    image.width = 1;
+    image.height = 1;
     image.bytes.push(0);
     assert!(image_preview(&image).is_none());
 }

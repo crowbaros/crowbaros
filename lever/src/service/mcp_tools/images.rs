@@ -113,6 +113,12 @@ impl PendingImage {
 }
 
 impl Service {
+    pub(in crate::service) fn stop_subagent_images(&mut self, thread: &str, subagent: &str) -> Vec<Broadcast> {
+        let cancelled = self.pending_actions.cancel_subagent_images(thread, subagent);
+        self.reply_later_all(cancelled);
+        self.take_image_broadcasts()
+    }
+
     pub(in crate::service) fn stop_images_on_mode_change(
         &mut self,
         thread: &str,
@@ -128,7 +134,10 @@ impl Service {
         }
         let cancelled = self.pending_actions.cancel_thread_images(thread, CHANGED);
         self.reply_later_all(cancelled);
-        self.withdraw_requests(|w| w.thread_id == thread && mcp::image_tool_title(&w.record.title), log)
+        let mut broadcasts =
+            self.withdraw_requests(|w| w.thread_id == thread && mcp::image_tool_title(&w.record.title), log);
+        broadcasts.extend(self.take_image_broadcasts());
+        broadcasts
     }
 
     fn image_mode(&self, thread: &str, turn: u64) -> Option<String> {
@@ -143,8 +152,11 @@ impl Service {
         {
             return None;
         }
-        if !needs_approval(&meta.mode)? && self.thread_harness(thread)?.bridge_requires_confirmation() == Some(true) {
-            return None;
+        if !needs_approval(&meta.mode)? {
+            let confirmation = self.thread_harness(thread)?.bridge_requires_confirmation();
+            if confirmation == Some(true) || (meta.mode == "unrestricted" && confirmation != Some(false)) {
+                return None;
+            }
         }
         Some(meta.mode)
     }
@@ -181,11 +193,12 @@ impl Service {
         let Some(store_dir) = self.store_dir() else {
             return refused("Lever's image folder is unavailable.");
         };
-        let Ok(spec) = self
+        let spec = match self
             .capabilities()
             .resolve_direct_image_target(request.provider.as_deref(), request.model.as_deref())
-        else {
-            return refused("Choose a ready image Provider and Model in Lever Settings.");
+        {
+            Ok(spec) => spec,
+            Err(error) => return refused(error.kind.image_tool_message()),
         };
         let image = PendingImage {
             act: ImageAct {
@@ -211,11 +224,11 @@ impl Service {
         if needs_approval(&image.mode) == Some(false) {
             return self.run_image(peer, image);
         }
-        if detail.len() > 16 * 1024
-            || self.mcp.confirmations.contains_key(&peer)
-            || self.pending_thread_calls().any(|other| other == peer)
-        {
+        if detail.len() > 16 * 1024 {
             return refused("The complete image request must fit in 16 KiB for confirmation.");
+        }
+        if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
+            return refused("Another request is pending on this connection.");
         }
         let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
         let request = NewRequest {

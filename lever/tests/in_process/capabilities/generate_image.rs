@@ -198,6 +198,9 @@ fn approval_precedes_references_credentials_and_network_for_both_asking_modes() 
             assert!(detail.contains(expected));
         }
         assert!(!detail.contains('\u{202e}'));
+        let duplicate = caller.generate(json!({"prompt":"second request"})).reply.unwrap();
+        assert_eq!(duplicate["ok"], false);
+        assert!(duplicate["text"].as_str().unwrap().contains("pending"));
         assert_eq!(caller.answer(&request, "no")["ok"], false);
         assert_eq!(caller.keyring.read_count(), 0);
         assert!(listener.accept().is_err());
@@ -304,8 +307,8 @@ fn actual_worker_returns_verified_metadata_preview_and_safe_attribution() {
 }
 
 #[test]
-fn both_stops_and_disconnect_discard_late_provider_output() {
-    for stop in ["stop", "stop-all", "disconnect", "mode", "access"] {
+fn stopping_disconnecting_changing_access_or_losing_a_harness_discards_late_provider_output() {
+    for stop in ["stop", "stop-all", "disconnect", "mode", "access", "exit"] {
         let (url, gate, server) = slow_fixture_server(sample_png(32, 32));
         let mut caller = Caller::new("full-access", &url);
         let path = caller.dir.0.join("late.png");
@@ -317,7 +320,18 @@ fn both_stops_and_disconnect_discard_late_provider_output() {
             .unwrap();
         assert!(guard.0);
         drop(guard);
-        if stop == "disconnect" {
+        if stop == "exit" {
+            caller.harness.mark_exited(&caller.thread);
+            let effects = caller.svc.on_harness_readable(&mut caller.log);
+            assert!(
+                effects
+                    .replies
+                    .iter()
+                    .any(|r| r.peer_id == PEER && r.message["ok"] == false)
+            );
+            let event = |name: &str| effects.broadcasts.iter().position(|b| b.message["event"] == name);
+            assert!(event("act").unwrap() < event("interrupted").unwrap());
+        } else if stop == "disconnect" {
             caller.svc.on_peer_gone(PEER);
         } else if matches!(stop, "mode" | "access") {
             caller.change_mode(stop == "access");
@@ -342,6 +356,89 @@ fn both_stops_and_disconnect_discard_late_provider_output() {
         assert!(!effects.replies.iter().any(|reply| reply.peer_id == PEER));
         assert!(!path.exists());
         assert_eq!(caller.record()["status"], "cancelled");
+        caller.check_private();
+    }
+}
+
+#[test]
+fn a_subagent_ending_cancels_its_generation_with_the_parent_still_working() {
+    let (url, gate, server) = slow_fixture_server(sample_png(24, 24));
+    let mut caller = Caller::new("full-access", &url);
+    caller.harness.register_subagent("child", Some("main"));
+    let update = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: caller.thread.clone(),
+        harness_subagent_id: "child".into(),
+        title: Some("Worker".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: false,
+    };
+    caller.harness.push_event(update("working"));
+    let done = update("done");
+    caller.svc.on_harness_readable(&mut caller.log);
+    caller.call["meta_session"] = json!("child");
+    let path = caller.dir.0.join("child.png");
+    let outcome = caller.generate(json!({"prompt":"circles","output_path":path}));
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    let (lock, cv) = &*gate;
+    let (guard, _) = cv
+        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(4), |st| !st.0)
+        .unwrap();
+    assert!(guard.0);
+    drop(guard);
+    caller.harness.push_event(done);
+    let effects = caller.svc.on_harness_readable(&mut caller.log);
+    lock.lock().unwrap().1 = true;
+    cv.notify_all();
+    server.join().unwrap();
+    assert!(
+        effects
+            .replies
+            .iter()
+            .any(|r| r.peer_id == PEER && r.message["ok"] == false)
+    );
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "done"));
+    assert!(!path.exists());
+    caller.check_private();
+}
+
+#[test]
+fn wrapped_image_acts_keep_their_details_and_output_out_of_the_drawer_and_history() {
+    let (_listener, url) = unused_destination();
+    let mut caller = Caller::new("full-access", &url);
+    for (i, title) in [
+        "Run  crowbar_generate_image",
+        "Worker: Run mcp__crowbar__generate_image",
+        "Run generate_image",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let call = format!("image-{i}");
+        caller.harness.push_events([
+            HarnessEvent::Act {
+                thread_id: caller.thread.clone(),
+                harness_call_id: call.clone(),
+                is_new: true,
+                kind: Some("other".into()),
+                title: Some((*title).into()),
+                state: Some("working".into()),
+                detail: Some(FENCED.into()),
+            },
+            HarnessEvent::ActOutput {
+                thread_id: caller.thread.clone(),
+                harness_call_id: call,
+                text: FENCED.into(),
+            },
+        ]);
+        let effects = caller.svc.on_harness_readable(&mut caller.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|b| !b.message.to_string().contains(FENCED)),
+            "{title}"
+        );
         caller.check_private();
     }
 }
@@ -402,6 +499,8 @@ fn a_failed_worker_records_only_the_target_and_status() {
     assert!(result.reply.is_none());
     let reply = wait_for_peer_reply(&mut caller.svc, &mut caller.log, PEER);
     assert_eq!(reply["ok"], false);
+    let message = reply["text"].as_str().unwrap();
+    assert!(message.contains("reference images") && !message.contains("Provider") && !message.contains("/missing"));
     assert_eq!(
         caller.record(),
         json!({"status":"failed","provider":"local","model":"gpt-image-1"})

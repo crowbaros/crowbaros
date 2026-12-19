@@ -60,6 +60,21 @@ pub(crate) enum ImageGenErrorKind {
 }
 
 impl ImageGenErrorKind {
+    pub(crate) fn image_tool_message(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "Check the image options, reference images and destination folder.",
+            Self::AlreadyExists => "The output path already exists. Choose a new file.",
+            Self::NoInstance => "Choose a configured image generator in Lever Settings.",
+            Self::Locked => "Unlock the desktop keyring to use this image generator.",
+            Self::KeyringError => "Check the API key in Lever Settings.",
+            Self::Refused => "Check the selected image generator and its settings.",
+            Self::Unsupported => "This generator does not support the requested image options.",
+            Self::Cancelled => "Image generation was stopped.",
+            Self::ProviderError => "The Provider did not return a usable image. Check the service and Model.",
+            Self::StorageError => "Could not save the image. Check the destination folder.",
+        }
+    }
+
     pub(crate) fn to_wire_code(self) -> ErrorCode {
         match self {
             Self::InvalidRequest => ErrorCode::InvalidRequest,
@@ -118,11 +133,14 @@ pub(crate) struct ImageCompletion {
 }
 
 const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+const MAX_PREVIEW_EDGE: u32 = 1920;
 
 fn image_preview(image: &validate::VerifiedOutputImage) -> Option<McpImageBlock> {
-    (image.bytes.len() <= MAX_PREVIEW_BYTES).then(|| McpImageBlock {
-        data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-        mime_type: image.format.mime_type().into(),
+    (image.bytes.len() <= MAX_PREVIEW_BYTES && image.width.max(image.height) <= MAX_PREVIEW_EDGE).then(|| {
+        McpImageBlock {
+            data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            mime_type: image.format.mime_type().into(),
+        }
     })
 }
 
