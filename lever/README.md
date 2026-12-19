@@ -4607,8 +4607,9 @@ comparison. A match that needs a choice leaves the result unavailable.
 Lever skips links, Git metadata, generated files and sensitive names
 such as `.env` and `*.key`. The comparison also skips Claude Code's temporary
 `claude-<uid>/fswatch-probe-<12 lowercase hex digits>/probe` file for the current
-account while it is empty or contains just `0` or `1`. Other content and
-neighboring files still count. Lever recognizes its own state folder and
+account when each snapshot finds it missing, empty or holding just `0` or `1`.
+Changes to or from other content and edits to neighboring files still count.
+Lever recognizes its own state folder and
 other nested projects by both path and directory identity, so renaming
 one keeps it out of the comparison.
 The comparison allows up to 32 project folders and 256 excluded folders,

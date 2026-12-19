@@ -50,6 +50,7 @@ pub(crate) struct Comparison {
 
 enum Contents {
     Text(String),
+    WatcherProbe(&'static str),
     Binary([u8; 32]),
     Digest([u8; 32]),
 }
@@ -58,6 +59,7 @@ impl Contents {
     fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
+            Self::WatcherProbe(text) => Some(text),
             Self::Binary(_) | Self::Digest(_) => None,
         }
     }
@@ -65,12 +67,13 @@ impl Contents {
     fn digest(&self) -> [u8; 32] {
         match self {
             Self::Text(text) => Sha256::digest(text.as_bytes()).into(),
+            Self::WatcherProbe(text) => Sha256::digest(text.as_bytes()).into(),
             Self::Binary(hash) | Self::Digest(hash) => *hash,
         }
     }
 
     fn same(&self, other: &Self) -> bool {
-        if let (Self::Text(left), Self::Text(right)) = (self, other) {
+        if let (Some(left), Some(right)) = (self.text(), other.text()) {
             left == right
         } else {
             self.digest() == other.digest()
@@ -177,26 +180,21 @@ fn unavailable() -> ProjectError {
     ProjectError::Filesystem("The project could not be read completely.".into())
 }
 
-fn is_watcher_probe(path: &Path, owner: u32, contents: &Contents) -> bool {
-    if !path.ends_with("probe") || !matches!(contents.text(), Some("" | "0" | "1")) {
-        return false;
-    }
-    let Some(dir) = path.parent() else {
-        return false;
+fn watcher_probe(path: &Path, owner: u32, bytes: &[u8]) -> Option<&'static str> {
+    let value = match bytes {
+        b"" => "",
+        b"0" => "0",
+        b"1" => "1",
+        _ => return None,
     };
-    let Some(nonce) = dir
-        .file_name()
-        .and_then(OsStr::to_str)
-        .and_then(|s| s.strip_prefix("fswatch-probe-"))
-    else {
-        return false;
-    };
-    nonce.len() == 12
+    let dir = path.parent()?;
+    let nonce = dir.file_name()?.to_str()?.strip_prefix("fswatch-probe-")?;
+    (path.ends_with("probe")
+        && nonce.len() == 12
         && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && owner == crate::sys::current_uid()
-        && dir
-            .parent()
-            .is_some_and(|root| root.ends_with(format!("claude-{owner}")))
+        && dir.parent()?.ends_with(format!("claude-{owner}")))
+    .then_some(value)
 }
 
 fn is_text(text: &str) -> bool {
@@ -329,21 +327,22 @@ impl Scan<'_> {
                 if len > MAX_FILE || len > MAX_READ - self.read {
                     return Err(unavailable());
                 }
-                let contents = self.read_file(&file, len)?;
+                let contents = self.read_file(&file, len, full, meta.uid())?;
                 unchanged(&file, &meta)?;
-                if !is_watcher_probe(full, meta.uid(), &contents) {
-                    self.snapshot.files.insert(self.relative(full), contents);
-                }
+                self.snapshot.files.insert(self.relative(full), contents);
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    fn read_file(&mut self, mut file: &File, len: usize) -> Result<Contents, ProjectError> {
+    fn read_file(&mut self, mut file: &File, len: usize, path: &Path, owner: u32) -> Result<Contents, ProjectError> {
         let mut bytes = vec![0; len.min(4096)];
         self.read += bytes.len();
         file.read_exact(&mut bytes)?;
+        if let Some(value) = watcher_probe(path, owner, &bytes) {
+            return Ok(Contents::WatcherProbe(value));
+        }
         let mut tail = utf8_tail(&bytes);
         if let Some(carry) = tail
             && len <= MAX_TEXT_FILE
@@ -424,6 +423,7 @@ pub(crate) fn compare(before: Snapshot, after: Snapshot) -> Comparison {
         let old = before.files.get(path);
         let new = after.files.get(path);
         let kind = match (old, new) {
+            (None | Some(Contents::WatcherProbe(_)), None | Some(Contents::WatcherProbe(_))) => continue,
             (Some(left), Some(right)) if !left.same(right) => ChangeKind::Modified,
             (None, Some(_)) if !before.stopped => ChangeKind::Added,
             (Some(_), None) if !after.stopped => ChangeKind::Deleted,

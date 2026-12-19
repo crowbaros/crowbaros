@@ -148,26 +148,58 @@ fn files_alongside_a_watcher_probe_and_similar_names_still_have_diffs() {
 fn another_accounts_probe_in_the_same_directory_is_not_ours() {
     let uid = crate::sys::current_uid();
     let path = PathBuf::from(format!("claude-{uid}/fswatch-probe-abcdef012345/probe"));
-    assert!(!is_watcher_probe(
-        &path,
-        uid.wrapping_add(1),
-        &Contents::Text("1".into())
-    ));
+    assert!(watcher_probe(&path, uid.wrapping_add(1), b"1").is_none());
 }
 
 #[test]
 fn real_content_at_a_watcher_probe_path_still_counts_as_an_edit() {
     let p = Project::new();
     let path = format!("claude-{}/fswatch-probe-111111111111/probe", crate::sys::current_uid());
-    for contents in ["x", "10", "the user's work"] {
+    for contents in ["x", "10", "the user's work", "1\n", "0\n"] {
         p.write(&path, "1");
         let before = p.capture();
         p.write(&path, contents);
-        let result = compare(before, p.capture());
-        assert!(!result.incomplete);
-        assert_eq!(result.files.len(), 1);
-        assert_eq!(result.files[0].0.path, path);
-        assert!(result.files[0].1.as_ref().unwrap().contains(contents));
+        let changed = compare(before, p.capture());
+        let before = p.capture();
+        p.write(&path, "1");
+        let restored = compare(before, p.capture());
+        for result in [changed, restored] {
+            assert!(!result.incomplete);
+            assert_eq!(result.files.len(), 1);
+            assert_eq!(result.files[0].0.path, path);
+            assert_eq!(result.files[0].0.kind, ChangeKind::Modified);
+            assert!(result.files[0].1.as_ref().unwrap().contains(contents));
+        }
+    }
+}
+
+#[test]
+fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
+    let p = Project::new();
+    let path = format!("claude-{}/fswatch-probe-111111111111/probe", crate::sys::current_uid());
+    let mut before = Snapshot::default();
+    for state in ["", "0", "1"] {
+        p.write(&path, state);
+        let mut scan = Scan {
+            scope: &p.scope,
+            registered: &[],
+            base: &p.root,
+            snapshot: Snapshot::default(),
+            ignores: Ignores::default(),
+            entries: 0,
+            paths: 0,
+            read: 0,
+            hashed: 0,
+            hash_time: Duration::ZERO,
+            text: MAX_TEXT,
+            deadline: Instant::now() + CAPTURE_TIME,
+        };
+        scan.folder(&p.root, &p.scope.folders[0]).unwrap();
+        assert_eq!(scan.read, state.len());
+        assert_eq!(scan.text, MAX_TEXT);
+        let result = compare(before, scan.snapshot);
+        assert!(!result.incomplete && result.files.is_empty());
+        before = p.capture();
     }
 }
 
