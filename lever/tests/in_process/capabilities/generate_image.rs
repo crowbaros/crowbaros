@@ -839,6 +839,57 @@ fn a_placeholder_can_start_showing_output_after_the_harness_names_the_command() 
 }
 
 #[test]
+fn a_thread_can_check_only_its_own_current_artwork_destination_without_reading_settings() {
+    let (listener, url) = unused_destination();
+    let mut caller = Caller::new("ask-first", &url);
+    let thread = caller.thread.clone();
+    let request = json!({"op":"thread-image-status","thread":thread});
+    let mut ask = |person, owner: &str, op: &Value| {
+        let outcome = caller.svc.handle_thread_request(81, person, owner, op, &mut caller.log);
+        assert!(outcome.broadcasts.is_empty());
+        outcome.reply.unwrap()
+    };
+    assert_eq!(
+        ask(true, &thread, &json!({"op":"capability-status"}))["code"],
+        "unauthorized"
+    );
+    assert_eq!(
+        ask(true, &thread, &json!({"op":"generate-image","prompt":"No"}))["code"],
+        "unauthorized"
+    );
+    assert_eq!(ask(false, &thread, &request)["code"], "unsupported");
+    let status = ask(true, &thread, &request);
+    assert_eq!(status["reply"], "thread-image-status", "{status}");
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["target"]["provider"], "local");
+    assert_eq!(status["target"]["model"], "gpt-image-1");
+    assert_eq!(status["endpoint"], url);
+    assert_eq!(status["revision"].as_str().unwrap().len(), 64);
+    assert_eq!(ask(true, &thread, &request), status);
+    assert_eq!(ask(true, "different-thread", &request)["code"], "unauthorized");
+    for private in [
+        "IMAGE_KEY",
+        SECRET,
+        "providers",
+        "harnesses",
+        "key_status",
+        "configured",
+        "project_capabilities",
+    ] {
+        assert!(!status.to_string().contains(private));
+    }
+    caller.change_mode(true);
+    let denied = caller
+        .svc
+        .handle_thread_request(81, true, &thread, &request, &mut caller.log)
+        .reply
+        .unwrap();
+    assert_eq!(denied["code"], "unauthorized", "{denied}");
+    assert_eq!(caller.keyring.read_count(), 0);
+    assert!(listener.accept().is_err());
+}
+
+#[test]
 fn restricted_threads_refuse_before_validation_or_external_effects() {
     for restriction in ["plan", "review", "side", "read-only"] {
         let (listener, url) = unused_destination();

@@ -1357,6 +1357,9 @@ proposed work from what Lever supports today.
   `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
   Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,
   `capability-status` and `cancel-capability` over Lever's person socket.
+  On that socket an Agent process can ask for `thread-image-status`
+  for its own writable turn. Lever discloses the resolved destination
+  for a wallpaper offer and keeps the full settings private.
   `generate_image` stays out of `AUTO_ALLOWED_BUILTIN_TOOLS` so `ask-first`
   and `accept-edits` show the Provider/Harness, Model, prompt, any
   `reference_images` and output path before running; read-only, review, Side

@@ -1850,7 +1850,7 @@ Reply:
 
 #### Providers and image generation
 
-Only the person can use these operations on the person socket.
+Only the person can read or change the full settings on the person socket.
 `{"op":"capability-status"}` returns a `capability-status` reply. Its
 `image_generation` field lists Providers and image-capable harness
 instances, the configured choice, and either a resolved target or the
@@ -1860,6 +1860,15 @@ Keyring checks and edits run in the background. A status request waits
 for the pending check, while Lever continues handling other requests.
 When an edit conflicts with a change to the settings file, read the
 current settings before retrying.
+
+On the person socket, `{"op":"thread-image-status","thread":"…"}`
+checks the current writable turn for a wallpaper offer. Lever checks the
+requesting process against the thread. The `thread-image-status` reply
+gives a `state` of `off`, `ambiguous`, `unavailable` or `ready`. Only
+`ready` includes the resolved `target`, a Provider's `endpoint` when
+applicable and an opaque `revision` for this turn and destination. The
+offer grants no permission to generate. An Agent still calls the MCP
+tool or the Harness's own generator when Lever defers to it.
 
 For example, a local OpenAI-compatible server can run without an API key.
 First add the server.

@@ -1602,8 +1602,10 @@ crowbar theme artwork --offer "$offer" --image "$picture" --json
 
 The matching JSON is
 `{"returned":{"offer":"…","image":"/path/to/result.png"}}`.
-The offer binds the thread hint and resolved destination without reading
-thread history. The action rechecks it before publishing the draft.
+Lever checks the calling process and its writable turn with
+`thread-image-status`. The offer binds the thread, turn and resolved
+destination without reading thread history. The action rechecks it
+before publishing the draft.
 
 Both paths use the [local picture limits](../crowbar-theme/src/images.rs).
 Lever also bounds generated images to 20 MiB, 8,192 pixels per side and

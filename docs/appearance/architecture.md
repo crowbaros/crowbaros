@@ -742,7 +742,7 @@ The source path and unconverted settings stay out of both.
 
 ### Agent artwork
 
-The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
 asks Lever for `capability-status` on the person's socket. It checks
 the peer UID and gives the handshake and check two seconds in total.
 Lever resolves the image generation capability. If it is off, unavailable
@@ -777,8 +777,13 @@ atomic rename. A cancelled request cannot publish a draft.
 
 In an Agent thread the [shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
 uses Lever's permission-checked `generate_image` tool or the native
-generator when Lever defers to the same Harness. A returned file
-requires an offer from the same thread. The action checks the offer
+generator when Lever defers to the same Harness. The action asks for
+`thread-image-status` on the person's socket. Lever checks the caller
+against the thread and its active writable turn. The reply gives only
+the availability or the resolved destination and a revision tied to
+that turn and its settings. Provider lists, key names, project folders
+and other settings stay private. A returned file requires an offer
+from the same thread and turn. The action checks the offer
 before and after bounded import and once more under the appearance
 writer lock before publication. The last check has 250 ms. A lost
 offer or timeout discards the staged copy.

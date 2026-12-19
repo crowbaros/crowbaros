@@ -437,6 +437,17 @@ impl Service {
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
             ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(peer_id),
+            ClientRequest::ThreadImageStatus { thread } => {
+                let owner = match self.peers.request_sender() {
+                    Some(RequestSender::Thread(owner)) => owner == &thread,
+                    Some(RequestSender::Person) => true,
+                    _ => false,
+                };
+                if !owner {
+                    return error_outcome(ErrorCode::Unauthorized, "Check image generation in the calling thread.");
+                }
+                self.handle_thread_image_status(&thread)
+            }
             ClientRequest::AddProvider { provider, api_key } => {
                 self.capabilities().handle_add_provider(peer_id, provider, api_key, log)
             }
@@ -725,6 +736,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-project-start"
         | "set-delegation"
         | "set-title-model"
+        | "thread-image-status"
         | "generate-image"
         | "cancel-capability"
         | "add-instance"

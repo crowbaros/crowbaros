@@ -88,7 +88,9 @@ pub fn generate_artwork(
     }
     let reference_images = generation.validate()?;
     let (status, mut stream) = query(paths, Instant::now() + CHECK_TIMEOUT).map_err(|_| unavailable())?;
-    let offer = super::ArtworkResult::confirm(&status, &generation.offer, None)?;
+    let offer = super::ArtworkResult::status(&status)
+        .map_err(|_| super::changed())?
+        .confirm(&generation.offer)?;
     let (backend, id, model) = offer.route().ok_or_else(unavailable)?;
     let staging = tempfile::Builder::new()
         .prefix("artwork-")

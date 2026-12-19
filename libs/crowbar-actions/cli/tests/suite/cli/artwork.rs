@@ -35,12 +35,15 @@ fn invoke_with(
                 };
                 assert!(states_version(&version, VERSION_1));
                 peer.write_version_before(VERSION_1, until).unwrap();
-                assert_eq!(
-                    peer.read_frame_before::<Value>(until).unwrap(),
-                    json!({"op":"capability-status"})
-                );
+                let request = peer.read_frame_before::<Value>(until).unwrap();
                 let answer = replies.get(i).or_else(|| replies.last()).unwrap();
-                peer.write_frame_before(answer, until).unwrap();
+                if let Some(thread) = thread {
+                    assert_eq!(request, json!({"op":"thread-image-status", "thread":thread}));
+                    peer.write_frame_before(&thread_status(answer), until).unwrap();
+                } else {
+                    assert_eq!(request, json!({"op":"capability-status"}));
+                    peer.write_frame_before(answer, until).unwrap();
+                }
                 assert!(peer.read_frame_before::<Value>(until).is_err());
                 after_check(i + 1, &listener);
             }
@@ -52,6 +55,22 @@ fn invoke_with(
     });
     fs::remove_file(socket).unwrap();
     out
+}
+
+fn thread_status(status: &Value) -> Value {
+    if status["reply"] != "capability-status" {
+        return status.clone();
+    }
+    let image = &status["image_generation"];
+    let mut result = json!({"reply":"thread-image-status","state":image["state"]});
+    if image["state"] == "ready" {
+        result["target"] = image["resolved"].clone();
+        result["revision"] = json!("a".repeat(64));
+        if image["resolved"]["kind"] == "provider" {
+            result["endpoint"] = image["providers"][0]["base_url"].clone();
+        }
+    }
+    result
 }
 
 fn success(out: &Output) -> Value {
@@ -430,6 +449,16 @@ fn a_return_matches_only_its_calling_thread_and_offer_and_accepts_no_other_conte
         statuses[check] = harness();
         rejected(&send(&statuses, &offer), ErrorKind::Conflict);
     }
+    let mut new_turn = thread_status(&provider());
+    new_turn["revision"] = json!("b".repeat(64));
+    rejected(&send(&[new_turn], &offer), ErrorKind::Conflict);
+    rejected(
+        &send(
+            &[json!({"reply":"error","code":"unauthorized","message":"private note"})],
+            &offer,
+        ),
+        ErrorKind::Conflict,
+    );
     let other = invoke(
         &home,
         Some("other"),

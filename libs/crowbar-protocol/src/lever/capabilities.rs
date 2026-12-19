@@ -342,6 +342,21 @@ pub struct CapabilityStatus {
     pub settings_error: Option<String>,
 }
 
+/// The image destination a writable Agent turn can offer for artwork.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ThreadImageStatus {
+    Off,
+    Ambiguous,
+    Unavailable,
+    Ready {
+        target: CapabilityResolvedTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
+        revision: String,
+    },
+}
+
 /// Request payload for `generate-image`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -12,8 +12,8 @@ use crate::{
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream, VERSION_1};
 use crowbar_protocol::lever::{
     CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityStatus, ClientRequest,
-    ProviderKeyStatus, ProviderStatusWire, Reply, UpdateProject, check_base_url, is_valid_instance_id,
-    is_valid_model_id, read_reply,
+    ProviderKeyStatus, ProviderStatusWire, Reply, ThreadImageStatus, UpdateProject, check_base_url,
+    is_valid_instance_id, is_valid_model_id, read_reply,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -118,8 +118,8 @@ impl Returned {
             if cancelled() {
                 return Err(stopped());
             }
-            let (status, _) = query(paths, Instant::now() + timeout).map_err(|_| changed())?;
-            ArtworkResult::confirm(&status, &self.offer, Some(&thread))?;
+            let status = thread_offer(paths, &thread, Instant::now() + timeout).map_err(|_| changed())?;
+            status.confirm(&self.offer)?;
             if cancelled() { Err(stopped()) } else { Ok(()) }
         };
         check(CHECK_TIMEOUT)?;
@@ -245,14 +245,14 @@ impl ArtworkResult {
         format!("{reason} or use Generate for local wallpapers.")
     }
 
-    fn confirm(status: &CapabilityStatus, expected: &str, thread: Option<&str>) -> Result<ArtworkOffer, ActionError> {
-        match Self::status(status, thread).map_err(|_| changed())? {
+    fn confirm(self, expected: &str) -> Result<ArtworkOffer, ActionError> {
+        match self {
             Self::Offered(offer) if offer.offer == expected => Ok(offer),
             _ => Err(changed()),
         }
     }
 
-    fn status(status: &CapabilityStatus, thread: Option<&str>) -> Result<Self, FrameError> {
+    fn status(status: &CapabilityStatus) -> Result<Self, FrameError> {
         let image = &status.image_generation;
         if status.settings_error.is_some() {
             return Ok(Self::Unavailable);
@@ -316,7 +316,7 @@ impl ArtworkResult {
         if !is_valid_instance_id(id) || name.trim().is_empty() || name.contains(UpdateProject::unsafe_character) {
             return Ok(Self::Unavailable);
         }
-        let identity = serde_json::to_vec(&(thread, target, destination))?;
+        let identity = serde_json::to_vec(&(target, destination))?;
         let offer = format!("{:x}", Sha256::digest(identity));
         Ok(Self::Offered(ArtworkOffer {
             offer,
@@ -339,18 +339,79 @@ pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
 }
 
 fn check_offer(paths: &AppearancePaths, thread: Option<&str>) -> ArtworkResult {
-    query(paths, Instant::now() + CHECK_TIMEOUT)
-        .and_then(|(status, _)| ArtworkResult::status(&status, thread))
-        .unwrap_or(ArtworkResult::Unavailable)
+    let until = Instant::now() + CHECK_TIMEOUT;
+    match thread {
+        Some(thread) => thread_offer(paths, thread, until),
+        None => query(paths, until).and_then(|(status, _)| ArtworkResult::status(&status)),
+    }
+    .unwrap_or(ArtworkResult::Unavailable)
 }
 
-fn query(paths: &AppearancePaths, until: Instant) -> Result<(CapabilityStatus, FramedStream), FrameError> {
+fn thread_offer(paths: &AppearancePaths, thread: &str, until: Instant) -> Result<ArtworkResult, FrameError> {
+    let mut stream = connect(paths, until)?;
+    stream.write_frame_before(
+        &ClientRequest::ThreadImageStatus {
+            thread: thread.to_owned(),
+        },
+        until,
+    )?;
+    let Reply::ThreadImageStatus(status) = read_reply(&mut stream, |s| s.read_frame_before(until), |_, _| Ok(()))?
+    else {
+        return Err(FrameError::Closed);
+    };
+    let (target, endpoint, revision) = match status {
+        ThreadImageStatus::Unavailable => return Ok(ArtworkResult::Unavailable),
+        ThreadImageStatus::Off => return Ok(ArtworkResult::Off),
+        ThreadImageStatus::Ambiguous => return Ok(ArtworkResult::Ambiguous),
+        ThreadImageStatus::Ready {
+            target,
+            endpoint,
+            revision,
+        } => (target, endpoint, revision),
+    };
+    let (id, name, model) = match &target {
+        CapabilityResolvedTarget::Provider {
+            provider,
+            provider_name,
+            model,
+        } if endpoint.as_deref().is_some_and(|url| check_base_url(url).is_ok()) => (provider, provider_name, model),
+        CapabilityResolvedTarget::Harness {
+            instance,
+            name,
+            model: Some(model),
+            ..
+        } if endpoint.is_none() => (instance, name, model),
+        _ => return Ok(ArtworkResult::Unavailable),
+    };
+    if !super::hex(&revision, 64)
+        || !is_valid_instance_id(id)
+        || name.trim().is_empty()
+        || name.contains(UpdateProject::unsafe_character)
+        || !is_valid_model_id(model)
+        || model.contains(UpdateProject::unsafe_character)
+    {
+        return Ok(ArtworkResult::Unavailable);
+    }
+    let identity = serde_json::to_vec(&(thread, &target, &endpoint, revision))?;
+    Ok(ArtworkResult::Offered(ArtworkOffer {
+        offer: format!("{:x}", Sha256::digest(identity)),
+        target,
+        endpoint,
+    }))
+}
+
+fn connect(paths: &AppearancePaths, until: Instant) -> Result<FramedStream, FrameError> {
     let socket = paths.agent_socket.as_deref().ok_or(FrameError::Closed)?;
     let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
         return Err(FrameError::Closed);
     }
     stream.handshake_before(VERSION_1, until)?;
+    Ok(stream)
+}
+
+fn query(paths: &AppearancePaths, until: Instant) -> Result<(CapabilityStatus, FramedStream), FrameError> {
+    let mut stream = connect(paths, until)?;
     stream.write_frame_before(&ClientRequest::CapabilityStatus, until)?;
     let Reply::CapabilityStatus(status) = read_reply(&mut stream, |s| s.read_frame_before(until), |_, _| Ok(()))?
     else {
