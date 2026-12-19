@@ -90,6 +90,7 @@ impl Viewer {
             m.region = Some(Region { start, end: start });
         } else if editor.tool == Tool::Sample {
             if !m.rendering
+                && m.preview.size(0) == size(view.crop.width.into(), view.crop.height.into())
                 && let Some(bytes) = m.preview.as_bytes(0)
                 && let Some(color) = view.crop.sample_bgra(bytes, p)
             {

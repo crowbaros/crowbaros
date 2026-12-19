@@ -380,6 +380,15 @@ impl Render for GlobalQuotePopover {
                 QuoteTarget::Thread(_) => "Open thread",
                 _ => "Open draft",
             };
+            let hint = if text_only {
+                "Choose another thread for images"
+            } else if self.preparing_image() {
+                "Preparing the image for review…"
+            } else if !can_confirm {
+                "Nothing left to stage · Esc to close"
+            } else {
+                "Enter to stage · Ctrl+Enter to review before sending"
+            };
             card = card
                 .child(
                     div()
@@ -392,11 +401,15 @@ impl Render for GlobalQuotePopover {
                         .py(px(6.))
                         .child(self.comment_input.clone()),
                 )
-                .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(if text_only {
-                    "Choose another thread for images"
-                } else {
-                    "Enter to stage · Ctrl+Enter to review before sending"
-                }))
+                .child(
+                    div()
+                        .id("quote-hint")
+                        .role(Role::Status)
+                        .aria_label(hint)
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child(hint),
+                )
                 .child(
                     div()
                         .w_full()
@@ -1013,7 +1026,7 @@ fn open_quote_popover(
                     text,
                     source,
                     images,
-                    snapshot: offer.map(OfferedSnapshot::Available),
+                    snapshot: offer.map(|image| OfferedSnapshot::available(image, cx)),
                     destination,
                     picker: None,
                     notice: None,

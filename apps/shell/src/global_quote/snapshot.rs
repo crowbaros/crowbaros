@@ -22,16 +22,35 @@ impl PendingImage {
 }
 
 pub(super) enum Snapshot {
-    Available(OfferedImage),
+    Available {
+        image: OfferedImage,
+        _expiry: gpui::Task<()>,
+    },
     Loading,
     Attached(QuoteOffer),
     Removed(QuoteOffer, PendingImage),
 }
 
 impl Snapshot {
+    pub(super) fn available(image: OfferedImage, cx: &mut Context<GlobalQuotePopover>) -> Self {
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crowbar_protocol::quote::OFFER_TIMEOUT)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.snapshot, Some(Self::Available { .. })) {
+                    this.snapshot = None;
+                    this.notice = Some("The preview expired. Ask again to attach it.");
+                    cx.notify();
+                }
+            });
+        });
+        Self::Available { image, _expiry: expiry }
+    }
+
     pub(super) fn label(&self) -> &'static str {
         let kind = match self {
-            Self::Available(image) => image.kind,
+            Self::Available { image, .. } => image.kind,
             Self::Removed(kind, _) => *kind,
             Self::Loading => return "Preparing preview…",
             Self::Attached(QuoteOffer::Frame) => return "Remove frame",
@@ -68,7 +87,7 @@ impl GlobalQuotePopover {
         }
         self.notice = None;
         match self.snapshot.take() {
-            Some(Snapshot::Available(offer)) => {
+            Some(Snapshot::Available { image: offer, .. }) => {
                 let kind = offer.kind;
                 self.snapshot = Some(Snapshot::Loading);
                 let work = cx.background_executor().spawn(async move { offer.request() });
@@ -80,7 +99,7 @@ impl GlobalQuotePopover {
                             this.snapshot = Some(Snapshot::Attached(kind));
                         } else {
                             this.snapshot = None;
-                            this.notice = Some("The preview is unavailable. Ask again from Viewer to attach it.");
+                            this.notice = Some("The preview is unavailable. Ask again from the source to attach it.");
                         }
                         cx.notify();
                     });

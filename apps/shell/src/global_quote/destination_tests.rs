@@ -459,6 +459,11 @@ fn a_narrow_quote_previews_each_image_and_can_remove_them_without_staging(cx: &m
         let tree = crowbar_ui::assert_window_tree(&mut win);
         assert_eq!(tree.controls.iter().filter(|c| c.role == Role::Image).count(), id - 1);
     }
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Status, "Nothing left to stage · Esc to close")
+            .is_some()
+    );
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);

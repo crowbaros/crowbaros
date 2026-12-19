@@ -97,7 +97,7 @@ pub fn png(pixels: &image::RgbaImage, label: &str) -> Result<QuoteImage, String>
         return Err("Select a nonempty image.".into());
     }
     let longest = pixels.width().max(pixels.height());
-    for edge in [1920u32, 1280, 960, 640] {
+    for edge in std::iter::once(longest.min(1920)).chain([1280, 960, 640].into_iter().filter(|&edge| edge < longest)) {
         let scaled;
         let image = if longest > edge {
             let fit = |n: u32| ((u64::from(n) * u64::from(edge) / u64::from(longest)) as u32).max(1);

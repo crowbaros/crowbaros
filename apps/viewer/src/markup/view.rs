@@ -118,7 +118,7 @@ impl Viewer {
         toolbar
             .child(
                 self.markup_button("Select area", w)
-                    .aria_keyshortcuts("Ctrl+Shift+L")
+                    .aria_keyshortcuts("Control+Shift+L")
                     .aria_toggled(m.lasso.into())
                     .when(m.lasso, |b| b.bg(rgb(p.surface_elevated)))
                     .when(enabled, |b| {
@@ -167,7 +167,7 @@ impl Viewer {
                         ButtonVariant::Ghost,
                         available,
                     )
-                    .aria_keyshortcuts(if redo { "Ctrl+Shift+Z" } else { "Ctrl+Z" })
+                    .aria_keyshortcuts(if redo { "Control+Shift+Z" } else { "Control+Z" })
                     .size(px(32.))
                     .px_0()
                     .when(available, |b| {
@@ -262,12 +262,12 @@ impl Viewer {
         .when(m.editor.label.is_none(), |row| {
             row.child(
                 self.markup_button("Save copy…", w)
-                    .aria_keyshortcuts("Ctrl+S")
+                    .aria_keyshortcuts("Control+S")
                     .on_click(cx.listener(|s, _, w, cx| s.save_copy(w, cx))),
             )
             .child(
                 self.markup_button("Ask Agent", w)
-                    .aria_keyshortcuts("Ctrl+Shift+A")
+                    .aria_keyshortcuts("Control+Shift+A")
                     .on_click(cx.listener(|s, _, _, cx| s.ask_markup(cx))),
             )
         })

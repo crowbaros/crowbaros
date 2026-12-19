@@ -57,6 +57,9 @@ pub const MAX_LABEL_CHARS: usize = 128;
 /// Default end-to-end client timeout for submitting a quote.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Time for the person to accept a visual offer before the sender releases it.
+pub const OFFER_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// An image attached to an external quote submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,7 +346,7 @@ pub fn offer_to(
     let QuoteRequest::Submit { metadata, .. } = &mut request;
     metadata.offer = Some(offer);
     let mut stream = submit(path, &request, DEFAULT_TIMEOUT)?;
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + OFFER_TIMEOUT;
     match stream.read_frame_before::<ImageChoice>(deadline) {
         Ok(ImageChoice::Attach) => {}
         Err(FrameError::Closed | FrameError::TimedOut) => return Ok(()),

@@ -597,11 +597,11 @@ impl Render for Viewer {
                             footer
                                 .child(
                                     self.button("mark-up", "Mark up", MarkUp, ready, w)
-                                        .aria_keyshortcuts("Ctrl+E"),
+                                        .aria_keyshortcuts("Control+E"),
                                 )
                                 .child(
                                     self.button("ask-area", "Select area", AskArea, ready, w)
-                                        .aria_keyshortcuts("Ctrl+Shift+L"),
+                                        .aria_keyshortcuts("Control+Shift+L"),
                                 )
                                 .child(
                                     self.button(

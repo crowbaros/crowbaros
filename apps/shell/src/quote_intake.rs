@@ -513,6 +513,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn expiring_an_unused_offer_releases_the_connection_and_keeps_the_text(cx: &mut gpui::TestAppContext) {
+        use gpui::{Role, VisualTestContext, px, size};
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let model = crate::tests::test_model(Default::default(), cx);
+        let (handoff, connection) = async_channel::bounded(1);
+        let image = OfferedImage {
+            kind: QuoteOffer::VisibleImage,
+            connection,
+        };
+        let quote = PreparedQuote::local(QuoteRequest::Submit {
+            text: Some("/work/photo.png".into()),
+            images: vec![],
+            metadata: Default::default(),
+        })
+        .unwrap();
+        cx.update(|cx| crate::global_quote::show_prepared(&model, &quote, Some(image), cx).unwrap());
+        let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        assert!(!handoff.is_closed());
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Button, "Attach visible image")
+                .is_some()
+        );
+        cx.executor().advance_clock(crowbar_protocol::quote::OFFER_TIMEOUT);
+        win.run_until_parked();
+        assert!(handoff.is_closed());
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Button, "Attach visible image").is_none());
+        assert!(!tree.find(Role::Button, "Stage").unwrap().disabled);
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        win.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
     fn attaching_filters_text_only_threads_and_never_stages_before_confirmation(cx: &mut gpui::TestAppContext) {
         use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
         use gpui::{Role, VisualTestContext, px, size};

@@ -610,6 +610,9 @@ impl Viewer {
         .detach();
     }
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        if let Some(markup) = &self.markup {
+            return Ok(markup.request.clone());
+        }
         let page = match self.document {
             Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),
             Some(Document::Image(..)) => None,

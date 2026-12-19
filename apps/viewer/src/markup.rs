@@ -55,7 +55,7 @@ pub(crate) struct Markup {
     rendering: bool,
     dirty: bool,
     discard: Option<Discard>,
-    request: QuoteRequest,
+    pub(crate) request: QuoteRequest,
 }
 
 impl Raster {
@@ -156,8 +156,18 @@ impl Viewer {
         let selected_text =
             self.text && self.text_page == Some(self.page) && !self.text_field.read(cx).selected_range().is_empty();
         let failed = |s: &mut Self, error| s.status = error;
-        match (request, self.visible_raster().cloned()) {
-            (Ok(request), Some(raster)) if !selected_text => {
+        match (request, self.markup.as_ref(), self.visible_raster().cloned()) {
+            (Ok(request), Some(markup), _) => {
+                let source = markup.editor.document.picture.source.clone();
+                quote::offer(
+                    request,
+                    QuoteOffer::VisibleImage,
+                    move || quote::png(&source, "Visible image"),
+                    cx,
+                    failed,
+                );
+            }
+            (Ok(request), None, Some(raster)) if !selected_text => {
                 quote::offer(
                     request,
                     QuoteOffer::VisibleImage,
@@ -166,7 +176,7 @@ impl Viewer {
                     failed,
                 );
             }
-            (request, _) => quote::open(request, cx, failed),
+            (request, _, _) => quote::open(request, cx, failed),
         }
     }
 
