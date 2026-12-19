@@ -250,6 +250,7 @@ impl Render for Viewer {
                                 let move_entity = page_entity.clone();
                                 let move_dims = (layout_ref.width, layout_ref.height);
                                 let up_entity = page_entity.clone();
+                                let out_entity = page_entity.clone();
                                 surface = surface
                                     .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, cx| {
                                         let Some(rect) = down_bounds.get() else {
@@ -283,6 +284,9 @@ impl Render for Viewer {
                                     })
                                     .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                                         up_entity.update(cx, |s, _| s.end_page_selection());
+                                    })
+                                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                                        out_entity.update(cx, |s, _| s.end_page_selection());
                                     });
                             }
                             surface = surface.child(

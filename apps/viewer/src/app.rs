@@ -526,6 +526,13 @@ impl Viewer {
                             Ok(raster) => {
                                 if let Some(old) = s.tile_cache.insert(spec, raster) {
                                     s.retired.push(old.image);
+                                } else {
+                                    eprintln!(
+                                        "VIEWER tile page={} dpi={} zoom={:.0}",
+                                        spec.page + 1,
+                                        spec.dpi,
+                                        s.view.zoom * 100.
+                                    );
                                 }
                             }
                             Err(_) => s.tile_cache.fail(spec),
@@ -1249,7 +1256,11 @@ impl Viewer {
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(factor);
+        if matches!(self.document, Some(Document::Pdf(_))) {
+            self.view.zoom = view_model::step_pdf_zoom(self.view.zoom, factor > 1.);
+        } else {
+            self.view.zoom_by(factor);
+        }
         self.reanchor_pdf_horizontal(center_norm);
         self.refresh_pdf_layout(cx);
         cx.notify();

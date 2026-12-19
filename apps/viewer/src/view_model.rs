@@ -452,6 +452,43 @@ pub(crate) fn page_from_scroll(offset_y: f32, row_height: f32, count: usize) -> 
     ((-offset_y / row_height).floor().max(0.0) as usize).min(count.saturating_sub(1))
 }
 
+pub(crate) fn step_pdf_zoom(current: f32, zoom_in: bool) -> f32 {
+    let levels = [
+        0.01,
+        0.05,
+        0.1,
+        0.125,
+        0.16,
+        0.2,
+        0.25,
+        1. / 3.,
+        0.4,
+        0.5,
+        2. / 3.,
+        0.8,
+        1.,
+        1.2,
+        1.4,
+        1.6,
+        1.8,
+        2.,
+        2.5,
+        3.,
+        4.,
+        5.,
+        6.,
+        8.,
+        10.,
+        12.,
+        16.,
+    ];
+    if zoom_in {
+        levels.into_iter().find(|&step| step > current).unwrap_or(16.)
+    } else {
+        levels.into_iter().rev().find(|&step| step < current).unwrap_or(0.01)
+    }
+}
+
 pub(crate) fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, outline: bool, text: bool) -> (f32, f32) {
     let width = (viewport_width
         - if thumbnails { 192.0 } else { 40.0 }
@@ -565,6 +602,16 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn pdf_zoom_stays_bounded_and_moves_toward_the_requested_endpoint(current in 0.01_f32..=16.) {
+            let up = step_pdf_zoom(current, true);
+            let down = step_pdf_zoom(current, false);
+            prop_assert!((current..=16.).contains(&up));
+            prop_assert!((0.01..=current).contains(&down));
+            prop_assert!(up > current || current == 16.);
+            prop_assert!(down < current || current == 0.01);
+        }
+
         #[test]
         fn full_viewport_mapping_reaches_all_four_edges_across_offsets_resizes_rotations_and_zoom(
             raw_w in 200.0_f32..1400.0,
@@ -872,7 +919,6 @@ mod tests {
                 for outline in [false, true] {
                     for text in [false, true] {
                         let (_, height) = pdf_layout(1000.0, zoom, thumbnails, outline, text);
-                        // GPUI's strict item scroll resolves this logical page directly in the new layout.
                         let anchored_offset = -(page as f32 * height);
                         assert_eq!(page_from_scroll(anchored_offset, height, 100), page);
                     }

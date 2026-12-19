@@ -1410,7 +1410,7 @@ mod tests {
 
         let (max_x, aspect) = win.update(|_, cx| {
             let viewer = view.read(cx);
-            assert!(viewer.view.zoom >= 3.0);
+            assert_eq!(viewer.view.zoom, 3.0);
             let max_x = viewer.pdf_max_scroll_x();
             assert!(max_x > 400.0);
             (max_x, viewer.pdf_page_aspect(0))
