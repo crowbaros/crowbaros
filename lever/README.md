@@ -1929,6 +1929,8 @@ on another Provider.
   `request_id` of 1–64 ASCII letters, digits, underscores, hyphens or dots,
   with no leading dot. Send `cancel-capability` with that ID. Disconnecting
   the original client or stopping all work also cancels pending generation.
+  Once publication starts, cancellation cannot undo the save. A request
+  waiting for a Provider key status refresh times out after five seconds.
 
 The `generated-image` reply includes `request_id`, `path`, `mime_type`,
 `width`, `height`, `bytes`, `sha256`, `provider` and `model`. Lever accepts

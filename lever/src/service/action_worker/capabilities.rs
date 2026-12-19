@@ -13,6 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_CONCURRENT_CAPABILITIES: usize = 4;
+const PROVIDER_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(in crate::service) struct CapabilityJob {
     pub(in crate::service) peer_id: u64,
@@ -46,6 +47,7 @@ struct CompletedCapability {
 }
 
 struct DeferredCapability {
+    deadline: Instant,
     peer_id: u64,
     request: GenerateImageRequest,
 }
@@ -169,13 +171,19 @@ impl PendingActions {
                 format!("A capability request with id '{id}' is already running."),
             ));
         }
-        self.capabilities.deferred.push(DeferredCapability { peer_id, request });
+        self.capabilities.deferred.push(DeferredCapability {
+            deadline: Instant::now() + PROVIDER_STATUS_TIMEOUT,
+            peer_id,
+            request,
+        });
         Ok(())
     }
 
     pub(in crate::service) fn take_deferred_capabilities(&mut self) -> Vec<(u64, GenerateImageRequest)> {
-        std::mem::take(&mut self.capabilities.deferred)
-            .into_iter()
+        let now = Instant::now();
+        self.capabilities
+            .deferred
+            .extract_if(.., |entry| entry.deadline > now)
             .map(|entry| (entry.peer_id, entry.request))
             .collect()
     }
@@ -322,8 +330,10 @@ impl PendingActions {
             .active
             .values()
             .filter(|entry| !entry.cancel.is_publishing())
-            .map(|entry| entry.deadline.saturating_duration_since(now))
+            .map(|entry| entry.deadline)
+            .chain(self.capabilities.deferred.iter().map(|entry| entry.deadline))
             .min()
+            .map(|deadline| deadline.saturating_duration_since(now))
     }
 
     pub(in crate::service) fn drain_capability_replies(&mut self) -> Vec<PeerReply> {
@@ -344,6 +354,13 @@ impl PendingActions {
         }
 
         let now = Instant::now();
+        for entry in self.capabilities.deferred.extract_if(.., |entry| entry.deadline <= now) {
+            replies.push(PeerReply {
+                peer_id: entry.peer_id,
+                message: error_reply(ErrorCode::KeyringError, "Checking Provider key status timed out."),
+                subscribe: None,
+            });
+        }
         let expired: Vec<u64> = self
             .capabilities
             .active
@@ -369,4 +386,24 @@ impl PendingActions {
             entry.cancel.cancel();
         }
     }
+}
+
+#[test]
+fn deferred_generation_has_a_deadline_while_provider_keys_are_busy() {
+    let mut pending = PendingActions::default();
+    let request = serde_json::from_value(serde_json::json!({"prompt":"A lake"})).unwrap();
+    pending.defer_capability(12, request).unwrap();
+    assert!(
+        pending
+            .next_capability_timeout()
+            .is_some_and(|wait| wait <= PROVIDER_STATUS_TIMEOUT)
+    );
+    pending.capabilities.deferred[0].deadline = Instant::now();
+    assert_eq!(pending.next_capability_timeout(), Some(Duration::ZERO));
+    assert!(pending.take_deferred_capabilities().is_empty());
+    let replies = pending.drain_capability_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 12);
+    assert!(pending.next_capability_timeout().is_none());
+    assert!(pending.drain_capability_replies().is_empty());
 }
