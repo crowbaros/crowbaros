@@ -407,7 +407,7 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
     req.aspect_ratio = Some("16:9".to_string());
     req.size = Some("2K".to_string());
     let validated = validate_request(&req).unwrap();
-    let spec = gemini_spec(base_url, "gemini-2.5-flash-image", Some("AIza-test-key"));
+    let spec = gemini_spec(base_url, "models/gemini-2.5-flash-image", Some("AIza-test-key"));
     let result = execute_direct_image_generation(
         Some("gem-1".to_string()),
         &dir,
@@ -818,4 +818,132 @@ fn worker_reads_destination_bound_secret_lazily_and_fails_closed_when_locked_or_
     assert!(listener.accept().is_err(), "no HTTP request when keyring is locked");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn provider_responses_cannot_forward_keys_or_briefs_through_error_fields() {
+    let dir = temp_dir("provider-error");
+    let secret = "synthetic-echo-check";
+    let brief = "private test prompt";
+    let request = validate_request(&make_request(brief)).unwrap();
+    for (kind, status, payload) in [
+        (
+            ProviderKind::OpenaiImages,
+            401,
+            json!({"error": {"message": brief, "type": secret, "code": secret}}),
+        ),
+        (
+            ProviderKind::GoogleGemini,
+            429,
+            json!({"error": {"message": brief, "status": secret}}),
+        ),
+        (ProviderKind::OpenaiImages, 200, json!({"data": brief})),
+        (
+            ProviderKind::GoogleGemini,
+            200,
+            json!({"promptFeedback": {"blockReason": secret}}),
+        ),
+        (
+            ProviderKind::GoogleGemini,
+            200,
+            json!({"candidates": [{"finishReason": brief}]}),
+        ),
+    ] {
+        let (base_url, server) = spawn_single_fixture(move |_| FixtureResponse::json(status, &payload));
+        let spec = make_spec("local", "Local", kind, base_url, "model", Some(secret));
+        let error = execute_direct_image_generation(
+            None,
+            &dir,
+            &spec,
+            &request,
+            HttpTimeouts::default(),
+            &CancelHandle::new(),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.kind, ImageGenErrorKind::ProviderError);
+        assert!(
+            !error.message.contains(secret) && !error.message.contains(brief),
+            "{kind:?} {status}"
+        );
+        if status != 200 {
+            assert!(error.message.contains(&format!("HTTP {status}")));
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn references_and_output_require_complete_png_jpeg_and_webp_containers() {
+    let dir = temp_dir("container");
+    let path = dir.join("reference");
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+        let image = encode_sample_image(17, 29, format);
+        assert!(validate::verify_output_image(&image).is_ok());
+        for missing in 1..=12 {
+            let truncated = &image[..image.len() - missing];
+            assert!(
+                validate::verify_output_image(truncated).is_err(),
+                "{format:?} -{missing}"
+            );
+            fs::write(&path, truncated).unwrap();
+            assert!(validate::load_reference_images(std::slice::from_ref(&path)).is_err());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn empty_or_unsafe_explicit_inputs_never_select_defaults() {
+    for value in ["", " ", "\t", "\n"] {
+        let request = make_request("test");
+        for specified in [
+            GenerateImageRequest {
+                provider: Some(value.into()),
+                ..request.clone()
+            },
+            GenerateImageRequest {
+                model: Some(value.into()),
+                ..request.clone()
+            },
+            GenerateImageRequest {
+                output_path: Some(value.into()),
+                ..request.clone()
+            },
+            GenerateImageRequest {
+                size: Some(value.into()),
+                ..request.clone()
+            },
+            GenerateImageRequest {
+                aspect_ratio: Some(value.into()),
+                ..request.clone()
+            },
+        ] {
+            assert!(validate_request(&specified).is_err());
+        }
+    }
+    let mut req = make_request("test");
+    for value in ["/tmp/a/./out", "/tmp/a/../out", "/tmp/out/", "/tmp/out/.", "/tmp/out\n"] {
+        req.output_path = Some(value.into());
+        assert!(validate_request(&req).is_err(), "{value:?}");
+    }
+    req.output_path = Some("/tmp/space ".into());
+    assert_eq!(
+        validate_request(&req).unwrap().output_path.unwrap(),
+        Path::new("/tmp/space ")
+    );
+}
+
+#[test]
+fn provider_model_names_and_automatic_size_preserve_the_requested_choice() {
+    for model in ["org/model", "models/gemini-2.5-flash-image", "a b", "ü"] {
+        let mut req = make_request("test");
+        req.model = Some(model.into());
+        assert_eq!(validate_request(&req).unwrap().model.as_deref(), Some(model));
+    }
+    for ratio in ["1:1", "3:4", "16:9"] {
+        let size = |size| validate::ImageSizing::parse(Some(ratio), size).unwrap().openai_size();
+        assert_eq!(size(Some("auto")), size(None));
+    }
 }

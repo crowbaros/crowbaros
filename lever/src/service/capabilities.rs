@@ -28,7 +28,6 @@ impl Service {
         let spec = self
             .capabilities()
             .resolve_direct_image_target(validated.provider.as_deref(), validated.model.as_deref())?;
-        let _ = image_gen::storage::OutputDestination::prepare(&store_dir, validated.output_path.as_deref())?;
         Ok(PreparedImageGeneration {
             store_dir,
             spec,

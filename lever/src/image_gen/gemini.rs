@@ -1,5 +1,5 @@
 use super::http::{CancelHandle, HttpPostRequest, HttpTimeouts, post_bytes};
-use super::validate::{VerifiedReferenceImage, scrub_secret};
+use super::validate::VerifiedReferenceImage;
 use super::{DirectProviderSpec, ImageGenError, ValidatedImageRequest};
 use base64::Engine as _;
 use crowbar_protocol::lever::{MAX_OUTPUT_IMAGE_BYTES, SecretValue};
@@ -73,8 +73,6 @@ struct PromptFeedback {
 struct Candidate {
     #[serde(default)]
     content: Option<CandidateContent>,
-    #[serde(default, rename = "finishReason", alias = "finish_reason")]
-    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,40 +93,23 @@ struct ResponseInlineData {
     data: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct GeminiErrorEnvelope {
-    error: Option<GeminiErrorDetail>,
-}
-
-#[derive(Deserialize)]
-struct GeminiErrorDetail {
-    message: Option<String>,
-    status: Option<String>,
-}
-
-fn endpoint_url(base_url: &str, model: &str) -> String {
+fn endpoint_url(base_url: &str, model: &str) -> Result<String, ImageGenError> {
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    if matches!(model, "" | "." | "..")
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(ImageGenError::invalid(
+            "Use a Gemini Model ID such as gemini-2.5-flash-image, optionally prefixed with models/.",
+        ));
+    }
     let base = base_url.trim_end_matches('/');
-    if base.ends_with("/v1beta") || base.ends_with("/v1") {
+    Ok(if base.ends_with("/v1beta") || base.ends_with("/v1") {
         format!("{base}/models/{model}:generateContent")
     } else {
         format!("{base}/v1beta/models/{model}:generateContent")
-    }
-}
-
-fn format_error_response(status: u16, body: &[u8], secret: Option<&str>) -> String {
-    if let Ok(parsed) = serde_json::from_slice::<GeminiErrorEnvelope>(body)
-        && let Some(err) = parsed.error
-        && let Some(msg) = err.message.as_deref().map(str::trim).filter(|m| !m.is_empty())
-    {
-        let clean_msg = scrub_secret(msg, secret);
-        let status_label = err
-            .status
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map_or_else(String::new, |s| format!(" ({s})"));
-        return format!("Google Gemini request failed with HTTP {status}{status_label}: {clean_msg}");
-    }
-    format!("Google Gemini request failed with HTTP {status}.")
+    })
 }
 
 pub(crate) fn generate(
@@ -139,7 +120,7 @@ pub(crate) fn generate(
     timeouts: HttpTimeouts,
     cancel: &CancelHandle,
 ) -> Result<Vec<u8>, ImageGenError> {
-    let url = endpoint_url(&spec.base_url, &spec.model);
+    let url = endpoint_url(&spec.base_url, &spec.model)?;
 
     let mut parts = Vec::with_capacity(1 + references.len());
     parts.push(RequestPart::Text { text: &request.prompt });
@@ -179,27 +160,14 @@ pub(crate) fn generate(
             allow_insecure_http: spec.allow_insecure_http,
             content_type: "application/json",
             auth_header,
-            secret_to_scrub: secret_str,
             body: &body,
         },
         timeouts,
         cancel,
     )?;
 
-    if !(200..300).contains(&response.status) {
-        return Err(ImageGenError::provider(format_error_response(
-            response.status,
-            &response.body,
-            secret_str,
-        )));
-    }
-
-    let parsed: GenerateContentResponse = serde_json::from_slice(&response.body).map_err(|err| {
-        ImageGenError::provider(format!(
-            "Google Gemini response was not valid JSON: {}",
-            scrub_secret(&err.to_string(), secret_str)
-        ))
-    })?;
+    let parsed: GenerateContentResponse = serde_json::from_slice(&response)
+        .map_err(|_| ImageGenError::provider("Google Gemini returned an invalid image response."))?;
 
     for candidate in &parsed.candidates {
         if let Some(content) = candidate.content.as_ref() {
@@ -228,24 +196,8 @@ pub(crate) fn generate(
         }
     }
 
-    if let Some(reason) = parsed
-        .prompt_feedback
-        .and_then(|f| f.block_reason)
-        .filter(|r| !r.trim().is_empty())
-    {
-        return Err(ImageGenError::provider(format!(
-            "Google Gemini blocked the image request ({reason})."
-        )));
-    }
-    if let Some(reason) = parsed
-        .candidates
-        .first()
-        .and_then(|c| c.finish_reason.as_deref())
-        .filter(|r| !r.trim().is_empty())
-    {
-        return Err(ImageGenError::provider(format!(
-            "Google Gemini returned no image (finishReason: {reason})."
-        )));
+    if parsed.prompt_feedback.and_then(|f| f.block_reason).is_some() {
+        return Err(ImageGenError::provider("Google Gemini blocked the image request."));
     }
     Err(ImageGenError::provider(
         "Google Gemini response did not contain any inline image data.",

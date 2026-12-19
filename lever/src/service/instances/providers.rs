@@ -431,7 +431,7 @@ impl<'a> Capabilities<'a> {
                 return Err(ImageGenError::new(
                     ImageGenErrorKind::Unsupported,
                     format!(
-                        "Image generation resolved to harness '{id}', which requires harness-backed execution (Stage 2b)."
+                        "Harness '{id}' cannot run this request. Choose a direct image Provider in Lever Settings."
                     ),
                 ));
             }

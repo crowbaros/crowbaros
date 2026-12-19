@@ -1,11 +1,10 @@
-use super::validate::{is_loopback_http, scrub_secret, validate_base_url};
-use super::{ImageGenError, ImageGenErrorKind};
+use super::ImageGenError;
+use super::validate::{is_loopback_http, validate_base_url};
 use std::io::Read;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-pub(crate) const MAX_HTTP_ERROR_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpTimeouts {
@@ -85,9 +84,19 @@ impl CancelHandle {
     }
 }
 
-pub(crate) struct HttpResponse {
-    pub(crate) status: u16,
-    pub(crate) body: Vec<u8>,
+fn status_error(status: u16) -> ImageGenError {
+    let detail = match status {
+        300..=399 => "Lever does not follow redirects. Check the Provider's base URL.",
+        400 | 422 => "Check the Model, image size and reference images.",
+        401 | 403 => "Check the Provider's API key and Model access.",
+        404 => "Check the Provider's base URL and Model ID.",
+        408 | 504 => "The request timed out.",
+        413 => "Try smaller reference images.",
+        429 => "Check the Provider's quota or try again later.",
+        500..=599 => "The Provider could not complete the request. Try again later.",
+        _ => "The Provider refused the request.",
+    };
+    ImageGenError::provider(format!("Image generation failed with HTTP {status}. {detail}"))
 }
 
 pub(crate) struct HttpPostRequest<'a> {
@@ -95,7 +104,6 @@ pub(crate) struct HttpPostRequest<'a> {
     pub(crate) allow_insecure_http: bool,
     pub(crate) content_type: &'a str,
     pub(crate) auth_header: Option<(&'a str, &'a str)>,
-    pub(crate) secret_to_scrub: Option<&'a str>,
     pub(crate) body: &'a [u8],
 }
 
@@ -103,12 +111,11 @@ pub(crate) fn post_bytes(
     request: &HttpPostRequest<'_>,
     timeouts: HttpTimeouts,
     cancel: &CancelHandle,
-) -> Result<HttpResponse, ImageGenError> {
+) -> Result<Vec<u8>, ImageGenError> {
     let url = request.url;
     let allow_insecure_http = request.allow_insecure_http;
     let content_type = request.content_type;
     let auth_header = request.auth_header;
-    let secret_to_scrub = request.secret_to_scrub;
     let body = request.body;
     let _ = validate_base_url(url, allow_insecure_http)?;
     if cancel.is_cancelled() {
@@ -131,7 +138,7 @@ pub(crate) fn post_bytes(
     let agent = builder.build().new_agent();
     cancel.register_agent(agent.clone())?;
 
-    let result = (|| -> Result<HttpResponse, ImageGenError> {
+    let result = (|| -> Result<Vec<u8>, ImageGenError> {
         let mut req = agent
             .post(url)
             .header("Content-Type", content_type)
@@ -146,21 +153,20 @@ pub(crate) fn post_bytes(
                 if cancel.is_cancelled() {
                     return Err(ImageGenError::cancelled());
                 }
-                let msg = scrub_secret(&err.to_string(), secret_to_scrub);
-                return Err(ImageGenError::provider(format!("Provider HTTP request failed: {msg}")));
+                return Err(ImageGenError::provider(match err {
+                    ureq::Error::Timeout(_) => "The image Provider timed out.",
+                    _ => "The image request failed. Check the connection and the Provider's base URL.",
+                }));
             }
         };
 
         let status = response.status().as_u16();
-        let limit = if (200..300).contains(&status) {
-            MAX_HTTP_RESPONSE_BYTES
-        } else {
-            MAX_HTTP_ERROR_BYTES
-        };
-
+        if !(200..300).contains(&status) {
+            return Err(status_error(status));
+        }
+        let limit = MAX_HTTP_RESPONSE_BYTES;
         if let Some(declared) = response.body().content_length()
             && declared > limit as u64
-            && (200..300).contains(&status)
         {
             return Err(ImageGenError::provider(format!(
                 "Provider response exceeds the {limit}-byte limit."
@@ -177,39 +183,17 @@ pub(crate) fn post_bytes(
             let n = match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => n,
-                Err(err) => {
-                    if cancel.is_cancelled() {
-                        return Err(ImageGenError::cancelled());
-                    }
-                    let msg = scrub_secret(&err.to_string(), secret_to_scrub);
-                    return Err(ImageGenError::provider(format!(
-                        "Failed reading Provider response: {msg}"
-                    )));
-                }
+                Err(_) if cancel.is_cancelled() => return Err(ImageGenError::cancelled()),
+                Err(_) => return Err(ImageGenError::provider("Could not read the image Provider's response.")),
             };
             if out.len().saturating_add(n) > limit {
-                if (200..300).contains(&status) {
-                    return Err(ImageGenError::provider(format!(
-                        "Provider response exceeded the {limit}-byte limit."
-                    )));
-                }
-                let take = limit.saturating_sub(out.len());
-                out.extend_from_slice(&chunk[..take]);
-                break;
+                return Err(ImageGenError::provider(format!(
+                    "Provider response exceeded the {limit}-byte limit."
+                )));
             }
             out.extend_from_slice(&chunk[..n]);
         }
-
-        if cancel.is_cancelled() {
-            return Err(ImageGenError::cancelled());
-        }
-        if (300..400).contains(&status) {
-            return Err(ImageGenError::new(
-                ImageGenErrorKind::ProviderError,
-                format!("Provider endpoint returned unexpected HTTP redirect ({status}); redirects are disabled."),
-            ));
-        }
-        Ok(HttpResponse { status, body: out })
+        Ok(out)
     })();
 
     cancel.clear_agent();

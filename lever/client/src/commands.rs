@@ -29,11 +29,17 @@ pub(crate) struct GenerateImageArgs {
 
 fn resolve_cli_path(raw: &str) -> Result<String> {
     let path = std::path::Path::new(raw);
-    if path.is_absolute() {
-        return Ok(raw.to_string());
+    if raw.ends_with('/') || matches!(raw.rsplit('/').next(), Some("" | "." | "..")) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "An image path must name a file.",
+        ));
     }
-    let cwd = std::env::current_dir()?;
-    Ok(cwd.join(path).to_string_lossy().into_owned())
+    let absolute = std::path::absolute(path)?;
+    absolute
+        .into_os_string()
+        .into_string()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "An image path must be valid UTF-8."))
 }
 
 pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<Ended> {
@@ -126,16 +132,14 @@ fn select_disclosed_target(
     }
     let explicit_model = match model_override {
         Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err("Model ID cannot be empty.".to_string());
+            if !crowbar_protocol::lever::is_valid_model_id(raw) {
+                return Err("Enter a valid Model ID.".to_string());
             }
-            Some(trimmed)
+            Some(raw)
         }
         None => None,
     };
     if let Some(req_id) = provider_override {
-        let req_id = req_id.trim();
         let Some(provider) = ig.providers.iter().find(|p| p.id == req_id) else {
             return Err(format!("There is no configured Provider '{req_id}'."));
         };
@@ -175,7 +179,7 @@ fn select_disclosed_target(
             Ok((provider.clone(), provider_name.clone(), chosen_model))
         }
         Some(CapabilityResolvedTarget::Harness { instance, name }) => Err(format!(
-            "Image generation resolved to harness {name} ({instance}), which requires harness-backed execution (Stage 2b)."
+            "Harness {name} ({instance}) cannot run this request. Choose a direct image Provider in Lever Settings."
         )),
         None => Err(ig
             .reason

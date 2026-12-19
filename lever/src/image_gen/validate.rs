@@ -8,7 +8,7 @@ use crowbar_protocol::lever::{
 use image::{ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_REQUEST_ID_LEN: usize = 64;
@@ -199,16 +199,8 @@ pub(crate) struct ImageSizing {
 
 impl ImageSizing {
     pub(crate) fn parse(aspect_ratio: Option<&str>, size: Option<&str>) -> Result<Self, ImageGenError> {
-        let aspect_ratio = aspect_ratio
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(AspectRatio::parse)
-            .transpose()?;
-        let size = size
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(SizeSpec::parse)
-            .transpose()?;
+        let aspect_ratio = aspect_ratio.map(AspectRatio::parse).transpose()?;
+        let size = size.map(SizeSpec::parse).transpose()?;
         if aspect_ratio.is_some()
             && matches!(
                 size,
@@ -225,7 +217,7 @@ impl ImageSizing {
     pub(crate) fn openai_size(self) -> Option<String> {
         if let Some(size) = self.size {
             return match size {
-                SizeSpec::Auto => Some("auto".to_string()),
+                SizeSpec::Auto => Some(self.aspect_ratio.map_or("auto", AspectRatio::openai_size).to_string()),
                 SizeSpec::Dimensions { width, height } => Some(format!("{width}x{height}")),
                 SizeSpec::Square => Some("1024x1024".to_string()),
                 SizeSpec::Landscape => Some("1536x1024".to_string()),
@@ -294,18 +286,12 @@ pub(crate) fn is_valid_request_id(id: &str) -> bool {
 }
 
 pub(crate) fn validate_model_id(model: &str) -> Result<String, ImageGenError> {
-    let trimmed = model.trim();
-    if !is_valid_model_id(trimmed)
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-        || trimmed.contains("..")
-    {
-        return Err(ImageGenError::invalid(format!(
-            "Invalid Model ID {trimmed:?}: use letters, digits, '.', '_', '-', or ':'."
-        )));
+    if !is_valid_model_id(model) {
+        return Err(ImageGenError::invalid(
+            "Use a nonempty Model ID without control characters or surrounding whitespace.",
+        ));
     }
-    Ok(trimmed.to_string())
+    Ok(model.to_string())
 }
 
 fn validate_prompt(raw: &str) -> Result<String, ImageGenError> {
@@ -332,12 +318,9 @@ fn validate_local_path(raw: &str, label: &str) -> Result<PathBuf, ImageGenError>
     if !path.is_absolute() {
         return Err(ImageGenError::invalid(format!("{label} path must be absolute.")));
     }
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-    {
+    if raw.ends_with('/') || raw.split('/').any(|part| matches!(part, "." | "..")) {
         return Err(ImageGenError::invalid(format!(
-            "{label} path must not contain '.' or '..' segments."
+            "{label} path must name a file without '.' or '..' segments."
         )));
     }
     Ok(path.to_path_buf())
@@ -373,12 +356,10 @@ pub(crate) fn validate_request(req: &GenerateImageRequest) -> Result<ValidatedIm
     let output_path = req
         .output_path
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
         .map(|raw| validate_local_path(raw, "Output"))
         .transpose()?;
 
-    let provider = match req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let provider = match req.provider.as_deref() {
         Some(id) => {
             if !crowbar_protocol::lever::is_valid_instance_id(id) {
                 return Err(ImageGenError::invalid(format!("Invalid Provider ID {id:?}.")));
@@ -388,13 +369,7 @@ pub(crate) fn validate_request(req: &GenerateImageRequest) -> Result<ValidatedIm
         None => None,
     };
 
-    let model = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(validate_model_id)
-        .transpose()?;
+    let model = req.model.as_deref().map(validate_model_id).transpose()?;
 
     Ok(ValidatedImageRequest {
         request_id,
@@ -424,6 +399,19 @@ fn decode_and_verify_dimensions(
     format: VerifiedImageFormat,
     label: &str,
 ) -> Result<(u32, u32), ImageGenError> {
+    let complete = match format {
+        VerifiedImageFormat::Png => bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"),
+        VerifiedImageFormat::Jpeg => bytes.ends_with(b"\xff\xd9"),
+        VerifiedImageFormat::Webp => {
+            bytes.get(4..8) == Some((bytes.len().saturating_sub(8) as u32).to_le_bytes().as_slice())
+        }
+    };
+    if !complete {
+        return Err(ImageGenError::provider(format!(
+            "{label} is incomplete or has an invalid length."
+        )));
+    }
+
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
@@ -432,12 +420,9 @@ fn decode_and_verify_dimensions(
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format.image_format());
     reader.limits(limits);
 
-    let (width, height) = reader.into_dimensions().map_err(|err| {
-        ImageGenError::new(
-            ImageGenErrorKind::ProviderError,
-            format!("{label} header is invalid: {err}"),
-        )
-    })?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| ImageGenError::new(ImageGenErrorKind::ProviderError, format!("{label} header is invalid.")))?;
     if width == 0 || height == 0 {
         return Err(ImageGenError::new(
             ImageGenErrorKind::ProviderError,
@@ -465,10 +450,10 @@ fn decode_and_verify_dimensions(
     full_limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
     full_reader.limits(full_limits);
 
-    let decoded = full_reader.decode().map_err(|err| {
+    let decoded = full_reader.decode().map_err(|_| {
         ImageGenError::new(
             ImageGenErrorKind::ProviderError,
-            format!("{label} failed decode check: {err}"),
+            format!("{label} could not be decoded."),
         )
     })?;
     if decoded.width() != width || decoded.height() != height {
@@ -605,11 +590,4 @@ pub(crate) fn validate_base_url(url: &str, allow_insecure_http: bool) -> Result<
         ));
     }
     Ok(trimmed.trim_end_matches('/').to_string())
-}
-
-pub(crate) fn scrub_secret(text: &str, secret: Option<&str>) -> String {
-    let Some(secret) = secret.filter(|s| !s.is_empty()) else {
-        return text.to_string();
-    };
-    text.replace(secret, "[REDACTED]")
 }

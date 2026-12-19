@@ -726,12 +726,9 @@ fn failing_selected_provider_returns_error_with_zero_fallback_to_second_provider
     }
 
     assert_eq!(reply["reply"], "error");
-    assert!(
-        reply["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("upstream failure on primary")
-    );
+    let reason = reply["message"].as_str().unwrap();
+    assert!(reason.contains("HTTP 500"));
+    assert!(!reason.contains("upstream failure on primary"));
     assert_eq!(backup_hits.load(Ordering::SeqCst), 0);
     assert!(!PathBuf::from(&dir.0).join("generated-images").exists());
 }

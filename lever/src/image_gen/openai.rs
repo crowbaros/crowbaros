@@ -1,5 +1,5 @@
 use super::http::{CancelHandle, HttpPostRequest, HttpTimeouts, post_bytes};
-use super::validate::{VerifiedReferenceImage, scrub_secret};
+use super::validate::VerifiedReferenceImage;
 use super::{DirectProviderSpec, ImageGenError, ValidatedImageRequest};
 use crate::sys;
 use base64::Engine as _;
@@ -31,19 +31,6 @@ struct ImageDataItem {
     b64_json: Option<String>,
     #[serde(default)]
     url: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct OpenAiErrorEnvelope {
-    error: Option<OpenAiErrorDetail>,
-}
-
-#[derive(Deserialize)]
-struct OpenAiErrorDetail {
-    message: Option<String>,
-    #[serde(rename = "type")]
-    error_type: Option<String>,
-    code: Option<serde_json::Value>,
 }
 
 fn endpoint_url(base_url: &str, is_edit: bool) -> String {
@@ -110,22 +97,6 @@ fn build_edits_multipart(
     body
 }
 
-fn format_error_response(status: u16, body: &[u8], secret: Option<&str>) -> String {
-    if let Ok(parsed) = serde_json::from_slice::<OpenAiErrorEnvelope>(body)
-        && let Some(err) = parsed.error
-        && let Some(msg) = err.message.as_deref().map(str::trim).filter(|m| !m.is_empty())
-    {
-        let clean_msg = scrub_secret(msg, secret);
-        let detail = match (err.error_type.as_deref(), err.code.as_ref()) {
-            (Some(t), Some(c)) if !t.is_empty() => format!(" ({t}, code {c})"),
-            (Some(t), None) if !t.is_empty() => format!(" ({t})"),
-            _ => String::new(),
-        };
-        return format!("OpenAI Images request failed with HTTP {status}{detail}: {clean_msg}");
-    }
-    format!("OpenAI Images request failed with HTTP {status}.")
-}
-
 pub(crate) fn generate(
     spec: &DirectProviderSpec,
     api_key: Option<&SecretValue>,
@@ -165,27 +136,14 @@ pub(crate) fn generate(
             allow_insecure_http: spec.allow_insecure_http,
             content_type: &content_type,
             auth_header,
-            secret_to_scrub: secret_str,
             body: &body,
         },
         timeouts,
         cancel,
     )?;
 
-    if !(200..300).contains(&response.status) {
-        return Err(ImageGenError::provider(format_error_response(
-            response.status,
-            &response.body,
-            secret_str,
-        )));
-    }
-
-    let parsed: ImagesResponse = serde_json::from_slice(&response.body).map_err(|err| {
-        ImageGenError::provider(format!(
-            "OpenAI Images response was not valid JSON: {}",
-            scrub_secret(&err.to_string(), secret_str)
-        ))
-    })?;
+    let parsed: ImagesResponse = serde_json::from_slice(&response)
+        .map_err(|_| ImageGenError::provider("OpenAI Images returned an invalid image response."))?;
 
     let Some(first) = parsed.data.into_iter().next() else {
         return Err(ImageGenError::provider(

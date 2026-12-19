@@ -451,29 +451,25 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
         }
         match arg.as_str() {
             "--" => rest_are_prompt = true,
-            "--reference" => {
-                let v = iter.next().ok_or("--reference needs a file path")?;
-                reference_images.push(v.clone());
-            }
-            "--aspect-ratio" => {
-                let v = iter.next().ok_or("--aspect-ratio needs a ratio like 16:9")?;
-                aspect_ratio = Some(v.clone());
-            }
-            "--size" => {
-                let v = iter.next().ok_or("--size needs a size like 1024x1024 or 2K")?;
-                size = Some(v.clone());
-            }
-            "--output" => {
-                let v = iter.next().ok_or("--output needs a file path")?;
-                output_path = Some(v.clone());
-            }
-            "--provider" => {
-                let v = iter.next().ok_or("--provider needs a Provider ID")?;
-                provider = Some(v.clone());
-            }
-            "--model" => {
-                let v = iter.next().ok_or("--model needs a Model ID")?;
-                model = Some(v.clone());
+            "--reference" | "--aspect-ratio" | "--size" | "--output" | "--provider" | "--model" => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| format!("{arg} needs a value"))?;
+                let slot = match arg.as_str() {
+                    "--reference" => {
+                        reference_images.push(value.clone());
+                        continue;
+                    }
+                    "--aspect-ratio" => &mut aspect_ratio,
+                    "--size" => &mut size,
+                    "--output" => &mut output_path,
+                    "--provider" => &mut provider,
+                    _ => &mut model,
+                };
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("Specify {arg} only once."));
+                }
             }
             "--json" => json = true,
             other if other.starts_with('-') => return Err(format!("unknown option `{other}` for generate-image")),
@@ -1795,6 +1791,21 @@ mod tests {
                 json: true,
             })
         );
+        for flag in [
+            "--reference",
+            "--aspect-ratio",
+            "--size",
+            "--output",
+            "--provider",
+            "--model",
+        ] {
+            for value in ["", " ", "--json"] {
+                assert!(read(&["generate-image", flag, value, "prompt"]).is_err());
+            }
+            if flag != "--reference" {
+                assert!(read(&["generate-image", flag, "first", flag, "second", "prompt"]).is_err());
+            }
+        }
         assert!(read(&["generate-image"]).is_err());
         assert!(read(&["generate-image", "--unknown", "prompt"]).is_err());
     }
