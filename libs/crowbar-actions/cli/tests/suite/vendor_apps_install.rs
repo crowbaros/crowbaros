@@ -663,6 +663,21 @@ fn check_says_a_lookup_failed_and_ends_well_for_the_rest() {
     assert!(answer["results"][0]["message"].is_string(), "{answer}");
     let out = person.fails(&["vendor-apps", "check", "nothing-here"]);
     assert!(out.contains("nothing-here is not installed"), "{out}");
+
+    std::fs::remove_file(person.person_recipes().join("codex.toml")).unwrap();
+    let out = person.ok(&["vendor-apps", "check", "--json"]);
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        answer["results"][0]["status"], "failed",
+        "a recipe gone is no unreachable vendor: {answer}"
+    );
+    assert!(
+        answer["results"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("recipe is gone"),
+        "{answer}"
+    );
 }
 
 #[test]

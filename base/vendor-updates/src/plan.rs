@@ -82,19 +82,13 @@ impl Plan {
         !self.checked.is_some_and(|checked| waited(now, checked, INTERVAL))
     }
 
-    /// A check ended at `now` with `result`. It reached no vendor when no app
-    /// it looked up reached its vendor, and then counts as [`Self::check_failed`].
+    /// A check ended at `now` with `result`. It reached no vendor when a
+    /// vendor was out of reach and none answered, and then counts as
+    /// [`Self::check_failed`].
     pub(crate) fn checked(&mut self, now: u64, result: &VendorAppCheckResult) {
-        let looked_up = result
-            .results
-            .iter()
-            .filter(|item| item.status != VendorAppCheckStatus::UpdatesItself);
-        let (mut asked, mut failed) = (0, 0);
-        for item in looked_up {
-            asked += 1;
-            failed += usize::from(item.status == VendorAppCheckStatus::Unreachable);
-        }
-        if asked > 0 && failed == asked {
+        let has = |status: VendorAppCheckStatus| result.results.iter().any(|item| item.status == status);
+        let answered = has(VendorAppCheckStatus::Available) || has(VendorAppCheckStatus::UpToDate);
+        if has(VendorAppCheckStatus::Unreachable) && !answered {
             self.check_failed(now);
             return;
         }
@@ -557,6 +551,22 @@ mod tests {
         let woke = now + 8 * 60 * 60;
         plan.check_failed(woke);
         assert_eq!(plan.next(woke + FIRST_RETRY), Some(Act::Check));
+    }
+
+    #[test]
+    fn a_broken_recipe_beside_an_unreachable_vendor_is_still_a_failed_check() {
+        let mut plan = Plan::default();
+        plan.checked(
+            100,
+            &VendorAppCheckResult {
+                results: vec![
+                    item("custom", VendorAppCheckStatus::Failed, None),
+                    item("codex", VendorAppCheckStatus::Unreachable, None),
+                ],
+            },
+        );
+        assert_eq!(plan.checked, None);
+        assert_eq!(plan.next(100 + FIRST_RETRY), Some(Act::Check));
     }
 
     #[test]
