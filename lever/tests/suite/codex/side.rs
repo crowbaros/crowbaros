@@ -412,6 +412,43 @@ fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
 }
 
 #[test]
+fn side_needs_the_parents_current_session_to_confirm_access_in_its_folder() {
+    let dir = TempDir::new();
+    let (lever, mut drawer, parent) = setup(&dir.0);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    for (key, column) in [(1, "access_cwd"), (2, "access_session_id")] {
+        db.execute(
+            &format!("UPDATE threads SET {column}='elsewhere' WHERE id=?1"),
+            [&parent],
+        )
+        .unwrap();
+        let refused = call(&mut drawer, request(&parent, key, "Withheld question"));
+        assert_eq!(refused["code"], "refused", "{refused}");
+        assert_eq!(
+            refused["message"],
+            "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again."
+        );
+        assert_eq!(refused["request"], format!("{key:032x}"));
+        assert_eq!(
+            call(&mut drawer, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(!dir.0.join("review-opened").exists());
+        db.execute(
+            "UPDATE threads SET access_cwd=cwd, access_session_id=harness_session_id WHERE id=?1",
+            [&parent],
+        )
+        .unwrap();
+    }
+    let child = ask(&mut drawer, &parent, 3, "Try again");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
+    assert_eq!(resume(&mut drawer, &child)["mode"], "read-only+never");
+}
+
+#[test]
 fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);
@@ -421,6 +458,10 @@ fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
     assert_eq!(resume(&mut drawer, &parent)["mode"], "read-only");
     let refused = call(&mut drawer, request(&parent, 1, "Withheld question"));
     assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(
+        refused["message"],
+        "This thread allows approval requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+    );
     assert_eq!(refused["request"], format!("{:032x}", 1));
     assert_eq!(
         call(&mut drawer, json!({"op":"list"}))["threads"]

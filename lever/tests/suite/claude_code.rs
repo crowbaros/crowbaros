@@ -1943,6 +1943,15 @@ fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
+fn claude_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_session() {
+    for mode in ["ask-first", "full-access"] {
+        let dir = TempDir::new();
+        let (lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
+        common::check_side_access(&lever, &mut peer, "claude-code", "sonnet", mode);
+    }
+}
+
+#[test]
 fn claude_reassignment_keeps_the_childs_conversation() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);

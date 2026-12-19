@@ -36,6 +36,13 @@ pub(super) enum ReviewDelivery {
     Send(String),
 }
 
+#[derive(Clone, Copy)]
+enum ReviewUse {
+    Side,
+    Assignment,
+    Continuation,
+}
+
 enum ReviewChoice {
     Available(String),
     Unavailable(&'static str),
@@ -362,7 +369,14 @@ impl Service {
         let turn = parent
             .latest_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
-        let limits = self.review_limits(&source.thread, &parent, &source.cwd, false, folders, result.matches())?;
+        let limits = self.review_limits(
+            &source.thread,
+            &parent,
+            &source.cwd,
+            ReviewUse::Side,
+            folders,
+            result.matches(),
+        )?;
         let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
         match self.review_choice(&source.instance, &source.model, &source.effort, directory, &limits)? {
             ReviewChoice::Available(name) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
@@ -434,7 +448,7 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         cwd: &str,
-        continuing: bool,
+        usage: ReviewUse,
         folders: &'a ReviewFolders,
         resolved: Option<&[bool]>,
     ) -> Result<Vec<&'a ProjectDelegation>, RequestOutcome> {
@@ -445,13 +459,11 @@ impl Service {
         if parent.cwd != cwd {
             return Err(refused("The parent is no longer in the task’s folder."));
         }
-        let compatible = if continuing {
-            self.assignment_access_fits(thread, parent)
-        } else {
-            self.review_access_fits(thread, parent)
-        };
-        if !compatible.map_err(storage)? {
-            return Err(refused(ReviewStatus::IncompatibleAccess.label()));
+        if let Some(reason) = self.review_access_problem(thread, parent, usage).map_err(storage)? {
+            return Err(refused(match usage {
+                ReviewUse::Side => reason,
+                _ => ReviewStatus::IncompatibleAccess.label(),
+            }));
         }
         self.review_project_limits(cwd, folders, resolved)
     }
@@ -638,7 +650,14 @@ impl Service {
         result: &ProjectResult,
         folder: &ReviewFolder,
     ) -> Result<(Vec<ReviewPlan>, Option<FolderFingerprint>), RequestOutcome> {
-        let limits = self.review_limits(&request.thread, parent, &parent.cwd, false, folders, result.matches())?;
+        let limits = self.review_limits(
+            &request.thread,
+            parent,
+            &parent.cwd,
+            ReviewUse::Assignment,
+            folders,
+            result.matches(),
+        )?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let mut plans = Vec::new();
         let mut refusals = Vec::new();
@@ -712,7 +731,14 @@ impl Service {
             self.review_project_limits(&session.cwd, folders, resolved)?
         } else {
             let parent = self.review_parent(&source.thread)?;
-            self.review_limits(&source.thread, &parent, &session.cwd, true, folders, resolved)?
+            self.review_limits(
+                &source.thread,
+                &parent,
+                &session.cwd,
+                ReviewUse::Continuation,
+                folders,
+                resolved,
+            )?
         };
         let owner = if !source.independent {
             Some(source.thread.as_str())
@@ -1251,26 +1277,55 @@ impl Service {
     }
 
     fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
-        if parent.has_pending_move() || self.session_change_pending(thread) {
-            return Ok(false);
-        }
-        self.assignment_access_fits(thread, parent)
+        Ok(self
+            .review_access_problem(thread, parent, ReviewUse::Assignment)?
+            .is_none())
     }
 
-    fn assignment_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
-        let Some(id) = self.resolve_session_instance(parent) else {
-            return Ok(false);
+    fn review_access_problem(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        usage: ReviewUse,
+    ) -> Result<Option<&'static str>, String> {
+        if !matches!(usage, ReviewUse::Continuation)
+            && (parent.has_pending_move() || self.session_change_pending(thread))
+        {
+            return Ok(Some(
+                "The parent is changing sessions. Finish the change before asking in Side.",
+            ));
+        }
+        let Some(inst) = self
+            .resolve_session_instance(parent)
+            .as_deref()
+            .and_then(|id| self.instance_config(id))
+        else {
+            return Ok(Some(
+                "The parent session is unavailable. Reopen the parent thread before asking in Side.",
+            ));
         };
-        let Some(inst) = self.instance_config(&id) else {
-            return Ok(false);
-        };
+        if self.recorded().archived(thread)? {
+            return Ok(Some("Restore the parent thread before asking in Side."));
+        }
         let mode = match &parent.pending_move {
             Some(source) => source.mode.as_deref().unwrap_or_default(),
             None => &parent.mode,
         };
-        Ok(!self.recorded().archived(thread)?
-            && access_covers_review(inst.kind, mode)
-            && (!inst.kind.configured_access() || self.recorded().source_access(thread, &parent.cwd)?))
+        if !access_covers_review(inst.kind, mode) {
+            return Ok(Some(if !inst.kind.configured_access() {
+                "This harness can verify Side only for a parent with Full access. Ask in the parent thread to keep its current access."
+            } else if AccessMode::parse(mode).is_some() {
+                "This thread allows approval requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+            } else {
+                "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+            }));
+        }
+        if inst.kind.configured_access() && !self.recorded().source_access(thread, &parent.cwd)? {
+            return Ok(Some(
+                "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again.",
+            ));
+        }
+        Ok(None)
     }
 
     fn review_target(

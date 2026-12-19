@@ -653,6 +653,52 @@ pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     read_until(peer, |frame| frame.get("reply").is_some())
 }
 
+pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, instance: &str, model: &str, mode: &str) {
+    let sent = ask_lever(
+        peer,
+        json!({"op":"send","instance":instance,"mode":mode,"cwd":"/tmp","model":model,"effort":"high","text":"Check dates"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    let events = turn_events(peer, parent, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let before = resume(peer, parent);
+    assert_eq!(before["mode"], mode);
+    let mut drawer = handshake(&lever.surface);
+    let side = ask_lever(
+        &mut drawer,
+        json!({"op":"ask-side","source":{
+        "thread":parent,"instance":instance,"cwd":"/tmp","model":model,"effort":"high","project":null},
+        "draft_key":format!("{:032x}", 1),"text":"Which day?"}),
+    );
+    if mode == "full-access" {
+        assert_eq!(side["reply"], "sent", "{side}");
+        let child = side["thread"].as_str().unwrap();
+        let events = turn_events(&mut drawer, child, 1);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let saved = resume(&mut drawer, child);
+        assert_eq!(saved["mode"], "read-only+never");
+        assert_eq!(saved["side"]["thread"], parent);
+        for field in ["instance", "cwd", "model", "effort"] {
+            assert_eq!(saved[field], before[field]);
+        }
+    } else {
+        assert_eq!(side["code"], "refused", "{side}");
+        assert_eq!(
+            side["message"],
+            "This harness can verify Side only for a parent with Full access. Ask in the parent thread to keep its current access."
+        );
+        assert!(
+            ask_lever(&mut drawer, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["side"].is_null())
+        );
+    }
+    assert_eq!(resume(peer, parent)["mode"], mode);
+}
+
 /// The whole of one text of a turn, read with `read-text` a slice at a time
 /// by a client that takes messages up to 4 MiB. `name` names the text as a
 /// `cut` entry does.

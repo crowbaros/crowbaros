@@ -51,6 +51,32 @@ fn choices(controller: &AgentRenderSnapshot, parent: &str) -> Vec<Choice> {
     drafts.chain(saved).collect()
 }
 
+fn choices_label(choices: &[Choice], open: bool, in_side: bool) -> String {
+    let drafts = choices.iter().filter(|choice| choice.draft).count();
+    let threads = choices.len() - drafts;
+    if open {
+        return match (threads, drafts) {
+            (0, _) => "Hide Side drafts",
+            (_, 0) => "Hide Side threads",
+            _ => "Hide Side list",
+        }
+        .into();
+    }
+    let draft = if drafts == 1 { "draft" } else { "drafts" };
+    if threads == 0 {
+        return format!("{drafts} Side {draft}");
+    }
+    if drafts == 0 && in_side {
+        return format!("Switch Side ({threads})");
+    }
+    let thread = if threads == 1 { "thread" } else { "threads" };
+    if drafts == 0 {
+        format!("{threads} Side {thread}")
+    } else {
+        format!("{threads} Side {thread} · {drafts} {draft}")
+    }
+}
+
 fn line(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .w_full()
@@ -165,15 +191,7 @@ impl AgentSurface {
         }
         let open = controller.side_choices.is_some();
         let count = choices.len();
-        let label = if open {
-            "Hide Side threads".into()
-        } else if state.in_side() {
-            format!("Switch Side ({count})")
-        } else if count == 1 {
-            "1 Side thread".into()
-        } else {
-            format!("{count} Side threads")
-        };
+        let label = choices_label(&choices, open, state.in_side());
         actions = actions.child(
             self.evidence_action(ThreadAction::SideChoices((!open).then_some(0)), label, enabled, p, cx)
                 .aria_expanded(open)

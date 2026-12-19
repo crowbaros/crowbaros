@@ -410,6 +410,18 @@ fn refusing_side_keeps_the_reason_and_both_drafts_after_the_receipt_check() {
     assert_eq!(ctrl.draft_for("source"), Some("Parent draft"));
     assert!(!ctrl.state().sending());
     assert!(saved(&resolved).pending.is_none());
+    assert!(!ctrl.state().is_busy());
+    let first = ctrl.render_snapshot().active_unsent.unwrap();
+    no_turn(&act(&mut ctrl, ThreadAction::BackFromSide));
+    resume(&mut ctrl, parent());
+    assert_eq!(ctrl.current_draft(), "Parent draft");
+    assert!(!ctrl.state().in_side());
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
+    assert!(ctrl.state().threads().iter().all(|thread| thread.side.is_none()));
+    no_turn(&act(&mut ctrl, ThreadAction::OpenDraft(first)));
+    assert_eq!(ctrl.current_draft(), "Question");
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    assert!(!ctrl.state().is_busy());
 }
 
 #[test]
