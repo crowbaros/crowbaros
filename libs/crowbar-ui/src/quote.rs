@@ -141,42 +141,38 @@ pub fn offer<V: 'static>(
     cx: &mut Context<V>,
     failed: fn(&mut V, String),
 ) {
-    submit(
-        move || quote::offer_to(&quote::socket_path(), request, kind, snapshot).map_err(message),
-        cx,
-        failed,
-    );
+    let offer = send_offer(move || quote::offer_to(&quote::socket_path(), request, kind, snapshot).map_err(message));
+    show_error(offer, cx, failed);
 }
 
 pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>, failed: fn(&mut V, String)) {
-    submit(
-        move || quote::submit_to(&quote::socket_path(), &quote?, quote::DEFAULT_TIMEOUT).map_err(message),
-        cx,
-        failed,
-    );
+    let task = cx.background_executor().spawn(async move {
+        quote::submit_to(&quote::socket_path(), &quote?, quote::DEFAULT_TIMEOUT).map_err(message)
+    });
+    show_error(task, cx, failed);
 }
 
-static ACTIVE_SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_OFFERS: AtomicUsize = AtomicUsize::new(0);
 
-struct Submission;
+struct OfferSlot;
 
-impl Submission {
+impl OfferSlot {
     fn reserve() -> Result<Self, String> {
-        ACTIVE_SUBMISSIONS
+        ACTIVE_OFFERS
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
             .map(|_| Self)
             .map_err(|_| "Finish an open quote before asking again.".to_owned())
     }
 }
 
-impl Drop for Submission {
+impl Drop for OfferSlot {
     fn drop(&mut self) {
-        ACTIVE_SUBMISSIONS.fetch_sub(1, Ordering::Relaxed);
+        ACTIVE_OFFERS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-async fn send(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
-    let slot = Submission::reserve()?;
+async fn send_offer(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    let slot = OfferSlot::reserve()?;
     let (tx, rx) = async_channel::bounded(1);
     std::thread::Builder::new()
         .name("quote-intake".into())
@@ -189,13 +185,13 @@ async fn send(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Res
     rx.recv().await.map_err(|_| "The quote was interrupted.")?
 }
 
-fn submit<V: 'static>(
-    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+fn show_error<V: 'static>(
+    task: impl Future<Output = Result<(), String>> + 'static,
     cx: &mut Context<V>,
     failed: fn(&mut V, String),
 ) {
     cx.spawn(async move |this, cx| {
-        if let Err(error) = send(work).await {
+        if let Err(error) = task.await {
             let _ = this.update(cx, |view, cx| {
                 failed(view, error);
                 cx.notify();
@@ -211,10 +207,10 @@ mod tests {
 
     #[test]
     fn quote_work_is_bounded_and_dropping_a_slot_releases_it() {
-        let slots = (0..4).map(|_| Submission::reserve().unwrap()).collect::<Vec<_>>();
-        assert!(Submission::reserve().is_err());
+        let slots = (0..4).map(|_| OfferSlot::reserve().unwrap()).collect::<Vec<_>>();
+        assert!(OfferSlot::reserve().is_err());
         drop(slots);
-        assert!(Submission::reserve().is_ok());
+        assert!(OfferSlot::reserve().is_ok());
     }
 
     #[test]
