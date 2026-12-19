@@ -243,7 +243,7 @@ Path({note!r}).write_text({SOURCE!r})
     session.type('c')
     on_disk(session, FIRST + 'abc')
     configure(stub, 'update-instance', dict(primary, enabled=False))
-    session.wait('only the home draft follows the switch to Work', lambda: saved_choices('work'))
+    session.wait('only Work is available', lambda: session.agent_view()['state']['harnesses'] == [work['name']])
     configure(stub, 'update-instance', dict(work, enabled=False))
     session.wait('no harness is available', lambda: session.agent_view()['state']['no_harness'])
     session.run('sv restart crowbar-lever')
@@ -268,7 +268,7 @@ Path({note!r}).write_text({SOURCE!r})
                   saved_choices('work')
                   and not stub.stub_requests() and not stub.lever_surface({'op': 'list'})['threads'])
     configure(stub, 'update-instance', primary)
-    session.wait('the first harness is back', lambda: not session.agent_view()['state']['no_harness'])
+    session.wait('only OpenCode is available', lambda: session.agent_view()['state']['harnesses'] == [primary['name']])
     listing(stub, project, ids)
     open_row(stub, second, SECOND + 'x', folder)
     session.key('ret')
@@ -279,8 +279,9 @@ Path({note!r}).write_text({SOURCE!r})
                   and not stub.lever_surface({'op': 'list'})['threads'])
     listing(stub, project, ids)
     open_row(stub, home, HOME + 'z')
-    on_disk(session, HOME + 'z')
-    session.wait('only the home draft follows the switch back to OpenCode', lambda: saved_choices('opencode'))
+    session.type('w')
+    on_disk(session, HOME + 'zw')
+    session.check('only the home draft follows the switch back to OpenCode', saved_choices('opencode'))
     drawer.frame(session, 'drafts-05-home')
     return project, ids
 
@@ -352,7 +353,7 @@ def cut(stub, when, text):
 def interruptions(stub, project, ids):
     session = stub.session
     first, second, _ = ids
-    text = HOME + 'z'
+    text = HOME + 'zw'
     with interruptible_surface(session):
         composer(session, text)
         stub.click_control('share-clipboard', click=session.click)
