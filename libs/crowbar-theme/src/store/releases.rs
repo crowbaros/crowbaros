@@ -51,6 +51,14 @@ fn hex(value: &str, length: usize) -> bool {
 impl Remote {
     /// Recognize the public GitHub project and full commit stored with a release.
     pub fn project<'a>(repository: &'a str, revision: &str) -> Option<&'a str> {
+        if !hex(revision, 40) {
+            return None;
+        }
+        Self::github_project(repository)
+    }
+
+    /// Return the owner and repository from a plain public GitHub URL.
+    pub fn github_project(repository: &str) -> Option<&str> {
         let path = repository.strip_prefix("https://github.com/")?;
         let (owner, repo) = path.split_once('/')?;
         if owner.is_empty()
@@ -64,7 +72,6 @@ impl Remote {
             || repo.contains("..")
             || repo.ends_with(".git")
             || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || !hex(revision, 40)
         {
             return None;
         }

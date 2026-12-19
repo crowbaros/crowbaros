@@ -88,6 +88,12 @@ impl Studio {
 
     fn tab(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !Self::single_row_only(w)
+            && let Some(page) = &self.import
+        {
+            page.tab(backwards, &mut self.controls, w, cx);
+            return;
+        }
+        if !Self::single_row_only(w)
             && let Some(page) = &self.versions
         {
             page.tab(backwards, &mut self.controls, w, cx);
@@ -161,8 +167,8 @@ impl Studio {
             cx,
         )
         .aria_keyshortcuts("Control+P")
-        .aria_description("Preview a draft from a Ghostty theme, Omarchy colors.toml, Base16 or Base24 YAML.")
-        .tooltip(|w, cx| Tooltip::new("Ghostty, Omarchy colors.toml, Base16 or Base24 YAML · Ctrl+P").build(w, cx))
+        .aria_description("Preview Omarchy from GitHub or a local Omarchy, Ghostty, Base16 or Base24 file.")
+        .tooltip(|w, cx| Tooltip::new("Omarchy from GitHub or a local palette · Ctrl+P").build(w, cx))
     }
 
     fn check_artwork(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -251,7 +257,7 @@ impl Studio {
             )
             .when(!short && !suggestions, |d| {
                 d.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(12.)).child(
-                    "PNG, JPEG, WebP, GIF, BMP, TIFF\nGhostty themes · Omarchy colors.toml · Base16 or Base24 YAML",
+                    "PNG, JPEG, WebP, GIF, BMP, TIFF\nGhostty · Base16 or Base24 YAML · Omarchy files or GitHub URLs",
                 ))
             })
     }
@@ -935,7 +941,12 @@ impl Render for Studio {
         }
         let editing_colors = self.colors.open();
         let generating = self.art.open();
-        let workspace = editing_colors || generating || comparing || self.export.is_some() || self.versions.is_some();
+        let workspace = editing_colors
+            || generating
+            || comparing
+            || self.import.is_some()
+            || self.export.is_some()
+            || self.versions.is_some();
         let minimal = (short || workspace) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
@@ -999,6 +1010,11 @@ impl Render for Studio {
         }
         let page = if single || minimal {
             None
+        } else if let Some(import) = &self.import {
+            Some((
+                "Import colors",
+                import.panel(&mut self.controls, p, self.browsing, &self.focus, w, cx),
+            ))
         } else if self.versions.is_some() {
             Some(("Theme versions", super::versions::panel(self, w, cx)))
         } else if self.export.is_some() {
@@ -1168,6 +1184,8 @@ impl Render for Studio {
                     s.execute(Action::CancelTheme, w, cx);
                 } else if s.decision.is_some() {
                     s.execute(Action::CancelDecision, w, cx);
+                } else if s.import.is_some() {
+                    s.execute(Action::Import(super::import::Command::Cancel), w, cx);
                 } else if s.versions.is_some() {
                     s.execute(Action::Version(super::versions::Command::Back), w, cx);
                 } else if s.export.is_some() {
@@ -1186,6 +1204,14 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
+                if let Some(page) = &s.import {
+                    if !Self::single_row_only(w) && page.scroll(event, w, cx) {
+                        s.browsing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if (s.decision.is_some() || s.versions.is_some()) && !Self::single_row_only(w) {
                     if scroll::read(&s.decision_scroll, event) {
                         cx.stop_propagation();

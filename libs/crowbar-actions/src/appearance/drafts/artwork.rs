@@ -138,7 +138,7 @@ pub fn keep_artwork(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, Act
             .saved()
             .ok_or_else(|| ActionError::invalid_input("Choose the artwork to keep."))?,
     )?;
-    storage::save_kept(paths, draft)
+    storage::save_kept(paths, draft, || Ok(()))
 }
 
 /// End this caller's matching preview and discard only the reviewed temporary draft.

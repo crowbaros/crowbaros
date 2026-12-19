@@ -4,8 +4,11 @@ mod ghostty;
 mod omarchy;
 mod scheme;
 
+pub use omarchy::import_omarchy;
+
 use super::{Draft, PICTURE_LIMIT, Picture, storage};
 use crate::ActionError;
+use crowbar_fs::ReadError;
 use crowbar_theme::{
     Appearance, ThemeColors, color::Rgb, contrast_ratio, editing::Role, images, parse_hex, relative_luminance,
     validate_filename, validation::public_label_issue,
@@ -35,10 +38,25 @@ pub enum ImportFormat {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportSource {
-    pub format: ImportFormat,
-    pub path: PathBuf,
+#[serde(untagged, deny_unknown_fields)]
+pub enum ImportSource {
+    Local { format: ImportFormat, path: PathBuf },
+    Repository { format: ImportFormat, repository: String },
+}
+
+impl ImportSource {
+    pub(super) fn preview(&self, cancelled: &dyn Fn() -> bool) -> Result<Draft, ActionError> {
+        match self {
+            Self::Local { format, path } => import_palette(path, Some(*format)),
+            Self::Repository {
+                format: ImportFormat::Omarchy,
+                repository,
+            } => import_omarchy(repository, cancelled),
+            Self::Repository { .. } => Err(ActionError::invalid_input(
+                "Only Omarchy themes can use a GitHub repository.",
+            )),
+        }
+    }
 }
 
 pub(super) fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportSource>, D::Error> {
@@ -224,7 +242,7 @@ fn tone(canvas: u32, text: u32, inferred: &mut Vec<String>) -> Appearance {
 }
 
 fn invalid() -> ActionError {
-    ActionError::invalid_input("Choose a local palette with regular, non-executable files and no links.")
+    ActionError::invalid_input("Choose a palette with regular data files, safe names and no links.")
 }
 
 fn local(path: &Path) -> Result<&Path, ActionError> {
@@ -236,30 +254,39 @@ fn local(path: &Path) -> Result<&Path, ActionError> {
     Ok(path)
 }
 
-fn read(root: &Path, relative: &Path, limit: u64) -> Result<(File, Vec<u8>), ActionError> {
-    let (mut file, meta) =
-        crowbar_fs::open_regular_beneath_nofollow(root, relative, Some(limit)).map_err(|_| invalid())?;
-    if meta.nlink() != 1 || meta.mode() & 0o7111 != 0 {
-        return Err(invalid());
+struct Data {
+    file: File,
+    bytes: Vec<u8>,
+    executable: bool,
+}
+
+fn read(root: &Path, relative: &Path, limit: u64) -> Result<Data, ReadError> {
+    let (mut file, meta) = crowbar_fs::open_regular_beneath_nofollow(root, relative, Some(limit))?;
+    if meta.nlink() != 1 || meta.mode() & 0o7000 != 0 {
+        return Err(ReadError::NotRegularFile);
     }
-    let mut data = vec![0; meta.len() as usize];
-    file.read_exact(&mut data).map_err(|_| invalid())?;
+    let mut bytes = vec![0; meta.len() as usize];
+    file.read_exact(&mut bytes)?;
     if !matches!(file.read(&mut [0]), Ok(0)) {
-        return Err(invalid());
+        return Err(ReadError::NotRegularFile);
     }
-    Ok((file, data))
+    Ok(Data {
+        file,
+        bytes,
+        executable: meta.mode() & 0o111 != 0,
+    })
 }
 
 fn palette_bytes(path: &Path, format: &str) -> Result<Vec<u8>, ActionError> {
     let path = local(path)?;
     let root = path.parent().ok_or_else(invalid)?;
     let file = Path::new(path.file_name().ok_or_else(invalid)?);
-    let (_, bytes) = read(root, file, MAX_PALETTE).map_err(|_| {
-        ActionError::invalid_input(format!(
+    match read(root, file, MAX_PALETTE) {
+        Ok(data) if !data.executable => Ok(data.bytes),
+        _ => Err(ActionError::invalid_input(format!(
             "Choose a regular {format} file up to 256 KiB, without links or executable permissions."
-        ))
-    })?;
-    Ok(bytes)
+        ))),
+    }
 }
 
 fn raster(path: &Path) -> Option<String> {
@@ -286,46 +313,65 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, ActionError> {
         }
         names.push(PathBuf::from(entry.map_err(|_| invalid())?.file_name()));
     }
-    names.sort();
     Ok(names)
 }
 
-fn backgrounds(root: &Path, palette: &mut Palette) -> Result<(), ActionError> {
-    let folder = root.join("backgrounds");
+fn backgrounds(
+    palette: &mut Palette,
+    folder: &Path,
+    mut names: Vec<PathBuf>,
+    mut load: impl FnMut(&Path, u64) -> Result<Data, ActionError>,
+) -> Result<(), ActionError> {
+    names.sort();
     let mut budget = MAX_ART;
-    let mut skipped = 0;
-    for name in entries(&folder)? {
+    let (mut other, mut videos, mut capped, mut mismatched, mut executable) = (0, 0, 0, 0, 0);
+    for name in names {
         let Some(format) = raster(&name) else {
-            skipped += 1;
+            if name.extension().is_some_and(|ext| {
+                ["mp4", "webm", "mov", "mkv"]
+                    .iter()
+                    .any(|kind| ext.eq_ignore_ascii_case(kind))
+            }) {
+                videos += 1;
+            } else {
+                other += 1;
+            }
             continue;
         };
         if palette.pictures.len() == PICTURE_LIMIT {
-            return Err(ActionError::invalid_input("A draft holds at most 16 wallpapers."));
+            capped += 1;
+            continue;
         }
         let label = name.to_str().ok_or_else(invalid)?;
         if validate_filename(label).is_err() || label.contains(char::is_control) || label.contains(':') {
             return Err(invalid());
         }
-        let (file, bytes) = read(
-            root,
-            &Path::new("backgrounds").join(&name),
-            budget.min(images::MAX_FILE),
-        )?;
-        budget -= bytes.len() as u64;
-        let detected = images::picture_name(&name, &bytes).map_err(ActionError::invalid_input)?;
+        let data = load(&name, budget.min(images::MAX_FILE))?;
+        budget -= data.bytes.len() as u64;
+        let detected = images::picture_name(&name, &data.bytes).map_err(ActionError::invalid_input)?;
         if raster(Path::new(&detected)).as_ref() != Some(&format) {
-            return Err(ActionError::invalid_input(
-                "A background does not match its image format.",
-            ));
+            mismatched += 1;
+            continue;
         }
-        let picture = Picture::imported(folder.join(&name), label.to_owned(), file, bytes)?;
+        if data.executable {
+            executable += 1;
+        }
+        let picture = Picture::imported(folder.join(&name), label.to_owned(), data.file, data.bytes)?;
         palette.pictures.push(picture);
     }
     if palette.pictures.is_empty() {
         palette.skipped.push("No backgrounds found".into());
     }
-    if skipped > 0 {
-        palette.skipped.push(format!("Other background entries ({skipped})"));
+    for (label, count) in [
+        ("Video wallpapers", videos),
+        ("Other background entries", other),
+        ("Mismatched extensions", mismatched),
+        ("Ignored executable bits on pictures", executable),
+        ("Beyond 16 wallpapers", capped),
+    ] {
+        if count > 0 {
+            palette.skipped.push(format!("{label} ({count})"));
+        }
     }
     Ok(())
 }

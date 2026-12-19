@@ -95,7 +95,61 @@ fn omarchy_flags_and_json_report_the_same_conversion_and_export_only_colors_and_
 }
 
 #[test]
-fn a_palette_is_one_local_source_and_mixed_or_malformed_arguments_create_nothing() {
+fn only_an_explicit_omarchy_repository_can_request_a_github_import() {
+    let home = TempHome::new("github-import");
+    let catalog = success(&home, &["describe"]);
+    let create = catalog["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["thing"] == "theme" && a["act"] == "create")
+        .unwrap();
+    assert!(create["summary"].as_str().unwrap().contains("Omarchy GitHub"));
+    let remote = &create["input_schema"]["properties"]["import"]["oneOf"][1];
+    assert_eq!(remote["required"], json!(["format", "repository"]));
+    assert_eq!(remote["properties"]["format"]["enum"], json!(["omarchy"]));
+    assert!(
+        remote["properties"]["repository"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("github.com")
+    );
+    let bad = "https://github.com/owner/repo/tree/../unused";
+    for args in [
+        vec!["theme", "create", "Ink", "--import", "omarchy", bad, "--json"],
+        vec![
+            "theme",
+            "create",
+            "Ink",
+            "--import",
+            "omarchy",
+            "http://github.com/a/b",
+            "--json",
+        ],
+    ] {
+        let out = home.run(&args, None);
+        assert!(!out.status.success());
+        let reason = String::from_utf8(out.stderr).unwrap();
+        assert!(reason.contains("github.com/OWNER/REPO"), "{reason}");
+        assert!(!reason.contains("unused"));
+    }
+    let repo = "https://github.com/example/omarchy-bay-theme";
+    for source in [
+        json!({"format":"base16","repository":repo}),
+        json!({"format":"omarchy","repository":repo,"path":"/tmp/unused"}),
+        json!({"format":"omarchy","path":repo}),
+        json!({"format":"omarchy","repository":null}),
+        json!({"format":"omarchy","repository":bad}),
+    ] {
+        let input = json!({"name":"Ink","import":source});
+        let out = home.run(&["theme", "create", "--input", "-", "--json"], Some(&input.to_string()));
+        assert!(!out.status.success());
+    }
+    assert!(!home.appearance_paths().config_dir().exists());
+}
+
+#[test]
+fn a_palette_is_one_source_and_mixed_or_malformed_arguments_create_nothing() {
     let home = TempHome::new("import-source");
     let file = home.root.join("colors.toml");
     fs::write(&file, COLORS).unwrap();
@@ -141,7 +195,7 @@ fn base16_is_discoverable_and_both_inputs_preserve_the_scheme_through_export() {
         .iter()
         .find(|a| a.thing == "theme" && a.act == "create")
         .unwrap();
-    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    let formats = &create.input_schema["properties"]["import"]["oneOf"][0]["properties"]["format"]["enum"];
     assert!(formats.as_array().unwrap().iter().any(|f| f == "base16"));
     let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
     for text in ["base16", "YAML", "omarchy", "colors.toml"] {
@@ -222,7 +276,7 @@ fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
         .iter()
         .find(|a| a.thing == "theme" && a.act == "create")
         .unwrap();
-    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    let formats = &create.input_schema["properties"]["import"]["oneOf"][0]["properties"]["format"]["enum"];
     assert!(formats.as_array().unwrap().iter().any(|f| f == "base24"));
     let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
     assert!(help.contains("base24") && help.contains("YAML"));
@@ -311,7 +365,7 @@ fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_a
         .iter()
         .find(|a| a.thing == "theme" && a.act == "create")
         .unwrap();
-    let formats = &create.input_schema["properties"]["import"]["properties"]["format"]["enum"];
+    let formats = &create.input_schema["properties"]["import"]["oneOf"][0]["properties"]["format"]["enum"];
     assert!(formats.as_array().unwrap().iter().any(|f| f == "ghostty"));
     let help = String::from_utf8(home.run(&["theme", "create", "--help"], None).stdout).unwrap();
     assert!(help.contains("--import ghostty") && help.contains("Ghostty"));

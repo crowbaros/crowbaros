@@ -246,7 +246,11 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let socket = root_helper::default_socket_path();
     let _signals = if matches!(
         id,
-        ActionId::GitClone | ActionId::ThemeInstall | ActionId::ThemeDownload | ActionId::ThemeUpdate
+        ActionId::GitClone
+            | ActionId::ThemeCreate
+            | ActionId::ThemeInstall
+            | ActionId::ThemeDownload
+            | ActionId::ThemeUpdate
     ) {
         Some(terminal::CaughtSignals::catch().ok_or_else(|| {
             (

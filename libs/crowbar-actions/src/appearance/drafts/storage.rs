@@ -240,13 +240,25 @@ pub(super) fn open_record(paths: &AppearancePaths, row: DraftSummary) -> Result<
 
 /// Save a complete private copy. The caller keeps the working draft if saving fails.
 pub fn save_draft(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
+    save_before_publish(paths, draft, || Ok(()))
+}
+
+pub(super) fn save_before_publish(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    before_publish: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<Draft, ActionError> {
     if let Some(row) = draft.saved() {
         row.info.require_kept()?;
     }
-    save_kept(paths, draft)
+    save_kept(paths, draft, before_publish)
 }
 
-pub(super) fn save_kept(paths: &AppearancePaths, draft: &Draft) -> Result<Draft, ActionError> {
+pub(super) fn save_kept(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    before_publish: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<Draft, ActionError> {
     let name = draft.name.trim();
     let slug = name_id(name)?;
     let next = draft
@@ -254,7 +266,7 @@ pub(super) fn save_kept(paths: &AppearancePaths, draft: &Draft) -> Result<Draft,
         .checked_add(1)
         .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?;
     let info = DraftInfo::new(draft, draft.id().unwrap_or(&slug).to_owned(), next, None);
-    write(paths, draft, info, || Ok(()))
+    write(paths, draft, info, before_publish)
 }
 
 pub(super) fn stage_artwork(

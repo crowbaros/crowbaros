@@ -25,9 +25,9 @@ You can open the same suggestions here after asking the Agent for them.
 
 ## Start a draft
 
-Duplicating a theme, importing colors or starting from a picture
-previews the new design right away. With a blank draft or a saved
-design, the desktop preview starts with your first visual edit.
+Duplicating a theme, importing a local palette or starting from a picture
+previews the new design right away. With a blank draft, a saved design
+or a GitHub import, desktop preview starts with your first visual edit.
 
 - Choose **Start blank** (Ctrl+N) to work without a picture.
 - Open **Themes** (Ctrl+Shift+B), select a design and choose **Duplicate**
@@ -60,7 +60,7 @@ use Tab to reach more pictures. Removing a picture keeps the palette.
 ## Import a Base16 scheme
 
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
-on the start screen or in the draft editor. Select one local `.yaml`
+on the start screen or in the draft editor. Use **Choose file…** for one local `.yaml`
 or `.yml` file. Studio reads the palette and opens an unsaved draft.
 The original scheme and saved desktop stay as they are.
 
@@ -90,7 +90,7 @@ For example, use `base0D: "88baf3"` or `base0D: "#88baf3"`.
 ## Import a Base24 scheme
 
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
-and open one local `.yaml` or `.yml` file. Try
+then **Choose file…** to open one local `.yaml` or `.yml` file. Try
 [Blue Lagoon](../../libs/crowbar-actions/src/appearance/drafts/tests/base24/lagoon.yaml)
 to see how the six bright terminal colors differ from the regular ones.
 
@@ -121,7 +121,7 @@ Keep the credits and check permission before sharing the colors.
 ## Import a Ghostty theme
 
 Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P).
-Open a local `.ghostty` or `.conf` file or a theme without a filename
+Use **Choose file…** for a local `.ghostty` or `.conf` file or a theme without a filename
 extension. For other filenames, such as `Theme 2.0`, use the
 [CLI](../../libs/crowbar-actions/README.md#import-local-colors) with
 `--import ghostty`. Try [Harbor Light](../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty)
@@ -164,19 +164,39 @@ Use each index from 0 to 255 at most once. For example,
 
 ## Import an Omarchy theme
 
-Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P)
-and open the theme’s `colors.toml` in Files. You can start here or
-from the draft editor. If you have unsaved edits,
+Choose [**Import colors…**](docs/assets/omarchy-start.webp) (Ctrl+P).
+You can start here or from the draft editor. If you have unsaved edits,
 [**Keep editing**](docs/assets/omarchy-guard.webp) has focus first.
+
+- For a local theme, press Enter on **Choose file…** and open
+  `colors.toml` in Files.
+- For a theme from [Omarchy](https://omarchy.org/themes/), copy its public
+  GitHub repository URL. Press Tab, paste `https://github.com/OWNER/REPO`
+  under **Omarchy on GitHub** and choose **Preview draft** or press
+  Enter. Add `/tree/REF` to choose a branch, tag or commit. **Cancel**
+  or Esc stops the download and keeps your current design.
+
+The GitHub preview opens in Studio without changing your desktop.
+Check the resolved commit under **Source**. A repository like
+`omarchy-bebop-theme` suggests “Bebop” when the palette has no name.
+The GitHub owner and a plain `LICENSE` can supply missing credits.
+You can also ask the Agent to try a theme. It creates a private draft,
+offers a temporary preview and asks separately before applying.
 
 ![Estuary’s desktop preview, editable colors, credits and import details.](docs/assets/omarchy-preview.webp)
 
 1. Check the preview. Scroll or press Shift+Page Down to read the source,
    [credits](docs/assets/omarchy-credits.webp), inferred roles, skipped
    fields and export limits. **Edit colors** shows the individual roles
-   and contrast checks.
+   and contrast checks. On v4 palettes, Elevated follows the direction
+   from Canvas to Surface, even on light themes. Comment follows Muted.
+   Look for `orange` on Number and a readable `brown` on Punctuation.
+   Without `mode`, `light.mode` selects Light.
 2. [Select a wallpaper](docs/assets/omarchy-pictures.webp) or keep the
-   first one. Studio takes pictures from `backgrounds/` in filename order.
+   first one. Studio takes up to 16 compatible pictures from `backgrounds/`
+   in filename order. **Skipped** counts extra pictures, videos and
+   mismatched extensions. Studio ignores and reports executable bits
+   on the palette, light marker, license and pictures.
    A [theme without pictures](docs/assets/omarchy-paper.webp) opens on
    its canvas color. [Add a picture or generate one](#generate-a-wallpaper)
    if you like.
@@ -185,7 +205,7 @@ from the draft editor. If you have unsaved edits,
    even if you move the original folder. **Save as new theme…** adds a
    personal copy. **Apply** is separate.
 
-Conversion works offline. Studio leaves scripts and app settings alone.
+Local imports work offline. Studio leaves scripts and app settings alone.
 If a palette or picture fails the [format checks](../../docs/appearance/theme-spec.md#omarchy-import),
 your current draft stays open. If [a picture changes](docs/assets/omarchy-changed.webp)
 after preview, import again and check the result before saving.
