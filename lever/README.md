@@ -1838,6 +1838,43 @@ Reply:
 - `{"op":"set-project-delegation","expected":[],"projects":[{"folder":"/work","allowed":["work"]}]}` replaces the project limits. Send the current `project_delegation` list as `expected`, using `[]` when absent. Only the person can change limits. The same stale edit and reply rules as `set-delegation` apply. New folders must exist. Each ID must name a configured instance. If the harness list or project limits change while Lever checks a new folder, check the latest settings and choose again.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
+#### Providers and image generation
+
+Only the person can use these operations on the person socket.
+`{"op":"capability-status"}` returns a `capability-status` reply. Its
+`image_generation` field lists Providers and image-capable harness
+instances, the configured choice, and either a resolved target or the
+reason it cannot run. A successful edit returns the same snapshot and
+sends a `capability-status` event to people watching with `watch`.
+
+For example, a local OpenAI-compatible server can run without an API key.
+Send each request separately.
+
+```json
+{"op":"add-provider","provider":{"id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"}}
+{"op":"set-capabilities","capabilities":{"image_generation":{"mode":"provider","provider":"local","model":"illustrator"}}}
+```
+
+- `add-provider` and `update-provider` take a complete `provider`. Its
+  `kind` is `openai-images` or `google-gemini`. Omit `base_url` for the
+  protocol's default endpoint. Plain HTTP beyond loopback requires
+  `allow_insecure_http` and the snapshot flags it for the person.
+- `add-provider` accepts an optional `api_key` alongside the Provider.
+  `set-provider-secret` takes the Provider ID in `provider` and the new
+  key in `value`. `remove-provider-secret` takes just `provider`. The
+  desktop keyring stores the value separately from harness environment
+  variables. The settings file holds only its name, `api_key_secret`.
+  A missing or locked key prevents the Provider from running.
+- `set-capabilities` accepts `auto`, `off`, `harness` with an `instance`,
+  or `provider` with a Provider ID and optional `model`. Automatic requires
+  exactly one ready backend. A pin never falls back to another account.
+- `remove-provider` takes an `id`, deletes that Provider's keyring entries
+  and switches off any slot pinned to it.
+
+Lever writes version 3 of `lever.json` when it contains Providers or
+non-default capability choices. Existing settings without those fields
+continue to select Automatic.
+
 #### `tasks`
 
 `crowbar-agent tasks THREAD` reads a thread's assignments. The person and
