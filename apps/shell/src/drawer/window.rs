@@ -136,8 +136,22 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
     let display_width = summon.width;
     let result = if place.popped {
         log::info!("SHELL agent-surface up=true window=true");
-        cx.open_window(agent_window_options(), move |_, cx| {
-            cx.new(|cx| super::AgentSurface::new(surface, output, 0., display_width, true, cx))
+        cx.open_window(agent_window_options(), move |window, cx| {
+            let entity = cx.new(|cx| super::AgentSurface::new(surface, output, 0., display_width, true, cx));
+            let weak = entity.downgrade();
+            let closed = std::cell::Cell::new(false);
+            window.on_window_should_close(cx, move |window, cx| {
+                if !closed.replace(true) {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.model.read(cx).agent_window == Some(window.window_handle()) {
+                            this.prepare_put_away(window, cx);
+                        }
+                    });
+                    cx.refresh_windows();
+                }
+                true
+            });
+            entity
         })
     } else {
         let width = drawer_place::drawer_width(display_width, place.fraction);
@@ -526,5 +540,48 @@ mod tests {
         assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
         assert!(model.read_with(cx, |m, _| m.drawer_place_polling.load(Ordering::Acquire)));
+    }
+
+    #[gpui::test]
+    fn popped_out_agent_window_closes_cleanly_on_compositor_close_request(cx: &mut gpui::TestAppContext) {
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(false);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let model = cx.new(|_| {
+            Model::new(ModelInit {
+                preferences: before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: LauncherClient::default(),
+                unlock_client: UnlockClient::default(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            })
+        });
+        model.update(cx, |m, _| m.drawer_place.popped = true);
+
+        let summon = Summon {
+            output: "Virtual-1".into(),
+            width: 1280.,
+            keyboard: false,
+        };
+        cx.update(|cx| show_agent_surface(&model, &summon, cx));
+        let handle = model
+            .read_with(cx, |m, _| m.agent_window)
+            .expect("popped-out Agent window should be open");
+
+        assert!(cx.update_window(handle, |_, _, _| ()).is_ok());
+        let mut visual_cx = gpui::VisualTestContext::from_window(handle, cx);
+        assert!(visual_cx.simulate_close());
+        assert!(model.read_with(&visual_cx, |m, _| m.agent_window.is_none()));
+        assert!(visual_cx.simulate_close());
+        assert!(model.read_with(&visual_cx, |m, _| m.agent_window.is_none()));
     }
 }

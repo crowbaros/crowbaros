@@ -89,6 +89,7 @@ fn commits_of(state: &State, element: &Element) -> u64 {
         Element::Solid { .. }
         | Element::Frame { .. }
         | Element::Icon { .. }
+        | Element::CloseGlyph { .. }
         | Element::AgentPointer { .. }
         | Element::Scrim { .. }
         | Element::Ask { .. } => 0,

@@ -20,7 +20,6 @@ pub(crate) const SCALE_SCROLL_DETENT: f64 = 15.0;
 impl State {
     fn activate_control(&mut self, window: SurfaceId, part: Part) {
         match part {
-            Part::Close if self.is_agent_window(window) => self.control_event("put_agent_away"),
             Part::Close => self.close_toplevel(window),
             Part::Minimize => self.minimize_window(window),
             Part::Restore => self.set_mode(window, Mode::Floating),
