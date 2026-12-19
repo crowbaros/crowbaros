@@ -56,6 +56,20 @@ class FakeQmp:
 
 
 class ScreenshotChecks(unittest.TestCase):
+    def test_screenshot_shortcuts_wait_for_a_new_frame_before_sending_input(self):
+        session = Mock()
+        frame = 'first frame shown: layer crowbaros-capture pid=7'
+        session.compositor_log.side_effect = [frame, frame, frame + '\n' + frame]
+        session.shell_log.side_effect = ['', 'SHELL screenshot open=true']
+        def wait(name, probe):
+            if 'frame' in name:
+                self.assertFalse(probe())
+            self.assertTrue(probe())
+        session.wait.side_effect = wait
+        desktop_check.screenshot.opened(session, 'sysrq')
+        session.key.assert_called_once_with('sysrq')
+        self.assertEqual(session.compositor_log.call_count, 3)
+
     def test_screenshot_alone_checks_matching_binaries_and_capture_paths_in_both_themes(self):
         session = Mock()
         programs = ['crowbaros-shell', 'crowbar-compositor', 'crowbaros-calc', 'crowbar-launcher']
