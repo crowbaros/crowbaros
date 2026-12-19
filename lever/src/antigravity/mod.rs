@@ -95,7 +95,6 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_antigravity,
     continuation_key,
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
-    native_image_generation: true,
     native_image_generator: Some(image_gen::SPEC),
     ..acp::HARNESS_SPEC
 };

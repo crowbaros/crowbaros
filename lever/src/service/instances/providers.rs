@@ -243,7 +243,7 @@ impl<'a> Capabilities<'a> {
     }
 
     fn image_capable(inst: &HarnessInstanceConfig) -> bool {
-        factory::describe(inst.kind).native_image_generation
+        factory::native_image_generator(inst.kind).is_some()
     }
 
     fn harness_readiness(&self, inst: &HarnessInstanceConfig) -> BackendReadiness {

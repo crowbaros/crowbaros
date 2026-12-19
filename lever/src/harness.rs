@@ -1279,8 +1279,6 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
-    /// Whether this kind generates images with a tool of its own.
-    pub native_image_generation: bool,
     /// Native image-generation capability declared by this harness kind, when
     /// supported for ephemeral headless runs and in-thread deferral.
     pub native_image_generator: Option<NativeImageGeneratorSpec>,

@@ -26,7 +26,7 @@ differ sharply:
 
 | Harness | Built-in native image generator today |
 | --- | --- |
-| Antigravity | Yes, through its native `image-generator` subagent (using its existing sign-in) |
+| Antigravity | The [verified CLI](lever-antigravity-images-2026-12-19.md) offers the native `generate_image` tool using its existing sign-in |
 | Codex | None built in; requires an external skill or MCP server |
 | Claude Code | None built in; Anthropic offers no image generation Model |
 | OpenCode | None built in; requires an external skill, tool or MCP server |
@@ -114,15 +114,19 @@ Providers.
      output), return the specific error. Never silently substitute a different
      Provider or billing account (matching [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)).
 - **C08. Harness-backed execution uses an ephemeral headless run.** When the
-  resolved target is an image-capable Harness (starting with verified
-  Antigravity `image-generator`), Lever runs a short-lived, unsaved session on
-  that Harness instance modeled on [`lever/src/service/titles.rs`](../../lever/src/service/titles.rs).
+  resolved target is an image-capable Harness, Lever runs a short-lived,
+  unsaved session on that Harness instance, following
+  [`lever/src/service/titles.rs`](../../lever/src/service/titles.rs).
   The run executes in a private temporary staging directory (`0700`) with no
   Crowbar MCP bridge, no shell execution and no access to unrelated files. It
   receives only the explicit prompt and validated reference images, writes no
   thread record and creates no child row in the drawer. On completion, error,
-  timeout or Stop, Lever ends and deletes the temporary session and removes
-  the staging folder.
+  timeout or Stop, Lever ends the temporary session, asks for deletion
+  where the Harness supports it and removes the staging folder.
+  [Antigravity 1.6.1](lever-antigravity-images-2026-12-19.md) exposes the
+  native `generate_image` tool to an isolated agent. Its named
+  `image-generator` subagent and `session/delete` are unavailable in this
+  mode. Lever ends the process and removes its temporary home.
 - **C09. In-thread native deferral rule.** When an Agent thread is already
   running on an image-capable Harness instance:
   - If Lever's resolved default for `image_generation` **is that same Harness

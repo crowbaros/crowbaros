@@ -70,7 +70,6 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],
     models_follow_cwd: true,
-    native_image_generation: false,
     native_image_generator: None,
 };
 

@@ -893,17 +893,17 @@ impl Service {
     }
 
     fn spawn_finalize_worker(&mut self, id: u64, log: Option<&mut Log>) -> Option<PeerReply> {
-        let keep = self.active_harness_pids(None);
-        let tx = self.titles.image_gen.worker_tx.clone();
-        let mut wake = self.titles.image_gen.wake_sender();
-        let run = self.titles.image_gen.runs.get_mut(&id)?;
-        if let Some(mut harness) = run.harness.take() {
+        if let Some(mut harness) = self.titles.image_gen.runs.get_mut(&id)?.harness.take() {
+            let keep = self.active_harness_pids(None);
             if harness.wants_write() {
                 let _ = harness.on_writable();
             }
             harness.prepare_stop();
             harness.kill_tree(&keep);
         }
+        let tx = self.titles.image_gen.worker_tx.clone();
+        let mut wake = self.titles.image_gen.wake_sender();
+        let run = self.titles.image_gen.runs.get_mut(&id)?;
         let (Some(staging), Some(destination)) = (run.staging.take(), run.destination.take()) else {
             run.ready_to_finalize = false;
             run.outcome = Some(Err(ImageGenError::storage(
