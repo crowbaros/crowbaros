@@ -1,6 +1,6 @@
 import shlex
 
-from desktop_session import AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
+from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
 import guest
 from scenarios.agent_threads import StubModelSession
 
@@ -337,7 +337,7 @@ def exercise(stub):
                             lambda: (a := session.snapshot()['active']) and a['class'] == 'foot' and a['address'])
     session.type(AGENT_TERMINAL_SETUP)
     session.key('ret')
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     first = session.wait('the first summon reaches idle Lever',
                          lambda: (v := session.agent_view()) and drawer_reached_lever_idle(v)
                          and stub.control(v, 'open-lever-settings') and v)
@@ -363,9 +363,9 @@ def exercise(stub):
                      and session.snapshot()['active']['address'] == terminal)
         frame(session, stage, terminal=terminal)
 
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     put_away('04-away')
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     restored = session.wait('the same draft returns',
                             lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == DRAFT and v)
     session.check('putting the drawer away preserves both lines without sending',
@@ -448,7 +448,7 @@ def exercise_project_starts(stub, terminal):
     project = catalog[repo][0]
     plus = 'new-thread-in:' + project
     stub.write_opencode_cfg(include_spare=True, folder=repo)
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     home_thread = session.wait('the drawer returns to the home thread',
                                lambda: (v := session.agent_view()) and completed(v) and v['state']['thread'])
 
@@ -681,7 +681,7 @@ def exercise_project_requests(stub, terminal):
                   and hidden['state']['mark'] == 'waiting' and not hidden['drawer_up']
                   and session.snapshot()['active']['address'] == terminal)
     frame(session, '19-waiting-away', terminal=terminal)
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     session.wait('the drawer opens by request', lambda: session.agent_view()['drawer_up'])
     session.key('ctrl', 'n')
     in_draft('')

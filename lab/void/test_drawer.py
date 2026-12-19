@@ -150,8 +150,8 @@ class FocusedDrawer(unittest.TestCase):
         self.assertEqual(self.drive(), ['01-first', '02-ready', '03-draft', '04-away', '05-resumed',
                                         '06-answer', '07-list', '08-reopened', '09-closed'])
         self.assertEqual(self.session.key.call_args_list, [
-            call('meta_l', 'ret'), call('ret'), call('meta_l', 'spc'), call('shift', 'ret'), call('meta_l', 'spc'),
-            call('meta_l', 'spc'), call('ret'), call('ctrl', 'n'), call('ctrl', 'l'),
+            call('meta_l', 'ret'), call('ret'), call('meta_l', 'l'), call('shift', 'ret'), call('meta_l', 'l'),
+            call('meta_l', 'l'), call('ret'), call('ctrl', 'n'), call('ctrl', 'l'),
         ])
         self.assertEqual(self.session.type.call_args_list,
                          [call(AGENT_TERMINAL_SETUP), call('please'), call('show-markdown')])

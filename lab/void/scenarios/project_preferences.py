@@ -1,5 +1,5 @@
 import guest
-from desktop_session import drawer_reached_lever_idle, frames_differ
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, frames_differ
 from scenarios import drawer, lever_settings
 from scenarios.agent_threads import StubModelSession
 
@@ -13,7 +13,7 @@ def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
         session.key('meta_l', 'ret')
         session.wait('foot opens behind the drawer', lambda: session.snapshot()['active'].get('class') == 'foot')
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         stub.write_opencode_cfg(include_spare=False, allow_spare=True)
         stub.refresh_lever_models()
@@ -106,7 +106,7 @@ def configure(stub, chosen, other):
     session.key('esc')
     session.wait('Escape closes Lever Settings',
                  lambda: not any(c.get('class') == lever_settings.APP_ID for c in session.snapshot()['clients']))
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     session.wait('the drawer takes the keyboard back on the list',
                  lambda: session.agent_view()['state']['list_view'] and not session.snapshot()['active'].get('address'))
     session.key('ctrl', 'shift', 'n')

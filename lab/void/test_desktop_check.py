@@ -883,6 +883,13 @@ class LockScreen(unittest.TestCase):
         self.addCleanup(session.close)
         return session
 
+    def test_locking_over_the_drawer_does_not_send_a_keyboard_shortcut(self):
+        pressed = []
+        session = self.make_session(lambda user, command: (0, '', ''), pressed)
+        session.lock()
+        self.assertEqual(session.guest.calls, [('root', '/etc/zzz.d/suspend/50-crowbar-lock')])
+        self.assertEqual(pressed, [])
+
     def test_the_password_waits_for_the_lock_screen_to_be_shown(self):
         pressed = []
         typed_before_shown = []

@@ -1,6 +1,6 @@
 import json
 
-from desktop_session import AGENT_TERMINAL_SETUP
+from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP
 from scenarios import drawer, project_timing
 from scenarios.agent_threads import StubModelSession
 
@@ -98,7 +98,7 @@ def run(session):
         session.wait('the terminal has focus', lambda: session.snapshot()['active']['class'] == 'foot')
         session.type(AGENT_TERMINAL_SETUP)
         session.key('ret')
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer is connected', lambda: (v := session.agent_view()) and v['drawer_up']
                      and v['state']['connected'])
         stub.refresh_lever_models()

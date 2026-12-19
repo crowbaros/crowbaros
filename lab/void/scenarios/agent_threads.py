@@ -10,6 +10,7 @@ import shlex
 import time
 
 import guest
+from desktop_session import AGENT_SUMMON
 
 void_base = guest.void_base
 
@@ -629,7 +630,7 @@ print(json.dumps({name: sorted(ids) for name, ids in found.items()}))
 def _first_summon_and_sign_in(stub):
     """0. First summon card (#629), Lever Settings launch, free-models toggle, sign-in in foot, and live catalog refresh."""
     s = stub.session
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     first = s.wait(
         'first summon shows the single Lever Settings card',
         lambda: (v := s.agent_view()) and v['drawer_up']
@@ -776,7 +777,7 @@ def _first_summon_and_sign_in(stub):
 def _ask_first_and_requests(stub):
     """1. Ask first request flow, lock survival, desktop context, answer no, and draft retention."""
     s = stub.session
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for thread check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread composer opens', lambda: not s.agent_view()['state']['list_view'])
@@ -802,15 +803,15 @@ def _ask_first_and_requests(stub):
         and bool(stub.control(asked, f"answer:{request['request']}:once")),
         json.dumps(request),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away while the request waits', lambda: not s.agent_view()['drawer_up'])
     time.sleep(0.5)
     s.capture('19b-bar-mark-waiting')
     away = s.agent_view()
     s.check('with the drawer put away, the mark shows waiting',
             away['state']['mark'] == 'waiting' and not away['drawer_up'], away['state']['mark'])
-    s.key('meta_l', 'l')
-    s.wait('Super+L locks with a request waiting', lambda: s.snapshot().get('locked'))
+    s.lock()
+    s.wait('the desktop locks with a request waiting', lambda: s.snapshot().get('locked'))
     time.sleep(1.5)
     locked = s.agent_view()
     s.unlock()
@@ -826,7 +827,7 @@ def _ask_first_and_requests(stub):
         and unlocked['state']['mark'] == 'waiting',
         json.dumps(unlocked['state']['mark']),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens on the waiting request',
            lambda: (v := s.agent_view()) and v['drawer_up']
            and stub.control(v, f"answer:{request['request']}:once"))
@@ -904,9 +905,9 @@ def _ask_first_and_requests(stub):
     s.type('line two')
     held = s.wait('Shift+Enter begins a new line',
                   lambda: (v := s.agent_view()) and v.get('draft') == 'line one\nline two' and v)
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away with words in the message box', lambda: not s.agent_view()['drawer_up'])
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     kept = s.wait('the drawer comes back with the words',
                   lambda: (v := s.agent_view()) and v['drawer_up'] and v.get('draft') and v)
     time.sleep(0.4)
@@ -930,13 +931,13 @@ def _thread_act_as_root(stub):
     s.run('xbps-remove -y tree >/dev/null 2>&1 || true', timeout=60)
     asks_before = s.count("a thread's ask waits")
     if not s.agent_view()['drawer_up']:
-        s.key('meta_l', 'spc')
+        s.key(*AGENT_SUMMON)
         s.wait('drawer opens for the act as root', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread composer opens for the act as root', lambda: not s.agent_view()['state']['list_view'])
     s.type('please root-install')
     s.key('ret')
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away before the act as root asks', lambda: not s.agent_view()['drawer_up'])
     s.run(f'touch {stub.tmp}/root-install-go')
     s.wait("Fulcrum holds the thread's ask", lambda: s.count("a thread's ask waits") > asks_before, timeout=60)
@@ -949,7 +950,7 @@ def _thread_act_as_root(stub):
         and s.guest.ssh('xbps-query tree', check=False).returncode != 0,
         json.dumps(away['state']['mark']),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens on the waiting ask', lambda: s.agent_view()['drawer_up'])
     # The ask counts a yes only after half a second shown, unchanged.
     time.sleep(1.5)
@@ -1082,7 +1083,7 @@ def _slash_commands_model_and_effort(stub):
                         for c in s.snapshot()['clients']),
         timeout=15,
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     after_settings = s.wait(
         '/settings cleared the message box',
         lambda: (v := s.agent_view()) and v['drawer_up'] and v.get('draft') == '' and v,
@@ -1188,7 +1189,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
     s.key('ret')
     s.wait('turn 4 starts working',
            lambda: (v := s.agent_view()) and v['state']['mark'] == 'working' and len(v['state']['turns']) >= 4)
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away while turn 4 works', lambda: not s.agent_view()['drawer_up'])
     bg_bar = s.agent_view()
     s.capture('20-bar-mark-working')
@@ -1235,7 +1236,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
     s.wait('mark overlay hides after leaving fullscreen', lambda: not s.agent_view()['mark_overlay'])
     time.sleep(0.3)
     s.capture('22b-bar-mark-done')
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     reopened = s.wait('drawer reopens and acknowledges done mark',
                       lambda: (v := s.agent_view()) and v['drawer_up'] and v['state']['mark'] == 'idle' and v)
     s.check('summoning the drawer clears the done mark to idle', reopened['state']['mark'] == 'idle')
@@ -1289,7 +1290,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
     s.check('a failed turn shows why it failed in the drawer',
             'Stub model declined this turn' in fail_reason, fail_reason)
 
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away before shell restart', lambda: not s.agent_view()['drawer_up'])
     old_shell_pid = s.run('pgrep -x crowbaros-shell').strip()
     s.run('sv restart crowbar-shell')
@@ -1303,7 +1304,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
         and v,
         timeout=30,
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     restored = s.wait('drawer opens with restored thread after shell restart',
                       lambda: (v := s.agent_view()) and v['drawer_up'] and v)
     time.sleep(0.5)
@@ -1321,7 +1322,7 @@ def _background_mark_stop_and_errors(stub, thread_id):
         and restored['state']['turns'][5]['state']['kind'] == 'failed',
         json.dumps(restored['state']['thread']),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closed after restart check', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -1374,14 +1375,14 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
     )
     terminal_id = next(t['thread'] for t in terminal_view['state']['threads'] if t['cwd'] == '/tmp' and t['working'])
     s.check('terminal-started work drives the Mark with the drawer hidden', not terminal_view['drawer_up'])
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer summoned before list', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'l')
     s.wait('thread list opens', lambda: s.agent_view()['state']['list_view'])
     s.capture('27-thread-list-working')
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('list put away', lambda: not s.agent_view()['drawer_up'])
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('summon returns to thread list', lambda: s.agent_view()['drawer_up'])
     s.check('summon preserves the thread-list view', s.agent_view()['state']['list_view'])
     s.key('ctrl', 'n')
@@ -1501,7 +1502,7 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
            and any(t['thread'] == second_id and t['archived'] for t in s.agent_view()['state']['threads']))
     s.check('drawer archive hides the thread while keeping its record',
             'DRAWER_CMD_OK' in stub.crowbar_agent(f'--resume {second_id} </dev/null'))
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('list hidden while terminal thread stops', lambda: not s.agent_view()['drawer_up'])
     stub.crowbar_agent(f'--stop {terminal_id}')
     s.wait('terminal Stop drives hidden Mark to Done', lambda: s.agent_view()['state']['mark'] == 'done', timeout=20)
@@ -1512,7 +1513,7 @@ def _concurrent_threads_and_lifecycle(stub, thread_id):
            lambda: not any(t['thread'] == terminal_id for t in s.agent_view()['state']['threads']))
     s.check('terminal delete removes the record and updates the drawer list',
             terminal_id not in stub.crowbar_agent('--list'))
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('list reopens after terminal deletion',
            lambda: s.agent_view()['drawer_up'] and s.agent_view()['state']['list_view'])
     stub.click_control(f'thread:{thread_id}')
@@ -1598,10 +1599,10 @@ def _subagents(stub):
     sub_before = sub_waiting['state']['turns'][0]['subagents'][0]
     sub_id = sub_before['subagent']
     sub_req = stub.waiting_request(sub_waiting)
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer put away while subagent waits', lambda: not s.agent_view()['drawer_up'])
     sub_away = s.agent_view()
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer returns to waiting subagent',
            lambda: (v := s.agent_view()) and v['drawer_up']
            and stub.control(v, f"answer:{sub_req['request']}:once"))
@@ -1696,7 +1697,7 @@ def _subagents(stub):
         and woke_turns[1]['message'] == '',
         json.dumps([{k: t.get(k) for k in ('turn', 'message', 'answer', 'from_harness')} for t in woke_turns]),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closed after lifecycle checks', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -1776,7 +1777,7 @@ print(json.dumps(sorted(seen)))
             'listings_on_quiet_store': listing_pids,
         }),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for hand-started session check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'l')
     s.wait('thread list opens showing hand-started session', lambda: s.agent_view()['state']['list_view'])
@@ -1834,14 +1835,14 @@ print(json.dumps(sorted(seen)))
             'opened_mode': hand_continued['state'].get('mode'),
         }),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closed after hand-started session check', lambda: not s.agent_view()['drawer_up'])
 
 
 def _make_project(stub):
     """8d. Thread becomes a project (#383): drawer control and MCP `make_project` tool."""
     s = stub.session
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for project check', lambda: s.agent_view()['drawer_up'])
     threads_before_ctrl = len(s.agent_view()['state']['threads'])
     s.key('ctrl', 'n')
@@ -2040,7 +2041,7 @@ print(json.dumps(found))
             'saw_history': bool(tool_pwd_reqs),
         }),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closed after project checks', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -2050,7 +2051,7 @@ def _restart_recovery(stub):
 
     def open_drawer():
         if not s.agent_view()['drawer_up']:
-            s.key('meta_l', 'spc')
+            s.key(*AGENT_SUMMON)
             s.wait('recovery drawer opens', lambda: s.agent_view()['drawer_up'])
 
     def finished(thread, count):
@@ -2175,7 +2176,7 @@ def _restart_recovery(stub):
         s.check(f'{target} restarts on demand with no duplicate turns',
                 not set(stub.lever_pids()['opencode']) & set(old_harnesses)
                 and (target == 'Lever' or s.run('pgrep -x crowbar-lever').strip() == old_lever))
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('recovery drawer closes', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -2185,7 +2186,7 @@ def _unreachable_and_no_model(stub):
     s.guest.ssh("pkill -f '[s]tub-model.py'; true", check=False)
     s.wait('stub Model stopped for unreachable check',
            lambda: not s.guest.ssh("pgrep -f '[s]tub-model.py'", check=False).stdout.strip())
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for unreachable Model check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread opens for unreachable Model check', lambda: not s.agent_view()['state']['list_view'])
@@ -2230,7 +2231,7 @@ def _unreachable_and_no_model(stub):
         json.dumps({'turns': len(refused_view['state']['turns']),
                     'missing': refused_view['state'].get('missing_model')}),
     )
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closed after unreachable Model checks', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -2241,7 +2242,7 @@ def _foot_use_step_in_and_stop(stub):
         s.check('foot window is present for real-terminal use check', False, 'no foot window in snapshot')
         return
     foot_addr = stub.foot['address']
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for foot use check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread opens for foot use check', lambda: not s.agent_view()['state']['list_view'])
@@ -2384,7 +2385,7 @@ def _foot_use_step_in_and_stop(stub):
     s.key('ret')
     turns_so_far += 1
     s.wait('foot-step-in turn starts working', lambda: s.agent_view()['state']['mark'] in ('working', 'using'))
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closes before stepping in on foot', lambda: not s.agent_view()['drawer_up'])
     s.click_v1(680, 935)
     s.wait('foot focused for person step-in', lambda: s.snapshot()['active']['address'] == foot_addr)
@@ -2409,7 +2410,7 @@ def _foot_use_step_in_and_stop(stub):
     s.key('ctrl', 'u')
     time.sleep(2.4)
 
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for mark Stop check', lambda: s.agent_view()['drawer_up'])
     s.run(f'rm -f {stub.tmp}/foot-stop-mark-hold {stub.tmp}/foot-stop-mark-marker {stub.tmp}/foot-after-stop-marker')
     s.type('please foot-global-stop-mark')
@@ -2478,7 +2479,7 @@ def _foot_use_step_in_and_stop(stub):
     s.check('nothing the stopped turn would type reaches foot after Super+Escape',
             not s.guest.ssh(f'test -f {stub.tmp}/foot-stop-key-marker && echo YES', check=False).stdout.strip())
 
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closes after foot use and stop checks', lambda: not s.agent_view()['drawer_up'])
 
 
@@ -2510,7 +2511,7 @@ def _agent_chromium_tree(stub):
             bool(person_page) and not person_page.get('thread') and len(before) == 1 and flag not in before[0],
             json.dumps([person_page, before]))
 
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer opens for the Chromium check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread opens for the Chromium check',
@@ -2570,7 +2571,7 @@ def _agent_chromium_tree(stub):
             time.sleep(2)
     s.check("the Agent's tree tool returns the page the thread's Chromium shows, with no share",
             'CHROMIUM_TREE' in answer and gives_page(answer), answer[:800])
-    s.key('meta_l', 'spc')
+    s.key(*AGENT_SUMMON)
     s.wait('drawer closes after the Chromium tree check', lambda: not s.agent_view()['drawer_up'])
 
     # Wait for the handed-over Chromium launch to exit so browsers() does not double-count it.

@@ -31,6 +31,7 @@ APPEARANCE_CONFIG = void_base.boot_checks_mod.APPEARANCE_CONFIG
 CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
 # Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
 DRAWER_POINT = (1250, 700)
+AGENT_SUMMON = ('meta_l', 'l')
 AGENT_TERMINAL_SETUP = r"printf '\033]11;#302040\007'"
 
 # GPUI keeps presenting for ~1 s after input, so wait 3 s to settle before watching 12 s.
@@ -376,6 +377,9 @@ class DesktopSession:
 
     def compositor_log(self):
         return self.run(service_log('compositor'))
+
+    def lock(self):
+        self.run('/etc/zzz.d/suspend/50-crowbar-lock')
 
     def shell_unlock(self):
         """The compositor's reply when the shell asks it to unlock."""

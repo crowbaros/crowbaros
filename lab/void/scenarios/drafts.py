@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import time
 
-from desktop_session import drawer_reached_lever_idle
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle
 from guest import void_base
 from scenarios import draft_relay, drawer, portal
 from scenarios.agent_threads import StubModelSession
@@ -49,7 +49,7 @@ def show_drawer(session, *keys):
 def open_drawer(session):
     session.ready()
     if not session.agent_view()['drawer_up']:
-        show_drawer(session, 'meta_l', 'spc')
+        show_drawer(session, *AGENT_SUMMON)
     else:
         session.wait('the drawer takes the keyboard', lambda: session.agent_view()['drawer_up']
                      and not session.snapshot()['active']['address'])
@@ -222,7 +222,7 @@ Path({note!r}).write_text({SOURCE!r})
     composer(session, '', other)
     listing(stub, project, ids)
     open_row(stub, first, FIRST, folder)
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     session.wait('the drawer is hidden', lambda: not session.agent_view()['drawer_up'])
     open_drawer(session)
     session.type('a')
@@ -385,7 +385,7 @@ def interruptions(stub, project, ids):
 
 def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         project, ids = prepare(stub)
         interruptions(stub, project, ids)
