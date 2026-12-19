@@ -2509,7 +2509,7 @@ impl Store {
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
-                        {last_reply} AS last_reply, f.source, f.boundary, f.message, f.native,
+                        {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context
                  FROM threads t
@@ -2747,7 +2747,7 @@ impl Store {
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
-                        f.source, f.boundary, f.message, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
+                        f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner \
                  FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],

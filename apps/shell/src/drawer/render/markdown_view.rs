@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
-use crowbar_protocol::lever::{ForkMessage, ForkPoint, LinkTarget, THREAD_LINK_PREFIX, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -485,37 +485,31 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
     })
 }
 
-fn push_plain_with_thread_links(text: &mut String, spans: &mut Vec<markdown::Span>, source: &str) {
+fn push_plain_with_thread_links(
+    text: &mut String,
+    spans: &mut Vec<markdown::Span>,
+    source: &str,
+    start_boundary: bool,
+) {
     let mut at = 0;
     let mut plain_from = 0;
     while at < source.len() {
-        let rest = &source[at..];
-        let before = source[..at].chars().next_back();
-        if rest.starts_with(THREAD_LINK_PREFIX) && before.is_none_or(char::is_whitespace) {
-            let end = rest
-                .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
-                .unwrap_or(rest.len());
-            let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
-            if matches!(
-                LinkTarget::parse(address),
-                LinkTarget::Thread(_) | LinkTarget::Message(_, _)
-            ) {
-                text.push_str(&source[plain_from..at]);
-                let start = text.len();
-                text.push_str(address);
-                spans.push(markdown::Span {
-                    range: start..text.len(),
-                    look: markdown::Look {
-                        link: Some(address.to_string()),
-                        ..Default::default()
-                    },
-                });
-                at += address.len();
-                plain_from = at;
-                continue;
-            }
+        if let Some(address) = markdown::bare_thread_link_at(source, at, start_boundary) {
+            text.push_str(&source[plain_from..at]);
+            let start = text.len();
+            text.push_str(address);
+            spans.push(markdown::Span {
+                range: start..text.len(),
+                look: markdown::Look {
+                    link: Some(address.to_string()),
+                    ..Default::default()
+                },
+            });
+            at += address.len();
+            plain_from = at;
+            continue;
         }
-        at += rest.chars().next().map_or(1, char::len_utf8);
+        at += source[at..].chars().next().map_or(1, char::len_utf8);
     }
     text.push_str(&source[plain_from..]);
 }
@@ -527,16 +521,18 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut rest = source;
+    let mut start_boundary = true;
     while let Some(open) = rest.find('`') {
         let after = &rest[open + 1..];
         match after.find('`') {
             None => break,
             Some(0) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open + 2]);
+                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open + 2], start_boundary);
                 rest = &after[1..];
+                start_boundary = false;
             }
             Some(close) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open]);
+                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open], start_boundary);
                 let start = text.len();
                 text.push_str(&after[..close]);
                 spans.push(markdown::Span {
@@ -547,10 +543,11 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
                     },
                 });
                 rest = &after[close + 1..];
+                start_boundary = false;
             }
         }
     }
-    push_plain_with_thread_links(&mut text, &mut spans, rest);
+    push_plain_with_thread_links(&mut text, &mut spans, rest, start_boundary);
     markdown::Line { text, spans }
 }
 

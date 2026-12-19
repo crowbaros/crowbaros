@@ -205,6 +205,7 @@ fn full_turn() -> Turn {
         from_task: false,
         assignment: None,
         changes: None,
+        cut_message: None,
         cut_answer: None,
         steered: vec![
             Steer {
@@ -297,6 +298,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         from_task: false,
         assignment: None,
         changes: None,
+        cut_message: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),

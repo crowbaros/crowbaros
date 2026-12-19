@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: MIT
-use super::super::focus::reveal_on_focus;
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
 use super::*;
 use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
 
 pub(crate) fn format_message_time(at: i64, now: i64) -> Option<String> {
-    use chrono::{Datelike, TimeZone};
-    let at = chrono::Local.timestamp_opt(at, 0).single()?;
-    let now = chrono::Local.timestamp_opt(now, 0).single()?;
-    if at.date_naive() == now.date_naive() {
-        Some(at.format("%-I:%M %p").to_string())
-    } else if at.year() == now.year() {
-        Some(at.format("%b %-d, %-I:%M %p").to_string())
-    } else {
-        Some(at.format("%b %-d, %Y, %-I:%M %p").to_string())
-    }
+    agent::types::format_local_time(at, now)
 }
 
 /// The fill of what the person said.
@@ -260,6 +250,7 @@ pub(super) struct TurnView<'a> {
 struct PersonMessageMeta<'a> {
     point: ForkPoint,
     text: &'a str,
+    is_cut: bool,
     timestamp: Option<i64>,
     prefix: Option<&'static str>,
     group_id: SharedString,
@@ -1342,7 +1333,6 @@ impl AgentSurface {
                         steer,
                     },
                     view,
-                    window,
                     cx,
                 );
             };
@@ -1358,7 +1348,6 @@ impl AgentSurface {
                     steer,
                 },
                 view,
-                window,
                 cx,
             );
             branch(row, ForkMessage::Steer(index as u32), window, cx)
@@ -1447,16 +1436,14 @@ impl AgentSurface {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();
             let (quoted, alone) = quote_pictures(&parse_bubble_blocks(&turn.message), &labels);
-            if let Some(thumbs) = self.attachment_thumbnails(
+            let thumbs = self.attachment_thumbnails(
                 thread_id.as_deref(),
                 &turn.images,
                 alone..turn.images.len(),
                 None,
                 p,
                 cx,
-            ) {
-                turn_col = turn_col.child(thumbs);
-            }
+            );
             let in_quote = if compact { (96., 68.) } else { (160., 112.) };
             let in_quotes: Vec<Option<Div>> = quoted
                 .into_iter()
@@ -1464,45 +1451,39 @@ impl AgentSurface {
                     self.attachment_thumbnails(thread_id.as_deref(), &turn.images, shown, Some(in_quote), p, cx)
                 })
                 .collect();
-            if let Some(docs) = self.document_chips_row(&turn.documents, p, cx) {
-                turn_col = turn_col.child(docs);
-            }
-            if let Some(delegate) = turn
+            let docs = self.document_chips_row(&turn.documents, p, cx);
+            let delegate = turn
                 .delegate
                 .as_ref()
-                .map(|target| Self::delegate_chip_row(&format!("turn-delegate-{}", turn.turn), target, p))
-            {
-                turn_col = turn_col.child(delegate);
-            }
+                .map(|target| Self::delegate_chip_row(&format!("turn-delegate-{}", turn.turn), target, p));
             let point = ForkPoint {
                 turn: turn.turn,
                 message: ForkMessage::Message,
             };
             let group_id = SharedString::from(format!("person-msg-{}", turn.turn));
-            let bubble = if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
-                message_bubble_with(
-                    &format!("turn-user-{}", turn.turn),
-                    turn.message.clone(),
-                    in_quotes,
-                    !compact,
-                    p,
-                    &self.quote_sources(cx),
-                    sel,
-                )
-            } else {
-                div()
-            };
+            let bubble = (!turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()))
+                .then(|| {
+                    message_bubble_with(
+                        &format!("turn-user-{}", turn.turn),
+                        turn.message.clone(),
+                        in_quotes,
+                        !compact,
+                        p,
+                        &self.quote_sources(cx),
+                        sel,
+                    )
+                });
             let footer = self.person_message_footer(
                 controller,
                 PersonMessageMeta {
                     point,
                     text: &turn.message,
+                    is_cut: turn.cut_message.is_some(),
                     timestamp: turn.started,
                     prefix: None,
                     group_id: group_id.clone(),
                 },
                 view,
-                window,
                 cx,
             );
             let msg_block = div()
@@ -1511,7 +1492,10 @@ impl AgentSurface {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(bubble)
+                .when_some(thumbs, gpui::ParentElement::child)
+                .when_some(docs, gpui::ParentElement::child)
+                .when_some(delegate, gpui::ParentElement::child)
+                .when_some(bubble, gpui::ParentElement::child)
                 .when_some(footer, gpui::ParentElement::child);
             turn_col = turn_col.child(branch(msg_block, ForkMessage::Message, window, cx));
         }
@@ -1963,18 +1947,17 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         meta: PersonMessageMeta<'_>,
         view: &TurnView<'_>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let PersonMessageMeta {
             point,
             text,
+            is_cut,
             timestamp,
             prefix,
             group_id,
         } = meta;
         let p = view.palette;
-        let scroll = &view.reading.handle;
         let state = &controller.state;
         let time_label = timestamp.and_then(|at| format_message_time(at, view.now));
         let has_text = !text.trim().is_empty();
@@ -1987,6 +1970,7 @@ impl AgentSurface {
         let edit_enabled = active_thread.is_some_and(|row| {
             state.connected() && !state.is_busy() && row.project_choices.is_empty() && !controller.forking
         });
+        let copy_enabled = !is_cut || state.connected();
         let show_edit = has_text && active_thread.is_some();
         let link_url = state.thread().and_then(|thread| message_link(thread, point));
         if prefix.is_none() && time_label.is_none() && !show_edit && !has_text && link_url.is_none() {
@@ -1997,32 +1981,16 @@ impl AgentSurface {
             ForkMessage::Steer(index) => format!("{}:steer-{index}", point.turn),
             ForkMessage::Reply => format!("{}:reply", point.turn),
         };
+        let thread_tag = state.thread().unwrap_or("");
         let mut row = div().w_full().flex().items_center().justify_end().gap(px(2.));
-        let meta_text = match (prefix, time_label) {
-            (Some(note), Some(time)) => Some(format!("{note} · {time}")),
-            (Some(note), None) => Some(note.to_string()),
-            (None, Some(time)) => Some(time),
-            (None, None) => None,
-        };
-        if let Some(meta) = meta_text {
-            row = row.child(
-                div()
-                    .pr(px(4.))
-                    .text_size(px(style::META))
-                    .line_height(px(16.))
-                    .text_color(rgb(p.muted))
-                    .child(meta),
-            );
-        }
         let footer_button = |id: String,
                              glyph: &'static str,
                              label: &'static str,
                              enabled: bool,
                              pinned: bool,
                              glyph_color: u32,
-                             group: SharedString,
-                             window: &mut Window,
-                             cx: &mut Context<Self>| {
+                             group: SharedString| {
+            let hover_opacity = if enabled { 1. } else { 0.35 };
             let base = div()
                 .id(SharedString::from(id.clone()))
                 .role(Role::Button)
@@ -2037,12 +2005,11 @@ impl AgentSurface {
                 .justify_center()
                 .border_1()
                 .border_color(transparent_black())
-                .when(!pinned, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                .when(!pinned, |d| {
+                    d.opacity(0.).group_hover(group, move |s| s.opacity(hover_opacity))
+                })
                 .when(enabled, |d| {
-                    reveal_on_focus(d, &[scroll], window, cx)
-                        .cursor_pointer()
-                        .focus(move |s| s.opacity(1.).border_color(rgb(p.focus)))
-                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    d.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
                 })
                 .child(icon(glyph, glyph_color, 14.))
                 .child(self.thread_control(id))
@@ -2052,34 +2019,19 @@ impl AgentSurface {
         if show_edit && let Some(current) = active_thread {
             let id = format!("message-edit:{point_key}");
             let thread = current.thread.clone();
-            let thread_key = thread.clone();
-            let body = text.to_string();
-            let body_key = body.clone();
             let edit = footer_button(
                 id,
                 "pencil",
-                "Edit in fork",
+                if edit_enabled {
+                    "Edit in fork"
+                } else {
+                    "Edit in fork unavailable right now"
+                },
                 edit_enabled,
                 false,
                 p.muted,
                 group_id.clone(),
-                window,
-                cx,
             )
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if edit_enabled {
-                    this.action(
-                        ThreadAction::EditMessage {
-                            thread: thread_key.clone(),
-                            point,
-                            text: body_key.clone(),
-                        },
-                        w,
-                        cx,
-                    );
-                }
-            }))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if edit_enabled {
                     cx.stop_propagation();
@@ -2087,7 +2039,6 @@ impl AgentSurface {
                         ThreadAction::EditMessage {
                             thread: thread.clone(),
                             point,
-                            text: body.clone(),
                         },
                         w,
                         cx,
@@ -2097,69 +2048,77 @@ impl AgentSurface {
             row = row.child(edit);
         }
         if has_text {
-            let id = format!("message-copy:{point_key}");
-            let copied = self.is_copied(&id);
+            let control_id = format!("message-copy:{point_key}");
+            let feedback_id = format!("message-copy:{thread_tag}:{point_key}");
+            let copied = self.is_copied(&feedback_id);
             let glyph_color = if copied {
                 crowbar_theme::ensure_contrast(p.success(), p.canvas, 3.0)
             } else {
                 p.muted
             };
-            let copy_id = id.clone();
-            let copy_id_key = id.clone();
+            let thread_for_cut = state.thread().map(str::to_owned);
             let body = text.to_string();
-            let body_key = body.clone();
             let copy = footer_button(
-                id,
+                control_id,
                 if copied { "check" } else { "copy" },
                 if copied { "Copied" } else { "Copy message" },
-                true,
+                copy_enabled,
                 copied,
                 glyph_color,
                 group_id.clone(),
-                window,
-                cx,
             )
-            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if !copy_enabled {
+                    return;
+                }
                 cx.stop_propagation();
-                this.copy_code(copy_id_key.clone(), body_key.clone(), cx);
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.copy_code(copy_id.clone(), body.clone(), cx);
+                if is_cut && let Some(thread) = thread_for_cut.clone() {
+                    this.action(ThreadAction::CopyMessage { thread, point }, w, cx);
+                } else {
+                    this.copy_code(feedback_id.clone(), body.clone(), cx);
+                }
             }));
             row = row.child(copy);
         }
         if let Some(url) = link_url {
-            let id = format!("message-link:{point_key}");
-            let copied = self.is_copied(&id);
+            let control_id = format!("message-link:{point_key}");
+            let feedback_id = format!("message-link:{thread_tag}:{point_key}");
+            let copied = self.is_copied(&feedback_id);
             let glyph_color = if copied {
                 crowbar_theme::ensure_contrast(p.success(), p.canvas, 3.0)
             } else {
                 p.muted
             };
-            let link_id = id.clone();
-            let link_id_key = id.clone();
-            let url_key = url.clone();
             let link = footer_button(
-                id,
+                control_id,
                 if copied { "check" } else { "link" },
                 if copied { "Link copied" } else { "Copy link" },
                 true,
                 copied,
                 glyph_color,
                 group_id,
-                window,
-                cx,
             )
-            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
-                cx.stop_propagation();
-                this.copy_code(link_id_key.clone(), url_key.clone(), cx);
-            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.copy_code(link_id.clone(), url.clone(), cx);
+                this.copy_code(feedback_id.clone(), url.clone(), cx);
             }));
             row = row.child(link);
+        }
+        let meta_text = match (prefix, time_label) {
+            (Some(note), Some(time)) => Some(format!("{note} · {time}")),
+            (Some(note), None) => Some(note.to_string()),
+            (None, Some(time)) => Some(time),
+            (None, None) => None,
+        };
+        if let Some(meta) = meta_text {
+            row = row.child(
+                div()
+                    .pl(px(4.))
+                    .text_size(px(style::META))
+                    .line_height(px(16.))
+                    .text_color(rgb(p.muted))
+                    .child(meta),
+            );
         }
         Some(row)
     }
@@ -2169,7 +2128,6 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         item: SteerRow<'_>,
         view: &TurnView<'_>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let SteerRow { point, scope, steer } = item;
@@ -2199,12 +2157,12 @@ impl AgentSurface {
                 PersonMessageMeta {
                     point,
                     text: &steer.text,
+                    is_cut: false,
                     timestamp: steer.created_at,
                     prefix: Some("Sent while the Agent worked"),
                     group_id,
                 },
                 view,
-                window,
                 cx,
             )
         {

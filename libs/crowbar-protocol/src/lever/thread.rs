@@ -240,43 +240,32 @@ pub struct ForkThread {
     pub before: bool,
 }
 
-impl ForkThread {
-    /// Returns the recorded fork boundary point for this request.
-    ///
-    /// When `before` is false, this is `self.point`. When `before` is true,
-    /// the fork stops immediately before `self.point` (for editing and
-    /// resending a person message or steered follow-up).
-    pub fn target_point(&self) -> Option<ForkPoint> {
-        let point = self.point?;
-        if !self.before {
-            return Some(point);
-        }
-        match point.message {
-            ForkMessage::Message => point.turn.checked_sub(1).filter(|&t| t > 0).map(|turn| ForkPoint {
-                turn,
-                message: ForkMessage::Reply,
-            }),
-            ForkMessage::Steer(0) => Some(ForkPoint {
-                turn: point.turn,
-                message: ForkMessage::Message,
-            }),
-            ForkMessage::Steer(index) => Some(ForkPoint {
-                turn: point.turn,
-                message: ForkMessage::Steer(index - 1),
-            }),
-            ForkMessage::Reply => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkOrigin {
     pub thread: String,
     pub point: ForkPoint,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before: bool,
     #[serde(default)]
     pub native: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+}
+
+impl ForkOrigin {
+    /// Returns the number of turns inherited from the source thread when this fork was created.
+    pub fn inherited_turns(&self) -> u64 {
+        if self.before && self.point.message == ForkMessage::Message {
+            self.point.turn.saturating_sub(1)
+        } else {
+            self.point.turn
+        }
+    }
+
+    /// Returns whether this fork ends on a complete turn boundary eligible for native harness forking.
+    pub fn at_turn_boundary(&self) -> bool {
+        self.point.message == ForkMessage::Reply || (self.before && self.point.message == ForkMessage::Message)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

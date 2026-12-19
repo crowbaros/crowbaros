@@ -96,13 +96,20 @@ impl AgentController {
             AgentEvent::Forked { key, thread, origin } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);
-                if resolved.open && self.drawer_up && !self.project_form_open() {
-                    self.apply_action(ThreadAction::Open(thread), &mut effects);
+                if resolved.matched {
                     if let Some(draft) = resolved.edit_draft {
-                        self.set_composer_text(draft, &mut effects);
-                        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                        if !draft.is_empty() {
+                            self.composer.drafts.insert(thread.clone(), draft);
+                        }
+                        self.composer.keep_followup(&thread);
                     }
-                    self.composer.keep_followup(&origin.thread);
+                    if resolved.open && self.drawer_up && !self.project_form_open() {
+                        let opened = self.apply_action(ThreadAction::Open(thread.clone()), &mut effects);
+                        if opened && self.state.thread() == Some(thread.as_str()) {
+                            effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                        }
+                        self.composer.keep_followup(&origin.thread);
+                    }
                 }
                 effects
             }
@@ -479,6 +486,10 @@ impl AgentController {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
         };
+        let message_slice = match &event {
+            AgentEvent::MessageSlice(part) => Some(part.clone()),
+            _ => None,
+        };
         let resolved_share_request = match &event {
             AgentEvent::ShareRequest { thread, request, .. }
                 if self.state.thread() == Some(thread) && request.state != RequestState::Waiting =>
@@ -657,6 +668,19 @@ impl AgentController {
             }
         }
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
+        if let Some(part) = message_slice
+            && let Some((thread, point, kind)) = self.in_hand.forks.on_message_slice(&part, &self.state, &mut effects)
+        {
+            match kind {
+                super::forks::PendingMessageAction::Copy => {
+                    self.apply_action(ThreadAction::CopyMessage { thread, point }, &mut effects);
+                }
+                super::forks::PendingMessageAction::Edit => {
+                    self.apply_action(ThreadAction::EditMessage { thread, point }, &mut effects);
+                }
+            }
+            notify_drawer = true;
+        }
 
         if is_disconnected {
             self.composer.checking_receipt = false;

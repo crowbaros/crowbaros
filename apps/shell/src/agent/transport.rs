@@ -405,9 +405,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
                 AgentCommand::ReadChanges { .. } => "read-changes",
-                AgentCommand::ReadAnswer { .. } | AgentCommand::ReadThought { .. } | AgentCommand::ReadAct { .. } => {
-                    "read-text"
-                }
+                AgentCommand::ReadMessage { .. }
+                | AgentCommand::ReadAnswer { .. }
+                | AgentCommand::ReadThought { .. }
+                | AgentCommand::ReadAct { .. } => "read-text",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -457,6 +458,16 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
                 AgentCommand::ReadChanges { thread, turn, file } => ClientRequest::ReadChanges { thread, turn, file },
+                AgentCommand::ReadMessage { thread, turn, offset } => ClientRequest::ReadText {
+                    thread,
+                    turn,
+                    offset,
+                    text: crowbar_protocol::lever::TurnText::Message,
+                    act: None,
+                    thought: None,
+                    subagent: None,
+                    index: None,
+                },
                 AgentCommand::ReadAnswer { thread, turn, offset } => ClientRequest::ReadText {
                     thread,
                     turn,

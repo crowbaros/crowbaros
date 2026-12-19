@@ -1,8 +1,8 @@
 use super::{AgentEffect, AgentState, FocusTarget, FolderAction};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CopyStart, CreateProjectCopy, ForkOrigin, ForkThread, ProjectCopies, ProjectCopyStatus,
-    ProjectSummary,
+    ChooseForkCopy, CopyStart, CreateProjectCopy, ForkOrigin, ForkPoint, ForkThread, ProjectCopies, ProjectCopyStatus,
+    ProjectSummary, TextSliceWire,
 };
 use std::path::Path;
 
@@ -86,8 +86,22 @@ struct PendingFork {
     edit_draft: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingMessageAction {
+    Copy,
+    Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingMessageRead {
+    thread: String,
+    point: ForkPoint,
+    action: PendingMessageAction,
+}
+
 #[derive(Debug)]
 pub(super) struct ResolvedFork {
+    pub(super) matched: bool,
     pub(super) open: bool,
     pub(super) edit_draft: Option<String>,
 }
@@ -96,11 +110,61 @@ pub(super) struct ResolvedFork {
 pub(super) struct Forks {
     pending: Option<PendingFork>,
     folders: Option<ForkFolders>,
+    pending_message: Option<PendingMessageRead>,
 }
 
 impl Forks {
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn read_message(
+        &mut self,
+        thread: String,
+        point: ForkPoint,
+        offset: u64,
+        action: PendingMessageAction,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        self.pending_message = Some(PendingMessageRead {
+            thread: thread.clone(),
+            point,
+            action,
+        });
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadMessage {
+            thread,
+            turn: point.turn,
+            offset,
+        }));
+    }
+
+    pub(super) fn on_message_slice(
+        &mut self,
+        part: &TextSliceWire,
+        state: &AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<(String, ForkPoint, PendingMessageAction)> {
+        let matches = self
+            .pending_message
+            .as_ref()
+            .is_some_and(|pending| pending.thread == part.thread && pending.point.turn == part.turn);
+        if !matches {
+            return None;
+        }
+        let Some(turn) = state.turns().iter().find(|t| t.turn == part.turn) else {
+            self.pending_message = None;
+            return None;
+        };
+        if let Some(offset) = turn.next_message_offset() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadMessage {
+                thread: part.thread.clone(),
+                turn: part.turn,
+                offset,
+            }));
+            return None;
+        }
+        let done = self.pending_message.take()?;
+        Some((done.thread, done.point, done.action))
     }
 
     pub(super) fn begin(
@@ -122,17 +186,19 @@ impl Forks {
     pub(super) fn resolved(&mut self, key: &str, origin: &ForkOrigin, state: &AgentState) -> ResolvedFork {
         let Some(pending) = self.pending.take_if(|p| p.request.key == key) else {
             return ResolvedFork {
+                matched: false,
                 open: false,
                 edit_draft: None,
             };
         };
-        let open = pending.request.thread == origin.thread
-            && pending.request.target_point() == Some(origin.point)
-            && pending.from.as_deref() == state.thread()
-            && pending.listed == state.list_view();
+        let same_request = pending.request.thread == origin.thread
+            && pending.request.point == Some(origin.point)
+            && pending.request.before == origin.before;
+        let open = same_request && pending.from.as_deref() == state.thread() && pending.listed == state.list_view();
         ResolvedFork {
+            matched: same_request,
             open,
-            edit_draft: open.then_some(pending.edit_draft).flatten(),
+            edit_draft: same_request.then_some(pending.edit_draft).flatten(),
         }
     }
 
@@ -170,7 +236,8 @@ impl Forks {
                 .threads()
                 .iter()
                 .find(|row| {
-                    state.thread() == Some(&row.thread) && row.fork.as_ref().is_some_and(|f| f.point.turn == row.turns)
+                    state.thread() == Some(&row.thread)
+                        && row.fork.as_ref().is_some_and(|f| f.inherited_turns() == row.turns)
                 })
                 .and_then(|row| ForkFolders::new(row, projects));
             if self.folders.is_some() {
@@ -210,6 +277,12 @@ impl Forks {
     }
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
+        if matches!(
+            event,
+            AgentEvent::Disconnected | AgentEvent::Error { request: None, .. }
+        ) {
+            self.pending_message = None;
+        }
         if matches!(event, AgentEvent::Connected { .. })
             && let Some(pending) = &self.pending
         {

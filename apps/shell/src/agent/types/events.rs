@@ -127,6 +127,7 @@ pub(crate) enum AgentEvent {
         thread: String,
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
     },
+    MessageSlice(crowbar_protocol::lever::TextSliceWire),
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
     ThoughtSlice(crowbar_protocol::lever::TextSliceWire),
     ActSlice(crowbar_protocol::lever::TextSliceWire),
@@ -431,6 +432,11 @@ pub(crate) enum AgentCommand {
         thread: String,
         turn: u64,
         file: Option<u32>,
+    },
+    ReadMessage {
+        thread: String,
+        turn: u64,
+        offset: u64,
     },
     ReadAnswer {
         thread: String,

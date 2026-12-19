@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 43;
+pub(super) const SCHEMA_VERSION: u32 = 44;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -698,6 +698,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  boundary INTEGER NOT NULL,
                  message TEXT NOT NULL,
                  latest INTEGER NOT NULL,
+                 before INTEGER NOT NULL DEFAULT 0,
                  native INTEGER NOT NULL DEFAULT 0,
                  folder_identity TEXT,
                  folder_fingerprint BLOB
@@ -706,6 +707,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';",
         )
         .map_err(|e| format!("could not prepare thread forks: {e}"))?;
+    ensure_column(&migration, "thread_forks", "before", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "thread_forks", "folder_identity", "TEXT")?;
     ensure_column(&migration, "thread_forks", "folder_fingerprint", "BLOB")?;
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;

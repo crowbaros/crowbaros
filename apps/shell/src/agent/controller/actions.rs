@@ -162,21 +162,103 @@ impl AgentController {
                 };
                 self.in_hand.forks.begin(request, None, &self.state, effects);
             }
-            ThreadAction::EditMessage { thread, point, text } => {
-                if self.in_hand.forks.pending() || self.state.is_busy() || !self.state.connected() {
+            ThreadAction::CopyMessage { thread, point } => {
+                if self.state.thread() != Some(thread.as_str()) {
                     return false;
                 }
-                let Some(current) = self.state.threads().iter().find(|row| {
-                    !row.archived
-                        && row.thread == thread
-                        && row.parent.is_none()
-                        && row.side.as_ref().is_none_or(|s| s.independent)
-                        && row.project_choices.is_empty()
-                }) else {
+                let Some(turn) = self.state.turns().iter().find(|t| t.turn == point.turn) else {
                     return false;
                 };
+                match point.message {
+                    crowbar_protocol::lever::ForkMessage::Message => {
+                        if let Some(offset) = turn.next_message_offset() {
+                            if !self.state.connected() {
+                                return false;
+                            }
+                            self.in_hand.forks.read_message(
+                                thread,
+                                point,
+                                offset,
+                                super::forks::PendingMessageAction::Copy,
+                                effects,
+                            );
+                            return true;
+                        }
+                        if turn.message.trim().is_empty() {
+                            return false;
+                        }
+                        effects.push(AgentEffect::Copy(turn.message.clone()));
+                    }
+                    crowbar_protocol::lever::ForkMessage::Steer(index) => {
+                        let Some(steer) = turn.steered.get(index as usize) else {
+                            return false;
+                        };
+                        if steer.text.trim().is_empty() {
+                            return false;
+                        }
+                        effects.push(AgentEffect::Copy(steer.text.clone()));
+                    }
+                    crowbar_protocol::lever::ForkMessage::Reply => return false,
+                }
+            }
+            ThreadAction::EditMessage { thread, point } => {
+                if self.in_hand.forks.pending()
+                    || self.state.is_busy()
+                    || !self.state.connected()
+                    || self.state.thread() != Some(thread.as_str())
+                {
+                    return false;
+                }
+                let Some(current) = self
+                    .state
+                    .threads()
+                    .iter()
+                    .find(|row| {
+                        !row.archived
+                            && row.thread == thread
+                            && row.parent.is_none()
+                            && row.side.as_ref().is_none_or(|s| s.independent)
+                            && row.project_choices.is_empty()
+                    })
+                    .cloned()
+                else {
+                    return false;
+                };
+                let Some(turn) = self.state.turns().iter().find(|t| t.turn == point.turn) else {
+                    return false;
+                };
+                let text = match point.message {
+                    crowbar_protocol::lever::ForkMessage::Message => {
+                        if let Some(offset) = turn.next_message_offset() {
+                            self.in_hand.forks.read_message(
+                                thread,
+                                point,
+                                offset,
+                                super::forks::PendingMessageAction::Edit,
+                                effects,
+                            );
+                            return true;
+                        }
+                        turn.message.clone()
+                    }
+                    crowbar_protocol::lever::ForkMessage::Steer(index) => {
+                        let Some(steer) = turn.steered.get(index as usize) else {
+                            return false;
+                        };
+                        steer.text.clone()
+                    }
+                    crowbar_protocol::lever::ForkMessage::Reply => return false,
+                };
+                if text.trim().is_empty() {
+                    return false;
+                }
+                self.composer.keep_followup(&thread);
                 if point.turn == 1 && point.message == crowbar_protocol::lever::ForkMessage::Message {
-                    let project = current.project.clone();
+                    let project = current
+                        .project
+                        .as_ref()
+                        .filter(|id| self.project.get(id).is_some())
+                        .cloned();
                     let next = project.map_or(ThreadAction::New, ThreadAction::NewInProject);
                     if !self.apply_action(next, effects) {
                         return false;
@@ -191,7 +273,6 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return false;
                 };
-                self.composer.keep_followup(&thread);
                 let request = crowbar_protocol::lever::ForkThread {
                     thread,
                     key,

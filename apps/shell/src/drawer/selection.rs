@@ -1187,12 +1187,20 @@ pub(crate) fn reconstruct_inline_markdown(
             let label_start = overlap_start.min(label_end);
             let label_slice_end = overlap_end.min(label_end);
             let label = &display_text[label_start..label_slice_end];
+            let is_thread_chip =
+                crowbar_protocol::lever::LinkTarget::parse(url) != crowbar_protocol::lever::LinkTarget::Other;
+            let full_label = label_start == span.range.start && label_slice_end == label_end;
             if let Some(original) = &look.thread_label
-                && label_start == span.range.start
-                && label_slice_end == label_end
+                && full_label
             {
                 pieces.push(InlinePiece {
                     text: format!("[{original}]({url})"),
+                    marks,
+                    is_atom: true,
+                });
+            } else if is_thread_chip && look.thread_label.is_none() && full_label {
+                pieces.push(InlinePiece {
+                    text: url.clone(),
                     marks,
                     is_atom: true,
                 });
@@ -1209,7 +1217,7 @@ pub(crate) fn reconstruct_inline_markdown(
                     is_atom: true,
                 });
             } else {
-                let inner = if look.thread_label.is_some() {
+                let inner = if look.thread_label.is_some() || is_thread_chip {
                     let mut escaped = String::new();
                     for ch in label.chars() {
                         if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '~' | '`') {
@@ -1376,7 +1384,11 @@ pub(crate) fn extract_from_segments(
         }
         let mut from = range.start;
         for span in seg.spans {
-            if span.look.thread_label.is_some()
+            let is_thread_chip = span.look.thread_label.is_some()
+                || span.look.link.as_deref().is_some_and(|url| {
+                    crowbar_protocol::lever::LinkTarget::parse(url) != crowbar_protocol::lever::LinkTarget::Other
+                });
+            if is_thread_chip
                 && let Some(end) = span.label_end
                 && range.start <= span.range.start
                 && range.end >= span.range.end

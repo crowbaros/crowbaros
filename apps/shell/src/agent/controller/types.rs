@@ -183,7 +183,10 @@ pub(crate) enum ThreadAction {
     EditMessage {
         thread: String,
         point: crowbar_protocol::lever::ForkPoint,
-        text: String,
+    },
+    CopyMessage {
+        thread: String,
+        point: crowbar_protocol::lever::ForkPoint,
     },
     ForkFolder(FolderAction),
     OpenOrigin {

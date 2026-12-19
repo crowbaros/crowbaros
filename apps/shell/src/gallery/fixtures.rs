@@ -200,6 +200,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         from_task: false,
         assignment: None,
         changes: None,
+        cut_message: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),

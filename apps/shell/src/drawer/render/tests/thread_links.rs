@@ -572,3 +572,75 @@ fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(
         assert_eq!((place.turn, place.message), (2, Some(ForkMessage::Message)));
     });
 }
+
+#[gpui::test]
+fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respect_backtick_boundaries(
+    cx: &mut TestAppContext,
+) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+
+    let url = "crowbar-thread://t-abc#turn-2";
+    let (view, win) = drawer(cx, url);
+    let title = "Report](https://example.org) [Other";
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"t-abc","title":title,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    win.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
+            let expected_label = format!("{title} · turn 2");
+            assert!(segment.display_text.starts_with(&expected_label));
+            let anchor = SelectionPoint {
+                segment: segment.segment_ix,
+                offset: 0,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor,
+                head: SelectionPoint {
+                    offset: segment.display_text.len(),
+                    ..anchor
+                },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(v.copy_text_selection(false, cx));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(expected_label.as_str())
+            );
+            assert!(v.copy_text_selection(true, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(url));
+            v.quotes.selection.as_mut().unwrap().head.offset = "Report](https://example.org)".len();
+            assert!(v.copy_text_selection(true, cx));
+            let partial = cx.read_from_clipboard().unwrap().text().unwrap();
+            let parsed = crate::markdown::line(&partial);
+            assert_eq!(parsed.spans.len(), 1, "{partial}");
+            assert_eq!(parsed.spans[0].look.link.as_deref(), Some(url));
+            assert_eq!(parsed.text, "Report](https://example.org)");
+        });
+    });
+
+    let glued = crate::drawer::render::markdown_view::code_spans("`code`crowbar-thread://t-abc#turn-1");
+    assert!(glued.spans.iter().all(|span| span.look.link.is_none()));
+    let empty_ticks = crate::drawer::render::markdown_view::code_spans("``crowbar-thread://t-abc#turn-1");
+    assert!(empty_ticks.spans.iter().all(|span| span.look.link.is_none()));
+    let spaced = crate::drawer::render::markdown_view::code_spans("`code` crowbar-thread://t-abc#turn-1");
+    assert!(
+        spaced
+            .spans
+            .iter()
+            .any(|span| span.look.link.as_deref() == Some("crowbar-thread://t-abc#turn-1"))
+    );
+}

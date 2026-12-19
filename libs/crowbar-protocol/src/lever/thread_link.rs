@@ -13,56 +13,54 @@ fn valid_thread_id(id: &str) -> bool {
         .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
-fn parse_positive_u64(raw: &str) -> Option<u64> {
+fn parse_positive<T: std::str::FromStr>(raw: &str) -> Option<T> {
     if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    raw.parse::<u64>().ok().filter(|&n| n > 0)
-}
-
-fn parse_positive_u32(raw: &str) -> Option<u32> {
-    if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    raw.parse::<u32>().ok().filter(|&n| n > 0)
+    raw.parse::<T>().ok()
 }
 
 fn parse_fragment(fragment: &str) -> Option<ForkPoint> {
     let rest = fragment.strip_prefix("turn-")?;
     if let Some((turn, suffix)) = rest.split_once('-') {
-        let turn = parse_positive_u64(turn)?;
+        let turn = parse_positive::<u64>(turn)?;
         if suffix == "reply" {
             return Some(ForkPoint {
                 turn,
                 message: ForkMessage::Reply,
             });
         }
-        let steer = suffix.strip_prefix("steer-").and_then(parse_positive_u32)?;
+        let steer = suffix.strip_prefix("steer-").and_then(parse_positive::<u32>)?;
         return Some(ForkPoint {
             turn,
             message: ForkMessage::Steer(steer - 1),
         });
     }
     Some(ForkPoint {
-        turn: parse_positive_u64(rest)?,
+        turn: parse_positive::<u64>(rest)?,
         message: ForkMessage::Message,
     })
 }
 
-/// Formats a deep link to a specific message inside a local thread.
-pub fn message_link(thread_id: &str, point: ForkPoint) -> Option<String> {
-    if !valid_thread_id(thread_id) || point.turn == 0 {
+/// Formats the `#turn-...` anchor fragment for a message inside a thread.
+pub fn message_fragment(point: ForkPoint) -> Option<String> {
+    if point.turn == 0 {
         return None;
     }
     match point.message {
-        ForkMessage::Message => Some(format!("crowbar-thread://{thread_id}#turn-{}", point.turn)),
-        ForkMessage::Steer(index) => Some(format!(
-            "crowbar-thread://{thread_id}#turn-{}-steer-{}",
-            point.turn,
-            index.checked_add(1)?
-        )),
-        ForkMessage::Reply => Some(format!("crowbar-thread://{thread_id}#turn-{}-reply", point.turn)),
+        ForkMessage::Message => Some(format!("turn-{}", point.turn)),
+        ForkMessage::Steer(index) => Some(format!("turn-{}-steer-{}", point.turn, index.checked_add(1)?)),
+        ForkMessage::Reply => Some(format!("turn-{}-reply", point.turn)),
     }
+}
+
+/// Formats a deep link to a specific message inside a local thread.
+pub fn message_link(thread_id: &str, point: ForkPoint) -> Option<String> {
+    if !valid_thread_id(thread_id) {
+        return None;
+    }
+    let fragment = message_fragment(point)?;
+    Some(format!("crowbar-thread://{thread_id}#{fragment}"))
 }
 
 impl<'a> LinkTarget<'a> {
@@ -161,27 +159,24 @@ mod tests {
     }
 
     #[test]
-    fn message_links_round_trip_through_link_target_parse() {
-        for (turn, message, expected) in [
-            (1, ForkMessage::Message, "crowbar-thread://t-51c79fa368ab#turn-1"),
-            (
-                3,
-                ForkMessage::Steer(0),
-                "crowbar-thread://t-51c79fa368ab#turn-3-steer-1",
-            ),
-            (
-                12,
-                ForkMessage::Steer(4),
-                "crowbar-thread://t-51c79fa368ab#turn-12-steer-5",
-            ),
-            (2, ForkMessage::Reply, "crowbar-thread://t-51c79fa368ab#turn-2-reply"),
-        ] {
-            let point = ForkPoint { turn, message };
-            let url = message_link("t-51c79fa368ab", point).unwrap();
-            assert_eq!(url, expected);
-            assert_eq!(LinkTarget::parse(&url), LinkTarget::Message("t-51c79fa368ab", point));
-            assert_eq!(LinkTarget::parse(&url).thread_id(), Some("t-51c79fa368ab"));
-            assert_eq!(LinkTarget::parse(&url).point(), Some(point));
+    fn message_links_round_trip_for_every_variant_and_turn_range() {
+        for id in ["t-0", "t-51c79fa368ab", "t-z9"] {
+            for turn in [1u64, 2, 10, 999, u64::MAX] {
+                for message in [
+                    ForkMessage::Message,
+                    ForkMessage::Reply,
+                    ForkMessage::Steer(0),
+                    ForkMessage::Steer(1),
+                    ForkMessage::Steer(42),
+                    ForkMessage::Steer(u32::MAX - 1),
+                ] {
+                    let point = ForkPoint { turn, message };
+                    let url = message_link(id, point).unwrap();
+                    assert_eq!(LinkTarget::parse(&url), LinkTarget::Message(id, point));
+                    assert_eq!(LinkTarget::parse(&url).thread_id(), Some(id));
+                    assert_eq!(LinkTarget::parse(&url).point(), Some(point));
+                }
+            }
         }
         assert!(
             message_link(

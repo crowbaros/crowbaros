@@ -285,7 +285,7 @@ fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestA
             .iter()
             .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Link)
     };
-    for _ in 0..200 {
+    for _ in 0..90 {
         if on_link(win) {
             break;
         }

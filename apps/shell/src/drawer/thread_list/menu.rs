@@ -335,7 +335,7 @@ impl AgentSurface {
             RowKind::Thread => {
                 let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
                 Some((
-                    menu.groups(thread, connected && !agent.forking()),
+                    menu.groups(thread, state, connected && !agent.forking()),
                     rows::copy_menu(thread, connected),
                 ))
             }
@@ -397,6 +397,24 @@ impl AgentSurface {
                 });
                 let Some(point) = point else { return };
                 ThreadAction::Fork { thread, point }
+            }
+            MenuItem::EditMessage => {
+                let Some(point) = menu.message else { return };
+                ThreadAction::EditMessage { thread, point }
+            }
+            MenuItem::CopyMessage => {
+                let Some(point) = menu.message else { return };
+                ThreadAction::CopyMessage { thread, point }
+            }
+            MenuItem::CopyMessageLink => {
+                let Some(point) = menu.message else { return };
+                if let Some(url) = crowbar_protocol::lever::message_link(&thread, point) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }
+                self.thread_menu = None;
+                self.focus_composer(window, cx);
+                cx.notify();
+                return;
             }
             MenuItem::New => ThreadAction::New,
             MenuItem::RegenerateTitle => ThreadAction::RegenerateTitle(thread.clone()),

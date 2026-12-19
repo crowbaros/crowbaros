@@ -90,6 +90,31 @@ impl Line {
     }
 }
 
+/// Returns a valid bare `crowbar-thread://...` address starting at byte offset `at`
+/// in `source`, when it sits on a whitespace or start-of-line boundary.
+pub(crate) fn bare_thread_link_at(source: &str, at: usize, start_boundary: bool) -> Option<&str> {
+    let rest = source.get(at..)?;
+    if !rest.starts_with(crowbar_protocol::lever::THREAD_LINK_PREFIX) {
+        return None;
+    }
+    let on_boundary = match source[..at].chars().next_back() {
+        Some(ch) => ch.is_whitespace(),
+        None => start_boundary,
+    };
+    if !on_boundary {
+        return None;
+    }
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        .unwrap_or(rest.len());
+    let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+    matches!(
+        LinkTarget::parse(address),
+        LinkTarget::Thread(_) | LinkTarget::Message(_, _)
+    )
+    .then_some(address)
+}
+
 /// Reads one line's worth of words: `**strong**`, `*emphasis*`, `~~struck~~`,
 /// `` `code` ``, `[a link](where)`, and a bare `https://` address.
 pub(crate) fn line(source: &str) -> Line {
@@ -235,27 +260,15 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     None => at += 1,
                 }
             }
-            b'c' if rest.starts_with(crowbar_protocol::lever::THREAD_LINK_PREFIX)
-                && before.is_none_or(char::is_whitespace)
-                && look.link.is_none() =>
+            b'c' if look.link.is_none()
+                && let Some(address) = bare_thread_link_at(source, at, true) =>
             {
-                let end = rest
-                    .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
-                    .unwrap_or(rest.len());
-                let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
-                if matches!(
-                    LinkTarget::parse(address),
-                    LinkTarget::Thread(_) | LinkTarget::Message(_, _)
-                ) {
-                    flush!(at);
-                    let mut inner = look.clone();
-                    inner.link = Some(address.to_string());
-                    out.push(address, &inner);
-                    at += address.len();
-                    plain_from = at;
-                } else {
-                    at += 1;
-                }
+                flush!(at);
+                let mut inner = look.clone();
+                inner.link = Some(address.to_string());
+                out.push(address, &inner);
+                at += address.len();
+                plain_from = at;
             }
             b'h' if (rest.starts_with("https://") || rest.starts_with("http://"))
                 && !before.is_some_and(char::is_alphanumeric)

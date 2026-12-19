@@ -1320,26 +1320,50 @@ fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut
 
     let expected_time = crate::drawer::render::turn::format_message_time(same_day_ts, now).unwrap();
     assert_eq!(expected_time, "4:18 PM");
+    let earlier_day = same_day_ts - 86_400 * 2;
+    let earlier_day_text = crate::drawer::render::turn::format_message_time(earlier_day, now).unwrap();
+    assert!(
+        earlier_day_text.ends_with("4:18 PM") && earlier_day_text.contains(','),
+        "{earlier_day_text}"
+    );
+    let earlier_year = same_day_ts - 86_400 * 400;
+    let earlier_year_text = crate::drawer::render::turn::format_message_time(earlier_year, now).unwrap();
+    assert!(earlier_year_text.matches(',').count() == 2, "{earlier_year_text}");
 
     click_drawer_control(&view, win, "message-copy:2");
     assert_eq!(
         win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
         Some("Second prompt".to_string())
     );
-    assert!(view.read_with(win, |v, _| v.is_copied("message-copy:2")));
+    assert!(view.read_with(win, |v, _| v.is_copied("message-copy:t-source:2")));
 
     click_drawer_control(&view, win, "message-link:2");
     assert_eq!(
         win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
         Some("crowbar-thread://t-source#turn-2".to_string())
     );
-    assert!(view.read_with(win, |v, _| v.is_copied("message-link:2")));
+    assert!(view.read_with(win, |v, _| v.is_copied("message-link:t-source:2")));
 
     click_drawer_control(&view, win, "message-link:1:steer-0");
     assert_eq!(
         win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
         Some("crowbar-thread://t-source#turn-1-steer-1".to_string())
     );
+
+    click_drawer_control(&view, win, "message-menu:2:message");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let menu_labels: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::MenuItem)
+        .filter_map(|(_, n)| n.label())
+        .collect();
+    assert_eq!(
+        menu_labels,
+        vec!["Branch from here", "Edit in fork", "Copy message", "Copy link"]
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
 
     click_drawer_control(&view, win, "message-edit:1");
     view.read_with(win, |v, cx| {

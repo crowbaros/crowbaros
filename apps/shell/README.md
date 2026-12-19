@@ -762,12 +762,15 @@ historical behavior evidence, not a current Fedora workflow.
   the thread its own row and lets it keep working when the parent stops.
   It stays read-only and follows the ordinary project history rules.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
-- A thread link in an answer shows the thread's current title and status.
-  Click it or use Tab or Shift+Tab and press Enter to open that thread.
-  Return through **Threads** to pick up your draft. A link can only open a
-  thread already in your list. A missing, archived or deleted thread shows
-  **Unavailable** in muted text. Following a link gives the Agent no access
-  to another thread.
+- A thread link in an answer or a bare `crowbar-thread://` link in an answer
+  or person message shows the thread's current title and status. Deep message
+  links (`crowbar-thread://t-<id>#turn-<N>`, `#turn-<N>-steer-<K>`, or
+  `#turn-<N>-reply`) also name the message and scroll straight to it, including
+  inside the current thread. Click it or use Tab or Shift+Tab and press Enter
+  to open that thread. Return through **Threads** to pick up your draft. A link
+  can only open a thread already in your list. A missing, archived or deleted
+  thread shows **Unavailable** in muted text. Following a link gives the Agent
+  no access to another thread.
 - An answer shows Markdown paragraphs, headings, lists, quotes, strong and
   emphasised words, links, inline code, fenced code in the mono face and
   tables as rows of cells. The drawer reads it again as each piece arrives.
@@ -1086,10 +1089,18 @@ historical behavior evidence, not a current Fedora workflow.
   reply. You can fork while the Agent works on a later turn. Before the
   first reply finishes, there is no reply to fork from. To start at an
   earlier reply, a question or a follow-up, open **…** on that message or
-  right-click it and choose **Branch from here**. An attached Side offers
-  neither until it is made independent, and its Fork reads **Make
-  independent first**. A thread whose project Lever cannot decide reads
-  **Choose project first**, an archived thread reads **Restore first**,
+  right-click it and choose **Branch from here**. Person messages and steered
+  follow-ups also show a quiet right-aligned timestamp underneath, with hover
+  actions (and matching **…** menu items for keyboard use) for **Edit in fork**,
+  **Copy message**, and **Copy link**. **Edit in fork** starts a new draft in
+  the same project prefilled with turn 1's text, or forks immediately before a
+  later turn or follow-up and prefills the fork's composer while leaving the
+  source thread intact (fetching full text via `read-text` first when Lever
+  truncated a long message). **Copy link** copies a deep link
+  (`crowbar-thread://t-<id>#turn-<N>` or `#turn-<N>-steer-<K>`). An attached
+  Side offers neither fork nor edit until it is made independent, and its Fork
+  reads **Make independent first**. A thread whose project Lever cannot decide
+  reads **Choose project first**, an archived thread reads **Restore first**,
   and a child thread reads **Not for a child thread**.
 - The new thread opens with an empty message box in the same project or
   in **No project**. Follow **From** to the exact message and the link

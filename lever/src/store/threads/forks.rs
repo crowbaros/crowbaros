@@ -27,6 +27,7 @@ pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<ForkOrigin>> {
             turn: row.get::<_, i64>("boundary")? as u64,
             message,
         },
+        before: row.get("before")?,
         native: row.get("native")?,
         copy: row.get("copy_id")?,
     }))
@@ -35,7 +36,7 @@ pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<ForkOrigin>> {
 fn previous(conn: &Connection, request: &ForkThread) -> Result<Option<(String, ForkOrigin)>, ProjectError> {
     let saved = conn
         .query_row(
-            "SELECT f.thread_id,f.source,f.boundary,f.message,f.native,f.latest,t.copy_id,t.archived
+            "SELECT f.thread_id,f.source,f.boundary,f.message,f.before,f.native,f.latest,t.copy_id,t.archived
              FROM thread_forks f LEFT JOIN threads t ON t.id=f.thread_id WHERE request_key=?1",
             [&request.key],
             |r| {
@@ -52,8 +53,8 @@ fn previous(conn: &Connection, request: &ForkThread) -> Result<Option<(String, F
         return Ok(None);
     };
     if request.thread != origin.thread
-        || (request.before && latest)
-        || request.target_point() != (!latest).then_some(origin.point)
+        || request.before != origin.before
+        || request.point != (!latest).then_some(origin.point)
     {
         return Err(invalid("This key already belongs to another fork."));
     }
@@ -74,21 +75,20 @@ fn resolve(conn: &Connection, request: &ForkThread) -> Result<ForkPoint, Project
         let Some(point) = request.point else {
             return Err(invalid("Choose a saved message."));
         };
-        let Some(target) = request.target_point() else {
-            return Err(invalid("Choose a saved message after the first turn."));
-        };
         let turn = i64::try_from(point.turn)
             .ok()
             .filter(|n| *n > 0)
             .ok_or_else(|| invalid("Choose a saved message."))?;
         let exists = match point.message {
             ForkMessage::Message => {
-                let prev = i64::try_from(target.turn).map_err(|_| invalid("Choose a saved message."))?;
+                if turn < 2 {
+                    return Err(invalid("Choose a saved message after the first turn."));
+                }
                 conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
                        AND origin IS NULL AND (message<>'' OR images IS NOT NULL OR documents IS NOT NULL))
                      AND EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?3 AND NOT import_pending)",
-                    params![request.thread, turn, prev],
+                    params![request.thread, turn, turn - 1],
                     |r| r.get::<_, bool>(0),
                 )?
             }
@@ -98,12 +98,12 @@ fn resolve(conn: &Connection, request: &ForkThread) -> Result<ForkPoint, Project
                 params![request.thread, turn, index],
                 |r| r.get::<_, bool>(0),
             )?,
-            ForkMessage::Reply => false,
+            ForkMessage::Reply => return Err(invalid("Choose a saved message after the first turn.")),
         };
         if !exists {
             return Err(invalid("Choose a saved message."));
         }
-        return Ok(target);
+        return Ok(point);
     }
     if let Some(point) = request.point {
         let turn = i64::try_from(point.turn)
@@ -138,15 +138,14 @@ fn resolve(conn: &Connection, request: &ForkThread) -> Result<ForkPoint, Project
     })
 }
 
-fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin, request: &ForkThread) -> Result<(), ProjectError> {
+fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), ProjectError> {
     let source = &origin.thread;
-    let (turn, steer, steer_inclusive, prefix) = if request.before {
-        match request.point {
-            Some(ForkPoint {
-                turn,
-                message: ForkMessage::Steer(index),
-            }) => {
-                let turn = turn as i64;
+    let point = origin.point;
+    let (turn, steer, steer_inclusive, prefix) = if origin.before {
+        match point.message {
+            ForkMessage::Message => ((point.turn - 1) as i64, None, true, None),
+            ForkMessage::Steer(index) => {
+                let turn = point.turn as i64;
                 let (id, at, answer) = conn
                     .query_row(
                         "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
@@ -167,10 +166,9 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin, request: &ForkT
                     .ok_or_else(|| invalid("The saved message boundary is unavailable."))?;
                 (turn, Some(id), false, Some(text.to_string()))
             }
-            _ => (origin.point.turn as i64, None, true, None),
+            ForkMessage::Reply => return Err(invalid("Choose a saved message after the first turn.")),
         }
     } else {
-        let point = origin.point;
         let turn = point.turn as i64;
         let (steer, prefix) = match point.message {
             ForkMessage::Message => (Some(0), Some(String::new())),
@@ -247,7 +245,9 @@ impl Store {
             .query_row(
                 "SELECT s.id,s.harness_session_id,s.session_continuation_key FROM thread_forks f
                 JOIN threads s ON s.id=f.source JOIN threads t ON t.id=f.thread_id
-             WHERE f.thread_id=?1 AND f.boundary=?2 AND t.copy_id IS NULL AND s.copy_id IS NULL AND f.native=0
+             WHERE f.thread_id=?1
+               AND ((f.before=0 AND f.boundary=?2) OR (f.before=1 AND f.boundary=?2 + 1 AND f.message='\"message\"'))
+               AND t.copy_id IS NULL AND s.copy_id IS NULL AND f.native=0
                AND s.harness_instance=?3 AND s.session_instance=?3 AND t.harness_instance=?3
                AND s.harness_session_id<>'' AND s.session_continuation_key<>''
                AND NOT s.needs_history AND NOT s.needs_handoff AND s.project_choices IS NULL
@@ -311,6 +311,7 @@ impl Store {
         let origin = ForkOrigin {
             thread: request.thread.clone(),
             point,
+            before: request.before,
             native: false,
             copy: None,
         };
@@ -322,18 +323,19 @@ impl Store {
                  mode,model,effort,?2,?2,1,'fork' FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
-        inherit(&tx, &thread, &origin, request)?;
+        inherit(&tx, &thread, &origin)?;
         let message = serde_json::to_string(&point.message).map_err(|e| ProjectError::Storage(e.to_string()))?;
         tx.execute(
-            "INSERT INTO thread_forks(thread_id,request_key,source,boundary,message,latest)
-             VALUES(?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO thread_forks(thread_id,request_key,source,boundary,message,latest,before)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![
                 thread,
                 request.key,
                 request.thread,
                 point.turn as i64,
                 message,
-                request.point.is_none()
+                request.point.is_none(),
+                request.before
             ],
         )?;
         tx.commit()?;

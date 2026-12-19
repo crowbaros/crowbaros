@@ -68,7 +68,8 @@ impl Store {
                 "SELECT t.cwd,t.copy_id FROM thread_forks f JOIN threads t ON t.id=f.thread_id
              WHERE f.thread_id=?1 AND t.project_id=?2 AND t.project_state='chosen' AND t.project_choices IS NULL
                AND NOT t.archived AND t.harness_session_id IS NULL AND NOT f.native
-               AND NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=f.thread_id AND turn_number>f.boundary)",
+               AND NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=f.thread_id
+                   AND turn_number > CASE WHEN f.before=1 AND f.message='\"message\"' THEN f.boundary - 1 ELSE f.boundary END)",
                 params![choice.thread, choice.project],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
             )
