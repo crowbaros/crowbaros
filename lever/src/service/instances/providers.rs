@@ -3,7 +3,7 @@ mod keys;
 use super::super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, error_outcome};
 use super::InstanceCoordinator;
 use crate::factory;
-use crate::keyring::KeyringError;
+use crate::keyring::{KeyringError, ProviderKey};
 use crate::log::{Event, Log};
 use crate::settings::{self, LeverSettings};
 use crowbar_protocol::lever::{
@@ -386,10 +386,15 @@ impl<'a> Capabilities<'a> {
 
     fn undo_removal(&mut self, edit: Edit) -> Result<(), RequestOutcome> {
         if let Some(saved) = edit.after {
-            if self.instances.settings() != &saved || !self.instances.settings.backing_file_unchanged() {
-                return Err(settings_changed());
+            let restored = if self.instances.settings() == &saved {
+                self.save(edit.before)
+            } else {
+                Err(settings_changed())
+            };
+            if restored.is_err() {
+                self.instances.provider_keys.defer_removal(edit.id);
             }
-            self.save(edit.before)?;
+            return restored;
         }
         Ok(())
     }
@@ -404,10 +409,14 @@ impl<'a> Capabilities<'a> {
         match stage {
             Stage::Stored => {
                 result.map_err(keyring_refusal)?;
-                if let Err(outcome) = self.commit(&edit) {
-                    if edit.before.provider(&edit.id).is_none_or(|p| !p.needs_secret()) {
-                        self.instances.provider_keys.defer_removal(edit.id);
+                if edit.after.is_none() {
+                    let key =
+                        |settings: &LeverSettings| settings.provider(&edit.id).and_then(ProviderKey::for_provider);
+                    if key(self.instances.settings()) != key(&edit.before) {
+                        return Err(settings_changed());
                     }
+                } else if let Err(outcome) = self.commit(&edit) {
+                    self.instances.provider_keys.defer_removal(edit.id);
                     return Err(outcome);
                 }
             }

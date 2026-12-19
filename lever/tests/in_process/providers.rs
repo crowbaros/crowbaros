@@ -650,3 +650,62 @@ fn a_failed_key_deletion_restores_the_provider_and_its_pinned_slot() {
     assert!(rig.keyring.holds_value(SENTINEL));
     rig.assert_no_leak(&[&reply]);
 }
+
+#[test]
+fn a_failed_key_deletion_retries_cleanup_if_a_new_file_edit_prevents_rollback() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":SENTINEL}));
+    rig.keyring.fail_next(crowbar_lever::keyring::KeyringError::Failed(
+        "Could not delete key.".into(),
+    ));
+    let out = rig.svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"remove-provider","id":"art"}),
+        &mut rig.log,
+    );
+    assert!(out.reply.is_none());
+    for _ in 0..400 {
+        let effects = rig.svc.on_probe_ready(&mut rig.log);
+        assert!(effects.replies.is_empty());
+        if rig.svc.settings_snapshot().providers.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rig.svc.settings_snapshot().providers.is_empty());
+    let mut edited = rig.svc.settings_snapshot().clone();
+    edited.capabilities.image_generation = crowbar_protocol::lever::CapabilityTarget::Off;
+    edited.version = 3;
+    write_settings_file(&rig.settings, &edited).unwrap();
+    let (reply, _) = rig.finish(out.broadcasts);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    rig.svc.on_settings_changed(&mut rig.log);
+    assert_eq!(rig.status()["state"], "off");
+    assert!(!rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
+}
+
+#[test]
+fn replacing_a_named_key_can_finish_across_an_unrelated_settings_edit() {
+    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    rig.ask(json!({"op":"add-provider","provider":openai("art","Art"),"api_key":"first-key"}));
+    let out = rig.svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"set-provider-secret","provider":"art","value":SENTINEL}),
+        &mut rig.log,
+    );
+    assert!(out.reply.is_none());
+    let mut edited = rig.svc.settings_snapshot().clone();
+    edited.capabilities.image_generation = crowbar_protocol::lever::CapabilityTarget::Off;
+    write_settings_file(&rig.settings, &edited).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    let (reply, _) = rig.finish(out.broadcasts);
+    assert_eq!(reply["reply"], "capability-status", "{reply}");
+    assert_eq!(reply["image_generation"]["state"], "off");
+    assert!(rig.keyring.holds_value(SENTINEL));
+    rig.assert_no_leak(&[&reply]);
+}
