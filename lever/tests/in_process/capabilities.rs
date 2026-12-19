@@ -60,6 +60,7 @@ struct SpyKeyring {
     inner: Arc<MemoryKeyring>,
     forbidden_thread: ThreadId,
     pause_gate: Mutex<Option<ServerGate>>,
+    paused_reads: Mutex<Option<ServerGate>>,
     read_calls: AtomicUsize,
 }
 
@@ -69,6 +70,7 @@ impl SpyKeyring {
             inner: MemoryKeyring::unlocked(),
             forbidden_thread: std::thread::current().id(),
             pause_gate: Mutex::new(None),
+            paused_reads: Mutex::new(None),
             read_calls: AtomicUsize::new(0),
         })
     }
@@ -149,6 +151,13 @@ impl Keyring for SpyKeyring {
     fn read_provider_secret(&self, key: &ProviderKey) -> Result<Option<SecretValue>, KeyringError> {
         self.assert_off_loop("read_provider_secret");
         self.read_calls.fetch_add(1, Ordering::SeqCst);
+        let gate = self.paused_reads.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let (lock, cvar) = &*gate;
+            let _guard = cvar
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(10), |s| !s.1)
+                .unwrap();
+        }
         self.inner.read_provider_secret(key)
     }
 
@@ -782,6 +791,86 @@ fn spawn_recording_openai_fixture(png: Vec<u8>) -> (String, Arc<Mutex<Vec<Value>
         write_json_response(&mut stream, 200, &json!({ "data": [{ "b64_json": b64 }] }));
     });
     (format!("http://127.0.0.1:{port}"), bodies, handle)
+}
+
+fn single_provider_service(dir: &TempDir, base_url: String, keys: Arc<SpyKeyring>) -> (Service, Log) {
+    let provider = ProviderConfig {
+        id: "images".into(),
+        kind: ProviderKind::OpenaiImages,
+        name: "Images".into(),
+        base_url: Some(base_url),
+        api_key_secret: Some("API_KEY".into()),
+        default_model: Some("gpt-image-1".into()),
+        models: vec![],
+        enabled: true,
+        allow_insecure_http: false,
+    };
+    keys.seed(&provider, "synthetic");
+    let mut settings = LeverSettings::default();
+    settings.providers.push(provider);
+    let (mut service, mut log) = build_service(dir, settings, keys);
+    let status = ask_capability_status(&mut service, &mut log, 1);
+    assert_eq!(status["image_generation"]["state"], "ready");
+    (service, log)
+}
+
+#[test]
+fn cancellation_after_publication_cannot_report_that_the_image_was_discarded() {
+    let dir = TempDir::new();
+    let (url, _, server) = spawn_recording_openai_fixture(sample_png(12, 12));
+    let (mut service, mut log) = single_provider_service(&dir, url, SpyKeyring::unlocked());
+    let path = dir.0.join("saved.png");
+    let request = json!({
+        "op": "generate-image", "prompt": "A lake", "request_id": "published", "output_path": path,
+    });
+    assert!(
+        service
+            .handle_request(2, true, false, &request, &mut log)
+            .reply
+            .is_none()
+    );
+    server.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(path.exists());
+    let cancel = json!({"op":"cancel-capability", "request_id":"published"});
+    let result = service.handle_request(3, true, false, &cancel, &mut log).reply.unwrap();
+    assert_eq!(result["code"], "no-request");
+    let saved = wait_for_peer_reply(&mut service, &mut log, 2);
+    assert_eq!(saved["reply"], "generated-image");
+    assert_eq!(saved["path"], json!(path));
+}
+
+#[test]
+fn cancellation_bounds_live_workers_even_while_the_keyring_is_blocked() {
+    let dir = TempDir::new();
+    let keys = SpyKeyring::unlocked();
+    let (mut service, mut log) = single_provider_service(&dir, "http://127.0.0.1:1".into(), keys.clone());
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    *keys.paused_reads.lock().unwrap() = Some(gate.clone());
+    let start = json!({"op":"generate-image", "prompt":"A river", "request_id":"slow-key"});
+    let cancel = json!({"op":"cancel-capability", "request_id":"slow-key"});
+    for count in 1..=4 {
+        assert!(service.handle_request(2, true, false, &start, &mut log).reply.is_none());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while keys.read_count() < count && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(keys.read_count(), count);
+        assert_eq!(
+            service.handle_request(3, true, false, &cancel, &mut log).reply.unwrap()["reply"],
+            "ok"
+        );
+        assert_eq!(wait_for_peer_reply(&mut service, &mut log, 2)["code"], "cancelled");
+    }
+    let fifth = service.handle_request(2, true, false, &start, &mut log);
+    let (lock, cvar) = &*gate;
+    lock.lock().unwrap().1 = true;
+    cvar.notify_all();
+    assert_eq!(fifth.reply.unwrap()["code"], "refused");
+    assert_eq!(keys.read_count(), 4);
 }
 
 #[test]

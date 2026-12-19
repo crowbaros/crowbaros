@@ -150,20 +150,19 @@ pub(crate) fn publish_verified_image(
         if actual.st_dev != expected.dev() || actual.st_ino != expected.ino() {
             return Err(ImageGenError::storage("The staged image was replaced."));
         }
-        cancel.with_publish_gate(|| {
-            renameat_with(
-                &directory,
-                temporary.as_str(),
-                &directory,
-                name.as_os_str(),
-                RenameFlags::NOREPLACE,
-            )
-            .map_err(|err| match err {
-                Errno::EXIST => {
-                    ImageGenError::already_exists("The output file appeared during generation. Nothing was replaced.")
-                }
-                _ => storage_error(io::Error::from(err)),
-            })
+        cancel.begin_publish()?;
+        renameat_with(
+            &directory,
+            temporary.as_str(),
+            &directory,
+            name.as_os_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|err| match err {
+            Errno::EXIST => {
+                ImageGenError::already_exists("The output file appeared during generation. Nothing was replaced.")
+            }
+            _ => storage_error(io::Error::from(err)),
         })
     })();
     if let Err(err) = result {

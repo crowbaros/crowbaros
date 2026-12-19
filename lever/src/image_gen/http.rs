@@ -25,9 +25,17 @@ impl Default for HttpTimeouts {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Running,
+    Cancelled,
+    Publishing,
+}
+
 #[derive(Default)]
 struct CancelState {
-    cancelled: bool,
+    phase: Phase,
     agent: Option<ureq::Agent>,
 }
 
@@ -42,23 +50,31 @@ impl CancelHandle {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).cancelled
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).phase == Phase::Cancelled
     }
 
-    pub(crate) fn cancel(&self) {
+    pub(crate) fn is_publishing(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).phase == Phase::Publishing
+    }
+
+    pub(crate) fn cancel(&self) -> bool {
         let agent = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.cancelled = true;
+            if state.phase != Phase::Running {
+                return false;
+            }
+            state.phase = Phase::Cancelled;
             state.agent.take()
         };
         if let Some(agent) = agent {
             agent.shutdown();
         }
+        true
     }
 
     fn register_agent(&self, agent: ureq::Agent) -> Result<(), ImageGenError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.cancelled {
+        if state.phase != Phase::Running {
             drop(state);
             agent.shutdown();
             return Err(ImageGenError::cancelled());
@@ -72,15 +88,13 @@ impl CancelHandle {
         state.agent = None;
     }
 
-    pub(crate) fn with_publish_gate<T>(
-        &self,
-        publish: impl FnOnce() -> Result<T, ImageGenError>,
-    ) -> Result<T, ImageGenError> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.cancelled {
+    pub(crate) fn begin_publish(&self) -> Result<(), ImageGenError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.phase != Phase::Running {
             return Err(ImageGenError::cancelled());
         }
-        publish()
+        state.phase = Phase::Publishing;
+        Ok(())
     }
 }
 
@@ -161,6 +175,11 @@ pub(crate) fn post_bytes(
         };
 
         let status = response.status().as_u16();
+        if status == 206 || response.headers().contains_key("content-range") {
+            return Err(ImageGenError::provider(
+                "The image Provider returned a partial response.",
+            ));
+        }
         if !(200..300).contains(&status) {
             return Err(status_error(status));
         }

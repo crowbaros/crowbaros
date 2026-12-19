@@ -486,7 +486,26 @@ fn rejects_malformed_truncated_non_image_oversized_and_http_errors_without_writi
     let secret = "sk-top-secret-value-never-leak";
     let valid_png = encode_sample_image(16, 16, ImageFormat::Png);
     let truncated_png = valid_png[..valid_png.len() / 2].to_vec();
+    let wide = encode_sample_image(crowbar_protocol::lever::MAX_IMAGE_DIMENSION + 1, 1, ImageFormat::Png);
     let cases: Vec<(&str, FixtureResponse)> = vec![
+        (
+            "excessive-width",
+            FixtureResponse::json(
+                200,
+                &json!({
+                    "data": [{"b64_json": base64::engine::general_purpose::STANDARD.encode(wide)}]
+                }),
+            ),
+        ),
+        (
+            "partial-response",
+            FixtureResponse::json(
+                206,
+                &json!({
+                    "data": [{"b64_json": base64::engine::general_purpose::STANDARD.encode(&valid_png)}]
+                }),
+            ),
+        ),
         (
             "malformed-json",
             FixtureResponse {
@@ -570,6 +589,44 @@ fn rejects_malformed_truncated_non_image_oversized_and_http_errors_without_writi
     assert!(err.message.contains("limit"), "{}", err.message);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_complete_image_is_rejected_when_the_http_body_is_short_or_declared_oversized() {
+    let dir = temp_dir("body-limits");
+    let valid = encode_sample_image(8, 8, ImageFormat::Png);
+    let body = serde_json::to_vec(&json!({
+        "data": [{"b64_json": base64::engine::general_purpose::STANDARD.encode(valid)}]
+    }))
+    .unwrap();
+    for declared in [body.len() + 1, http::MAX_HTTP_RESPONSE_BYTES + 1] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let data = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_http_request(&mut stream).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = stream.write_all(&data);
+        });
+        let request = validate_request(&make_request("Clouds")).unwrap();
+        let result = execute_direct_image_generation(
+            None,
+            &dir,
+            &openai_spec(url, "gpt-image-1", None),
+            &request,
+            HttpTimeouts::default(),
+            &CancelHandle::new(),
+        );
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err().kind, ImageGenErrorKind::ProviderError);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
