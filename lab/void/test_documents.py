@@ -156,6 +156,16 @@ class DocumentChecks(unittest.TestCase):
         self.assertEqual(self.session.type.call_args_list, [call('CrowbarOS'), call('12')])
         self.assertEqual(self.session.clipboard.call_args_list, [call('image/png'), call('text/plain;charset=utf-8')])
 
+    def test_quote_detects_a_zoomed_preview_cropped_by_the_frame(self):
+        gold = bytes((221, 163, 74))
+
+        def preview(width):
+            return (bytes((400 - width) * 3) + gold * width) * 142
+
+        self.assertTrue(documents.visual_quote.whole_picture(preview(78), gold))
+        self.assertFalse(documents.visual_quote.whole_picture(preview(134), gold))
+        self.assertFalse(documents.visual_quote.whole_picture(preview(0), gold))
+
     def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
         with self.assertRaisesRegex(AssertionError, 'rotated PNG'):
             self.viewer(size=(320, 200))

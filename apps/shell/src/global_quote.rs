@@ -187,7 +187,11 @@ impl Render for GlobalQuotePopover {
         };
         let agent = &self.model.read(cx).agent;
         let preview = drawer::quote_preview(&self.text, Some(&self.source), 220);
-        let has_preview = !preview.is_empty();
+        let path_only = self.source.app_id.as_deref() == Some("com.crowbaros.Viewer")
+            && !self.source.from_clipboard
+            && self.source.file_path.as_deref() == Some(self.text.as_str())
+            && source_label.contains(&self.text);
+        let has_preview = !preview.is_empty() && !path_only;
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
         let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
@@ -239,7 +243,12 @@ impl Render for GlobalQuotePopover {
                     .border_1()
                     .border_color(rgb(p.line))
                     .bg(rgb(p.canvas))
-                    .child(img(render).size_full().object_fit(ObjectFit::Contain))
+                    .child(
+                        img(render)
+                            .size_full()
+                            .aspect_ratio((thumb_w - 2.) / (thumb_h - 2.))
+                            .object_fit(ObjectFit::Contain),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("global-quote-img-rm-{id}")))

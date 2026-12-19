@@ -22,6 +22,13 @@ def review_capture(session, name, invoke):
     dismiss(session, name, card)
 
 
+def whole_picture(card, gold):
+    stride = 400 * 3
+    widths = [card[i:i + stride].count(gold) for i in range(0, len(card), stride)]
+    height = sum(w >= 12 for w in widths)
+    return height > 80 and abs(max(widths) / height - 110 / 200) < 0.05
+
+
 def offer(session, name):
     bare = opening(session, name + '-path', lambda: session.key('ctrl', 'shift', 'a'))
     gold = bytes((221, 163, 74))
@@ -34,6 +41,7 @@ def offer(session, name):
 
     session.key('ctrl', 'i')
     attached = session.wait('Quote previews the visible picture after consent', lambda: preview('-attached', True))
+    session.check('Quote fits the entire picture at its original aspect ratio', whole_picture(attached, gold))
     session.key('ctrl', 'i')
     removed = session.wait('Quote removes the picture', lambda: preview('-removed', False))
     session.check('removing the attachment restores the path-only preview',
