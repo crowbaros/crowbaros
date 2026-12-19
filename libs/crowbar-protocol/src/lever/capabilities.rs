@@ -695,24 +695,6 @@ pub fn decide_in_thread_exposure<I: Copy + Eq>(
     }
 }
 
-/// Allocation-free check for whether an explicit backend/target override
-/// bypasses in-thread native deferral.
-pub fn should_defer_in_thread_call<I: Copy + Eq>(
-    exposure: InThreadExposure,
-    calling_id: I,
-    override_backend: Option<CapabilityBackend>,
-    override_id: Option<I>,
-) -> bool {
-    if !matches!(exposure, InThreadExposure::DeferToNative) {
-        return false;
-    }
-    match (override_backend, override_id) {
-        (Some(CapabilityBackend::Provider), Some(_)) => false,
-        (_, Some(id)) => id == calling_id,
-        (_, None) => true,
-    }
-}
-
 /// Evaluates the `C09` in-thread deferral matrix for a thread running on
 /// `calling_instance_id` (whose harness kind declares `calling_native_tool`, if
 /// any) against Lever's resolved `image_generation` status.
@@ -739,7 +721,7 @@ pub fn evaluate_in_thread_policy(
         },
         InThreadExposure::DeferToNative => ImageToolPolicy::DeferToNative {
             instance_id: calling_instance_id.to_string(),
-            native_tool: calling_native_tool.unwrap_or("image-generator"),
+            native_tool: calling_native_tool.unwrap_or("generate_image"),
         },
         InThreadExposure::Expose { steer_to_lever } => {
             let target_label = match &status.resolved {
@@ -780,34 +762,18 @@ pub fn evaluate_in_thread_policy(
     }
 }
 
-/// Checks whether a thread's `generate_image` MCP call must be deferred back to
-/// its own native generator instead of spawning a second copy of the same
-/// harness instance. Explicit overrides naming a *different* backend or
-/// instance bypass deferral so the caller can explicitly route elsewhere.
-pub fn deferral_refusal_for_call(
-    policy: &ImageToolPolicy,
-    backend_override: Option<CapabilityBackend>,
-    provider_override: Option<&str>,
-) -> Option<String> {
-    let ImageToolPolicy::DeferToNative {
-        instance_id,
-        native_tool,
-    } = policy
-    else {
-        return None;
-    };
-    let normalized_override = provider_override.map(str::trim).filter(|s| !s.is_empty());
-    if !should_defer_in_thread_call(
-        InThreadExposure::DeferToNative,
-        instance_id.as_str(),
-        backend_override,
-        normalized_override,
-    ) {
-        return None;
-    }
-    Some(format!(
-        "This thread is already running on '{instance_id}', which is Lever's active image-generation backend. Use your native '{native_tool}' tool directly instead of calling crowbar generate_image."
-    ))
+/// Whether the resolved destination, after any override, is the calling Harness itself.
+pub fn should_defer_in_thread_call<I: Copy + Eq>(
+    calling_id: I,
+    calling_has_native: bool,
+    resolved: (CapabilityBackend, I),
+) -> bool {
+    decide_in_thread_exposure(
+        calling_id,
+        calling_has_native,
+        CapabilityAvailability::Ready,
+        Some(resolved),
+    ) == InThreadExposure::DeferToNative
 }
 
 #[cfg(test)]
@@ -837,21 +803,25 @@ mod deferral_tests {
                 capability_label: Some("image-generator".into()),
             }),
         );
-        let policy = evaluate_in_thread_policy("antigravity", Some("image-generator"), &st);
+        let policy = evaluate_in_thread_policy("antigravity", Some("generate_image"), &st);
         assert_eq!(
             policy,
             ImageToolPolicy::DeferToNative {
                 instance_id: "antigravity".into(),
-                native_tool: "image-generator",
+                native_tool: "generate_image",
             }
         );
-        assert!(deferral_refusal_for_call(&policy, None, None).is_some());
-        assert!(deferral_refusal_for_call(&policy, None, Some("antigravity")).is_some());
-        assert!(deferral_refusal_for_call(&policy, Some(CapabilityBackend::Harness), Some("antigravity")).is_some());
-        assert!(deferral_refusal_for_call(&policy, None, Some("  antigravity ")).is_some());
-        assert!(deferral_refusal_for_call(&policy, Some(CapabilityBackend::Provider), Some("antigravity")).is_none());
-        assert!(deferral_refusal_for_call(&policy, None, Some("openai")).is_none());
-        assert!(deferral_refusal_for_call(&policy, None, Some("antigravity-work")).is_none());
+        for (backend, id, expected) in [
+            (CapabilityBackend::Harness, "antigravity", true),
+            (CapabilityBackend::Harness, "antigravity-work", false),
+            (CapabilityBackend::Provider, "antigravity", false),
+            (CapabilityBackend::Provider, "openai", false),
+        ] {
+            assert_eq!(
+                should_defer_in_thread_call("antigravity", true, (backend, id)),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -865,7 +835,7 @@ mod deferral_tests {
             }),
         );
         assert_eq!(
-            evaluate_in_thread_policy("antigravity", Some("image-generator"), &provider_status),
+            evaluate_in_thread_policy("antigravity", Some("generate_image"), &provider_status),
             ImageToolPolicy::Expose {
                 steer_to_lever_backend: true,
                 target_label: "OpenAI (gpt-image-1)".into(),
@@ -882,7 +852,7 @@ mod deferral_tests {
             }),
         );
         assert_eq!(
-            evaluate_in_thread_policy("antigravity", Some("image-generator"), &other_harness_status),
+            evaluate_in_thread_policy("antigravity", Some("generate_image"), &other_harness_status),
             ImageToolPolicy::Expose {
                 steer_to_lever_backend: true,
                 target_label: "Antigravity Work (image-generator · gemini-4-neon)".into(),
@@ -958,7 +928,7 @@ mod proofs {
 
     fn any_request() -> Option<(CapabilityBackend, u8)> {
         if kani::any() {
-            Some((kani::any(), kani::any::<u8>() % 4))
+            Some((kani::any(), kani::any()))
         } else {
             None
         }
@@ -1028,11 +998,12 @@ mod proofs {
     /// targets, a native-image thread whose own instance is the resolved image
     /// backend always defers to native (never exposes MCP `generate_image` and
     /// refuses un-overridden or self-targeted calls while allowing overrides to
-    /// another backend), whereas any other harness or direct Provider exposes
+    /// another backend). Every effective call destination is checked even if the
+    /// default differs. Any other harness or direct Provider exposes
     /// `generate_image` with steering whenever the caller has a native tool.
     #[kani::proof]
     fn deferral_matrix_prevents_self_spawn_and_routes_cross_backend() {
-        let calling_id: u8 = kani::any::<u8>() % 4;
+        let calling_id: u8 = kani::any();
         let caller_has_native: bool = kani::any();
         let availability = match kani::any::<u8>() % 4 {
             0 => CapabilityAvailability::Ready,
@@ -1045,8 +1016,9 @@ mod proofs {
         } else {
             None
         };
-        let override_backend: Option<CapabilityBackend> = if kani::any() { Some(kani::any()) } else { None };
-        let override_id: Option<u8> = if kani::any() { Some(kani::any::<u8>() % 4) } else { None };
+        let effective: (CapabilityBackend, u8) = (kani::any(), kani::any());
+        let deferred = should_defer_in_thread_call(calling_id, caller_has_native, effective);
+        assert!(deferred == (caller_has_native && effective == (CapabilityBackend::Harness, calling_id)));
 
         let exposure = decide_in_thread_exposure(calling_id, caller_has_native, availability, resolved);
         match availability {
@@ -1062,27 +1034,20 @@ mod proofs {
                 }
                 Some((CapabilityBackend::Harness, id)) if caller_has_native && id == calling_id => {
                     assert!(exposure == InThreadExposure::DeferToNative);
-                    let deferred = should_defer_in_thread_call(exposure, calling_id, override_backend, override_id);
-                    let targets_different_backend = match (override_backend, override_id) {
-                        (Some(CapabilityBackend::Provider), Some(_)) => true,
-                        (_, Some(ov)) => ov != calling_id,
-                        (_, None) => false,
-                    };
-                    assert!(deferred == !targets_different_backend);
+                    assert!(should_defer_in_thread_call(
+                        calling_id,
+                        caller_has_native,
+                        (CapabilityBackend::Harness, id)
+                    ));
                 }
-                Some(_) => {
+                Some(target) => {
                     assert!(
                         exposure
                             == InThreadExposure::Expose {
                                 steer_to_lever: caller_has_native
                             }
                     );
-                    assert!(!should_defer_in_thread_call(
-                        exposure,
-                        calling_id,
-                        override_backend,
-                        override_id
-                    ));
+                    assert!(!should_defer_in_thread_call(calling_id, caller_has_native, target));
                 }
             },
         }

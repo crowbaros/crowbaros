@@ -1,11 +1,10 @@
-pub(crate) use crowbar_protocol::lever::{ImageToolPolicy, deferral_refusal_for_call, evaluate_in_thread_policy};
+pub(crate) use crowbar_protocol::lever::{ImageToolPolicy, evaluate_in_thread_policy, should_defer_in_thread_call};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crowbar_protocol::lever::{
-        CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-        ImageGenerationStatusWire,
+        CapabilityAvailability, CapabilityResolvedTarget, CapabilityTarget, ImageGenerationStatusWire,
     };
 
     fn ready_harness(instance: &str, name: &str) -> ImageGenerationStatusWire {
@@ -54,26 +53,17 @@ mod tests {
         let gemini_target = ready_provider("gemini", "Google Gemini", "gemini-2.5-flash-image");
         let local_target = ready_provider("local-sd", "Local Flux", "flux-dev");
 
-        let same = evaluate_in_thread_policy("builtin-antigravity", Some("image-generator"), &agy_target);
+        let same = evaluate_in_thread_policy("builtin-antigravity", Some("generate_image"), &agy_target);
         assert_eq!(
             same,
             ImageToolPolicy::DeferToNative {
                 instance_id: "builtin-antigravity".into(),
-                native_tool: "image-generator",
+                native_tool: "generate_image",
             }
         );
-        assert!(deferral_refusal_for_call(&same, None, None).is_some());
-        assert!(deferral_refusal_for_call(&same, None, Some("builtin-antigravity")).is_some());
-        assert!(
-            deferral_refusal_for_call(&same, Some(CapabilityBackend::Harness), Some("builtin-antigravity")).is_some()
-        );
-        assert!(
-            deferral_refusal_for_call(&same, Some(CapabilityBackend::Provider), Some("builtin-antigravity")).is_none()
-        );
-        assert!(deferral_refusal_for_call(&same, None, Some("openai")).is_none());
 
         for target in [&openai_target, &gemini_target, &local_target, &agy_alt_target] {
-            let policy = evaluate_in_thread_policy("builtin-antigravity", Some("image-generator"), target);
+            let policy = evaluate_in_thread_policy("builtin-antigravity", Some("generate_image"), target);
             assert!(
                 matches!(
                     policy,
@@ -84,7 +74,6 @@ mod tests {
                 ),
                 "expected steered Expose for {target:?}, got {policy:?}"
             );
-            assert!(deferral_refusal_for_call(&policy, None, None).is_none());
         }
 
         for caller in ["claude-code", "builtin-codex", "opencode", "custom-acp"] {

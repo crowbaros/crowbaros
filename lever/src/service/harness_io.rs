@@ -94,8 +94,10 @@ impl Service {
             };
         }
         if let HarnessKey::ImageGen(id) = key {
-            self.on_image_gen_writable(*id);
-            return wire::Effects::default();
+            let mut replies: Vec<_> = self.on_image_gen_writable(*id, log).into_iter().collect();
+            let broadcasts = self.take_deferred_broadcasts();
+            replies.extend(self.drain_peer_replies());
+            return wire::Effects { broadcasts, replies };
         }
         let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {

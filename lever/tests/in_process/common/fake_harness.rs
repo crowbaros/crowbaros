@@ -135,6 +135,7 @@ struct Inner {
     /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
     /// surviving child holding the stdout pipe open).
     exited_threads: HashSet<String>,
+    closed_inputs: HashSet<String>,
     deferred_reads: HashSet<String>,
     wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     launch_options: Vec<(String, HarnessLaunchOptions)>,
@@ -356,6 +357,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().deferred_reads.insert(thread_id.to_owned());
     }
 
+    pub(crate) fn close_input(&self, thread_id: &str) {
+        self.inner.lock().unwrap().closed_inputs.insert(thread_id.to_owned());
+    }
+
     pub(crate) fn mark_exited(&self, thread_id: &str) {
         self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
     }
@@ -548,7 +553,9 @@ impl Harness for FakeHarness {
     }
 
     fn on_writable(&mut self) -> bool {
-        true
+        self.owner
+            .as_ref()
+            .is_none_or(|id| !self.handle.inner.lock().unwrap().closed_inputs.contains(id))
     }
 
     fn has_pending_events(&self) -> bool {

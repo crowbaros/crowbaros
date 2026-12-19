@@ -11,6 +11,7 @@ impl Service {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(self.capabilities().collect(log));
         if !self.capabilities().provider_keys_busy() {
+            self.finish_tool_lists(&mut effects.replies);
             for (peer_id, request) in self.take_deferred_capability_requests() {
                 let outcome = self.handle_generate_image(peer_id, request, log);
                 effects.push_outcome(Some(peer_id), outcome);

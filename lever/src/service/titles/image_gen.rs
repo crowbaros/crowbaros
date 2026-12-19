@@ -8,7 +8,7 @@ use crate::harness::{
     EphemeralImagePrompt, EphemeralImageSession, Harness, HarnessEvent, HarnessLaunchOptions, PromptAttachments,
     TurnOutcome,
 };
-use crate::image_gen::deferral::{ImageToolPolicy, evaluate_in_thread_policy};
+use crate::image_gen::deferral::{ImageToolPolicy, evaluate_in_thread_policy, should_defer_in_thread_call};
 use crate::image_gen::staging::{PrivateStagingDir, is_expected_native_image_act};
 use crate::image_gen::storage::{OutputDestination, publish_verified_image};
 use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images, verify_output_image};
@@ -85,6 +85,27 @@ struct HarnessImageRun {
 }
 
 impl HarnessImageRun {
+    fn disconnected(&mut self) {
+        self.session = None;
+        self.opening = false;
+        if !self.ready_to_finalize && self.outcome.is_none() {
+            self.outcome = Some(Err(ImageGenError::provider(
+                "The Harness ended before image generation finished.",
+            )));
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if self.outcome.is_some() || self.ready_to_finalize || now < self.deadline || !self.cancel.cancel() {
+            return;
+        }
+        if let (Some(harness), Some(session)) = (self.harness.as_mut(), self.session.as_deref()) {
+            harness.cancel_session(session);
+        }
+        self.outcome = Some(Err(ImageGenError::provider("Image generation timed out.")));
+        self.deadline = now + DELETE_TIMEOUT;
+    }
+
     fn matches_thread(&self, thread_id: &str, turn: Option<u64>) -> bool {
         self.act
             .as_ref()
@@ -336,7 +357,7 @@ impl Service {
         self.titles.image_gen.timeout = timeout;
     }
 
-    pub(in crate::service) fn image_tool_policy_for_thread(&mut self, thread_id: &str) -> ImageToolPolicy {
+    fn thread_image_backend(&self, thread_id: &str) -> (String, Option<&'static str>) {
         let instance_id = self
             .slot_instance_id(&HarnessKey::Thread(thread_id.to_owned()))
             .or_else(|| {
@@ -347,12 +368,28 @@ impl Service {
                     .and_then(|meta| self.resolve_thread_instance(&meta))
             })
             .unwrap_or_default();
-        let capability_label = self
+        let tool = self
             .instance_config(&instance_id)
             .and_then(|inst| factory::native_image_generator(inst.kind))
-            .map(|spec| spec.capability_label);
+            .map(|spec| spec.native_tool);
+        (instance_id, tool)
+    }
+
+    pub(in crate::service) fn image_tool_policy_for_thread(&mut self, thread_id: &str) -> ImageToolPolicy {
+        let (instance, tool) = self.thread_image_backend(thread_id);
         let status = self.capabilities().capability_status_snapshot();
-        evaluate_in_thread_policy(&instance_id, capability_label, &status.image_generation)
+        evaluate_in_thread_policy(&instance, tool, &status.image_generation)
+    }
+
+    pub(in crate::service) fn native_image_refusal(&self, thread_id: &str, target: &str) -> Option<String> {
+        let (instance, tool) = self.thread_image_backend(thread_id);
+        if !should_defer_in_thread_call(instance.as_str(), tool.is_some(), (CapabilityBackend::Harness, target)) {
+            return None;
+        }
+        Some(format!(
+            "This thread is already running on '{instance}'. Use its native '{}' tool to generate the image.",
+            tool?
+        ))
     }
 
     pub(in crate::service) fn start_harness_image_generation(
@@ -515,6 +552,7 @@ impl Service {
             self.titles.image_gen.discard_staging(Some(prepared.staging));
             return None;
         };
+        run.expire(Instant::now());
         if !destination_current && run.outcome.is_none() {
             run.outcome = Some(Err(ImageGenError::new(
                 ImageGenErrorKind::Refused,
@@ -631,16 +669,13 @@ impl Service {
             .collect()
     }
 
-    pub(in crate::service) fn on_image_gen_writable(&mut self, id: u64) {
-        if let Some(harness) = self
-            .titles
-            .image_gen
-            .runs
-            .get_mut(&id)
-            .and_then(|run| run.harness.as_mut())
-        {
-            let _ = harness.on_writable();
+    pub(in crate::service) fn on_image_gen_writable(&mut self, id: u64, log: &mut Log) -> Option<PeerReply> {
+        let run = self.titles.image_gen.runs.get_mut(&id)?;
+        if run.harness.as_mut()?.on_writable() {
+            return None;
         }
+        run.disconnected();
+        self.settle_image_gen_run(id, Some(log))
     }
 
     pub(in crate::service) fn on_image_gen_readable(&mut self, id: u64, log: &mut Log) -> Vec<PeerReply> {
@@ -663,6 +698,7 @@ impl Service {
         };
         let mut sessions_to_ignore = Vec::new();
         for event in events {
+            run.expire(Instant::now());
             match event {
                 HarnessEvent::Initialized => {
                     if matches!(run.phase, Phase::Starting) && run.outcome.is_none() {
@@ -676,8 +712,14 @@ impl Service {
                         )));
                     }
                 }
-                HarnessEvent::SessionReady { session_id, .. } if matches!(run.phase, Phase::Session) => {
+                HarnessEvent::SessionReady {
+                    thread_id, session_id, ..
+                } if matches!(run.phase, Phase::Session) => {
                     run.opening = false;
+                    if thread_id != run.name || session_id.is_empty() {
+                        run.disconnected();
+                        continue;
+                    }
                     run.session = Some(session_id.clone());
                     run.brain_session = Some(session_id.clone());
                     sessions_to_ignore.push(session_id.clone());
@@ -729,7 +771,9 @@ impl Service {
                         }
                     }
                 }
-                HarnessEvent::TextChunk { text, .. } if matches!(run.phase, Phase::Generating) => {
+                HarnessEvent::TextChunk { thread_id, text }
+                    if thread_id == run.name && matches!(run.phase, Phase::Generating) =>
+                {
                     let remaining = MAX_ANSWER_BYTES.saturating_sub(run.answer_text.len());
                     if remaining > 0 {
                         let mut take = text.len().min(remaining);
@@ -755,6 +799,7 @@ impl Service {
                     }
                 }
                 HarnessEvent::Act {
+                    thread_id,
                     harness_call_id,
                     kind,
                     title,
@@ -763,8 +808,8 @@ impl Service {
                     ..
                 } => {
                     let allowed = matches!(run.phase, Phase::Generating)
+                        && thread_id == run.name
                         && !harness_call_id.is_empty()
-                        && state.as_deref() != Some("failed")
                         && match run.allowed_act_call_id.as_deref() {
                             None => {
                                 if is_expected_native_image_act(
@@ -786,6 +831,9 @@ impl Service {
                         };
                     if allowed && state.as_deref() == Some("done") {
                         run.generator_completed = true;
+                    }
+                    if allowed && state.as_deref() == Some("failed") && run.outcome.is_none() {
+                        run.outcome = Some(Err(ImageGenError::provider("The Harness image tool failed.")));
                     }
                     if !allowed && run.outcome.is_none() {
                         run.cancel.cancel();
@@ -812,12 +860,18 @@ impl Service {
                         )));
                     }
                 }
-                HarnessEvent::PromptFinished { outcome, .. } if matches!(run.phase, Phase::Generating) => {
+                HarnessEvent::PromptFinished {
+                    thread_id,
+                    turn,
+                    outcome,
+                } if matches!(run.phase, Phase::Generating) => {
                     if run.outcome.is_some() {
                         continue;
                     }
                     if run.cancel.is_cancelled() {
                         run.outcome = Some(Err(ImageGenError::cancelled()));
+                    } else if thread_id != run.name || turn != 1 {
+                        run.outcome = Some(Err(ImageGenError::provider("The Harness finished a different turn.")));
                     } else {
                         match outcome {
                             TurnOutcome::Done if run.generator_completed => run.ready_to_finalize = true,
@@ -838,15 +892,7 @@ impl Service {
                 HarnessEvent::SessionDeleted { .. } if matches!(run.phase, Phase::Deleting) => {
                     run.session = None;
                 }
-                HarnessEvent::Exited => {
-                    run.session = None;
-                    run.opening = false;
-                    if !run.ready_to_finalize && run.outcome.is_none() {
-                        run.outcome = Some(Err(ImageGenError::provider(
-                            "The harness ended before image generation finished.",
-                        )));
-                    }
-                }
+                HarnessEvent::Exited => run.disconnected(),
                 _ => {}
             }
         }
@@ -1156,21 +1202,11 @@ impl Service {
             };
             let now = Instant::now();
             if gone {
-                run.session = None;
-                run.opening = false;
-                if !run.ready_to_finalize && run.outcome.is_none() {
-                    run.outcome = Some(Err(ImageGenError::provider(
-                        "The harness ended before image generation finished.",
-                    )));
-                }
-            } else if run.outcome.is_none() && !run.ready_to_finalize && now >= run.deadline && run.cancel.cancel() {
-                if let (Some(harness), Some(session)) = (run.harness.as_mut(), run.session.as_deref()) {
-                    harness.cancel_session(session);
-                }
-                run.outcome = Some(Err(ImageGenError::provider("Image generation timed out.")));
-                run.deadline = now + DELETE_TIMEOUT;
+                run.disconnected();
             } else if matches!(run.phase, Phase::Deleting) && now >= run.deadline {
                 run.session = None;
+            } else {
+                run.expire(now);
             }
             if let Some(reply) = self.settle_image_gen_run(id, Some(log)) {
                 replies.push(reply);

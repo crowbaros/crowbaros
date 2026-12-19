@@ -3,7 +3,6 @@ use super::super::instances::ResolvedImageTarget;
 use super::super::own_act::{ImageAct, ImageRecord};
 use super::super::{requests, thread_access, turns::RequestTarget};
 use super::{Broadcast, Confirmation, Log, McpCall, RequestOutcome, Service, mcp, mcp_result};
-use crate::image_gen::deferral::deferral_refusal_for_call;
 use crate::image_gen::{ValidatedImageRequest, validate_request};
 use crate::store::NewRequest;
 use crowbar_protocol::lever::{
@@ -227,10 +226,6 @@ impl Service {
         if !self.settings_file_unchanged() {
             return refused(CHANGED);
         }
-        let policy = self.image_tool_policy_for_thread(&thread);
-        if let Some(message) = deferral_refusal_for_call(&policy, request.backend, request.provider.as_deref()) {
-            return refused(&message);
-        }
         let Some(store_dir) = self.store_dir() else {
             return refused("Lever's image folder is unavailable.");
         };
@@ -242,6 +237,11 @@ impl Service {
             Ok(target) => target,
             Err(err) => return refused(err.kind.image_tool_message()),
         };
+        if let ResolvedImageTarget::Harness { instance, .. } = &target
+            && let Some(message) = self.native_image_refusal(&thread, &instance.id)
+        {
+            return refused(&message);
+        }
         let (provider, source, model) = match &target {
             ResolvedImageTarget::Provider(spec) => (
                 spec.provider_id.clone(),
@@ -341,12 +341,6 @@ impl Service {
         {
             return refused(CHANGED);
         }
-        let policy = self.image_tool_policy_for_thread(&act.thread);
-        if let Some(message) =
-            deferral_refusal_for_call(&policy, image.request.backend, image.request.provider.as_deref())
-        {
-            return refused(&message);
-        }
         let Ok(current) = self.capabilities().resolve_image_target(
             image.request.backend,
             image.request.provider.as_deref(),
@@ -356,6 +350,11 @@ impl Service {
         };
         if !current.same_approved(&image.target) {
             return refused(CHANGED);
+        }
+        if let ResolvedImageTarget::Harness { instance, .. } = &current
+            && let Some(message) = self.native_image_refusal(&act.thread, &instance.id)
+        {
+            return refused(&message);
         }
         self.run_image(peer, image, log)
     }

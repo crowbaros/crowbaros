@@ -237,9 +237,11 @@ impl Service {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
         if let HarnessKey::Thread(thread) = &owner
-            && self
+            && (self
                 .thread_harness(thread)
                 .is_some_and(|h| h.review_calls_ready().is_pending())
+                || (matches!(self.recorded().read_only_thread(thread), Ok(None))
+                    && self.capabilities().provider_keys_busy()))
         {
             self.mcp.waiting_lists.insert(peer_id, auth);
             return RequestOutcome {

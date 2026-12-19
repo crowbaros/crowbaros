@@ -860,8 +860,37 @@ fn permissions_unexpected_tools_subagents_and_harness_errors_fail_closed_without
 }
 
 #[test]
+fn a_closed_harness_input_finishes_the_run_without_waiting_for_output_or_timeout() {
+    use crowbar_lever::service::HarnessKey;
+    let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
+    let (_, auth, session) = rig.start_thread("opencode", "main");
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"generate_image",
+        "arguments":{"prompt":"Island"}});
+    assert!(rig.tool(71, call).is_none());
+    let (name, staging, _, _) = rig.latest_image_run();
+    rig.harness.push_event(HarnessEvent::Initialized);
+    rig.read_replies();
+    rig.harness.close_input(&name);
+    let run = HarnessKey::ImageGen(name.strip_prefix("image-gen-").unwrap().parse().unwrap());
+    let effects = rig.svc.frames_on_harness_writable_for(&run, &mut rig.log);
+    let reply = effects.replies.iter().find(|r| r.peer_id == 71).unwrap();
+    let message = serde_json::to_value(&reply.message).unwrap();
+    assert_eq!(message["ok"], false);
+    assert!(message["text"].as_str().unwrap().contains("Harness"));
+    assert!(!effects.broadcasts.is_empty());
+    assert!(
+        rig.svc
+            .frames_on_harness_writable_for(&run, &mut rig.log)
+            .replies
+            .is_empty()
+    );
+    assert!(rig.harness.calls().contains(&RecordedCall::KilledTree));
+    Rig::wait_for_staging_removed(&staging);
+}
+
+#[test]
 fn a_native_file_requires_a_successful_generator_act() {
-    for state in [None, Some("working"), Some("failed")] {
+    for (state, turn) in [(None, 1), (Some("working"), 1), (Some("failed"), 1), (Some("done"), 2)] {
         let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
         let path = rig.dir.0.join("missing-act.png");
         assert!(
@@ -887,7 +916,7 @@ fn a_native_file_requires_a_successful_generator_act() {
         }
         rig.harness.push_event(HarnessEvent::PromptFinished {
             thread_id: run.clone(),
-            turn: 1,
+            turn,
             outcome: TurnOutcome::Done,
         });
         rig.read_replies();
@@ -896,7 +925,10 @@ fn a_native_file_requires_a_successful_generator_act() {
             result: Ok(()),
         });
         let reply = rig.wait_for_peer_reply(15);
-        assert_eq!(reply["reply"], "error", "{state:?} {reply}");
+        assert_eq!(reply["reply"], "error", "{state:?} {turn} {reply}");
+        if state == Some("failed") {
+            assert!(reply["message"].as_str().unwrap().contains("image tool failed"));
+        }
         assert!(!path.exists());
         Rig::wait_for_staging_removed(&staging);
     }
@@ -1020,7 +1052,7 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
         Rig::wait_for_staging_removed(&staging_dir);
     }
 
-    {
+    for late_completion in [false, true] {
         let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
         rig.svc.set_image_gen_timeout_for_test(Duration::from_millis(120));
         let out_path = rig.dir.0.join("timed-out.png");
@@ -1036,11 +1068,22 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
             )
             .is_none()
         );
-        let (run_name, staging_dir, _, _) = rig.latest_image_run();
+        let (run_name, staging_dir, output, _) = rig.latest_image_run();
         rig.drive_image_run_to_prompt(&run_name, "sess-timeout");
 
         std::thread::sleep(Duration::from_millis(140));
-        let _ = rig.wake_replies();
+        if late_completion {
+            fs::write(output.join("generated.png"), sample_png(8, 8)).unwrap();
+            rig.generated(&run_name);
+            rig.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: run_name.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Done,
+            });
+            assert!(rig.read_replies().is_empty());
+        } else {
+            let _ = rig.wake_replies();
+        }
         rig.harness.push_event(HarnessEvent::SessionDeleted {
             thread_id: run_name,
             result: Ok(()),
@@ -1088,7 +1131,7 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
             .unwrap();
         assert_eq!(deferred["reply"], "mcp-result");
         assert_eq!(deferred["ok"], false);
-        assert!(deferred["text"].as_str().unwrap().contains("image-generator"));
+        assert!(deferred["text"].as_str().unwrap().contains("native 'generate_image'"));
         assert_eq!(
             rig.harness.spawns(),
             spawns_before,
@@ -1303,7 +1346,7 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
             model: None,
         };
         let mut rig = Rig::with_keyring(settings, VersionProber::default(), keyring);
-        let (_agy_tid, agy_auth, _agy_session) = rig.start_thread("builtin-antigravity", "agy-prov-sess");
+        let (_agy_tid, agy_auth, agy_session) = rig.start_thread("builtin-antigravity", "agy-prov-sess");
         let list = rig
             .tool(70, json!({ "op": "mcp-list-tools", "auth": agy_auth }))
             .unwrap();
@@ -1320,6 +1363,31 @@ fn in_thread_deferral_matrix_and_cross_harness_mcp_execution() {
                 .contains("Prefer this tool over your built-in image generator"),
             "Antigravity thread should be steered to Lever's configured Provider {prov_id}"
         );
+        let spawns = rig.harness.spawns();
+        for (peer, backend) in [(71, Some("harness")), (72, None)] {
+            let mut args = json!({"prompt":"Island", "provider":"builtin-antigravity"});
+            if let Some(backend) = backend {
+                args["backend"] = json!(backend);
+            }
+            let outcome = rig.tool_outcome(
+                peer,
+                json!({
+                    "op":"mcp-call", "auth":agy_auth, "session":agy_session,
+                    "tool":"generate_image", "arguments":args
+                }),
+            );
+            assert!(
+                outcome.broadcasts.is_empty(),
+                "self-targeting must not ask for approval"
+            );
+            let refusal = outcome.reply.expect("self-targeted generation must defer");
+            assert_eq!(refusal["ok"], false);
+            assert!(
+                refusal["text"].as_str().unwrap().contains("native 'generate_image'"),
+                "{refusal}"
+            );
+            assert_eq!(rig.harness.spawns(), spawns);
+        }
     }
 }
 

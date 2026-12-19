@@ -1348,6 +1348,9 @@ proposed work from what Lever supports today.
   from that thread's MCP tool list so the harness uses its native generator
   without double-spawning. When Lever's selected target is a different
   Provider or Harness, Lever exposes `generate_image` on the MCP bridge.
+  Lever waits for pending Provider key checks before it lists tools.
+  Each call checks the resolved destination after applying any override.
+  A call targeting the same Harness instance always defers to its native tool.
 - **One operation across sockets, gated by mode and Stop.** Agent threads call
   `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
   Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,
