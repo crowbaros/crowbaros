@@ -120,7 +120,7 @@ impl AgentState {
         }
         let id = instance.as_deref();
         let available = |model: &str| {
-            if self.cwd() == cwd && self.active_instance() == id {
+            if self.cwd.path.as_deref() == cwd && self.active_instance() == id {
                 self.inherited_model_available(model)
             } else {
                 !self.model_hidden(id, model)
