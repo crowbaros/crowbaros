@@ -1,14 +1,15 @@
 use super::*;
+use crowbar_lever::settings::ANTIGRAVITY_INSTANCE_ID as SHARED;
 
 impl Rig {
     fn shared_id(default: CapabilityTarget) -> Self {
         let mut settings = default_antigravity_settings();
         settings
             .instances
-            .push(instance("shared", HarnessKind::Antigravity, "Shared Harness"));
+            .push(instance("other-profile", HarnessKind::Antigravity, "Other Harness"));
         settings.providers.push(
             serde_json::from_value(json!({
-                "id":"shared","name":"Shared Provider","kind":"openai-images","base_url":"http://127.0.0.1:1"
+                "id":SHARED,"name":"Shared Provider","kind":"openai-images","base_url":"http://127.0.0.1:1"
             }))
             .unwrap(),
         );
@@ -76,11 +77,11 @@ impl Rig {
 #[test]
 fn discovery_and_native_deferral_obey_the_project_default_and_an_explicit_kind() {
     let mut rig = Rig::shared_id(CapabilityTarget::Provider {
-        provider: "shared".into(),
+        provider: SHARED.into(),
         model: Some("chalk".into()),
     });
-    rig.limit_images(json!({"mode":"allow","providers":["shared"],"harnesses":["shared"]}));
-    let (thread, auth, session) = rig.start_thread("shared", "main");
+    rig.limit_images(json!({"mode":"allow","providers":[SHARED],"harnesses":[SHARED]}));
+    let (thread, auth, session) = rig.start_thread(SHARED, "main");
     let spawns = rig.harness.spawns();
     assert!(
         rig.project_tool(&auth).unwrap()["description"]
@@ -88,23 +89,26 @@ fn discovery_and_native_deferral_obey_the_project_default_and_an_explicit_kind()
             .unwrap()
             .contains("Shared Provider (chalk)")
     );
-    rig.limit_images(json!({"mode":"harness","instance":"shared"}));
+    rig.limit_images(json!({"mode":"harness","instance":SHARED}));
     assert!(rig.project_tool(&auth).is_none());
     for request in [
         json!({}),
-        json!({"backend":"harness","provider":"shared","model":"gemini-4-neon"}),
+        json!({"backend":"harness","provider":SHARED,"model":"gemini-4-neon"}),
         json!({"model":"gemini-4-neon"}),
     ] {
         let route = rig.project_route(&thread, request.clone());
         assert_eq!(route["resolved"]["model"], "gemini-4-neon", "{route}");
         let reply = rig.project_image(&auth, &session, request);
         assert_eq!(reply["ok"], false, "{reply}");
-        assert!(reply["text"].as_str().unwrap().contains("image-generator"), "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap().contains("native 'generate_image'"),
+            "{reply}"
+        );
     }
     for (request, reason) in [
-        (json!({"provider":"shared"}), "backend"),
-        (json!({"backend":"provider","provider":"shared"}), "project"),
-        (json!({"backend":"harness","provider":"builtin-antigravity"}), "project"),
+        (json!({"provider":SHARED}), "backend"),
+        (json!({"backend":"provider","provider":SHARED}), "project"),
+        (json!({"backend":"harness","provider":"other-profile"}), "project"),
         (json!({"model":"chalk"}), "verified"),
     ] {
         let route = rig.project_route(&thread, request.clone());
@@ -113,7 +117,10 @@ fn discovery_and_native_deferral_obey_the_project_default_and_an_explicit_kind()
         let reply = rig.project_image(&auth, &session, request);
         assert_eq!(reply["ok"], false, "{reply}");
         let text = reply["text"].as_str().unwrap();
-        assert!(text.contains(reason) && !text.contains("image-generator"), "{text}");
+        assert!(
+            text.contains(reason) && !text.contains("native 'generate_image'"),
+            "{text}"
+        );
     }
     rig.limit_images(json!({"mode":"off"}));
     assert!(rig.project_tool(&auth).is_none());
@@ -126,32 +133,32 @@ fn discovery_and_native_deferral_obey_the_project_default_and_an_explicit_kind()
 #[test]
 fn a_project_provider_steers_a_native_thread_and_cannot_be_overridden_or_switched_at_approval() {
     let mut rig = Rig::shared_id(CapabilityTarget::Harness {
-        instance: "shared".into(),
+        instance: SHARED.into(),
     });
-    rig.limit_images(json!({"mode":"allow","providers":["shared"],"harnesses":["shared"]}));
-    let (thread, auth, session) = rig.start_thread("shared", "main");
+    rig.limit_images(json!({"mode":"allow","providers":[SHARED],"harnesses":[SHARED]}));
+    let (thread, auth, session) = rig.start_thread(SHARED, "main");
     let spawns = rig.harness.spawns();
     assert!(rig.project_tool(&auth).is_none());
-    rig.limit_images(json!({"mode":"provider","provider":"shared","model":"ink"}));
+    rig.limit_images(json!({"mode":"provider","provider":SHARED,"model":"ink"}));
     let tool = rig.project_tool(&auth).unwrap();
     assert!(
         tool["description"].as_str().unwrap().contains("Shared Provider (ink)"),
         "{tool}"
     );
     for request in [
-        json!({"provider":"shared"}),
-        json!({"backend":"harness","provider":"shared"}),
+        json!({"provider":SHARED}),
+        json!({"backend":"harness","provider":SHARED}),
         json!({"model":"chalk"}),
     ] {
         let refused = rig.project_image(&auth, &session, request);
         assert_eq!(refused["ok"], false, "{refused}");
-        assert!(!refused["text"].as_str().unwrap().contains("image-generator"));
+        assert!(!refused["text"].as_str().unwrap().contains("native 'generate_image'"));
     }
-    let card = rig.project_image(&auth, &session, json!({"backend":"provider","provider":"shared"}));
+    let card = rig.project_image(&auth, &session, json!({"backend":"provider","provider":SHARED}));
     assert_eq!(card["event"], "request", "{card}");
     let detail = card["detail"].as_str().unwrap();
-    assert!(detail.contains("Shared Provider (shared)") && detail.contains("ink"));
-    rig.limit_images(json!({"mode":"harness","instance":"shared"}));
+    assert!(detail.contains("Shared Provider (builtin-antigravity)") && detail.contains("ink"));
+    rig.limit_images(json!({"mode":"harness","instance":SHARED}));
     let answered = rig
         .person(
             54,
@@ -168,15 +175,15 @@ fn a_project_provider_steers_a_native_thread_and_cannot_be_overridden_or_switche
 #[test]
 fn disabling_a_pinned_harness_keeps_the_limit_and_never_calls_the_provider_with_its_id() {
     let mut rig = Rig::shared_id(CapabilityTarget::Provider {
-        provider: "shared".into(),
+        provider: SHARED.into(),
         model: None,
     });
-    let pin = json!({"mode":"harness","instance":"shared"});
+    let pin = json!({"mode":"harness","instance":SHARED});
     rig.limit_images(pin.clone());
     let (thread, auth, session) = rig.start_thread("opencode", "main");
     let spawns = rig.harness.spawns();
     assert!(rig.project_tool(&auth).is_some());
-    let mut instance = rig.svc.settings_snapshot().instance("shared").unwrap().clone();
+    let mut instance = rig.svc.settings_snapshot().instance(SHARED).unwrap().clone();
     instance.enabled = false;
     let changed = rig
         .person(54, json!({"op":"update-instance","instance":instance}))
@@ -188,7 +195,7 @@ fn disabling_a_pinned_harness_keeps_the_limit_and_never_calls_the_provider_with_
     assert_eq!(status["reason_code"], "target-off");
     assert!(status.get("resolved").is_none());
     assert!(rig.project_tool(&auth).is_none());
-    for args in [json!({}), json!({"provider":"shared","backend":"provider"})] {
+    for args in [json!({}), json!({"provider":SHARED,"backend":"provider"})] {
         let reply = rig.project_image(&auth, &session, args);
         assert_eq!(reply["ok"], false, "{reply}");
         let reason = reply["text"].as_str().unwrap();
@@ -200,18 +207,18 @@ fn disabling_a_pinned_harness_keeps_the_limit_and_never_calls_the_provider_with_
 #[test]
 fn an_allowed_explicit_self_target_defers_without_running_a_second_harness() {
     let mut rig = Rig::shared_id(CapabilityTarget::Provider {
-        provider: "shared".into(),
+        provider: SHARED.into(),
         model: Some("chalk".into()),
     });
-    rig.limit_images(json!({"mode":"allow","providers":["shared"],"harnesses":["shared"]}));
-    let (thread, auth, session) = rig.start_thread("shared", "main");
+    rig.limit_images(json!({"mode":"allow","providers":[SHARED],"harnesses":[SHARED]}));
+    let (thread, auth, session) = rig.start_thread(SHARED, "main");
     let spawns = rig.harness.spawns();
-    let route = rig.project_route(&thread, json!({"backend":"provider","provider":"shared"}));
+    let route = rig.project_route(&thread, json!({"backend":"provider","provider":SHARED}));
     assert_eq!(route["resolved"]["model"], "chalk", "{route}");
-    let deferred = rig.project_image(&auth, &session, json!({"backend":"harness","provider":"shared"}));
+    let deferred = rig.project_image(&auth, &session, json!({"backend":"harness","provider":SHARED}));
     assert_eq!(deferred["ok"], false, "{deferred}");
     assert!(
-        deferred["text"].as_str().unwrap().contains("image-generator"),
+        deferred["text"].as_str().unwrap().contains("native 'generate_image'"),
         "{deferred}"
     );
     assert_eq!(rig.harness.spawns(), spawns);
@@ -222,19 +229,19 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
     for change in ["model", "catalog", "access", "limit", "folder", "turn", "stop", "none"] {
         let revoke = change != "none";
         let mut rig = Rig::shared_id(CapabilityTarget::Provider {
-            provider: "shared".into(),
+            provider: SHARED.into(),
             model: None,
         });
         let alias = rig.dir.0.join("limited");
         fs::create_dir(rig.dir.0.join("other")).unwrap();
         symlink("other", &alias).unwrap();
         rig.limit_folders(json!([
-            {"folder":rig.dir.0,"image_generation":{"mode":"harness","instance":"shared"}},
+            {"folder":rig.dir.0,"image_generation":{"mode":"harness","instance":SHARED}},
             {"folder":alias,"image_generation":{"mode":"off"}}
         ]));
         let (thread, auth, session) = rig.start_thread("opencode", "main");
         let route = rig.project_route(&thread, json!({}));
-        assert_eq!(route["resolved"]["instance"], "shared");
+        assert_eq!(route["resolved"]["instance"], SHARED);
         let output = rig.dir.0.join("drawing.png");
         let request = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"generate_image",
             "arguments":{"prompt":"Draw","output_path":output,"model":"gemini-4-neon"}});
@@ -338,7 +345,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
             assert!(reply["text"].as_str().unwrap().contains(expected), "{reply}");
         } else {
             let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-            assert_eq!(result["provider"], "shared");
+            assert_eq!(result["provider"], SHARED);
             assert_eq!(result["model"], "gemini-4-neon");
         }
         Rig::wait_for_staging_removed(&staging);

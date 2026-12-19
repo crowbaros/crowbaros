@@ -517,12 +517,54 @@ impl<'a> Capabilities<'a> {
         self.instances.provider_keys.busy()
     }
 
+    pub(in super::super) fn resolve_image_tool_target(
+        &self,
+        request: &crate::image_gen::ValidatedImageRequest,
+        limit: Option<&ProjectCapabilityRule>,
+    ) -> Result<ResolvedImageTarget, &'static str> {
+        use crowbar_protocol::lever::CapabilityReason;
+
+        let selection = self.image_selection(
+            limit,
+            request.backend,
+            request.provider.as_deref(),
+            request.model.as_deref(),
+        );
+        let reason = selection.route.reason();
+        self.resolve_image_selection(selection, request.provider.is_some(), request.model.is_some())
+            .map_err(|error| match reason {
+                Some(CapabilityReason::Off | CapabilityReason::TargetOff) => {
+                    "Image generation is switched off for this destination."
+                }
+                Some(CapabilityReason::MissingTarget) => "The selected image generator is not configured.",
+                Some(CapabilityReason::ProjectRestricted) => "The project does not allow this image target or Model.",
+                Some(CapabilityReason::Ambiguous) => "Specify an image backend and target to resolve the ambiguity.",
+                Some(CapabilityReason::NotCapable) if request.model.is_some() => {
+                    "The requested image Model is not verified for this Harness."
+                }
+                _ => error.kind.image_tool_message(),
+            })
+    }
+
     pub(in super::super) fn resolve_image_target(
         &self,
         backend: Option<CapabilityBackend>,
         provider: Option<&str>,
         requested_model: Option<&str>,
         limit: Option<&ProjectCapabilityRule>,
+    ) -> Result<ResolvedImageTarget, crate::image_gen::ImageGenError> {
+        self.resolve_image_selection(
+            self.image_selection(limit, backend, provider, requested_model),
+            provider.is_some(),
+            requested_model.is_some(),
+        )
+    }
+
+    fn resolve_image_selection(
+        &self,
+        selection: ImageSelection<'_>,
+        explicit: bool,
+        model_requested: bool,
     ) -> Result<ResolvedImageTarget, crate::image_gen::ImageGenError> {
         use crate::image_gen::{DirectProviderSpec, ImageGenError, ImageGenErrorKind, validate};
         use crate::keyring::ProviderKey;
@@ -535,8 +577,7 @@ impl<'a> Capabilities<'a> {
         }
 
         let settings = self.instances.settings();
-        let ImageSelection { route, model, reason } = self.image_selection(limit, backend, provider, requested_model);
-        let explicit = provider.is_some();
+        let ImageSelection { route, model, reason } = selection;
 
         let provider_id = match route {
             Route::Resolved(CapabilityBackend::Provider, id) => id,
@@ -577,9 +618,7 @@ impl<'a> Capabilities<'a> {
                     format!("There is no configured Provider '{id}'."),
                 ));
             }
-            Route::NotReady(CapabilityBackend::Harness, _, BackendReadiness::NotCapable)
-                if requested_model.is_some() =>
-            {
+            Route::NotReady(CapabilityBackend::Harness, _, BackendReadiness::NotCapable) if model_requested => {
                 return Err(ImageGenError::new(
                     ImageGenErrorKind::Unsupported,
                     reason.unwrap_or_else(|| "This Harness does not support the requested image Model.".into()),

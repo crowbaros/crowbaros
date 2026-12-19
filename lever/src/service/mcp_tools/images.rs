@@ -153,7 +153,10 @@ impl PendingImage {
                 ]
             }
         };
-        lines.push(format!("Prompt\n    {}", self.call.request.prompt.replace('\n', "\n    ")));
+        lines.push(format!(
+            "Prompt\n    {}",
+            self.call.request.prompt.replace('\n', "\n    ")
+        ));
         if let Some(ratio) = self.call.request.sizing.aspect_ratio {
             lines.push(format!("Aspect ratio    {}", ratio.as_str()));
         }
@@ -396,15 +399,10 @@ impl Service {
             return refused(CHANGED);
         }
         let limit = scope.as_ref().and_then(|scope| scope.limit.as_ref());
-        let target = match self.capabilities().resolve_image_target(
-            call.request.backend,
-            call.request.provider.as_deref(),
-            call.request.model.as_deref(),
-            limit,
-        ) {
+        let target = match self.capabilities().resolve_image_tool_target(&call.request, limit) {
             Ok(target) => target,
             Err(_) if approved.is_some() => return refused(CHANGED),
-            Err(err) => return refused(err.kind.image_tool_message()),
+            Err(message) => return refused(message),
         };
         if approved
             .as_ref()

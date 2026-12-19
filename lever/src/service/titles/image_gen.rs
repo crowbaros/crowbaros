@@ -366,7 +366,11 @@ impl Service {
         (instance_id, tool)
     }
 
-    pub(in crate::service) fn image_tool_policy_for_thread(&mut self, thread_id: &str, limit: Option<&ProjectCapabilityRule>) -> ImageToolPolicy {
+    pub(in crate::service) fn image_tool_policy_for_thread(
+        &mut self,
+        thread_id: &str,
+        limit: Option<&ProjectCapabilityRule>,
+    ) -> ImageToolPolicy {
         let (instance, tool) = self.thread_image_backend(thread_id);
         let status = self.capabilities().image_status(limit);
         evaluate_in_thread_policy(&instance, tool, &status)
@@ -572,7 +576,9 @@ impl Service {
             return None;
         };
         run.expire(Instant::now());
-        if run.outcome.is_none() && let Some(err) = refusal {
+        if run.outcome.is_none()
+            && let Some(err) = refusal
+        {
             run.outcome = Some(Err(err));
         }
         if !matches!(run.phase, Phase::Preparing) || run.cancel.is_cancelled() || run.outcome.is_some() {
