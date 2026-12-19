@@ -29,7 +29,10 @@ or page. With the keyboard, use the arrows to start and move a selection,
 Shift+arrows to resize it and Enter to ask. **Mark up** uses the
 [Screenshot tools](../shell/README.md#screenshots), including arrows,
 text, crop and redaction. Ask Agent includes the flattened result of your
-edits. The preview shows the selected area in source pixels.
+edits. The preview locates the selection in the picture as oriented when
+Markup opened. PDF coordinates use pixels in the rendered page. After a
+cut, the bounds enclose the remaining source pixels. Inserted space alone
+has no source location.
 
 Use **Save copy** to choose a new PNG in Files. The copy includes rotation,
 edits and the selected area. Choose a fresh name even if another file

@@ -81,6 +81,21 @@ impl Grid {
         (self.columns.len() as u32, self.rows.len() as u32)
     }
 
+    pub(super) fn source_bounds(&self, crop: PixelRect) -> Option<PixelRect> {
+        fn span(indices: &[Option<u32>], offset: u32, length: u32) -> Option<(u32, u32)> {
+            let mut source = indices
+                .get(offset as usize..offset.checked_add(length)? as usize)?
+                .iter()
+                .flatten();
+            let first = *source.next()?;
+            let last = source.next_back().copied().unwrap_or(first);
+            Some((first, last - first + 1))
+        }
+        let (x, width) = span(&self.columns, crop.x, crop.width)?;
+        let (y, height) = span(&self.rows, crop.y, crop.height)?;
+        Some(PixelRect { x, y, width, height })
+    }
+
     pub(super) fn pixels(&self, source: &RgbaImage, c: PixelRect) -> RgbaImage {
         let mut image = RgbaImage::new(c.width, c.height);
         let pixels: &mut [u8] = &mut image;

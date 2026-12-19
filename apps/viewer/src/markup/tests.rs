@@ -261,3 +261,36 @@ fn exhausting_the_undo_history_keeps_the_remaining_redaction_in_the_quote() {
     let QuoteRequest::Submit { images, .. } = visual_quote(m.request, m.editor.document.picture).unwrap();
     assert_eq!(images.len(), 1);
 }
+
+#[test]
+fn a_selection_after_a_cut_reports_the_pixels_in_the_opened_image() {
+    let mut editor: Editor = Editor::new(crowbar_markup::Document::new(
+        Arc::new(RgbaImage::new(1000, 60)),
+        1.,
+        FONT,
+    ));
+    editor.choose(Tool::Cut);
+    editor.begin(Pt::from_xy(100., 5.), 0.);
+    editor.motion(Pt::from_xy(300., 5.), false, false);
+    editor.finish();
+    let mut picture = editor.document.picture;
+    assert_eq!(picture.crop.width, 800);
+    picture.crop = PixelRect {
+        x: 400,
+        y: 7,
+        width: 100,
+        height: 10,
+    };
+    let request = quote::document("com.crowbaros.Viewer", Some(Path::new("/work/image.png")), None, None).unwrap();
+    let QuoteRequest::Submit { metadata, images, .. } = visual_quote(request, picture).unwrap();
+    assert_eq!(
+        metadata.region,
+        Some(QuoteRegion {
+            x: 600,
+            y: 7,
+            width: 100,
+            height: 10
+        })
+    );
+    assert_eq!(images.len(), 1);
+}

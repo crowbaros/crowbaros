@@ -99,7 +99,7 @@ impl Overlay {
                 }
             }));
         let ask = button("capture-ask", "Ask Agent", p, picker.ask)
-            .aria_keyshortcuts("Ctrl+Shift+A")
+            .aria_keyshortcuts("Control+Shift+A")
             .aria_toggled(picker.ask.into())
             .h(height)
             .px(px(if small { 4. } else { 8. }))

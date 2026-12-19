@@ -124,9 +124,10 @@ fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<(), String> {
 
 fn visual_quote(mut request: QuoteRequest, picture: Picture) -> Result<QuoteRequest, String> {
     let QuoteRequest::Submit { metadata, images, .. } = &mut request;
-    let PixelRect { x, y, width, height } = picture.crop;
     let pixels = picture.render().map_err(|e| e.to_string())?;
-    metadata.region = Some(QuoteRegion { x, y, width, height });
+    metadata.region = picture
+        .source_bounds()
+        .map(|PixelRect { x, y, width, height }| QuoteRegion { x, y, width, height });
     images.push(quote::png(&pixels, "Viewer selection")?);
     Ok(request)
 }

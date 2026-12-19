@@ -1470,3 +1470,24 @@ fn alt_does_not_move_a_number_away_from_its_anchor() {
     e.finish();
     assert_eq!(e.picture().layers[0].start, at);
 }
+
+#[test]
+fn a_selection_after_a_cut_includes_the_display_offset_and_removed_rows() {
+    let mut editor = Editor::new(Document::new(Arc::new(RgbaImage::new(40, 80)), 1., super::editor::FONT));
+    editor.choose(Tool::Cut);
+    editor.begin(Pt::from_xy(4., 10.), 0.);
+    editor.motion(Pt::from_xy(4., 30.), false, false);
+    editor.finish();
+    let mut document = editor.document;
+    assert_eq!(document.picture.crop.height, 60);
+    document.picture.crop = crowbar_markup::PixelRect {
+        x: 1,
+        y: 20,
+        width: 10,
+        height: 3,
+    };
+    let prepared = super::quote::prepare(document, (120, 80)).unwrap();
+    let region = prepared.metadata.region.unwrap();
+    assert_eq!((region.x, region.y, region.width, region.height), (121, 120, 10, 3));
+    assert_eq!(prepared.images.len(), 1);
+}

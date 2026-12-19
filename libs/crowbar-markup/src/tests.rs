@@ -105,6 +105,39 @@ fn crop_and_redaction_keep_source_coordinates_through_undo_and_redo() {
 
 proptest! {
     #[test]
+    fn source_bounds_enclose_exactly_the_extremes_of_the_surviving_pixels(
+        edits in prop::collection::vec((any::<bool>(), any::<bool>(), 0u32..36, 1u32..14), 0..14),
+        rect in (0u32..50, 0u32..50, 1u32..48, 1u32..48),
+    ) {
+        let source = RgbaImage::from_fn(36, 28, |x, y| Rgba([x as u8, y as u8, 0, 255]));
+        let mut picture = editor(source).document.picture;
+        for (rows, insert, start, length) in edits {
+            let point = |v: u32| if rows { Point::from_xy(0., v as f32) } else { Point::from_xy(v as f32, 0.) };
+            if let Some(band) = Band::new(picture.crop, point(start), point(start + length), insert) {
+                prop_assert!(picture.splice(band));
+            }
+        }
+        let (x, y, width, height) = rect;
+        let x = x % picture.crop.width;
+        let y = y % picture.crop.height;
+        picture.crop = PixelRect {
+            x, y,
+            width: width.min(picture.crop.width - x),
+            height: height.min(picture.crop.height - y),
+        };
+        let pixels = picture.render().unwrap();
+        let retained = pixels.pixels().filter(|p| p[3] != 0);
+        let axis = |i: usize| {
+            let values = retained.clone().map(|p| u32::from(p[i]));
+            let low = values.clone().min()?;
+            Some((low, values.max()? - low + 1))
+        };
+        let expected = axis(0).zip(axis(1)).map(|((x, width), (y, height))| PixelRect { x, y, width, height });
+        prop_assert_eq!(picture.source_bounds(), expected);
+    }
+
+
+    #[test]
     fn a_resized_preview_clips_drags_and_maps_back_to_the_same_screen_points(
         x in -500f32..2500., y in -500f32..1800.,
         width in 1u16..2048, height in 1u16..1536,

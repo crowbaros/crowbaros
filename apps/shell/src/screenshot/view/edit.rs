@@ -260,7 +260,7 @@ fn outputs(layout: EditorLayout, compact: bool, p: Palette, cx: &mut Context<Ove
             layout
                 .control(label, label, p, output == Output::Both)
                 .when(compact, |el| el.px(px(3.)))
-                .when(output == Output::Ask, |el| el.aria_keyshortcuts("Ctrl+Shift+A"))
+                .when(output == Output::Ask, |el| el.aria_keyshortcuts("Control+Shift+A"))
                 .child(label)
                 .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                     if fresh(event) {

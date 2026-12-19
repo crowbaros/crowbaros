@@ -77,7 +77,9 @@ const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
 const MAX_REGION_EDGE: u32 = 16_384;
 const MAX_REGION_PIXELS: u64 = 40_000_000;
 
-/// Pixel rectangle in the displayed source orientation before the attachment is downscaled.
+/// Source bounds in the displayed orientation, before attachment scaling.
+/// PDFs use the rendered page raster. Screenshots use one frozen display.
+/// Cuts can remove pixels inside these bounds. Inserted space contributes none.
 /// The origin is the upper left, with the right and bottom edges excluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

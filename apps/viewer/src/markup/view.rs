@@ -206,7 +206,9 @@ impl Viewer {
                         .on_click(cx.listener(|s, _, w, cx| s.discard_edits(w, cx))),
                 );
         }
-        let status = if !self.status.is_empty() {
+        let status = if self.busy {
+            "Finishing the picture…".into()
+        } else if !self.status.is_empty() {
             self.status.clone()
         } else if m.lasso {
             if let Some(area) = m.selection() {

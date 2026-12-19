@@ -1724,8 +1724,9 @@ Only the flattened PNG leaves the editor when you copy, save or quote.
 
 Choose **Ask Agent** (Ctrl+Shift+A) before dragging to send a selection to
 [Quote](#ask-agent). Use the same action from the editor to include your
-marks. The preview shows the region size and position. This path leaves
-the clipboard and screenshot folder alone. Review the destination and
+marks. The preview shows the original bounds of the selected pixels
+relative to the top left of the frozen display. The display name stays
+private. This path leaves the clipboard and screenshot folder alone. Review the destination and
 confirm before anything enters a draft.
 
 The controls start at the bottom edge. Press **Space** to move them to
