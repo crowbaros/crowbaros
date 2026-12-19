@@ -240,7 +240,10 @@ pub enum VendorAppCheckStatus {
     UpToDate,
     /// The app keeps itself up to date, so it was not looked up.
     UpdatesItself,
-    /// Its latest release could not be looked up.
+    /// Its vendor could not be reached: offline, or its server down.
+    Unreachable,
+    /// Its latest release was found and could not be used: its recipe is gone
+    /// or unsupported, or the release has no file for this machine.
     Failed,
 }
 

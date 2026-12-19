@@ -82,8 +82,8 @@ impl Plan {
         !self.checked.is_some_and(|checked| waited(now, checked, INTERVAL))
     }
 
-    /// A check ended at `now` with `result`. It reached no vendor when every
-    /// app it looked up failed, and then counts as [`Self::check_failed`].
+    /// A check ended at `now` with `result`. It reached no vendor when no app
+    /// it looked up reached its vendor, and then counts as [`Self::check_failed`].
     pub(crate) fn checked(&mut self, now: u64, result: &VendorAppCheckResult) {
         let looked_up = result
             .results
@@ -92,7 +92,7 @@ impl Plan {
         let (mut asked, mut failed) = (0, 0);
         for item in looked_up {
             asked += 1;
-            failed += usize::from(item.status == VendorAppCheckStatus::Failed);
+            failed += usize::from(item.status == VendorAppCheckStatus::Unreachable);
         }
         if asked > 0 && failed == asked {
             self.check_failed(now);
@@ -103,8 +103,10 @@ impl Plan {
             .map(|(name, release)| (name.to_string(), release.to_string()))
             .collect();
         for item in &result.results {
-            if item.status == VendorAppCheckStatus::Failed
-                && let Some(release) = self.available.get(&item.name)
+            if matches!(
+                item.status,
+                VendorAppCheckStatus::Unreachable | VendorAppCheckStatus::Failed
+            ) && let Some(release) = self.available.get(&item.name)
             {
                 available.insert(item.name.clone(), release.clone());
             }
@@ -127,10 +129,12 @@ impl Plan {
         self.failures = 0;
     }
 
-    /// A check ended at `now` without reaching a vendor.
+    /// A check ended at `now` without reaching a vendor. One long after the
+    /// last such check, as after sleep or a restart, starts the back-off again.
     pub(crate) fn check_failed(&mut self, now: u64) {
+        let fresh = self.failed.is_none_or(|failed| !waited(now, failed, 2 * RETRY));
+        self.failures = if fresh { 1 } else { self.failures.saturating_add(1) };
         self.failed = Some(now);
-        self.failures = self.failures.saturating_add(1);
     }
 
     /// The person was shown what [`Act::Notify`] named.
@@ -193,6 +197,7 @@ mod tests {
             (0u8..3).prop_map(|r| Some((VendorAppCheckStatus::Available, r))),
             Just(Some((VendorAppCheckStatus::UpToDate, 0))),
             Just(Some((VendorAppCheckStatus::UpdatesItself, 0))),
+            Just(Some((VendorAppCheckStatus::Unreachable, 0))),
             Just(Some((VendorAppCheckStatus::Failed, 0))),
         ]
     }
@@ -283,7 +288,9 @@ mod tests {
                                             !matches!(
                                                 found,
                                                 Some((
-                                                    VendorAppCheckStatus::Available | VendorAppCheckStatus::Failed,
+                                                    VendorAppCheckStatus::Available
+                                                        | VendorAppCheckStatus::Unreachable
+                                                        | VendorAppCheckStatus::Failed,
                                                     _
                                                 ))
                                             )
@@ -350,7 +357,7 @@ mod tests {
         ) {
             let (_, done) = drive(&steps, &answers);
             let mut last: Option<(u64, bool)> = None;
-            let mut failures = 0u32;
+            let (mut failures, mut failed): (u32, Option<u64>) = (0, None);
             for event in &done {
                 match event {
                     Done::Back => last = None,
@@ -363,7 +370,13 @@ mod tests {
                             };
                             prop_assert!(at - before >= wait, "checked at {before} then {at}: {done:?}");
                         }
-                        failures = if *reached { 0 } else { failures + 1 };
+                        if *reached {
+                            (failures, failed) = (0, None);
+                        } else {
+                            let fresh = failed.is_none_or(|f| *at < f || at - f >= 2 * RETRY);
+                            failures = if fresh { 1 } else { failures + 1 };
+                            failed = Some(*at);
+                        }
                         last = Some((*at, *reached));
                     }
                     _ => {}
@@ -385,8 +398,9 @@ mod tests {
                         (reached, failed, failures) = (Some(*at), None, 0);
                     }
                     Done::Checked { at, reached: false } => {
+                        let fresh = failed.is_none_or(|f| *at < f || at - f >= 2 * RETRY);
+                        failures = if fresh { 1 } else { failures + 1 };
                         failed = Some(*at);
-                        failures += 1;
                     }
                     Done::Settled { at, .. } => {
                         let retry = (FIRST_RETRY << (failures.max(1) - 1).min(20)).min(RETRY);
@@ -456,7 +470,7 @@ mod tests {
             plan.checked(now, &result(&found));
             let mut failed = plan.clone();
             let all_failed = VendorAppCheckResult {
-                results: APPS.iter().map(|name| item(name, VendorAppCheckStatus::Failed, None)).collect(),
+                results: APPS.iter().map(|name| item(name, VendorAppCheckStatus::Unreachable, None)).collect(),
             };
             failed.checked(now + 1, &all_failed);
             prop_assert_eq!(failed.failed, Some(now + 1));
@@ -505,7 +519,7 @@ mod tests {
             100,
             &VendorAppCheckResult {
                 results: vec![
-                    item("codex", VendorAppCheckStatus::Failed, None),
+                    item("codex", VendorAppCheckStatus::Unreachable, None),
                     item("claude-code", VendorAppCheckStatus::UpdatesItself, None),
                 ],
             },
@@ -530,6 +544,33 @@ mod tests {
             );
             now += wait;
         }
+    }
+
+    #[test]
+    fn a_failed_check_long_after_the_last_one_retries_within_a_minute() {
+        let mut plan = Plan::default();
+        let mut now = 0;
+        for _ in 0..6 {
+            plan.check_failed(now);
+            now += RETRY;
+        }
+        let woke = now + 8 * 60 * 60;
+        plan.check_failed(woke);
+        assert_eq!(plan.next(woke + FIRST_RETRY), Some(Act::Check));
+    }
+
+    #[test]
+    fn a_release_that_cannot_be_used_is_no_failed_check() {
+        let mut plan = Plan::default();
+        plan.checked(
+            100,
+            &VendorAppCheckResult {
+                results: vec![item("cursor", VendorAppCheckStatus::Failed, None)],
+            },
+        );
+        assert_eq!(plan.checked, Some(100));
+        assert_eq!(plan.next(100 + RETRY), None);
+        assert_eq!(plan.next(100 + INTERVAL), Some(Act::Check));
     }
 
     #[test]

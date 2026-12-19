@@ -505,7 +505,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Check installed vendor apps for newer releases, installing nothing.".to_string(),
-            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), or the lookup failed. An app with a release available lists its own processes running now.".to_string(),
+            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -530,7 +530,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "name": { "type": "string" },
                                 "status": {
                                     "type": "string",
-                                    "enum": ["available", "up_to_date", "updates_itself", "failed"]
+                                    "enum": ["available", "up_to_date", "updates_itself", "unreachable", "failed"]
                                 },
                                 "release": { "type": "string" },
                                 "version": { "type": "string" },

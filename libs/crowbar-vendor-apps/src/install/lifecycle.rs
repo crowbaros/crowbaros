@@ -127,7 +127,8 @@ pub(crate) fn check_apps(
                         ..item(VendorAppCheckStatus::Available, Some(release.tag), reported.ok(), None)
                     }
                 }
-                Err(err) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
+                Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
+                Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
             }
         })
         .collect();
@@ -148,6 +149,28 @@ fn chosen(mut installed: BTreeMap<String, Record>, names: &[String]) -> Result<B
         chosen.insert(name.clone(), record);
     }
     Ok(chosen)
+}
+
+/// Why looking up an installed app's latest release found nothing to compare.
+enum Missed {
+    /// The vendor could not be reached for its release.
+    Unreached(ActionError),
+    /// The release, or what the app needs to use it, could not be had.
+    Unusable(ActionError),
+}
+
+impl From<ActionError> for Missed {
+    fn from(error: ActionError) -> Self {
+        Self::Unusable(error)
+    }
+}
+
+impl From<Missed> for ActionError {
+    fn from(missed: Missed) -> Self {
+        match missed {
+            Missed::Unreached(error) | Missed::Unusable(error) => error,
+        }
+    }
 }
 
 /// What looking up an installed app's latest release found.
@@ -173,11 +196,9 @@ struct Newer {
 
 /// Looks up an installed app's latest release and compares it with the one
 /// installed. Only the release's metadata and published checksums are read.
-fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, ActionError> {
+fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
-        return Err(ActionError::invalid_input(
-            "its recipe is gone, so it cannot be updated",
-        ));
+        return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
     if found.recipe.updates_itself {
         return Ok(Lookup::UpdatesItself {
@@ -190,7 +211,8 @@ fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, ActionEr
         .recipe
         .machine(cx.arch, cx.musl)
         .map_err(ActionError::invalid_input)?;
-    let release = origin::release(&found.recipe, &machine).map_err(ActionError::unavailable)?;
+    let release =
+        origin::release(&found.recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
     let reported = reported_version(cx, name, record);
     let up_to_date = |message: String, version: Option<String>, release: Release| {
         Ok(Lookup::UpToDate {

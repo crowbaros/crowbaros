@@ -659,7 +659,7 @@ fn check_says_a_lookup_failed_and_ends_well_for_the_rest() {
     let out = person.ok(&["vendor-apps", "check", "--json"]);
     let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(answer["results"][0]["name"], "codex", "{answer}");
-    assert_eq!(answer["results"][0]["status"], "failed", "{answer}");
+    assert_eq!(answer["results"][0]["status"], "unreachable", "{answer}");
     assert!(answer["results"][0]["message"].is_string(), "{answer}");
     let out = person.fails(&["vendor-apps", "check", "nothing-here"]);
     assert!(out.contains("nothing-here is not installed"), "{out}");

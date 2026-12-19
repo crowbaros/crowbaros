@@ -737,14 +737,14 @@ nothing. Apps that update themselves are not looked up.
 When one or more apps have a newer release, the service sends one
 notification through `crowbar-notify`, such as "Updates for codex and
 ghostty", listing each release. Clicking it opens Packages on Vendor apps,
-through `crowbar apps start` with the link `crowbar-packages://vendor-apps`.
+through the `apps start` action with the link `crowbar-packages://vendor-apps`.
 There the person updates one app or all of them. Nothing is installed until
 they do.
 
 The service looks at its schedule once a minute against the wall clock, so a
 check that came due while the machine slept or was off runs soon after it
 wakes or the person logs in. A check that reaches no vendor (offline, the
-vendor's server down, every lookup failing) sends nothing and is tried again
+vendor's server down) sends nothing and is tried again
 after 1 minute, then 2, 4 and 8, and every 15 minutes after that. A card is
 not sent again for releases the person was already told of, until the app is up
 to date or a newer release comes out. A card dropped unseen, for example while
