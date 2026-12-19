@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! Word and line layout geometry parsed from `pdftotext -bbox-layout`, plus
-//! on-page selection hit-testing, highlight rectangle merging, and search
-//! match highlighting.
 
 use std::ops::Range;
 
@@ -79,7 +76,6 @@ impl PdfRect {
         dx * dx + dy * dy
     }
 
-    /// Normalize to `(x, y, width, height)` strictly inside `[0.0, 1.0]`.
     pub(crate) fn normalized(self, page_width: f32, page_height: f32) -> Option<(f32, f32, f32, f32)> {
         if !page_width.is_finite() || !page_height.is_finite() || page_width <= 0.0 || page_height <= 0.0 {
             return None;
@@ -145,9 +141,6 @@ impl PageTextLayout {
         self.words.is_empty()
     }
 
-    /// Reconcile layout page dimensions with the rotated media box reported by
-    /// `pdfinfo`, since Poppler's `pdftotext -bbox-layout` rotates word
-    /// coordinates on 90°/270° pages while keeping unrotated `<page>` extents.
     pub(crate) fn with_page_size(mut self, width: f32, height: f32) -> Self {
         if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
             self.width = width;
@@ -156,8 +149,6 @@ impl PageTextLayout {
         self
     }
 
-    /// Hit-test a pointer click in PDF point coordinates. Returns `None` when
-    /// clicking far from any text so empty margin clicks clear the selection.
     pub(crate) fn hit_test(&self, x_pts: f32, y_pts: f32) -> Option<usize> {
         if !x_pts.is_finite() || !y_pts.is_finite() || self.words.is_empty() {
             return None;
@@ -194,8 +185,6 @@ impl PageTextLayout {
         best.map(|(index, _)| index)
     }
 
-    /// Hit-test while dragging across whitespace or margins so active pointer
-    /// drags smoothly track reading order without losing focus.
     pub(crate) fn hit_test_drag(&self, x_pts: f32, y_pts: f32) -> Option<usize> {
         if !x_pts.is_finite() || !y_pts.is_finite() || self.words.is_empty() {
             return None;
@@ -309,7 +298,6 @@ impl PageTextLayout {
         (byte_start < byte_end && byte_end <= self.plain_text.len()).then_some(byte_start..byte_end)
     }
 
-    /// Merge selected words on each line into continuous per-line rectangles.
     pub(crate) fn selection_rects(&self, range: Range<usize>) -> Vec<PdfRect> {
         let start = range.start.min(self.words.len());
         let end = range.end.min(self.words.len());
@@ -338,8 +326,6 @@ impl PageTextLayout {
         rects
     }
 
-    /// Case-insensitive Unicode-safe search over this page's layout, returning
-    /// merged highlight rectangles for each occurrence (up to `MAX_HIGHLIGHT_MATCHES`).
     pub(crate) fn search_highlights(&self, query: &str) -> Vec<SearchMatchHighlight> {
         let query = query.trim().to_lowercase();
         if query.is_empty() || self.plain_text.is_empty() {
@@ -460,8 +446,6 @@ fn slice_word_rect(word: &TextWord, span: Range<usize>) -> PdfRect {
     PdfRect::new(x_min, word.bounds.y_min, x_max, word.bounds.y_max).unwrap_or(word.bounds)
 }
 
-/// Parse XHTML output from `pdftotext -bbox-layout` for a single page into
-/// bounded word and line geometry.
 pub(crate) fn parse_bbox_layout(xml: &str) -> Result<PageTextLayout, String> {
     let mut page_size: Option<(f32, f32)> = None;
     let mut lines: Vec<TextLine> = Vec::new();

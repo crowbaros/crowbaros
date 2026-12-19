@@ -52,7 +52,6 @@ pub(crate) struct PdfTileSpec {
 }
 
 impl PdfTileSpec {
-    /// Tile position and extent normalized to `[0.0, 1.0]` in page space.
     pub(crate) fn normalized_rect(&self) -> (f32, f32, f32, f32) {
         if self.full_width == 0 || self.full_height == 0 {
             return (0.0, 0.0, 0.0, 0.0);
@@ -67,8 +66,6 @@ impl PdfTileSpec {
     }
 }
 
-/// Quantized viewport-aware DPI for a page shown at `display_width_px` logical
-/// pixels on a display with `scale_factor`.
 pub(crate) fn viewport_dpi(page_size_pts: (f32, f32), display_width_px: f32, scale_factor: f32) -> u32 {
     let (pw, ph) = page_size_pts;
     if !pw.is_finite()
@@ -97,7 +94,6 @@ pub(crate) fn viewport_dpi(page_size_pts: (f32, f32), display_width_px: f32, sca
     dpi
 }
 
-/// Full-page raster pixel size produced by `pdftoppm -r <dpi>`.
 pub(crate) fn page_pixel_size(page_size_pts: (f32, f32), dpi: u32) -> (u32, u32) {
     let (pw, ph) = page_size_pts;
     if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 || dpi == 0 {
@@ -109,7 +105,6 @@ pub(crate) fn page_pixel_size(page_size_pts: (f32, f32), dpi: u32) -> (u32, u32)
     (w, h)
 }
 
-/// Whether rendering a page at `dpi` should switch to viewport crop tiles.
 pub(crate) fn needs_tiling(page_size_pts: (f32, f32), dpi: u32) -> bool {
     let (w, h) = page_pixel_size(page_size_pts, dpi);
     w > FULL_PAGE_MAX_EDGE
@@ -117,7 +112,6 @@ pub(crate) fn needs_tiling(page_size_pts: (f32, f32), dpi: u32) -> bool {
         || u64::from(w) * u64::from(h) > u64::from(FULL_PAGE_MAX_EDGE) * u64::from(FULL_PAGE_MAX_EDGE)
 }
 
-/// Quantized pixel width for the whole-page base raster kept beneath zoom tiles.
 pub(crate) fn base_render_width(display_width_px: f32, scale_factor: f32) -> u32 {
     if !display_width_px.is_finite() || display_width_px <= 0.0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
         return 1024;
@@ -127,8 +121,6 @@ pub(crate) fn base_render_width(display_width_px: f32, scale_factor: f32) -> u32
     quantized.clamp(640, FULL_PAGE_MAX_EDGE)
 }
 
-/// Bounded set of `TILE_SIZE`-cropped tiles intersecting `visible_norm`
-/// (`(x_min, y_min, x_max, y_max)` in `[0.0, 1.0]`).
 pub(crate) fn visible_pdf_tiles(
     page: usize,
     page_size_pts: (f32, f32),
@@ -318,8 +310,6 @@ impl PdfDocument {
         decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
     }
 
-    /// Render a base page at exact viewport DPI when it fits inside the untiled
-    /// budget, or at `FULL_PAGE_MAX_EDGE` as the fallback raster beneath crop tiles.
     pub(crate) fn render_page_viewport(
         &self,
         index: usize,
@@ -335,7 +325,6 @@ impl PdfDocument {
         }
     }
 
-    /// Render a single page at a bounded DPI using `pdftoppm -r`.
     pub(crate) fn render_page_at_dpi(&self, index: usize, dpi: u32) -> Result<RenderedPage, String> {
         let page = page_number(index, self.pages)?;
         if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&dpi) {
@@ -364,7 +353,6 @@ impl PdfDocument {
         decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
     }
 
-    /// Render a single bounded crop tile at viewport DPI via `pdftoppm -r -x -y -W -H`.
     pub(crate) fn render_tile(&self, tile: PdfTileSpec) -> Result<RenderedPage, String> {
         let page = page_number(tile.page, self.pages)?;
         if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&tile.dpi) {
@@ -409,7 +397,6 @@ impl PdfDocument {
         decode_bounded_png(&bytes, TILE_SIZE, tile_pixels)
     }
 
-    /// Render a batch of viewport tiles while keeping any per-tile failure isolated.
     pub(crate) fn render_tiles(&self, tiles: &[PdfTileSpec]) -> Vec<(PdfTileSpec, Result<RenderedPage, String>)> {
         tiles.iter().map(|&tile| (tile, self.render_tile(tile))).collect()
     }
@@ -435,8 +422,6 @@ impl PdfDocument {
         String::from_utf8(bytes).map_err(|_| "The PDF text is not valid UTF-8.".into())
     }
 
-    /// Extract per-word and per-line bounding rectangles for one page via
-    /// `pdftotext -bbox-layout`.
     pub(crate) fn page_text_layout(&self, index: usize) -> Result<crate::pdf_layout::PageTextLayout, String> {
         let page = page_number(index, self.pages)?;
         let bytes = run_poppler(
@@ -460,7 +445,6 @@ impl PdfDocument {
         Ok(layout.with_page_size(width, height))
     }
 
-    /// Parse document bookmarks/outlines via `qpdf --json --json-key=outlines`.
     pub(crate) fn outline(&self) -> Result<Vec<crate::pdf_outline::OutlineItem>, String> {
         let bytes = run_poppler(
             "qpdf",

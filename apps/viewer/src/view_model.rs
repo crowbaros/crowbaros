@@ -176,8 +176,6 @@ impl<K: Clone + Ord, T> TileCache<K, T> {
         std::mem::take(&mut self.entries).into_values().collect()
     }
 
-    /// Update the active visible tile set, dropping any off-screen or stale
-    /// tiles immediately so their GPU allocations can be released.
     pub(crate) fn set_wanted(&mut self, wanted: &[K]) -> Vec<T> {
         self.wanted.clear();
         self.wanted_set.clear();
@@ -299,8 +297,6 @@ pub(crate) fn pdf_pane_height(viewport_height: f32, chrome_height: f32, has_matc
         .max(120.0)
 }
 
-/// Single-source-of-truth page box dimensions and horizontal offset shared by
-/// GPUI layout, pointer hit-testing, horizontal scrollbar, and tile culling.
 pub(crate) fn compute_page_placement(
     page_aspect: f32,
     layout_width: f32,
@@ -374,8 +370,6 @@ pub(crate) fn scroll_x_for_center_norm(page_w: f32, pane_width: f32, center_norm
     target.clamp(0.0, max_scroll_x)
 }
 
-/// Normalized `(x_min, y_min, x_max, y_max)` slice of `page` currently visible
-/// inside the PDF scroll viewport, or `None` when the page is off-screen.
 pub(crate) fn visible_page_norm_rect(
     page: usize,
     page_aspect: f32,

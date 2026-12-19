@@ -9,8 +9,9 @@ Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
-Copy image, wallpaper actions and image metadata. PDF pages use Poppler's `pdfinfo`, `pdftoppm`, and `pdftotext` utilities and
-`qpdf` for outlines, supplied by Void's `poppler` and `qpdf` packages.
+Copy image, wallpaper actions and image metadata. PDF pages use Poppler's
+`pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines.
+Void supplies these in the `poppler` and `qpdf` packages.
 Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI
 tiled rendering, page navigation, independently rendered thumbnails, a
 toggleable outline rail, text search with inline on-page match highlights,

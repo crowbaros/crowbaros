@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! Bounded PDF outline/bookmark parser for `qpdf --json --json-key=outlines`.
 
 const MAX_OUTLINE_DEPTH: usize = 32;
 const MAX_OUTLINE_ITEMS: usize = 4_096;
@@ -12,8 +11,6 @@ pub(crate) struct OutlineItem {
     pub(crate) depth: usize,
 }
 
-/// Parse the `outlines` tree emitted by `qpdf --json --json-key=outlines` into
-/// a flattened, depth-bounded list of bookmark entries.
 pub(crate) fn parse_qpdf_outlines_json(json: &str, page_count: usize) -> Result<Vec<OutlineItem>, String> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|error| format!("Cannot read PDF outline JSON: {error}"))?;
@@ -31,8 +28,6 @@ pub(crate) fn parse_qpdf_outlines_json(json: &str, page_count: usize) -> Result<
     Ok(items)
 }
 
-/// Index of the outline item covering `current_page` (the last entry whose
-/// destination page is at or before `current_page`).
 pub(crate) fn active_outline_index(items: &[OutlineItem], current_page: usize) -> Option<usize> {
     items
         .iter()
