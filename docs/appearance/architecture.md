@@ -750,13 +750,13 @@ or ambiguous, Theme Studio points to Lever Settings and offers the local
 procedural generator. Checking sends no thread history, prompt or image.
 
 A ready response names the Model and either the Provider and its
-endpoint or the Harness instance. The action returns that destination
-and an offer digest covering the target, the calling thread if any,
-and the Provider endpoint and credential name when present. The digest
-identifies a disclosure. It grants no access. A person using Theme
+endpoint or the Harness instance. For a personal request, the action
+returns an offer digest covering the resolved target and, for a Provider,
+its full status, including the endpoint and credential name. The digest
+identifies the destination the person saw. It grants no access. Theme
 Studio checks the destination directly even when an Agent opened the app.
-Theme Studio shows the recipient, prompt and optional reference before
-the person chooses **Generate**. The terminal takes the same offer.
+It shows the recipient, prompt and optional reference before the
+person chooses **Generate**. The terminal takes the same offer.
 A fresh check on the generation connection must match before the action
 sends `generate-image`. It names the backend and the resolved Model and
 requests 16:9. Only the explicit prompt and one optional
@@ -782,11 +782,12 @@ generator when Lever defers to the same Harness. The action asks for
 against the thread and its active writable turn. The reply gives only
 the availability or the resolved destination and a revision tied to
 that turn and its settings. Provider lists, key names, project folders
-and other settings stay private. A returned file requires an offer
-from the same thread and turn. The action checks the offer
-before and after bounded import and once more under the appearance
-writer lock before publication. The last check has 250 ms. A lost
-offer or timeout discards the staged copy.
+and other settings stay private. The Agent's offer digest covers the
+thread ID, resolved target, any Provider endpoint and Lever's opaque
+revision. A returned file requires an offer from the same thread and
+turn. The action checks the offer before and after bounded import and
+once more under the appearance writer lock before publication. The last
+check has 250 ms. A lost offer or timeout discards the staged copy.
 
 Both paths use a generic picture name, verify the staged copy and
 publish revision 1 under a random ID. The `artwork` marker keeps the
