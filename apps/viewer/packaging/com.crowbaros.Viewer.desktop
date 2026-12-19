@@ -7,4 +7,4 @@ Icon=com.crowbaros.Viewer
 StartupWMClass=com.crowbaros.Viewer
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;application/pdf;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/heif;image/heic;image/avif;image/jxl;application/pdf;

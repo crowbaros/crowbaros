@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 mod animation;
 mod app;
+mod child;
 mod handoff;
 mod image_document;
 mod markup;
+mod modern;
 mod pdf_document;
 mod pdf_layout;
 mod pdf_outline;

@@ -3,7 +3,7 @@
 Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens an image or PDF in a
 native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
-PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, and PDF files.
+PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, and PDF files.
 
 Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
@@ -195,7 +195,15 @@ Raster images are limited to 64 MiB on disk, 40 megapixels, 16,384 pixels on
 either side, and 160 MiB of native decoded pixels. An animation keeps every
 decoded frame within the same 40 megapixel budget and at most 2,000 frames;
 one with more is refused rather than cut short. Delays under 20 ms play at
-100 ms, as browsers do. Dimensions must be readable
+100 ms, as browsers do.
+
+HEIC, AVIF and JPEG XL are recognized by their contents, not their names.
+Viewer copies the file privately and has `ffmpeg` turn its first picture
+into a PNG in a child limited to 2 GiB of memory, 15 seconds of CPU, 20
+seconds in all and 192 MiB of output, reading local files only. That PNG then
+passes the same header, dimension and decode limits as any other picture.
+Without `ffmpeg`, or with one built without the format's decoder, Viewer
+says so instead of showing a partial picture. Dimensions must be readable
 within the first 256 KiB before decoding begins. SVGs are limited to 4 MiB,
 20,000 drawing nodes, 200,000 path segments, and 128 nested groups, with the
 same final canvas size limits. Simple vectors, gradients, and text work.

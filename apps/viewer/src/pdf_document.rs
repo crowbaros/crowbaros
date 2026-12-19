@@ -7,9 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -708,83 +706,30 @@ pub(crate) fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) 
         .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
-)]
 fn bounded_pdf_tool(
     program: &str,
     args: &[OsString],
     output_limit: u64,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, String> {
-    let mut output = NamedTempFile::new().map_err(io_error)?;
-    let stdout = output.reopen().map_err(io_error)?;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::null());
-    // SAFETY: The child hook uses only setrlimit and errno reads, with no
-    // allocations, locking, or inherited runtime access after fork.
-    unsafe {
-        command.pre_exec(move || {
-            for (resource, value) in [
-                (libc::RLIMIT_CORE, 0),
-                (libc::RLIMIT_AS, 1024 * 1024 * 1024),
-                (libc::RLIMIT_CPU, 10),
-                (libc::RLIMIT_FSIZE, output_limit),
-            ] {
-                let limit = libc::rlimit {
-                    rlim_cur: value,
-                    rlim_max: value,
-                };
-                if libc::setrlimit(resource, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+    use crate::child::{Failure, Limits, run_bounded};
+    let limits = Limits {
+        memory: 1024 * 1024 * 1024,
+        cpu_seconds: 10,
+        output: output_limit,
+        wall: timeout,
+    };
+    match run_bounded(program, args, limits) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Failure::TooLarge) => Ok(None),
+        Err(Failure::Start(error)) => Err(format!("Cannot start {program}. Viewer needs the PDF tools. {error}")),
+        Err(Failure::Exit) => Err(
+            "Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into(),
+        ),
+        Err(Failure::Timeout) => Err("Reading this PDF took too long. Try a simpler document.".into()),
+        Err(Failure::Wait(error)) => Err(format!("Cannot finish reading this PDF: {error}")),
+        Err(Failure::Io(error)) => Err(io_error(error)),
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Cannot start {program}; Viewer needs the PDF tools: {error}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.signal() == Some(libc::SIGXFSZ) => return Ok(None),
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => {
-                return Err(
-                    "Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into(),
-                );
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            outcome => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match outcome {
-                    Err(error) => format!("Cannot finish reading this PDF: {error}"),
-                    _ => "Reading this PDF took too long. Try a simpler document.".into(),
-                });
-            }
-        }
-    }
-    if output.as_file().metadata().map_err(io_error)?.len() >= output_limit {
-        return Ok(None);
-    }
-    output.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    let mut bytes = Vec::new();
-    output
-        .take(output_limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
-    if bytes.len() as u64 > output_limit {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
 }
 
 #[cfg(test)]

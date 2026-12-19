@@ -900,7 +900,8 @@ class Desktop(BuildFixture):
         entry = (rootfs.ROOT / 'apps/viewer/packaging/com.crowbaros.Viewer.desktop').read_text()
         defaults = (rootfs.HERE / 'desktop/mimeapps.list').read_text()
         for mime in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff',
-                     'image/svg+xml', 'application/pdf'):
+                     'image/svg+xml', 'image/heif', 'image/heic', 'image/avif', 'image/jxl',
+                     'application/pdf'):
             self.assertIn(mime + ';', entry)
             self.assertIn(mime + '=com.crowbaros.Viewer.desktop', defaults)
         self.assertIn('apps/viewer/packaging/com.crowbaros.Viewer.desktop',

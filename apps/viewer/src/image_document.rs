@@ -117,7 +117,12 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         .take(HEADER_BYTES)
         .read_to_end(&mut head)
         .map_err(|e| e.to_string())?;
-    let dimensions = header_dimensions(&head)?;
+    let modern = crate::modern::sniff(&head);
+    let dimensions = if modern.is_some() {
+        None
+    } else {
+        Some(header_dimensions(&head)?)
+    };
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
@@ -126,14 +131,36 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
-    let BoundedReader { reader, format } = reader(&bytes)?;
+    match (modern, dimensions) {
+        (Some(format), _) => load_modern(&bytes, format),
+        (None, Some(dimensions)) => decode_raster(&bytes, dimensions),
+        (None, None) => Err("Cannot safely read image dimensions from its header.".into()),
+    }
+}
+
+fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImage, String> {
+    let png = crate::modern::decode_to_png(bytes, format)?;
+    let dimensions = header_dimensions(&png)?;
+    let mut loaded = decode_raster(&png, dimensions)?;
+    for (key, value) in &mut loaded.metadata {
+        match key.as_str() {
+            "Format" => *value = format.name().into(),
+            "File size" => *value = format!("{} bytes", bytes.len()),
+            _ => {}
+        }
+    }
+    Ok(loaded)
+}
+
+fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, String> {
+    let BoundedReader { reader, format } = reader(bytes)?;
     let kind = match format {
         ImageFormat::Gif => Some(crate::animation::Kind::Gif),
         ImageFormat::WebP => Some(crate::animation::Kind::WebP),
         _ => None,
     };
     if let Some(kind) = kind
-        && let Some(animation) = crate::animation::decode(&bytes, kind, limits())?
+        && let Some(animation) = crate::animation::decode(bytes, kind, limits())?
     {
         return Ok(animated(animation, dimensions, format, bytes.len()));
     }
@@ -349,7 +376,7 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
         matches!(
             ext.to_ascii_lowercase().as_str(),
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg"
-        )
+        ) || crate::modern::is_modern_extension(&ext.to_ascii_lowercase())
     })
 }
 
@@ -492,6 +519,30 @@ mod tests {
         file.write_all(b"BM").unwrap();
         file.as_file().set_len(MAX_FILE_BYTES + 1).unwrap();
         assert!(load_image(file.path()).unwrap_err().contains("64 MiB"));
+    }
+
+    #[test]
+    fn a_modern_name_on_ordinary_contents_opens_by_its_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("really-a-png.heic");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255]))
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let loaded = load_image(&path).unwrap();
+        assert_eq!((loaded.width, loaded.height), (3, 2));
+        assert!(loaded.metadata.iter().any(|(k, v)| k == "Format" && v == "Png"));
+        assert!(is_image_path(&path) && is_image_path(Path::new("a.AVIF")) && is_image_path(Path::new("b.jxl")));
+    }
+
+    #[test]
+    fn a_damaged_modern_picture_is_refused_with_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.avif");
+        let mut bytes = b"\0\0\0\x14ftypavif\0\0\0\0mif1".to_vec();
+        bytes.extend_from_slice(&[0; 32]);
+        fs::write(&path, bytes).unwrap();
+        let error = load_image(&path).unwrap_err();
+        assert!(error.contains("AVIF"), "{error}");
     }
 
     #[test]

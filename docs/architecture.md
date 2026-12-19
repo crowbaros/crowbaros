@@ -1992,8 +1992,8 @@ the programs a crate starts is
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
-  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, and `qpdf`
-  (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
+  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, and
+  `ffmpeg` (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.
