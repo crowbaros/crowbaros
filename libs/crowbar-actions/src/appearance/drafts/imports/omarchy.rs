@@ -285,6 +285,16 @@ fn display_name(slug: Option<&str>) -> String {
         .join(" ")
 }
 
+fn plain_notice(bytes: &[u8]) -> Result<&str, ActionError> {
+    let invalid = || ActionError::invalid_input("Choose a plain UTF-8 LICENSE notice.");
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim_start().starts_with("#!") || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
 fn credits(table: &mut toml::Table, owner: Option<&str>, notice: Option<&[u8]>) -> Result<String, ActionError> {
     let mut parts = vec!["Omarchy".to_owned()];
     let author = label(table, "author")?;
@@ -302,21 +312,17 @@ fn credits(table: &mut toml::Table, owner: Option<&str>, notice: Option<&[u8]>) 
     if let Some(owner) = owner.filter(|_| author.is_none()) {
         add(&format!("GitHub {owner}"));
     }
-    if let Some(bytes) = notice.filter(|_| license.is_none()) {
-        let text = std::str::from_utf8(bytes)
-            .ok()
-            .filter(|text| !text.trim_start().starts_with("#!") && !text.contains('\0'))
-            .ok_or_else(|| ActionError::invalid_input("Choose a plain UTF-8 LICENSE notice."))?;
-        let title = text.lines().find(|s| !s.trim().is_empty());
-        if let Some(title) =
-            title.filter(|s| s.len() <= 128 && (s.to_ascii_lowercase().contains("license") || s.trim() == "MIT"))
+    if let Some(bytes) = notice {
+        let text = plain_notice(bytes)?;
+        let copyright = |s: &str| s.trim_start().starts_with("Copyright") || s.trim_start().starts_with('©');
+        if license.is_none()
+            && let Some(title) = text.lines().find(|s| !s.trim().is_empty())
+            && !copyright(title)
+            && (title.to_ascii_lowercase().contains("license") || title.trim() == "MIT")
         {
             add(title);
         }
-        if let Some(line) = text
-            .lines()
-            .find(|s| s.trim_start().starts_with("Copyright") || s.trim_start().starts_with('©'))
-        {
+        if let Some(line) = text.lines().find(|line| copyright(line)) {
             add(line);
         }
         if credit == "Omarchy" {

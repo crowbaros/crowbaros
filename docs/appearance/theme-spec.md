@@ -297,15 +297,18 @@ Other scalar settings contribute only their field names to the report.
   Without a name, use the repository or folder name, turning
   `omarchy-bebop-theme` into “Bebop”. Prefer a generic label to an
   unsafe name. Fill missing attribution from the GitHub owner and a
-  plain UTF-8 `LICENSE` (up to 64 KiB). Keep only a suitable license
-  title and copyright line that fit the remaining public credit.
+  plain UTF-8 `LICENSE` (up to 64 KiB). Validate the notice even when
+  the palette names a license. The explicit license takes precedence
+  over the notice title. Keep a suitable copyright line when it fits
+  the remaining public credit.
   A credit or license label cannot establish permission to redistribute.
 
 Only the direct entries of `backgrounds/` are considered for pictures.
 Read at most 64 entries, including skipped items. Take the first 16
 compatible PNG, JPEG, WebP, GIF, BMP or TIFF pictures in filename order.
 Count remaining candidates without reading them. Report the counts
-of skipped videos, other entries and mismatched image extensions.
+of skipped videos (MP4, WebM, MOV and MKV), other entries and
+mismatched image extensions.
 Apply the [image limits](../../apps/theme-studio/README.md) and a
 combined 128 MiB limit to the pictures read, including mismatches.
 An absent folder or no matching pictures leaves an editable palette.

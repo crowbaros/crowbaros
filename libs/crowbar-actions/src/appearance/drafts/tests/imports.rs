@@ -248,6 +248,34 @@ fn explicit_mode_wins_over_a_legacy_marker_then_luminance_breaks_the_tie() {
 }
 
 #[test]
+fn an_explicit_license_keeps_the_notice_copyright_without_repeating_the_title() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    fs::write(&file, format!("{LEGACY}\nlicense = 'MIT'")).unwrap();
+    fs::write(
+        home.path().join("LICENSE"),
+        "MIT License\nCopyright (c) Palette Authors",
+    )
+    .unwrap();
+    let draft = omarchy(&file).unwrap();
+    let report = serde_json::to_value(draft.import_report()).unwrap();
+    assert_eq!(report["credits"], "Omarchy · MIT · Copyright (c) Palette Authors");
+}
+
+#[test]
+fn every_license_notice_must_be_plain_text_even_with_embedded_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("colors.toml");
+    for palette in [CURRENT, LEGACY] {
+        fs::write(&file, palette).unwrap();
+        for bytes in [b"\xff".as_slice(), b"MIT\0License", b" \n#!/bin/sh", b"MIT\x1b[0m"] {
+            fs::write(home.path().join("LICENSE"), bytes).unwrap();
+            assert!(omarchy(&file).is_err(), "{bytes:?}");
+        }
+    }
+}
+
+#[test]
 fn optional_notices_cannot_leak_paths_or_addresses_or_overflow_the_public_credit() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("colors.toml");
@@ -462,7 +490,16 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
     for i in 0..16 {
         fs::write(folder.join(format!("{i:02}.PNG")), ONE_BLUE_PIXEL_PNG).unwrap();
     }
-    for name in ["another.png", "last.png", "film.mp4", "movie.WEBM", "00-wrong.jpg"] {
+    let extras = [
+        "another.png",
+        "last.png",
+        "film.mp4",
+        "movie.WEBM",
+        "loop.MOV",
+        "dusk.mkv",
+        "00-wrong.jpg",
+    ];
+    for name in extras {
         fs::write(folder.join(name), ONE_ORANGE_PIXEL_PNG).unwrap();
     }
     let draft = omarchy(root).unwrap();
@@ -470,14 +507,14 @@ fn backgrounds_have_separate_picture_and_directory_limits_and_never_recurse() {
     assert_eq!(names, (0..16).map(|i| format!("{i:02}.PNG")).collect::<Vec<_>>());
     let report = serde_json::to_value(draft.import_report()).unwrap();
     for label in [
-        "Video wallpapers (2)",
+        "Video wallpapers (4)",
         "Beyond 16 wallpapers (2)",
         "Mismatched extensions (1)",
         "Other background entries (1)",
     ] {
         assert!(report["skipped"].as_str().unwrap().contains(label), "{report}");
     }
-    for name in ["another.png", "last.png", "film.mp4", "movie.WEBM", "00-wrong.jpg"] {
+    for name in extras {
         fs::remove_file(folder.join(name)).unwrap();
     }
     for i in 0..47 {

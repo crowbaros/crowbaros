@@ -327,10 +327,11 @@ fn backgrounds(
     let (mut other, mut videos, mut capped, mut mismatched, mut executable) = (0, 0, 0, 0, 0);
     for name in names {
         let Some(format) = raster(&name) else {
-            if name
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm"))
-            {
+            if name.extension().is_some_and(|ext| {
+                ["mp4", "webm", "mov", "mkv"]
+                    .iter()
+                    .any(|kind| ext.eq_ignore_ascii_case(kind))
+            }) {
                 videos += 1;
             } else {
                 other += 1;
