@@ -54,6 +54,7 @@ impl AgentController {
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
+                | ThreadAction::CopyMessage { .. }
                 | ThreadAction::DiscardDraft(_)
         );
         if self.state.is_busy() && !allowed_while_busy {

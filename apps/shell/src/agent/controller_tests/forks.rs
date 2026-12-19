@@ -602,6 +602,21 @@ fn copying_and_editing_a_truncated_message_reads_the_full_text_across_multibyte_
     assert!(done.contains(&AgentEffect::Copy(full.clone())));
     assert_eq!(ctrl.state().turns()[1].message, full);
     assert_eq!(ctrl.state().turns()[1].cut_message, None);
+
+    ctrl.handle_intent(AgentIntent::DraftChanged("Another prompt".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().is_busy());
+    let while_busy = act(
+        &mut ctrl,
+        ThreadAction::CopyMessage {
+            thread: "source".into(),
+            point: ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        },
+    );
+    assert!(while_busy.contains(&AgentEffect::Copy("First".into())));
 }
 
 #[test]
