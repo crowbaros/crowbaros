@@ -421,15 +421,31 @@ fn explicit_pins_off_and_automatic_resolve_without_substituting_another_backend(
 
 #[test]
 fn removing_a_pinned_harness_instance_turns_the_slot_off_rather_than_choosing_another() {
-    let mut rig = Rig::new(None, MemoryKeyring::unlocked());
+    let mut settings = LeverSettings::default();
+    settings.instance_mut(ANTIGRAVITY_INSTANCE_ID).unwrap().enabled = true;
+    let mut rig = Rig::new(Some(settings), MemoryKeyring::unlocked());
     let added = json!({
         "id": "agy-work", "kind": "antigravity", "name": "Antigravity Work", "accent": "", "enabled": true, "program": "agy"
     });
     let (reply, _) = rig.ask(json!({"op": "add-instance", "instance": added}));
     assert_eq!(reply["reply"], "instance", "{reply}");
     rig.settle();
-    rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": {"mode": "harness", "instance": "agy-work"}}}));
-    assert_eq!(rig.status()["resolved"]["instance"], "agy-work");
+    assert!(
+        rig.svc
+            .settings_snapshot()
+            .instance("agy-work")
+            .unwrap()
+            .config_dir
+            .is_some()
+    );
+    assert_eq!(rig.status()["resolved"]["instance"], ANTIGRAVITY_INSTANCE_ID);
+    let pin = json!({"mode": "harness", "instance": "agy-work"});
+    rig.ask(json!({"op": "set-capabilities", "capabilities": {"image_generation": pin}}));
+    let status = rig.status();
+    assert_eq!(status["configured"], pin);
+    assert_eq!(status["state"], "unavailable");
+    assert_eq!(status["reason_code"], "not-runnable");
+    assert!(status.get("resolved").is_none());
     let (reply, broadcasts) = rig.ask(json!({"op": "remove-instance", "id": "agy-work"}));
     assert_eq!(reply["reply"], "ok", "{reply}");
     let event = capability_event(&broadcasts).expect("watchers hear the slot turned off");
