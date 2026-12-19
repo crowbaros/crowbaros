@@ -7,7 +7,11 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn harness_output() -> GeneratedImage {
-    let png = crate::attachments::generated_thumbnail_png(image::DynamicImage::new_rgba8(2, 2)).unwrap();
+    let png = crate::attachments::generated_thumbnail_png(
+        image::DynamicImage::new_rgba8(2, 2),
+        image::metadata::Orientation::NoTransforms,
+    )
+    .unwrap();
     let image = crate::image_gen::validate::verify_output_image(&png).unwrap();
     GeneratedImage {
         metadata: GeneratedImageResult {

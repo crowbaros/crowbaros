@@ -1143,3 +1143,29 @@ fn generated_image_thumbnails_are_png_from_each_verified_format() {
         }
     }
 }
+
+#[test]
+fn generated_image_thumbnails_and_dimensions_match_viewer_for_every_exif_orientation() {
+    use image::ImageEncoder as _;
+    let source = encode_sample_image(32, 48, ImageFormat::Png);
+    let rgb = image::load_from_memory(&source).unwrap().into_rgb8();
+    for tag in 1..=8 {
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        let mut exif = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00".to_vec();
+        exif.extend_from_slice(&[tag, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.encode_image(&rgb).unwrap();
+        let image = validate::verify_output_image(&bytes).unwrap();
+        let mut expected = image::load_from_memory(&bytes).unwrap();
+        expected.apply_orientation(image::metadata::Orientation::from_exif(tag).unwrap());
+        assert_eq!(
+            (image.width, image.height),
+            (expected.width(), expected.height()),
+            "tag {tag}"
+        );
+        let preview = image::load_from_memory(&image.thumbnail).unwrap();
+        assert!(preview.into_rgba8() == expected.into_rgba8(), "tag {tag}");
+        assert_eq!(image.bytes, bytes);
+    }
+}

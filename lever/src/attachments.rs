@@ -83,18 +83,24 @@ fn fit_edge(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     (new_w, new_h)
 }
 
-pub(crate) fn generated_thumbnail_png(image: image::DynamicImage) -> Result<Vec<u8>, String> {
+pub(crate) fn generated_thumbnail_png(
+    image: image::DynamicImage,
+    orientation: image::metadata::Orientation,
+) -> Result<Vec<u8>, String> {
     let (width, height) = (image.width(), image.height());
-    if let Some(rgba) = image.as_rgba8() {
+    if orientation == image::metadata::Orientation::NoTransforms
+        && let Some(rgba) = image.as_rgba8()
+    {
         return thumbnail_png(width, height, rgba);
     }
     let (thumb_w, thumb_h) = fit_edge(width, height, THUMBNAIL_MAX_EDGE);
-    let small = if (thumb_w, thumb_h) == (width, height) {
+    let mut small = if (thumb_w, thumb_h) == (width, height) {
         image
     } else {
         image.thumbnail_exact(thumb_w, thumb_h)
     };
-    encode_thumbnail_png(thumb_w, thumb_h, &small.into_rgba8())
+    small.apply_orientation(orientation);
+    encode_thumbnail_png(small.width(), small.height(), &small.into_rgba8())
 }
 
 fn thumbnail_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {

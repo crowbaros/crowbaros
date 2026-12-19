@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
     MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGES, MAX_TOTAL_REFERENCE_IMAGE_BYTES, UrlScheme, check_base_url,
     is_valid_model_id,
 };
-use image::{ImageFormat, ImageReader, Limits};
+use image::{ImageDecoder as _, ImageFormat, ImageReader, Limits, metadata::Orientation};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -414,7 +414,7 @@ fn decode_and_verify_dimensions(
     bytes: &[u8],
     format: VerifiedImageFormat,
     label: &str,
-) -> Result<image::DynamicImage, ImageGenError> {
+) -> Result<(image::DynamicImage, Orientation), ImageGenError> {
     let complete = match format {
         VerifiedImageFormat::Png => bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"),
         VerifiedImageFormat::Jpeg => bytes.ends_with(b"\xff\xd9"),
@@ -436,9 +436,10 @@ fn decode_and_verify_dimensions(
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format.image_format());
     reader.limits(limits);
 
-    let (width, height) = reader
-        .into_dimensions()
+    let mut header = reader
+        .into_decoder()
         .map_err(|_| ImageGenError::new(ImageGenErrorKind::ProviderError, format!("{label} header is invalid.")))?;
+    let (width, height) = header.dimensions();
     if width == 0 || height == 0 {
         return Err(ImageGenError::new(
             ImageGenErrorKind::ProviderError,
@@ -459,6 +460,8 @@ fn decode_and_verify_dimensions(
         ));
     }
 
+    let orientation = header.orientation().unwrap_or(Orientation::NoTransforms);
+    drop(header);
     let mut full_reader = ImageReader::with_format(Cursor::new(bytes), format.image_format());
     let mut full_limits = Limits::default();
     full_limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
@@ -478,7 +481,7 @@ fn decode_and_verify_dimensions(
             format!("{label} decoded dimensions did not match header."),
         ));
     }
-    Ok(decoded)
+    Ok((decoded, orientation))
 }
 
 pub(crate) fn load_reference_images(paths: &[PathBuf]) -> Result<Vec<VerifiedReferenceImage>, ImageGenError> {
@@ -577,9 +580,15 @@ pub(crate) fn verify_output_image(bytes: &[u8]) -> Result<VerifiedOutputImage, I
             "Provider returned non-image bytes (expected PNG, JPEG, or WebP).",
         ));
     };
-    let decoded = decode_and_verify_dimensions(bytes, format, "Returned image")?;
-    let (width, height) = (decoded.width(), decoded.height());
-    let thumbnail = crate::attachments::generated_thumbnail_png(decoded).map_err(ImageGenError::storage)?;
+    let (decoded, orientation) = decode_and_verify_dimensions(bytes, format, "Returned image")?;
+    let (width, height) = match orientation {
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
+            (decoded.height(), decoded.width())
+        }
+        _ => (decoded.width(), decoded.height()),
+    };
+    let thumbnail =
+        crate::attachments::generated_thumbnail_png(decoded, orientation).map_err(ImageGenError::storage)?;
     let digest = Sha256::digest(bytes);
     let mut sha256 = String::with_capacity(64);
     for byte in digest {

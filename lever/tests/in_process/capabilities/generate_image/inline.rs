@@ -302,6 +302,7 @@ fn only_a_verified_record_can_launch_viewer_or_reveal_in_files_and_a_retry_recov
     );
     for (key, value, expected) in [
         ("thread", "other", "missing"),
+        ("thread", "../other", "error"),
         ("id", "image-unknown", "missing"),
         ("id", "../outside", "error"),
         ("target", "terminal", "error"),

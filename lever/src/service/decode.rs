@@ -774,8 +774,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let Ok(ClientRequest::OpenGeneratedImage(request)) = serde_json::from_value(value.clone()) else {
                 return refused("Choose a generated image and an app.");
             };
-            if request.thread.trim().is_empty()
-                || request.thread.len() > 128
+            if !crate::attachments::is_plain_thread_id(&request.thread)
                 || !crate::attachments::is_plain_attachment_id(&request.id)
             {
                 return refused("Invalid thread or generated image ID.");
