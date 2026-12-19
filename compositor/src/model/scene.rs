@@ -88,6 +88,11 @@ pub enum Element {
         surface: SurfaceId,
         serial: u64,
     },
+    /// Anti-aliased Close (`×`) control glyph tinted with `colour`.
+    CloseGlyph {
+        rect: Rect,
+        colour: u32,
+    },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim {
         rect: Rect,
@@ -111,6 +116,7 @@ impl Element {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
+            | Element::CloseGlyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => *rect,

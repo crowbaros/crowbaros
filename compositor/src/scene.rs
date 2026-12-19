@@ -360,6 +360,7 @@ impl State {
             | Element::Frame { .. }
             | Element::Cursor { .. }
             | Element::Icon { .. }
+            | Element::CloseGlyph { .. }
             | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
@@ -533,6 +534,7 @@ impl State {
                 | Element::Frame { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
                 | Element::Icon { rect: r, .. }
+                | Element::CloseGlyph { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
@@ -547,6 +549,7 @@ impl State {
                 | Element::Frame { rect, .. }
                 | Element::Cursor { rect, .. }
                 | Element::Icon { rect, .. }
+                | Element::CloseGlyph { rect, .. }
                 | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
@@ -583,6 +586,7 @@ impl State {
                     | Element::Frame { rect, .. }
                     | Element::Cursor { rect, .. }
                     | Element::Icon { rect, .. }
+                    | Element::CloseGlyph { rect, .. }
                     | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
@@ -788,6 +792,7 @@ impl State {
     pub(crate) fn draw_scene(&self, scene: &Scene) -> Image {
         let mut image = Image::new(scene.size.0, scene.size.1);
         let mut frames = std::collections::HashMap::new();
+        let mut close_glyphs = std::collections::HashMap::new();
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
@@ -810,6 +815,16 @@ impl State {
                 Element::Icon { rect, surface, .. } => {
                     if let Some(w) = self.window_stack().iter().find(|w| w.surface == *surface) {
                         image.draw_scaled(w.icon.image(), *rect);
+                    }
+                }
+                Element::CloseGlyph { rect, colour } => {
+                    if rect.width > 0 && rect.height > 0 {
+                        let glyph = close_glyphs
+                            .entry((rect.width, rect.height, *colour))
+                            .or_insert_with(|| {
+                                crate::model::frame::close_glyph_image(rect.width, rect.height, *colour)
+                            });
+                        image.draw(glyph, (rect.x, rect.y));
                     }
                 }
                 Element::AgentPointer { rect, accent } => {
@@ -957,6 +972,7 @@ impl State {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
+            | Element::CloseGlyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
@@ -1257,12 +1273,7 @@ fn push_titlebar(
                     line(x + 1, y + 1, 7, 7, fill);
                 }
             }
-            Part::Close => {
-                for i in 0..10 {
-                    line(5 + i, 5 + i, 1, 1, ink);
-                    line(14 - i, 5 + i, 1, 1, ink);
-                }
-            }
+            Part::Close => elements.push(Element::CloseGlyph { rect, colour: ink }),
             Part::Move | Part::Resize(_) => {}
         }
     }

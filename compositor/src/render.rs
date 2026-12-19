@@ -43,6 +43,8 @@ impl Renderer {
             textures: HashMap::new(),
             frames: HashMap::new(),
             output_frames: HashMap::new(),
+            close_glyphs: HashMap::new(),
+            output_close_glyphs: HashMap::new(),
             icons: HashMap::new(),
             cursors: HashMap::new(),
             agent_pointer: None,
@@ -115,6 +117,10 @@ impl Renderer {
             let (OutputView::Live(number) | OutputView::Capture(number)) = *view;
             state.outputs().iter().any(|o| o.number == number)
         });
+        self.output_close_glyphs.retain(|view, _| {
+            let (OutputView::Live(number) | OutputView::Capture(number)) = *view;
+            state.outputs().iter().any(|o| o.number == number)
+        });
         let mut visible = scene.output.map(|view| {
             if let OutputView::Live(number) = view {
                 self.output_frames.remove(&OutputView::Capture(number));
@@ -123,6 +129,15 @@ impl Renderer {
             keys.clear();
             keys
         });
+        let mut visible_close_glyphs = scene.output.map(|view| {
+            if let OutputView::Live(number) = view {
+                self.output_close_glyphs.remove(&OutputView::Capture(number));
+            }
+            let keys = self.output_close_glyphs.entry(view).or_default();
+            keys.clear();
+            keys
+        });
+        let mut seen_close_glyphs = std::collections::HashSet::new();
         let mut has_ask = false;
         for element in &scene.elements {
             match element {
@@ -156,6 +171,25 @@ impl Renderer {
                         }
                     }
                 }
+                Element::CloseGlyph { rect, colour } => {
+                    if rect.width <= 0 || rect.height <= 0 {
+                        continue;
+                    }
+                    let key = (rect.width, rect.height, *colour);
+                    seen_close_glyphs.insert(key);
+                    if let Some(keys) = &mut visible_close_glyphs {
+                        keys.insert(key);
+                    }
+                    if let std::collections::hash_map::Entry::Vacant(entry) = self.close_glyphs.entry(key) {
+                        let glyph = crate::model::frame::close_glyph_image(rect.width, rect.height, *colour);
+                        match self.gles.upload(glyph.width, glyph.height, &glyph.pixels) {
+                            Ok(texture) => {
+                                entry.insert(texture);
+                            }
+                            Err(error) => crate::log::warning!("could not upload close glyph: {error}"),
+                        }
+                    }
+                }
                 Element::Scrim { colour, .. } => {
                     if self.ask_scrim.as_ref().is_some_and(|(cached, _)| cached == colour) {
                         continue;
@@ -184,6 +218,9 @@ impl Renderer {
         }
         self.frames
             .retain(|key, _| self.output_frames.values().any(|keys| keys.contains(key)));
+        self.close_glyphs.retain(|key, _| {
+            seen_close_glyphs.contains(key) || self.output_close_glyphs.values().any(|keys| keys.contains(key))
+        });
         // Keep the cached ask card texture until the ask closes, even when drawing outputs without it.
         if !has_ask && state.ask_rendered_image().is_none() {
             self.ask_card = None;
@@ -371,6 +408,22 @@ impl Renderer {
                             .icons
                             .get(surface)
                             .filter(|(cached, _)| cached == serial && rect.overlaps(clip))
+                        {
+                            frame.draw(
+                                texture,
+                                (0., 0., texture.width as f32, texture.height as f32),
+                                (rect.x, rect.y, rect.width, rect.height),
+                                clip_box,
+                                false,
+                                1.,
+                            );
+                        }
+                    }
+                    Element::CloseGlyph { rect, colour } => {
+                        if let Some(texture) = self
+                            .close_glyphs
+                            .get(&(rect.width, rect.height, *colour))
+                            .filter(|_| rect.overlaps(clip))
                         {
                             frame.draw(
                                 texture,

@@ -1,5 +1,6 @@
 use crate::{
     geometry::Rect,
+    image::{Image, scaled},
     model::{modes::Mode, scene::FRAME_WIDTH},
 };
 use fulcrum_wire::protocol::{
@@ -150,6 +151,45 @@ impl Palette {
     }
 }
 
+/// Rasterizes the anti-aliased Close (`×`) glyph into a `width × height`
+/// premultiplied ARGB image tinted with `colour`.
+pub(crate) fn close_glyph_image(width: i32, height: i32, colour: u32) -> Image {
+    let mut image = Image::new(width, height);
+    if width <= 0 || height <= 0 {
+        return image;
+    }
+    let scale = width.min(height) as f32 / BUTTON as f32;
+    let half_width = 0.5 * scale;
+    let arm = (5.0 * scale - half_width).max(0.0);
+    let cx = width as f32 * 0.5;
+    let cy = height as f32 * 0.5;
+    for y in 0..height {
+        let py = y as f32 + 0.5;
+        let row = y as usize * width as usize;
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let d1 = segment_distance(px, py, cx - arm, cy - arm, cx + arm, cy + arm);
+            let d2 = segment_distance(px, py, cx + arm, cy - arm, cx - arm, cy + arm);
+            let coverage = (0.5 - (d1.min(d2) - half_width)).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                image.pixels[row + x as usize] = scaled(colour, coverage);
+            }
+        }
+    }
+    image
+}
+
+fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq > 0.0 {
+        (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +215,33 @@ mod tests {
         assert_eq!(studio.surface, 0xff21_2121);
         assert_eq!(studio.ink, 0xffe5_e5e5);
         assert_eq!(studio.hover, 0xff3d_3d3d);
+    }
+
+    #[test]
+    fn close_glyph_is_symmetric_and_anti_aliased_across_scales() {
+        assert_eq!(close_glyph_image(0, 20, 0xffff_ffff).pixels.len(), 0);
+        for side in [20, 25, 30, 40, 60] {
+            let glyph = close_glyph_image(side, side, 0xffe5_e5e5);
+            let mut has_aa = false;
+            for y in 0..side {
+                for x in 0..side {
+                    let p = glyph.pixel(x, y).unwrap();
+                    assert_eq!(p, glyph.pixel(side - 1 - x, y).unwrap(), "h-sym at {side}: ({x},{y})");
+                    assert_eq!(p, glyph.pixel(x, side - 1 - y).unwrap(), "v-sym at {side}: ({x},{y})");
+                    assert_eq!(p, glyph.pixel(y, x).unwrap(), "diag-sym at {side}: ({x},{y})");
+                    let alpha = p >> 24;
+                    if alpha > 0 && alpha < 255 {
+                        has_aa = true;
+                    }
+                }
+            }
+            assert!(has_aa, "expected anti-aliased edge pixels at size {side}");
+            assert_eq!(
+                glyph.pixel(side / 2, side / 2).unwrap() >> 24,
+                255,
+                "opaque center at {side}"
+            );
+            assert_eq!(glyph.pixel(1, 1), Some(0), "clean outer margin at {side}");
+        }
     }
 }

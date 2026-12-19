@@ -444,6 +444,34 @@ fn frame_controls_use_the_clients_normal_close_and_restore_the_floating_geometry
 }
 
 #[test]
+fn clicking_close_on_the_popped_out_agent_window_sends_xdg_close() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    let window = shell
+        .open_toplevel("Agent", crowbar_compositor::agent::AGENT_APP_ID, (200, 100), COLOUR)
+        .unwrap();
+    let rect = rect(&compositor);
+    compositor.click(rect.x + rect.width - 20, rect.y - 15);
+    shell.roundtrip().unwrap();
+    assert!(
+        shell.take_event(window.toplevel, "close").is_some(),
+        "clicking Close on the popped-out Agent window must send xdg_toplevel.close"
+    );
+    control.send(r#"{"op":"snapshot"}"#);
+    loop {
+        let message = control.message();
+        assert_ne!(
+            message, r#"{"event":"put_agent_away"}"#,
+            "clicking Close on the popped-out Agent window must not emit put_agent_away"
+        );
+        if message.starts_with(r#"{"reply":"#) {
+            break;
+        }
+    }
+}
+
+#[test]
 fn dragging_the_tile_seam_resizes_both_clients_and_keeps_them_tiled() {
     let compositor = Compositor::start();
     let (mut left, a) = window(&compositor);

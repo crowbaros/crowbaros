@@ -2588,9 +2588,9 @@ impl AgentSurface {
         });
     }
 
-    /// Puts the surface away. The keyboard goes back to the window that had
-    /// it, if the surface holds it. A working turn keeps going behind it.
-    pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tears down the surface's tracked state and cached images before its
+    /// GPUI window closes.
+    pub(crate) fn prepare_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_place(Some(window), cx);
         self.remember_list(Some(window), cx);
         log::info!("SHELL agent-surface up=false");
@@ -2599,11 +2599,19 @@ impl AgentSurface {
             cx.drop_image(old, Some(window));
         }
         let effects = self.model.update(cx, |m, _| {
-            m.agent_window = None;
+            if m.agent_window == Some(window.window_handle()) {
+                m.agent_window = None;
+            }
             m.agent.handle_intent(AgentIntent::DrawerClosed)
         });
-        window.remove_window();
         self.apply_effects(effects, Some(window), cx);
+    }
+
+    /// Puts the surface away. The keyboard goes back to the window that had
+    /// it, if the surface holds it. A working turn keeps going behind it.
+    pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_put_away(window, cx);
+        window.remove_window();
     }
 }
 

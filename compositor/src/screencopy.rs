@@ -222,6 +222,7 @@ impl State {
             | Element::Ask { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
+            | Element::CloseGlyph { rect, .. }
             | Element::AgentPointer { rect, .. }) = element;
             *rect = rect.translated(-crop.x, -crop.y);
         }
