@@ -733,7 +733,7 @@ fn bounded_pdf_tool(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
@@ -955,7 +955,7 @@ mod tests {
         fixture_with_sizes(&[300])
     }
 
-    fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
+    pub(crate) fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let stream = "BT /F1 20 Tf 40 240 Td (Hello Viewer) Tj ET";
         let kids = (0..sizes.len())
@@ -2443,7 +2443,9 @@ mod tests {
             });
             cx.simulate_keystrokes("ctrl-shift-d");
             cx.run_until_parked();
-            cx.update(|_, cx| assert!(viewer.read(cx).comparing));
+            cx.update(|_, cx| assert!(viewer.read(cx).lightbox.is_some()));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
         }
     }
 

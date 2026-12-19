@@ -61,7 +61,7 @@ pub(crate) struct Markup {
 }
 
 impl Raster {
-    fn pixels(&self) -> Result<RgbaImage, String> {
+    pub(crate) fn pixels(&self) -> Result<RgbaImage, String> {
         image_document::check_dimensions(self.width, self.height)?;
         let mut rgba = self.image.as_bytes(0).ok_or("No image is visible.")?.to_vec();
         for pixel in rgba.as_chunks_mut::<4>().0 {
@@ -135,6 +135,9 @@ fn visual_quote(mut request: QuoteRequest, picture: Picture) -> Result<QuoteRequ
 
 impl Viewer {
     pub(crate) fn visible_raster(&self) -> Option<&Raster> {
+        if let Some(session) = &self.lightbox {
+            return Some(&session.selected().raster);
+        }
         match self.document.as_ref()? {
             Document::Pdf(_) => self.pages.get(&self.page),
             Document::Image(..) => self.raster.as_ref(),
@@ -143,6 +146,9 @@ impl Viewer {
     }
 
     fn visual_source(&self) -> Result<QuoteRequest, String> {
+        if let Some(session) = &self.lightbox {
+            return session.request();
+        }
         if let Some(Document::Media(media)) = &self.document {
             return media.request(self.path.as_deref());
         }
@@ -197,7 +203,9 @@ impl Viewer {
         if self.busy || self.prompt.is_some() || self.markup.is_some() {
             return;
         }
-        let frame = if let Some(Document::Media(media)) = &self.document {
+        let frame = if self.lightbox.is_none()
+            && let Some(Document::Media(media)) = &self.document
+        {
             let Some(frame) = media.frame() else {
                 self.report("Audio has no video frame to mark up.", cx);
                 cx.notify();
@@ -319,7 +327,19 @@ impl Viewer {
             cx.notify();
             return;
         } else if !m.edited() {
-            self.quote_visible(cx);
+            if let Some(session) = &self.lightbox {
+                session.ask(cx);
+            } else if matches!(self.document, Some(Document::Media(_))) {
+                quote::offer(
+                    m.request.clone(),
+                    QuoteOffer::Frame,
+                    move || quote::png(&picture.source, "Video frame"),
+                    cx,
+                    |s, error| s.status = error,
+                );
+            } else {
+                self.quote_visible(cx);
+            }
             return;
         }
         let request = m.request.clone();
@@ -386,16 +406,22 @@ impl Viewer {
         if self.busy || self.prompt.is_some() {
             return;
         }
-        let Some(path) = self.path.as_deref().or_else(|| {
-            let QuoteRequest::Submit { metadata, .. } = &self.markup.as_ref()?.request;
-            metadata.file_path.as_deref().map(Path::new)
-        }) else {
+        let Some(path) = self
+            .lightbox
+            .as_ref()
+            .map(|session| session.selected().path.as_path())
+            .or(self.path.as_deref())
+            .or_else(|| {
+                let QuoteRequest::Submit { metadata, .. } = &self.markup.as_ref()?.request;
+                metadata.file_path.as_deref().map(Path::new)
+            })
+        else {
             return;
         };
         let Some(dir) = path.parent() else { return };
         let raster = self.visible_raster().cloned();
         let frame = match &self.document {
-            Some(Document::Media(media)) => media.frame(),
+            Some(Document::Media(media)) if self.lightbox.is_none() => media.frame(),
             _ => None,
         };
         if self

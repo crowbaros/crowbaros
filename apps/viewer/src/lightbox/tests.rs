@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use gpui::{Role, TestAppContext, VisualTestContext, point};
+use proptest::prelude::*;
+
+fn photo(root: &Path, name: &str, color: u8) -> PathBuf {
+    let path = root.join(name);
+    image::RgbaImage::from_pixel(120, 90, image::Rgba([color, 64, 80, 255]))
+        .save(&path)
+        .unwrap();
+    path
+}
+
+fn center(win: &mut VisualTestContext, role: Role, label: &str) -> Point<Pixels> {
+    let scale = win.update(|w, _| w.scale_factor());
+    crowbar_ui::assert_window_tree(win)
+        .find(role, label)
+        .unwrap_or_else(|| panic!("Missing {label}"))
+        .center_logical(scale)
+        .unwrap()
+}
+
+#[test]
+fn comparison_options_preserve_order_and_bound_inputs() {
+    for (name, mode) in [
+        ("side-by-side", Mode::Side),
+        ("onion", Mode::Onion),
+        ("grid", Mode::Grid),
+        ("swipe", Mode::Swipe),
+    ] {
+        let launch = Launch::parse(
+            ["file:///work/A%20B", "C", "--mode", name, "--thread", "id"]
+                .into_iter()
+                .map(Into::into),
+        )
+        .unwrap();
+        assert!(
+            matches!(&launch.inputs[..], [Input::File(a, None), Input::File(b, None)]
+                if a == Path::new("/work/A B") && b == Path::new("C"))
+        );
+        assert_eq!(launch.mode, mode);
+        assert_eq!(launch.destination.unwrap().thread, "id");
+    }
+    for args in [
+        "a",
+        "a b --mode no",
+        "a b --thread",
+        "a --page 0 b",
+        "https://example.org b",
+        "a b --mode grid --mode onion",
+        "a b --thread x --thread y",
+        "--page 2 a b",
+    ] {
+        assert!(
+            Launch::parse(args.split_whitespace().map(Into::into)).is_err(),
+            "{args}"
+        );
+    }
+    assert!(Launch::parse(std::iter::repeat_n("x".into(), source::LIMIT + 1)).is_err());
+}
+
+proptest! {
+    #[test]
+    fn every_review_keeps_one_valid_pair_and_never_rejects_the_winner(
+        count in 2usize..=source::LIMIT, actions in prop::collection::vec((0u8..10,0usize..128),1..200)
+    ) {
+        let item = Item {
+            path: "/work/one".into(),
+            raster: Raster::new(1, 1, vec![0; 4]).unwrap(),
+            position: None,
+            revision: None,
+            rejected: false,
+        };
+        let mut state = Lightbox::new(vec![item; count], Mode::Side, None);
+        for (op, n) in actions {
+            state.apply(match op {
+                0 => Command::Pick,
+                1 => Command::Reject,
+                2 => Command::Mode(Mode::Onion),
+                3 => Command::Mode(Mode::Swipe),
+                4 => Command::Blink,
+                5 => Command::Adjust(n as f32 - 64.),
+                6 => Command::Zoom(n as f32 / 10.),
+                _ => Command::Select(n)
+            });
+            prop_assert!(state.selected < count && (1..count).contains(&state.peer));
+            prop_assert!(state.selected == 0 || state.selected == state.peer);
+            prop_assert!(state.winner.is_none_or(|i| !state.items[i].rejected));
+            prop_assert!((0.0..=1.).contains(&state.fraction()));
+            prop_assert!((1.0..=16.).contains(&state.zoom));
+        }
+    }
+}
+
+#[gpui::test]
+fn files_picker_zoom_drag_blink_and_grid_work_in_both_palettes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "a.png", 10);
+    let second = photo(dir.path(), "b.png", 20);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+    win.simulate_resize(size(px(720.), px(480.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|options| {
+        assert!(options.multiple && options.files && !options.directories);
+        Some(vec![second.clone()])
+    });
+    win.run_until_parked();
+    for theme in [
+        crowbar_theme::builtin::nullkeel_light(),
+        crowbar_theme::builtin::nullkeel_dark(),
+    ] {
+        viewer.update(win, |v, cx| {
+            v.palette = UiPalette::from_theme(&theme);
+            cx.notify();
+        });
+        win.simulate_keystrokes("1 ctrl-0 ctrl-= shift-right");
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            let session = v.lightbox.as_ref().unwrap();
+            assert_eq!(session.mode, Mode::Side);
+            assert!((session.zoom - 1.25).abs() < f32::EPSILON);
+            assert_eq!(session.pan.x, px(32.));
+        });
+        let start = center(win, Role::Image, "1 · a.png");
+        let end = start - point(px(12.), px(4.));
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            assert_eq!(v.lightbox.as_ref().unwrap().pan, point(px(20.), px(-4.)));
+        });
+        let swipe = center(win, Role::Button, "Swipe");
+        win.simulate_click(swipe, Default::default());
+        win.run_until_parked();
+        let at = center(win, Role::Slider, "Swipe divider");
+        let to = point(px(168.), at.y);
+        win.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            assert!((v.lightbox.as_ref().unwrap().curtain - 160. / 704.).abs() < 0.01);
+        });
+        win.simulate_keystrokes("3");
+        win.run_until_parked();
+        let at = center(win, Role::Slider, "Overlay opacity");
+        win.simulate_click(point(px(536.), at.y), Default::default());
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            assert!((v.lightbox.as_ref().unwrap().opacity - 0.75).abs() < 0.01);
+        });
+        win.simulate_keystrokes("space");
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| assert_eq!(v.lightbox.as_ref().unwrap().blink, Some(1)));
+        win.simulate_keystrokes("space up 4 right p");
+        win.run_until_parked();
+        for name in [
+            "Pin as wallpaper",
+            "Theme Studio",
+            "Mark up",
+            "Ask Agent",
+            "2 · Picked · b.png",
+        ] {
+            let at = center(win, Role::Button, name);
+            assert!(at.x > px(0.) && at.x < px(720.) && at.y < px(480.));
+        }
+        win.simulate_keystrokes("x left");
+        win.run_until_parked();
+        center(win, Role::Button, "2 · Rejected · b.png");
+        win.simulate_keystrokes("right x left");
+    }
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        assert!(v.lightbox.is_none() && v.path.as_ref() == Some(&first));
+    });
+}
+
+#[gpui::test]
+fn a_live_comparison_keeps_both_images_after_the_source_disappears(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = photo(dir.path(), "draft.png", 12);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+    win.run_until_parked();
+    std::fs::remove_file(path).unwrap();
+    let old = Raster::new(1, 1, vec![255, 0, 0, 255]).unwrap();
+    viewer.update(win, |s, cx| {
+        s.previous = Some(old.clone());
+        cx.notify();
+    });
+    win.run_until_parked();
+    let pill = center(win, Role::Button, "Updated · Compare");
+    win.simulate_click(pill, Default::default());
+    win.run_until_parked();
+    viewer.read_with(win, |s, _| {
+        let session = s.lightbox.as_ref().unwrap();
+        assert_eq!(session.mode, Mode::Swipe);
+        assert!(Arc::ptr_eq(&old.image, &session.items[0].raster.image));
+        assert!(Arc::ptr_eq(
+            &s.raster.as_ref().unwrap().image,
+            &session.items[1].raster.image
+        ));
+        let QuoteRequest::Submit { text, .. } = session.request().unwrap();
+        assert!(text.unwrap().contains("Previous"));
+    });
+    win.simulate_keystrokes("p ctrl-shift-p");
+    win.run_until_parked();
+    assert!(win.did_prompt_for_new_path());
+    win.simulate_new_path_selection(|_| None);
+    win.run_until_parked();
+    let saved = dir.path().join("prior.png");
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    win.simulate_new_path_selection(|_| Some(saved.clone()));
+    win.run_until_parked();
+    assert_eq!(image::open(saved).unwrap().to_rgba8(), old.pixels().unwrap());
+}
+
+#[gpui::test]
+fn a_mixed_launch_preserves_pdf_page_and_exact_frame_provenance(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let image = photo(dir.path(), "photo.png", 32);
+    let pdf = pdf_document::tests::fixture_with_sizes(&[300, 400]);
+    let video = media::tests::fixture(dir.path(), "mp4");
+    let args = [
+        image.to_str().unwrap(),
+        pdf.path().to_str().unwrap(),
+        "--page",
+        "2",
+        video.to_str().unwrap(),
+        "--at-ms",
+        "1500",
+        "--thread",
+        "origin",
+        "--mode",
+        "grid",
+    ];
+    let launch = Launch::parse(args.into_iter().map(Into::into)).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        let mut v = Viewer::new(None, w, cx);
+        open(&mut v, launch, cx);
+        v
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("right");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let s = v.lightbox.as_ref().unwrap_or_else(|| panic!("{}", v.status));
+        let QuoteRequest::Submit { metadata, images, .. } = s.request().unwrap();
+        assert_eq!(metadata.page, Some(2));
+        assert!(images.is_empty());
+    });
+    win.simulate_keystrokes("right 1 2 3 4 p");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let s = v.lightbox.as_ref().unwrap();
+        let QuoteRequest::Submit {
+            metadata,
+            destination,
+            images,
+            text,
+        } = s.request().unwrap();
+        assert!(images.is_empty() && text.unwrap().contains("Picked variant 3"));
+        assert_eq!(destination.unwrap().thread, "origin");
+        assert_eq!(metadata.timestamp_ms, Some(1500));
+        assert_eq!(metadata.file_path.as_deref(), video.to_str());
+        let pixels = s.selected().raster.pixels().unwrap();
+        assert!(pixels[(20, 20)][2] > 230);
+        assert!(!s.image_winner());
+    });
+}
+
+#[gpui::test]
+fn holding_a_page_compares_two_views_of_the_same_pdf(cx: &mut TestAppContext) {
+    let pdf = pdf_document::tests::fixture_with_sizes(&[300, 400]);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(pdf.path().to_path_buf()), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-b");
+    win.run_until_parked();
+    win.simulate_keystrokes("right");
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.run_until_parked();
+    assert!(!win.did_prompt_for_paths());
+    for page in 1..=2 {
+        viewer.read_with(win, |v, _| {
+            assert!(v.held.is_none());
+            let session = v.lightbox.as_ref().unwrap();
+            let QuoteRequest::Submit { metadata, .. } = session.request().unwrap();
+            assert_eq!(metadata.page, Some(page));
+            assert!(Arc::ptr_eq(
+                &session.selected().raster.image,
+                &v.pages[&(page as usize - 1)].image
+            ));
+        });
+        win.simulate_keystrokes("right");
+    }
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| assert_eq!(v.page, 1));
+}
+
+#[gpui::test]
+fn the_largest_grid_keeps_every_variant_selectable_and_failed_loading_is_transactional(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = (0..source::LIMIT)
+        .map(|i| photo(dir.path(), &format!("Draft {i}.png"), i as u8))
+        .collect::<Vec<_>>();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(paths[0].clone()), w, cx));
+    win.simulate_resize(size(px(720.), px(480.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(vec![paths[1].clone(), dir.path().join("missing.png")]));
+    win.run_until_parked();
+    viewer.read_with(win, |s, _| {
+        assert!(s.lightbox.is_none() && s.status.contains("Item 3"));
+        assert_eq!(s.path.as_ref(), Some(&paths[0]));
+    });
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(paths[1..].to_vec()));
+    win.run_until_parked();
+    for i in 0..paths.len() {
+        let pos = center(win, Role::Image, &format!("{} · Draft {i}.png", i + 1));
+        assert!(pos.x > px(0.) && pos.x < px(720.) && pos.y > px(0.) && pos.y < px(480.));
+        win.simulate_click(pos, Default::default());
+        win.run_until_parked();
+        viewer.read_with(win, |s, _| {
+            let session = s.lightbox.as_ref().unwrap();
+            assert_eq!(session.mode, Mode::Grid);
+            assert_eq!(session.selected, i);
+            assert_eq!(session.selected().raster.pixels().unwrap()[(0, 0)][0], i as u8);
+        });
+    }
+}

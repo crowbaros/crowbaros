@@ -57,13 +57,14 @@ pub(crate) struct Viewer {
     collection: Collection,
     pub(crate) grid: grid::Grid,
     pub(crate) previous: Option<Raster>,
-    pub(crate) comparing: bool,
     watch: Option<crowbar_fs::dir_watcher::WatchHandle>,
     target: Option<FileTarget>,
     pub(crate) trash: trash::Trash,
     pending_reload: bool,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
+    pub(crate) lightbox: Option<lightbox::Lightbox>,
+    pub(crate) held: Option<lightbox::Item>,
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
@@ -146,12 +147,13 @@ impl Viewer {
             collection: Collection::default(),
             grid: grid::Grid::default(),
             previous: None,
-            comparing: false,
             watch: None,
             target: None,
             trash: trash::Trash::default(),
             document: None,
             raster: None,
+            lightbox: None,
+            held: None,
             markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
@@ -272,14 +274,18 @@ impl Viewer {
         self.reset_tiles();
     }
     pub(crate) fn can_change_file(&self) -> bool {
-        !self.busy && !self.sheet && self.prompt.is_none() && self.markup.is_none() && !self.fill.protects_document()
+        !self.busy
+            && !self.sheet
+            && self.prompt.is_none()
+            && self.markup.is_none()
+            && self.lightbox.is_none()
+            && !self.fill.protects_document()
     }
 
     pub(crate) fn dismiss_previous(&mut self) {
         if let Some(previous) = self.previous.take() {
             self.retired.push(previous.image);
         }
-        self.comparing = false;
     }
 
     fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {

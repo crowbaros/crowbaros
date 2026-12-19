@@ -90,7 +90,7 @@ impl Media {
         !self.stopped && (self.ended() || !self.latest.state.paused)
     }
 
-    fn position(&self) -> u64 {
+    pub(crate) fn position(&self) -> u64 {
         self.latest.state.position.and_then(milliseconds).unwrap_or_default()
     }
 

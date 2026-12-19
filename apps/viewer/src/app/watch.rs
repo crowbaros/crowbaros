@@ -284,7 +284,7 @@ mod tests {
         cx.run_until_parked();
         let second = cx.update(|_, cx| {
             let s = viewer.read(cx);
-            assert!(s.comparing);
+            assert!(s.lightbox.is_some());
             assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().image));
             assert_eq!(s.view, state);
             let r = s.raster.as_ref().unwrap();
@@ -293,13 +293,20 @@ mod tests {
         });
         tx.try_send(()).unwrap();
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(viewer.read(cx).comparing));
+        cx.update(|_, cx| assert!(viewer.read(cx).lightbox.is_some()));
         image::RgbaImage::new(11, 8).save(&path).unwrap();
         cx.update(|_, cx| viewer.update(cx, Viewer::reload_current));
         cx.run_until_parked();
         cx.update(|_, cx| {
             let s = viewer.read(cx);
-            assert!(!s.comparing);
+            assert!(s.lightbox.is_some() && s.pending_reload);
+            assert!(Arc::ptr_eq(&second, &s.raster.as_ref().unwrap().image));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.lightbox.is_none());
             assert!(Arc::ptr_eq(&second, &s.previous.as_ref().unwrap().image));
         });
         cx.simulate_keystrokes("escape");

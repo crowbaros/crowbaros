@@ -171,6 +171,9 @@ impl Render for Viewer {
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
         }
+        if let Some(session) = &self.lightbox {
+            return session.render(self, w, cx);
+        }
         if self.grid.visible {
             return self.render_grid(w, cx).into_any_element();
         }
@@ -199,8 +202,6 @@ impl Render for Viewer {
         }
         let content: AnyElement = if let Some(Document::Media(media)) = &self.document {
             media_view::surface(self, media, w, cx)
-        } else if let Some(comparison) = self.comparison() {
-            comparison
         } else if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
             let (width, height) = self.pdf_layout();
@@ -908,7 +909,11 @@ impl Render for Viewer {
                             .rounded(px(8.))
                             .when(!self.busy, |b| b.on_click(cx.listener(|s, _, w, cx| s.choose(w, cx)))),
                         )
-                        .child(crowbar_ui::compact::keycap("Ctrl+O", p)),
+                        .child(crowbar_ui::compact::keycap("Ctrl+O", p))
+                        .child(
+                            self.button("compare", "Compare…", Compare, !self.busy, w)
+                                .aria_keyshortcuts("Control+D"),
+                        ),
                 )
                 .into_any_element()
         };
@@ -1040,6 +1045,12 @@ impl Render for Viewer {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
+            .on_action(cx.listener(|s, _: &Compare, w, cx| lightbox::choose(s, w, cx)))
+            .on_action(cx.listener(|s, _: &Hold, _, cx| lightbox::hold(s, cx)))
+            .on_action(cx.listener(|s, _: &ComparePrevious, w, cx| {
+                s.focus.focus(w, cx);
+                lightbox::previous(s, cx);
+            }))
             .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|s, _: &SmallPrevious, _, cx| media_view::seek_relative(s, -1000, cx)))
             .on_action(cx.listener(|s, _: &SmallNext, _, cx| media_view::seek_relative(s, 1000, cx)))
@@ -1066,7 +1077,6 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))
             .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete_current(cx)))
             .on_action(cx.listener(|s, _: &Undo, _, cx| s.undo_delete(cx)))
-            .on_action(cx.listener(|s, _: &ComparePrevious, _, cx| s.toggle_compare(cx)))
             .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
             .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
@@ -1317,6 +1327,27 @@ impl Render for Viewer {
                                 && !self.busy
                                 && self.prompt.is_none();
                             footer
+                                .child(
+                                    self.button(
+                                        "hold",
+                                        if self.held.is_some() { "Release" } else { "Hold" },
+                                        Hold,
+                                        ready,
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Control+Shift+B")
+                                    .aria_description("Hold this image, page or frame for comparison"),
+                                )
+                                .child(
+                                    self.button(
+                                        "compare",
+                                        if self.held.is_some() { "Compare" } else { "Compare…" },
+                                        Compare,
+                                        ready,
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Control+D"),
+                                )
                                 .child(
                                     self.button("mark-up", "Mark up", MarkUp, ready, w)
                                         .aria_keyshortcuts("Control+E"),
