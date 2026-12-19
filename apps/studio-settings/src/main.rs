@@ -298,6 +298,21 @@ impl Settings {
         }
     }
 
+    pub(crate) fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pages.any_save_busy() {
+            return false;
+        }
+        if !self.pages.displays.revert_pending_mode_sync() {
+            self.close_guard.keep_editing();
+            self.page = PageId::Displays;
+            self.pages.displays.focus_revert(window, cx);
+            cx.notify();
+            return false;
+        }
+        cx.quit();
+        true
+    }
+
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
             return;
@@ -719,10 +734,8 @@ impl Render for Settings {
                     },
                     window,
                     cx,
-                    |this, _, cx| {
-                        if !this.pages.any_save_busy() {
-                            cx.quit();
-                        }
+                    |this, w, cx| {
+                        this.discard_and_close(w, cx);
                     },
                 ),
             )

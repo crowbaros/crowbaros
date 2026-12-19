@@ -526,4 +526,27 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     assert!(flaky.saw_slower_applied.load(Ordering::SeqCst));
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
     assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
+
+    click_control(cx, Role::Tab, "Appearance");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    click_control(cx, Role::Tab, "Displays");
+    flaky.reject_revert.store(true, Ordering::SeqCst);
+    click_control(cx, Role::Button, initial);
+    click_control(cx, Role::RadioButton, slower);
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    let prompted = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
+    assert!(!prompted);
+    cx.run_until_parked();
+    visible(cx, Role::Button, "Discard & close");
+    click_control(cx, Role::Button, "Discard & close");
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    visible(cx, Role::Button, "Revert");
+    focused(cx, Role::Button, "Revert");
+    flaky.reject_revert.store(false, Ordering::SeqCst);
+    let prompted_again = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
+    assert!(!prompted_again);
+    cx.run_until_parked();
+    let discarded = cx.update(|window, cx| view.update(cx, |this, cx| this.discard_and_close(window, cx)));
+    assert!(discarded);
+    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
 }
