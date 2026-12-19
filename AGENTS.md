@@ -27,6 +27,11 @@ sides hold.
 - When changing what Lever gives the Agent, follow the
   [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
   They apply to prompts, shipped skills, tools and delegated work.
+- When working on UI or design elements, follow the
+  [design system](DESIGN.md) and the [craft guide](docs/design-craft.md).
+  `DESIGN.md` takes precedence where CrowbarOS defines specific tokens,
+  layout, or component rules; the craft guide sets the defaults everywhere
+  else.
 
 ## Check UI/UX changes
 
