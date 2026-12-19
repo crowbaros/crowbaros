@@ -281,7 +281,7 @@ impl State {
     fn finish_commit(&mut self, id: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
-        self.layer_committed(root, id == root && detached)?;
+        self.layer_committed(id, detached)?;
         // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);
         self.queue_redraw_for(id);

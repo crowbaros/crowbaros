@@ -329,9 +329,13 @@ fn a_preloaded_launcher_gets_a_new_configure_after_explicitly_detaching_before_i
     shell.request(surface, wl_surface::Request::Commit).unwrap();
     shell.roundtrip().unwrap();
     assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
-    shell.show(surface, None).unwrap();
-    shell.roundtrip().unwrap();
-    assert!(!shell.layer_sizes.contains_key(&layer.0));
+    let child = shell.create_surface().unwrap();
+    shell.subsurface(child, surface).unwrap();
+    for id in [surface, surface, child] {
+        shell.show(id, None).unwrap();
+        shell.roundtrip().unwrap();
+        assert!(!shell.layer_sizes.contains_key(&layer.0));
+    }
 
     shell
         .request(
@@ -352,7 +356,10 @@ fn a_preloaded_launcher_gets_a_new_configure_after_explicitly_detaching_before_i
         .unwrap();
     shell.request(surface, wl_surface::Request::Commit).unwrap();
     shell.roundtrip().unwrap();
-    assert_eq!(shell.layer_sizes.get(&layer.0), Some(&(200, 100)));
+    assert_eq!(shell.layer_sizes.remove(&layer.0), Some((200, 100)));
+    shell.show(child, None).unwrap();
+    shell.roundtrip().unwrap();
+    assert!(!shell.layer_sizes.contains_key(&layer.0));
     let buffer = shell.shm_buffer((200, 100), 0xff20_4060).unwrap();
     shell.show(surface, Some(&buffer)).unwrap();
     shell.roundtrip().unwrap();

@@ -226,7 +226,7 @@ impl State {
     }
 
     /// After a commit on a layer surface: the placement becomes current,
-    /// the output is arranged again, and the first commit is configured.
+    /// the output is arranged again, and the initial commit after setup or unmapping gets a configure.
     pub(crate) fn layer_committed(&mut self, surface: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
         let has_buffer = self
             .surface(surface)
