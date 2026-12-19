@@ -29,6 +29,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
+| [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Seven `viewer-*.png` frames, image dimensions, PDF matches and copied text |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
@@ -520,6 +521,18 @@ Taking a folder away uses a rename in the guest. This exercises a
 missing path and its return without unplugging a physical drive.
 Pair the run with Lever’s in-process `history::moves` tests for queued
 work, limits, held waits, shared folders and transaction rollback.
+
+### Review a Screenshot change
+
+Run `lab/void/desktop_check.py --only screenshot`. In both Dark and Light,
+compare the selected rectangle over Calculator with the saved region.
+Undo and redo a redaction, then check the editor and the saved PNG for the
+same opaque patch. Look at the window and display captures for the right
+edges and for any controls that slipped into the output.
+
+The check compares each saved PNG with the clipboard, checks its dimensions
+and waits for focus to return to Calculator. Cancel and Edit first must leave
+the screenshot folder alone.
 
 ### Review an Editor change
 

@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MIT
-mod band;
-mod document;
 mod editor;
 mod input;
-mod lettering;
 mod menu;
 mod notice;
 mod picker;
-mod raster;
 mod view;
 
 #[cfg(test)]
@@ -26,7 +22,7 @@ use crate::{
     ui::{CAPTURE_LAYER, layer},
 };
 
-use document::Document;
+use crowbar_markup::Document;
 use editor::Editor;
 pub(crate) use notice::close_notice;
 use notice::{Saved, notice};
@@ -301,7 +297,11 @@ impl Overlay {
         self.error = None;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let document = Document::new(frozen.pixels(selection).context("Empty selection")?, scale);
+            let document = Document::new(
+                frozen.pixels(selection).context("Empty selection")?,
+                scale,
+                editor::FONT,
+            );
             let image = annotate
                 .then(|| preview((*document.picture.source).clone()))
                 .transpose()?;
@@ -359,7 +359,12 @@ impl Overlay {
                 && let Some((pixels, scale)) = selection
             {
                 cx.background_executor()
-                    .spawn(async move { Some((preview((*pixels).clone()).ok()?, Document::new(pixels, scale))) })
+                    .spawn(async move {
+                        Some((
+                            preview((*pixels).clone()).ok()?,
+                            Document::new(pixels, scale, editor::FONT),
+                        ))
+                    })
                     .await
             } else {
                 None
@@ -437,10 +442,7 @@ impl Overlay {
 }
 
 fn coords(target: &Target, p: Point<Pixels>, w: &Window) -> (f64, f64) {
-    let size = input::window_size(w);
-    let logical = |value: Pixels, extent: f32, output: i32| {
-        let output = f64::from(output);
-        (f64::from(f32::from(value)) * output / f64::from(extent.max(1.))).clamp(0., output)
-    };
-    (logical(p.x, size.x, target.width), logical(p.y, size.y, target.height))
+    target
+        .lasso_view(input::window_size(w))
+        .logical(crowbar_markup::Point::from_xy(p.x.into(), p.y.into()))
 }

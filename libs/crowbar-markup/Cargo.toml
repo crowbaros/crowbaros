@@ -1,0 +1,21 @@
+[package]
+name = "crowbar-markup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+description = "Headless raster markup, editing gestures and region selection for CrowbarOS"
+
+[dependencies]
+anyhow = { workspace = true }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+crowbar-theme = { path = "../crowbar-theme" }
+image = { workspace = true }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -62,7 +62,7 @@ impl Choice {
                     .aria_toggled(current.into())
                     .aria_keyshortcuts(key)
                     .child(p.icon(
-                        tool.icon(editor),
+                        super::edit::tool_icon(tool, editor),
                         if current { p.on_accent } else { p.text },
                         if labels { 18. } else { 15. },
                     ))
@@ -115,7 +115,7 @@ impl Overlay {
             let mut line = div().flex().items_center().gap(px(3.)).w_full();
             for choice in row {
                 if choice == Choice::Size(true) {
-                    line = line.child(div().w(px(78.)).text_center().child(editor.size_label()));
+                    line = line.child(div().w(px(78.)).text_center().child(super::edit::size_label(editor)));
                 }
                 let height = if labels && matches!(choice, Choice::Tool(_)) {
                     46.

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: MIT
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use image::{GenericImageView, RgbaImage};
+use anyhow::{Context, Result, ensure};
+use image::{GenericImageView, Pixel, RgbaImage};
 use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Rect, Stroke, Transform,
 };
 
 use super::document::{Arrow, Mark, Picture, Shape, Spotlight, between};
-use super::lettering::{font_size, lettering};
+use super::lettering::{Font, font_size};
 
 impl Picture {
-    pub(super) fn render(&self) -> Result<Arc<RgbaImage>> {
+    pub fn render(&self) -> Result<Arc<RgbaImage>> {
         let c = self.crop;
+        let extent = self.extent();
+        ensure!(c.fits_inside(extent.width, extent.height), "Crop outside the image");
         let mut image = if let Some(grid) = &self.grid {
             Arc::new(grid.pixels(&self.source, c))
         } else if self.source.dimensions() == (c.width, c.height) {
@@ -23,9 +25,13 @@ impl Picture {
         if self.layers.is_empty() {
             return Ok(image);
         }
-        let canvas = Arc::make_mut(&mut image);
+        let mut overlay = image
+            .pixels()
+            .any(|p| p[3] != 255)
+            .then(|| RgbaImage::new(c.width, c.height));
+        let canvas = overlay.as_mut().unwrap_or_else(|| Arc::make_mut(&mut image));
         let mut pixmap =
-            PixmapMut::from_bytes(canvas.as_mut(), c.width, c.height).context("Invalid screenshot dimensions")?;
+            PixmapMut::from_bytes(canvas.as_mut(), c.width, c.height).context("Invalid image dimensions")?;
         let offset = Point::from_xy(c.x as f32, c.y as f32);
         if self
             .layers
@@ -48,16 +54,26 @@ impl Picture {
         }
         for mark in &self.layers {
             if mark.drawable() {
-                draw(&mut pixmap, mark, offset)?;
+                draw(&mut pixmap, mark, offset, self.font)?;
             }
         }
-        if self.grid.is_some() {
-            for pixel in canvas.pixels_mut().filter(|p| p[3] != 255 && p[3] != 0) {
-                let alpha = u32::from(pixel[3]);
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+        if let Some(mut overlay) = overlay {
+            for (ink, &original) in overlay.pixels_mut().zip(image.pixels()) {
+                match ink[3] {
+                    0 => *ink = original,
+                    255 => {}
+                    alpha => {
+                        let alpha = u32::from(alpha);
+                        for channel in &mut ink.0[..3] {
+                            *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                        }
+                        let mut blended = original;
+                        blended.blend(ink);
+                        *ink = blended;
+                    }
                 }
             }
+            return Ok(Arc::new(overlay));
         }
         Ok(image)
     }
@@ -105,7 +121,7 @@ fn arrow_head(canvas: &mut PixmapMut<'_>, from: Point, tip: Point, ink: &Paint<'
     }
 }
 
-fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
+fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point, font: Font) -> Result<()> {
     let a = mark.start - offset;
     let b = mark.end - offset;
     let transform = Transform::identity();
@@ -190,7 +206,7 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
                 stroke(canvas, &circle, &paint(foreground, 225), 1.5);
                 let text = number.to_string();
                 let size = mark.radius() * if *number < 100 { 1.1 } else { 0.8 };
-                let glyphs = lettering(&text, size, foreground, None)?;
+                let glyphs = font.lettering(&text, size, foreground, None)?;
                 let x = a.x - glyphs.width() as f32 / 2.;
                 let y = a.y - glyphs.height() as f32 / 2.;
                 canvas.draw_pixmap(
@@ -205,7 +221,7 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
         }
         Shape::Text { text, pill, wrap } => {
             let pad = mark.width.max(3.);
-            let glyphs = lettering(
+            let glyphs = font.lettering(
                 text,
                 font_size(mark.width),
                 mark.color,

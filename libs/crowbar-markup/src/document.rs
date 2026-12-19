@@ -9,11 +9,11 @@ use image::RgbaImage;
 use tiny_skia::{Point, Rect};
 
 use super::band::{Band, Grid};
-use super::lettering::text_extent;
-use crate::capture::PixelRect;
+use super::lettering::Font;
+use crate::PixelRect;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Arrow {
+pub enum Arrow {
     #[default]
     Standard,
     Pointed,
@@ -22,7 +22,7 @@ pub(super) enum Arrow {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Spotlight {
+pub enum Spotlight {
     #[default]
     Ellipse,
     Rectangle,
@@ -30,7 +30,7 @@ pub(super) enum Spotlight {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Shape {
+pub enum Shape {
     Arrow(Arrow),
     Line,
     Pen(Arc<Vec<Point>>),
@@ -44,7 +44,7 @@ pub(super) enum Shape {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Mark {
+pub struct Mark {
     pub shape: Shape,
     pub start: Point,
     pub end: Point,
@@ -52,7 +52,7 @@ pub(super) struct Mark {
     pub width: f32,
 }
 
-pub(super) fn between(a: Point, b: Point) -> Option<Rect> {
+pub(crate) fn between(a: Point, b: Point) -> Option<Rect> {
     Rect::from_ltrb(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
 }
 
@@ -63,7 +63,7 @@ fn near_segment(p: Point, a: Point, b: Point, radius: f32) -> bool {
 }
 
 impl Mark {
-    pub(super) fn bounds(&self) -> Option<Rect> {
+    pub fn bounds(&self) -> Option<Rect> {
         match &self.shape {
             Shape::Pen(points) | Shape::Highlighter(points) => Rect::from_points(points),
             Shape::Number(_) => {
@@ -75,11 +75,11 @@ impl Mark {
         }
     }
 
-    pub(super) fn radius(&self) -> f32 {
+    pub fn radius(&self) -> f32 {
         self.width * 4.5
     }
 
-    pub(super) fn bend(&self) -> Point {
+    pub(crate) fn bend(&self) -> Point {
         let delta = self.end - self.start;
         Point::from_xy(
             self.start.x.midpoint(self.end.x) + delta.y * 0.3,
@@ -87,7 +87,7 @@ impl Mark {
         )
     }
 
-    pub(super) fn thickness(&self) -> f32 {
+    pub(crate) fn thickness(&self) -> f32 {
         if matches!(self.shape, Shape::Highlighter(_)) {
             self.width * 5.
         } else {
@@ -146,17 +146,17 @@ impl Mark {
         }
     }
 
-    pub(super) fn translate(&mut self, delta: Point) {
+    pub fn translate(&mut self, delta: Point) {
         self.transform(|p| p + delta);
     }
 
-    pub(super) fn scale(&mut self, origin: Point, factor: Point) {
+    pub fn scale(&mut self, origin: Point, factor: Point, font: Font) {
         let width = (self.width * factor.x.abs()).clamp(1., 48.);
         let ratio = width / self.width;
         match &mut self.shape {
             Shape::Text { text, wrap, .. } => {
                 let next_wrap = (*wrap * ratio).max(1.);
-                let Ok(size) = text_extent(text, width, next_wrap) else {
+                let Ok(size) = font.text_extent(text, width, next_wrap) else {
                     return;
                 };
                 let old = self.end - self.start;
@@ -197,7 +197,7 @@ impl Mark {
         }
     }
 
-    pub(super) fn set_end(&mut self, point: Point, shift: bool, center: bool) {
+    pub(crate) fn set_end(&mut self, point: Point, shift: bool, center: bool) {
         if matches!(self.shape, Shape::Number(_)) {
             return;
         }
@@ -226,7 +226,7 @@ impl Mark {
         }
     }
 
-    pub(super) fn drawable(&self) -> bool {
+    pub fn drawable(&self) -> bool {
         match self.shape {
             Shape::Pen(_) | Shape::Highlighter(_) | Shape::Number(_) => true,
             Shape::Line | Shape::Arrow(_) => self.start.distance(self.end) >= 1.,
@@ -236,18 +236,20 @@ impl Mark {
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) struct Picture {
+pub struct Picture {
     pub source: Arc<RgbaImage>,
+    pub(crate) font: Font,
     pub crop: PixelRect,
     pub layers: Vec<Mark>,
-    pub grid: Option<Arc<Grid>>,
+    pub(crate) grid: Option<Arc<Grid>>,
 }
 
 impl Picture {
-    pub(super) fn new(source: Arc<RgbaImage>) -> Self {
+    pub fn new(source: Arc<RgbaImage>, font: Font) -> Self {
         let (width, height) = source.dimensions();
         Self {
             source,
+            font,
             crop: PixelRect {
                 x: 0,
                 y: 0,
@@ -259,13 +261,13 @@ impl Picture {
         }
     }
 
-    pub(super) fn number_at(&self, point: Point, tolerance: f32) -> Option<usize> {
+    pub(crate) fn number_at(&self, point: Point, tolerance: f32) -> Option<usize> {
         self.layers
             .iter()
             .rposition(|mark| matches!(mark.shape, Shape::Number(_)) && mark.hit(point, tolerance))
     }
 
-    pub(super) fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {
+    pub fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {
         let mut interior = None;
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if !layer.hit(point, tolerance) {
@@ -279,7 +281,7 @@ impl Picture {
         interior
     }
 
-    pub(super) fn splice(&mut self, band: Band) -> bool {
+    pub(crate) fn splice(&mut self, band: Band) -> bool {
         let grid = self.grid.get_or_insert_with(|| Arc::new(Grid::new(&self.source)));
         if !Arc::make_mut(grid).splice(band, &mut self.crop) {
             return false;
@@ -288,7 +290,7 @@ impl Picture {
         true
     }
 
-    pub(super) fn next_number(&self) -> u32 {
+    pub(crate) fn next_number(&self) -> u32 {
         self.layers
             .iter()
             .filter_map(|mark| match mark.shape {
@@ -300,7 +302,7 @@ impl Picture {
             + 1
     }
 
-    pub(super) fn extent(&self) -> PixelRect {
+    pub fn extent(&self) -> PixelRect {
         let (width, height) = self
             .grid
             .as_ref()
@@ -313,7 +315,7 @@ impl Picture {
         }
     }
 
-    pub(super) fn recrop(a: Point, b: Point, crop: PixelRect) -> Option<PixelRect> {
+    pub fn recrop(a: Point, b: Point, crop: PixelRect) -> Option<PixelRect> {
         let area = between(a, b)?;
         let clipped = area.intersect(&Rect::from_xywh(
             crop.x as f32,
@@ -335,7 +337,7 @@ impl Picture {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Adjustment {
+pub(crate) enum Adjustment {
     Nudge { index: usize, delta: Point, held: bool },
     Wheel { index: usize, at: Instant },
 }
@@ -364,7 +366,7 @@ impl Adjustment {
 }
 
 #[derive(Clone)]
-pub(super) struct Document {
+pub struct Document {
     pub picture: Picture,
     pub scale: f32,
     undo: VecDeque<Picture>,
@@ -373,21 +375,21 @@ pub(super) struct Document {
 }
 
 impl Document {
-    pub(super) fn new(source: Arc<RgbaImage>, scale: f32) -> Self {
+    pub fn new(source: Arc<RgbaImage>, scale: f32, font: Font) -> Self {
         Self {
             scale,
-            picture: Picture::new(source),
+            picture: Picture::new(source, font),
             undo: VecDeque::new(),
             redo: Vec::new(),
             adjustment: None,
         }
     }
 
-    pub(super) fn finish_adjustment(&mut self) {
+    pub(crate) fn finish_adjustment(&mut self) {
         self.adjustment = None;
     }
 
-    pub(super) fn adjust(&mut self, picture: Picture, step: Adjustment) {
+    pub(crate) fn adjust(&mut self, picture: Picture, step: Adjustment) {
         if self.adjustment.is_some_and(|last| step.continues(last)) {
             self.picture = picture;
         } else {
@@ -396,7 +398,7 @@ impl Document {
         self.adjustment = Some(step);
     }
 
-    pub(super) fn commit(&mut self, picture: Picture) {
+    pub fn commit(&mut self, picture: Picture) {
         self.finish_adjustment();
         if self.undo.len() == 64 {
             self.undo.pop_front();
@@ -405,22 +407,22 @@ impl Document {
         self.redo.clear();
     }
 
-    pub(super) fn can_undo(&self) -> bool {
+    pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
-    pub(super) fn can_redo(&self) -> bool {
+    pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
-    pub(super) fn undo(&mut self) {
+    pub fn undo(&mut self) {
         self.finish_adjustment();
         if let Some(picture) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(&mut self.picture, picture));
         }
     }
 
-    pub(super) fn redo(&mut self) {
+    pub fn redo(&mut self) {
         self.finish_adjustment();
         if let Some(picture) = self.redo.pop() {
             self.undo.push_back(std::mem::replace(&mut self.picture, picture));

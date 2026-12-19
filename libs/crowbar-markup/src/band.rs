@@ -2,10 +2,10 @@
 use image::RgbaImage;
 use tiny_skia::Point;
 
-use crate::capture::PixelRect;
+use crate::PixelRect;
 
 #[derive(Clone, Copy)]
-pub(super) struct Band {
+pub struct Band {
     pub area: PixelRect,
     pub insert: bool,
     rows: bool,
@@ -35,7 +35,7 @@ impl Band {
         Some(Self { area, insert, rows })
     }
 
-    pub(super) fn span(self) -> (u32, u32) {
+    pub fn span(self) -> (u32, u32) {
         if self.rows {
             (self.area.y, self.area.height)
         } else {

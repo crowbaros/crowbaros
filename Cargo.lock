@@ -1607,6 +1607,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-markup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cosmic-text",
+ "crowbar-theme",
+ "image",
+ "proptest",
+ "tiny-skia",
+]
+
+[[package]]
 name = "crowbar-notify"
 version = "0.1.0"
 dependencies = [
@@ -1865,11 +1877,11 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "chrono",
- "cosmic-text",
  "crowbar-actions",
  "crowbar-calc",
  "crowbar-fs",
  "crowbar-ipc",
+ "crowbar-markup",
  "crowbar-protocol",
  "crowbar-spelling",
  "crowbar-theme",
@@ -1885,7 +1897,6 @@ dependencies = [
  "sha2 0.10.9",
  "syntect",
  "tempfile",
- "tiny-skia",
 ]
 
 [[package]]

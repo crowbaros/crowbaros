@@ -8,6 +8,15 @@ import time
 import guest
 
 
+def opened(session, *chord):
+    shell_from = len(session.shell_log())
+    compositor_from = len(session.compositor_log())
+    session.key(*chord)
+    session.wait('screenshot overlay opens', lambda: 'SHELL screenshot open=true' in session.shell_log()[shell_from:])
+    session.wait('first frame of the screenshot overlay',
+                 lambda: 'first frame shown: layer crowbaros-capture ' in session.compositor_log()[compositor_from:])
+
+
 def captures(session, theme):
     person, home = session.person()
     app = 'com.crowbaros.Calc'
@@ -23,11 +32,6 @@ def captures(session, theme):
 
     def focused():
         return session.snapshot().get('active', {}).get('address') == address
-
-    def opened(*chord):
-        offset = len(session.shell_log())
-        session.key(*chord)
-        session.wait('screenshot overlay opens', lambda: 'SHELL screenshot open=true' in session.shell_log()[offset:])
 
     def drag(x1, y1, x2, y2, evidence=None):
         session.qmp.pointer(x1 / 1280, y1 / 960)
@@ -68,7 +72,7 @@ print(hashlib.sha256(p.stdout).hexdigest())
         return path
 
     before = files()
-    opened('sysrq')
+    opened(session, 'sysrq')
     offset = len(session.shell_log())
     session.key('esc')
     session.wait('Escape closes the overlay without a pointer click',
@@ -76,12 +80,12 @@ print(hashlib.sha256(p.stdout).hexdigest())
     session.wait('Escape restores Calculator focus', focused)
     session.check('cancelling creates no screenshot', files() == before)
 
-    opened('meta_l', 'shift', 's')
+    opened(session, 'meta_l', 'shift', 's')
     drag(240, 180, 600, 420, 'region-overlay')
     saved(before, (360, 240), 'region', tolerance=1)
 
     before = files()
-    opened('meta_l', 'ctrl', 'alt', 'c')
+    opened(session, 'meta_l', 'ctrl', 'alt', 'c')
     session.key('e')
     offset = len(session.shell_log())
     drag(240, 180, 600, 420)
@@ -101,7 +105,7 @@ print(hashlib.sha256(p.stdout).hexdigest())
 
     target = session.ask_framed('/run/crowbar-trusted/compositor/control', '{"op":"prepare_screenshot"}', user='crowbar-shell')
     before = files()
-    opened('sysrq')
+    opened(session, 'sysrq')
     session.key('w')
     left, top, width, height = target['windows'][0]
     session.click(left + width//2, top + height//2)
@@ -115,9 +119,7 @@ print(hashlib.sha256(p.stdout).hexdigest())
     # A short unique term keeps virtual-key repeat out of the search text.
     session.type('shot')
     time.sleep(.25)
-    offset = len(session.shell_log())
-    session.key('ret')
-    session.wait('launcher opens the screenshot overlay', lambda: 'SHELL screenshot open=true' in session.shell_log()[offset:])
+    opened(session, 'ret')
     session.key('d')
     session.key('ret')
     display = saved(before, (1280, 960), 'display')

@@ -43,6 +43,7 @@ check at a time from the repository root.
 - [Studio Settings appearance](lab/void/README.md#review-an-appearance-change) — `lab/void/desktop_check.py --only appearance`
 - [Agent drawer](lab/void/README.md#review-a-drawer-change) — `lab/void/desktop_check.py --only drawer`
 - [Editor](lab/void/README.md#review-an-editor-change) — `lab/void/desktop_check.py --only editor`
+- [Screenshot](lab/void/README.md#review-a-screenshot-change) — `lab/void/desktop_check.py --only screenshot`
 - [Viewer](lab/void/README.md#review-a-viewer-change) — `lab/void/desktop_check.py --only viewer`
 - [Launch performance](lab/void/README.md#measure-launch-performance) — `lab/void/launch_timing.py --only editor,viewer` or `--only launcher`
 - [Typing, clicks and scrolling in Editor](lab/void/README.md#measure-interaction-performance) — `lab/void/interaction_timing.py --output .lab/before.json`

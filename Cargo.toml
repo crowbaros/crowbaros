@@ -26,6 +26,7 @@ members = [
     "libs/crowbar-calc",
     "libs/crowbar-fs",
     "libs/crowbar-ipc",
+    "libs/crowbar-markup",
     "libs/crowbar-protocol",
     "libs/crowbar-spelling",
     "libs/crowbar-theme",
@@ -39,6 +40,7 @@ exclude = [
 ]
 
 [workspace.dependencies]
+anyhow = "1"
 async-channel = "2"
 async-process = "2"
 futures-lite = "2"

@@ -4,13 +4,12 @@ mod edit;
 mod menus;
 mod sheets;
 
+use crowbar_markup::{Point as Pt, Region, Shape};
 use gpui::{prelude::*, *};
-use tiny_skia::Point as Pt;
 
 use super::{
     Overlay, Screen, Sheet,
-    document::Shape,
-    editor::{Editor, Tool, Viewport},
+    editor::{Editor, Tool, Viewport, canvas},
     input::window_size,
     picker::Picker,
 };
@@ -103,7 +102,7 @@ impl Render for Overlay {
             Screen::Edit(editor) if !showing_sheet && !self.busy => editor
                 .label
                 .as_ref()
-                .and_then(|label| crowbar_ui::TextInput::editing_overlay(&label.input, w, cx)),
+                .and_then(|label| crowbar_ui::TextInput::editing_overlay(&label.input.field, w, cx)),
             _ => None,
         };
         let showing_popup = showing_sheet || editing.is_some();
@@ -167,8 +166,7 @@ impl Overlay {
     fn picker(&self, picker: &Picker, frozen: &FrozenOutput, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
         let selected = picker.selection();
         let (width, height) = (size.x, size.y);
-        let sx = width / picker.target.width as f32;
-        let sy = height / picker.target.height as f32;
+        let view = picker.target.lasso_view(size);
         let (l, t, r, b) = match selected {
             Some(Selection::Display) => (0., 0., width, height),
             Some(
@@ -177,12 +175,7 @@ impl Overlay {
                     bottom_right: end,
                 }
                 | Selection::Region { start, end },
-            ) => (
-                (start.0.min(end.0) as f32 * sx).clamp(0., width),
-                (start.1.min(end.1) as f32 * sy).clamp(0., height),
-                (start.0.max(end.0) as f32 * sx).clamp(0., width),
-                (start.1.max(end.1) as f32 * sy).clamp(0., height),
-            ),
+            ) => view.bounds(Region { start, end }),
             None => (0., 0., 0., 0.),
         };
         let pixels = selected.and_then(|s| frozen.pixel_rect(s));
@@ -197,8 +190,9 @@ impl Overlay {
                 format!("{prefix}{} × {} px", bounds.width, bounds.height)
             },
         );
-        let label_x = (picker.pointer.0 as f32 * sx + 16.).min(width - 202.).max(8.);
-        let pointer_y = picker.pointer.1 as f32 * sy;
+        let pointer = view.screen(picker.pointer);
+        let label_x = (pointer.x + 16.).min(width - 202.).max(8.);
+        let pointer_y = pointer.y;
         let label_y = if picker.dragging() && matches!(selected, Some(Selection::Region { .. })) {
             if b + 44. <= height && (pointer_y >= t.midpoint(b) || t < 44.) {
                 b + 8.
@@ -276,7 +270,7 @@ impl Overlay {
     }
 
     fn editor(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let viewport = editor.viewport(size);
+        let viewport = editor.viewport(canvas(size));
         let image_size = viewport.size();
         let origin = viewport.origin;
         let cursor = match editor.tool {
