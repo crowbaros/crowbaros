@@ -12,24 +12,53 @@ use zbus::zvariant::Value;
 
 const PACKAGES: &str = "com.crowbaros.Software.desktop";
 
+/// The card showing and what became of the card before it. Each close is
+/// matched to the card it names; a card is replaced under a new ID, and the
+/// one it replaces stops counting first, so a late close of it is ignored.
+#[derive(Debug, Default)]
+struct Card {
+    /// The card showing, by its ID, or 0.
+    shown: u32,
+    /// What became of the last card that went, and when.
+    went: Option<(Went, u64)>,
+}
+
+impl Card {
+    /// A close of the card `id` for `reason`, at `at`: what it says of the
+    /// person, if it closed the card showing.
+    fn closed(&mut self, id: u32, reason: u32, at: u64) -> Option<Went> {
+        if id == 0 || id != self.shown {
+            return None;
+        }
+        self.shown = 0;
+        let went = went(reason);
+        self.went = Some((went, at));
+        Some(went)
+    }
+
+    /// A new card is about to be sent: the card showing, which it replaces
+    /// and which stops counting now, and what became of the card before it.
+    fn replace(&mut self) -> (u32, Option<(Went, u64)>) {
+        (std::mem::take(&mut self.shown), self.went.take())
+    }
+}
+
 /// The person's notification service, and what became of the last card.
 pub(crate) struct Notices {
     bus: Mutex<Option<Connection>>,
-    /// The card showing, by its ID, or 0. Held while a card is sent, so its
-    /// close is matched only once its ID is known.
-    shown: Arc<Mutex<u32>>,
-    /// What became of the last card, and when, in seconds since the epoch.
-    went: Arc<Mutex<Option<(Went, u64)>>>,
+    /// Held while a card is sent, so its close is matched only once its ID is known.
+    card: Arc<Mutex<Card>>,
 }
 
 impl Notices {
     /// What became of the last card since this was last asked, and when, if it went.
     pub(crate) fn went(&self) -> Option<(Went, u64)> {
-        self.went.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.card.lock().unwrap_or_else(PoisonError::into_inner).went.take()
     }
 
-    /// Shows one card naming each app and its release, in place of the last.
-    pub(crate) fn show(&self, available: &BTreeMap<String, String>) -> Result<(), String> {
+    /// Shows one card naming each app and its release, in place of the last,
+    /// and gives what became of the card before it, if that was not yet asked.
+    pub(crate) fn show(&self, available: &BTreeMap<String, String>) -> Result<Option<(Went, u64)>, String> {
         let (summary, body) = words(available);
         let mut bus = self
             .bus
@@ -37,17 +66,21 @@ impl Notices {
             .map_err(|_| "the notification link was poisoned".to_string())?;
         if bus.as_ref().is_some_and(|connection| connection.inner().is_closed()) {
             *bus = None;
-            *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = 0;
         }
         if bus.is_none() {
+            self.card.lock().unwrap_or_else(PoisonError::into_inner).shown = 0;
             *bus = Some(self.connect()?);
         }
         let Some(connection) = bus.as_ref() else {
             return Err("no session bus".into());
         };
+        let mut card = self.card.lock().unwrap_or_else(PoisonError::into_inner);
+        let (replaced, before) = card.replace();
+        if replaced != 0 {
+            let _ = connection.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(replaced,));
+        }
         let actions: [&str; 0] = [];
         let hints = HashMap::<&str, Value<'_>>::new();
-        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         let reply = connection.call_method(
             Some(NAME),
             PATH,
@@ -55,7 +88,7 @@ impl Notices {
             "Notify",
             &(
                 "Packages",
-                *shown,
+                0u32,
                 "",
                 summary.as_str(),
                 body.as_str(),
@@ -67,21 +100,21 @@ impl Notices {
         let id: u32 = match reply.and_then(|message| message.body().deserialize()) {
             Ok(id) => id,
             Err(error) => {
-                *shown = 0;
-                drop(shown);
+                card.went = before;
+                drop(card);
                 if let Some(connection) = bus.take() {
                     let _ = zbus::block_on(connection.inner().clone().close());
                 }
                 return Err(error.to_string());
             }
         };
-        *shown = id;
-        drop(shown);
+        card.shown = id;
+        drop(card);
         eprintln!(
             "offered updates for {}",
             available.keys().cloned().collect::<Vec<_>>().join(", ")
         );
-        Ok(())
+        Ok(before)
     }
 
     /// Connects to the session bus and listens there for each card going away.
@@ -96,7 +129,7 @@ impl Notices {
             .map_err(|e| e.to_string())?
             .build();
         let closes = MessageIterator::for_match_rule(rule, &connection, Some(16)).map_err(|e| e.to_string())?;
-        let (shown, went_to) = (Arc::clone(&self.shown), Arc::clone(&self.went));
+        let card = Arc::clone(&self.card);
         std::thread::Builder::new()
             .name("vendor-updates-closes".into())
             .spawn(move || {
@@ -104,18 +137,13 @@ impl Notices {
                     let Ok((id, reason)) = message.body().deserialize::<(u32, u32)>() else {
                         continue;
                     };
-                    {
-                        let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-                        if id == 0 || *shown != id {
-                            continue;
-                        }
-                        *shown = 0;
-                    }
-                    let went = went(reason);
-                    if went == Went::Clicked {
+                    let went = card
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .closed(id, reason, crate::now());
+                    if went == Some(Went::Clicked) {
                         open_packages();
                     }
-                    *went_to.lock().unwrap_or_else(PoisonError::into_inner) = Some((went, crate::now()));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -127,8 +155,7 @@ impl Notices {
 pub(crate) fn start() -> Notices {
     Notices {
         bus: Mutex::new(None),
-        shown: Arc::default(),
-        went: Arc::default(),
+        card: Arc::default(),
     }
 }
 
@@ -221,6 +248,33 @@ mod tests {
         assert!(text.lines().any(|line| line == "Exec=crowbaros-software %u"), "{text}");
         assert!(crowbar_actions::apps::is_valid_uri(args.link.as_deref().unwrap()));
         assert_eq!(args.start_for, Some(StartFor::Person));
+    }
+
+    #[test]
+    fn a_close_counts_only_for_the_card_showing_and_a_replaced_card_s_close_is_ignored() {
+        let unseen = CloseReason::Undefined.code();
+        let mut card = Card::default();
+        assert_eq!(card.closed(7, unseen, 1), None, "no card showing");
+
+        card.shown = 7;
+        assert_eq!(card.closed(7, unseen, 2), Some(Went::Unseen));
+        assert_eq!(card.closed(7, unseen, 3), None, "a card closes once");
+        assert_eq!(
+            card.replace(),
+            (0, Some((Went::Unseen, 2))),
+            "the next card is sent knowing it"
+        );
+        card.shown = 8;
+
+        assert_eq!(card.replace(), (8, None), "a card still showing is replaced");
+        assert_eq!(
+            card.closed(8, unseen, 4),
+            None,
+            "the replaced card's late close is ignored"
+        );
+        card.shown = 9;
+        assert_eq!(card.closed(9, CloseReason::Dismissed.code(), 5), Some(Went::Clicked));
+        assert_eq!(card.went.take(), Some((Went::Clicked, 5)));
     }
 
     #[test]

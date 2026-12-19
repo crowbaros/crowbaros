@@ -27,11 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let notices = notice::start();
     let mut plan = read_plan(&state);
     loop {
-        if let Some((went, at)) = notices.went() {
-            match went {
-                notice::Went::Unseen => plan.unseen(at),
-                notice::Went::Seen | notice::Went::Clicked => plan.seen(),
-            }
+        if let Some(went) = notices.went() {
+            told(&mut plan, went);
             keep(&state, &plan);
         }
         while let Some(act) = plan.next(now()) {
@@ -44,7 +41,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 },
                 Act::Notify(available) => match notices.show(&available) {
-                    Ok(()) => plan.notified(available),
+                    Ok(before) => {
+                        if let Some(went) = before {
+                            told(&mut plan, went);
+                        }
+                        plan.notified(available);
+                    }
                     Err(error) => {
                         eprintln!("could not show the vendor-app update notification: {error}");
                         plan.unseen(now());
@@ -54,6 +56,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             keep(&state, &plan);
         }
         std::thread::sleep(LOOK);
+    }
+}
+
+/// What became of a card, at the time it went.
+fn told(plan: &mut Plan, (went, at): (notice::Went, u64)) {
+    match went {
+        notice::Went::Unseen => plan.unseen(at),
+        notice::Went::Seen | notice::Went::Clicked => plan.seen(),
     }
 }
 
