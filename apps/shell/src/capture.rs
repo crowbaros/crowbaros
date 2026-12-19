@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Select pixels from the same frozen output the screenshot overlay shows.
 
+pub(crate) use crowbar_markup::PixelRect;
+use crowbar_markup::Region;
 use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
 use std::sync::Arc;
 
@@ -22,14 +24,6 @@ pub(crate) struct LastRegion {
     pub(crate) output: String,
     pub(crate) size: (i32, i32),
     pub(crate) selection: Selection,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PixelRect {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
 }
 
 /// A single capture in display orientation, taken before opening the overlay.
@@ -65,9 +59,7 @@ impl FrozenOutput {
                 });
             }
         };
-        let (x, width) = pixel_span(start.0, end.0, self.logical_size.0, w)?;
-        let (y, height) = pixel_span(start.1, end.1, self.logical_size.1, h)?;
-        Some(PixelRect { x, y, width, height })
+        Region { start, end }.pixels(self.logical_size, (w, h))
     }
 
     pub(crate) fn pixels(&self, selection: Selection) -> Option<Arc<RgbaImage>> {
@@ -86,21 +78,6 @@ pub(crate) fn png(image: &RgbaImage) -> ImageResult<Vec<u8>> {
     let mut png = Vec::new();
     PngEncoder::new(&mut png).write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)?;
     Ok(png)
-}
-
-fn pixel_span(a: f64, b: f64, logical_extent: f64, pixels: u32) -> Option<(u32, u32)> {
-    if !a.is_finite() || !b.is_finite() {
-        return None;
-    }
-    let lo = a.min(b).clamp(0.0, logical_extent);
-    let hi = a.max(b).clamp(0.0, logical_extent);
-    if lo >= hi {
-        return None;
-    }
-    let scale = f64::from(pixels) / logical_extent;
-    let start = (lo * scale).floor() as u32;
-    let end = ((hi * scale).ceil() as u32).min(pixels);
-    (start < end).then(|| (start, end - start))
 }
 
 #[cfg(test)]

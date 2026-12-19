@@ -86,9 +86,12 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
         "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
-        "crowbar-spelling" | "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" | TRANSFER => {
-            Some(Layer::Domain)
-        }
+        "crowbar-markup"
+        | "crowbar-spelling"
+        | "crowbar-theme"
+        | "crowbar-actions"
+        | "crowbar-vendor-apps"
+        | TRANSFER => Some(Layer::Domain),
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"
         | "crowbaros-editor"
@@ -135,6 +138,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         Layer::Foundation => src_name == "crowbar-protocol" && dep_name == "crowbar-ipc",
         Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
         Layer::Domain => match src_name {
+            "crowbar-markup" => dep_name == "crowbar-theme",
             "crowbar-spelling" | "crowbar-theme" | TRANSFER => matches!(dst_layer, Layer::Foundation),
             "crowbar-actions" => {
                 matches!(dst_layer, Layer::Foundation)
@@ -624,6 +628,7 @@ mod tests {
                 "crowbar-protocol",
                 vec![("crowbar-ipc", DepKind::Normal), ("serde", DepKind::Normal)],
             ),
+            ("crowbar-markup", vec![("crowbar-theme", DepKind::Normal)]),
             ("crowbar-spelling", vec![]),
             (
                 TRANSFER,
@@ -816,6 +821,8 @@ mod tests {
         assert_edge_rejected("crowbar-lever", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Normal);
         assert_edge_rejected("crowbaros-calc", "crowbaros-editor", DepKind::Normal);
+        assert_edge_rejected("crowbar-markup", "gpui-pre", DepKind::Normal);
+        assert_edge_rejected("crowbar-markup", "crowbar-ui", DepKind::Normal);
         assert_edge_rejected("crowbar-spelling", "gpui-pre", DepKind::Normal);
         assert_edge_rejected("crowbar-spelling", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-theme", "gpui-pre", DepKind::Normal);

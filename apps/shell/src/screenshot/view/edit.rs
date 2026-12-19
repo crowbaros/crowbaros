@@ -8,68 +8,64 @@ use super::{
 use crate::screenshot::{
     Output,
     document::{Arrow, Spotlight},
-    editor::{Editor, EditorLayout, Tool},
+    editor::{Editor, EditorLayout, Tool, canvas},
     input::Action,
     menu::EditMenu,
 };
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
-impl Tool {
-    pub(super) fn icon(self, editor: &Editor) -> Icon {
-        match self {
-            Self::Select => Icon::Pointer,
-            Self::Arrow => Icon::ArrowRight,
-            Self::Line => Icon::Line,
-            Self::Pen => Icon::Pencil,
-            Self::Highlighter => Icon::Highlight,
-            Self::Number => Icon::Number,
-            Self::Rectangle => Icon::Rectangle,
-            Self::Ellipse => Icon::Ellipse,
-            Self::Spotlight => Icon::Spotlight,
-            Self::Redact => Icon::Redact,
-            Self::Text => Icon::Text,
-            Self::Crop => Icon::Crop,
-            Self::Cut if editor.insert => Icon::Plus,
-            Self::Cut => Icon::Cut,
-            Self::Sample => Icon::Sample,
-        }
+pub(super) fn tool_icon(tool: Tool, editor: &Editor) -> Icon {
+    match tool {
+        Tool::Select => Icon::Pointer,
+        Tool::Arrow => Icon::ArrowRight,
+        Tool::Line => Icon::Line,
+        Tool::Pen => Icon::Pencil,
+        Tool::Highlighter => Icon::Highlight,
+        Tool::Number => Icon::Number,
+        Tool::Rectangle => Icon::Rectangle,
+        Tool::Ellipse => Icon::Ellipse,
+        Tool::Spotlight => Icon::Spotlight,
+        Tool::Redact => Icon::Redact,
+        Tool::Text => Icon::Text,
+        Tool::Crop => Icon::Crop,
+        Tool::Cut if editor.insert => Icon::Plus,
+        Tool::Cut => Icon::Cut,
+        Tool::Sample => Icon::Sample,
     }
 }
 
-impl Editor {
-    fn tool_name(&self, short: bool) -> &'static str {
-        let name = |full, compact| if short { compact } else { full };
-        match self.tool {
-            Tool::Arrow => match self.arrow {
-                Arrow::Standard => "Arrow",
-                Arrow::Pointed => name("Pointed arrow", "Pointed"),
-                Arrow::Curved => name("Curved arrow", "Curved"),
-                Arrow::Double => name("Double arrow", "Double"),
-            },
-            Tool::Ellipse if self.filled => name("Filled oval", "Solid oval"),
-            Tool::Rectangle if self.filled => name("Filled box", "Solid box"),
-            Tool::Rectangle if short => "Box",
-            Tool::Text if self.pill => "Text pill",
-            Tool::Cut if self.insert => name("Insert strip", "Insert"),
-            Tool::Cut => "Cut strip",
-            Tool::Redact if self.mosaic => name("Redact · Mosaic", "Mosaic"),
-            Tool::Spotlight => match self.spotlight {
-                Spotlight::Ellipse => name("Spotlight · Oval", "Spot oval"),
-                Spotlight::Rectangle => name("Spotlight · Box", "Spot box"),
-                Spotlight::Rounded => name("Spotlight · Round", "Rounded"),
-            },
-            t => t.details().0,
-        }
+fn tool_name(editor: &Editor, short: bool) -> &'static str {
+    let name = |full, compact| if short { compact } else { full };
+    match editor.tool {
+        Tool::Arrow => match editor.arrow {
+            Arrow::Standard => "Arrow",
+            Arrow::Pointed => name("Pointed arrow", "Pointed"),
+            Arrow::Curved => name("Curved arrow", "Curved"),
+            Arrow::Double => name("Double arrow", "Double"),
+        },
+        Tool::Ellipse if editor.filled => name("Filled oval", "Solid oval"),
+        Tool::Rectangle if editor.filled => name("Filled box", "Solid box"),
+        Tool::Rectangle if short => "Box",
+        Tool::Text if editor.pill => "Text pill",
+        Tool::Cut if editor.insert => name("Insert strip", "Insert"),
+        Tool::Cut => "Cut strip",
+        Tool::Redact if editor.mosaic => name("Redact · Mosaic", "Mosaic"),
+        Tool::Spotlight => match editor.spotlight {
+            Spotlight::Ellipse => name("Spotlight · Oval", "Spot oval"),
+            Spotlight::Rectangle => name("Spotlight · Box", "Spot box"),
+            Spotlight::Rounded => name("Spotlight · Round", "Rounded"),
+        },
+        t => t.details().0,
     }
+}
 
-    pub(super) fn size_label(&self) -> String {
-        if self.selected.is_some() {
-            return "Size".into();
-        }
-        let width = self.label.as_ref().map_or(self.width, |label| label.width);
-        format!("{width:.1} px")
+pub(super) fn size_label(editor: &Editor) -> String {
+    if editor.selected.is_some() {
+        return "Size".into();
     }
+    let width = editor.label.as_ref().map_or(editor.width, |label| label.width);
+    format!("{width:.1} px")
 }
 
 impl Output {
@@ -110,7 +106,7 @@ fn style_button(
     cx: &mut Context<Overlay>,
 ) -> Stateful<Div> {
     let color = editor.current_color();
-    let size = editor.size_label();
+    let size = size_label(editor);
     let btn = layout
         .control("style", "Color and size", p, false)
         .aria_keyshortcuts("P")
@@ -137,11 +133,11 @@ fn style_button(
 fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
     let narrow = size.x < 320.;
     let short = size.x < 465.;
-    let name = editor.tool_name(short);
+    let name = tool_name(editor, short);
     let tools = layout
         .control("tool-menu", "Drawing tools", p, false)
         .aria_keyshortcuts("M")
-        .aria_description(editor.tool_name(false))
+        .aria_description(tool_name(editor, false))
         .bg(rgb(p.surface))
         .w(px(if narrow {
             71.
@@ -153,7 +149,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .px(px(2.))
         .gap(px(if narrow { 2. } else { 5. }))
         .when(!narrow, |b| {
-            b.child(p.icon(editor.tool.icon(editor), p.text, 15.).flex_none())
+            b.child(p.icon(tool_icon(editor.tool, editor), p.text, 15.).flex_none())
         })
         .child(
             div()
@@ -186,7 +182,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .id("edit-tools")
         .role(Role::Group)
         .aria_label("Screenshot tools")
-        .child(hint(tools, format!("{} · Tools (M)", editor.tool_name(false)), p))
+        .child(hint(tools, format!("{} · Tools (M)", tool_name(editor, false)), p))
         .child(style_button(editor, layout, p, narrow, cx))
         .children(
             [
@@ -308,7 +304,7 @@ impl Overlay {
             });
         }
         if let Some(label) = &editor.label {
-            let at = editor.viewport(size).screen(label.point);
+            let at = editor.viewport(canvas(size)).screen(label.point);
             let width = 360f32.min(size.x - 16.).max(1.);
             let top = at.y.clamp(8., (size.y - layout.strip_height() - 48.).max(8.));
             let left = at.x.clamp(8., (size.x - width - 8.).max(8.));
@@ -345,7 +341,7 @@ impl Overlay {
                         .w(px(width))
                         .debug_selector(|| "Label field".to_owned())
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .child(label.input.clone()),
+                        .child(label.input.field.clone()),
                 )
                 .child(bottom.child(bar));
         }

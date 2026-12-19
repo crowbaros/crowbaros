@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{BASE, LauncherClient, Overlay, Pt, Screen, Tool, click, clipboard, drag, editing, show, test_model};
-use crate::screenshot::editor::{COLORS, TOOLS};
+use crate::screenshot::editor::{COLORS, TOOLS, canvas};
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use image::Rgba;
 
@@ -64,7 +64,7 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
             let Screen::Edit(editor) = &v.read(cx).screen else {
                 panic!("not editing")
             };
-            let view = editor.viewport(Pt::from_xy(width, height));
+            let view = editor.viewport(canvas(Pt::from_xy(width, height)));
             (view, editor.crop_handles(view))
         });
         assert!(view.size().y >= min_h, "{:?} on {width} × {height}", view.size());
@@ -220,7 +220,7 @@ fn compact_label_styling_returns_to_typing_without_covering_the_actions(cx: &mut
             panic!("not editing")
         };
         let label = e.label.as_ref().unwrap();
-        assert!(label.input.focus_handle(cx).is_focused(w));
+        assert!(label.input.field.focus_handle(cx).is_focused(w));
     });
     win.simulate_input("!");
     click(&mut win, "Finish label");
@@ -415,7 +415,7 @@ fn a_fresh_double_click_can_edit_a_label_after_closing_the_tools(cx: &mut TestAp
         };
         let label = e.label.as_ref().unwrap();
         assert_eq!(label.index, Some(0));
-        assert_eq!(label.input.read(cx).text(), "Orbit");
+        assert_eq!(label.input.field.read(cx).text(), "Orbit");
     });
     assert!(cx.read_from_clipboard().is_none());
 }
@@ -473,7 +473,7 @@ fn holding_an_arrow_in_the_picker_does_not_pan_the_new_picture(cx: &mut TestAppC
             let Screen::Edit(e) = &v.screen else {
                 panic!("not editing")
             };
-            e.viewport(Pt::from_xy(800., 600.)).origin
+            e.viewport(canvas(Pt::from_xy(800., 600.))).origin
         })
     };
     let at = origin(cx);
@@ -550,7 +550,8 @@ fn keyboard_zoom_keeps_the_middle_of_the_canvas_still(cx: &mut TestAppContext) {
                 let Screen::Edit(e) = &v.screen else {
                     panic!("not editing")
                 };
-                e.viewport(Pt::from_xy(width, height)).screen(Pt::from_xy(600., 450.))
+                e.viewport(canvas(Pt::from_xy(width, height)))
+                    .screen(Pt::from_xy(600., 450.))
             })
         };
         let before = center(cx);
@@ -574,7 +575,7 @@ fn a_label_being_composed_keeps_focus_until_the_text_is_confirmed(cx: &mut TestA
         let Screen::Edit(e) = &v.screen else {
             panic!("not editing")
         };
-        e.label.as_ref().unwrap().input.clone()
+        e.label.as_ref().unwrap().input.field.clone()
     });
     win.update(|w, cx| {
         input.update(cx, |field, cx| {

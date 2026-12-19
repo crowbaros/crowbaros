@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: MIT
 use crate::{capture::Selection, compositor::Target};
+use crowbar_markup::{Aspect, LassoView, Point, Region};
 
 type Position = (f64, f64);
 const DRAG_THRESHOLD: f64 = 3.;
 
 impl Target {
+    fn logical_size(&self) -> Position {
+        (f64::from(self.width), f64::from(self.height))
+    }
+
+    pub(super) fn lasso_view(&self, size: Point) -> LassoView {
+        LassoView {
+            logical_size: self.logical_size(),
+            size,
+        }
+    }
+
     fn window_at(&self, (x, y): Position) -> Option<usize> {
         self.windows.iter().position(|&[l, t, w, h]| {
             let (l, t) = (f64::from(l), f64::from(t));
@@ -44,46 +56,6 @@ impl Mode {
 
     pub(super) fn step(self, offset: usize) -> Self {
         Self::ALL[(self as usize + offset) % Self::ALL.len()]
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) enum Aspect {
-    #[default]
-    Free,
-    Square,
-    Portrait,
-    Wide,
-}
-
-impl Aspect {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Free => "Free",
-            Self::Square => "1:1",
-            Self::Portrait => "3:4",
-            Self::Wide => "16:9",
-        }
-    }
-
-    pub(super) fn cycle(&mut self, reverse: bool) {
-        let ratios = [Self::Free, Self::Square, Self::Portrait, Self::Wide];
-        *self = ratios[(*self as usize + if reverse { 3 } else { 1 }) % ratios.len()];
-    }
-
-    fn end(self, start: Position, end: Position, target: &Target) -> Position {
-        let (w, h) = (f64::from(target.width), f64::from(target.height));
-        let (dx, dy) = (end.0.clamp(0., w) - start.0, end.1.clamp(0., h) - start.1);
-        let ratio = match self {
-            Self::Free => return (start.0 + dx, start.1 + dy),
-            Self::Square => 1.,
-            Self::Portrait => 0.75,
-            Self::Wide => 16. / 9.,
-        };
-        let space_x = if dx < 0. { start.0 } else { w - start.0 };
-        let space_y = if dy < 0. { start.1 } else { h - start.1 };
-        let length = dx.abs().max(dy.abs() * ratio).min(space_x).min(space_y * ratio);
-        (start.0 + length.copysign(dx), start.1 + (length / ratio).copysign(dy))
     }
 }
 
@@ -154,8 +126,12 @@ impl Picker {
         self.pointer = position;
         self.keyboard_window = None;
         if let Some(press) = &mut self.pressed {
-            let (x, y) = press.start;
-            press.dragged |= (position.0 - x).abs().max((position.1 - y).abs()) >= DRAG_THRESHOLD;
+            let (width, height) = Region {
+                start: press.start,
+                end: position,
+            }
+            .size();
+            press.dragged |= width.max(height) >= DRAG_THRESHOLD;
         }
     }
 
@@ -190,7 +166,7 @@ impl Picker {
     pub(super) fn selection(&self) -> Option<Selection> {
         let region = |start| Selection::Region {
             start,
-            end: self.aspect.end(start, self.pointer, &self.target),
+            end: self.aspect.end(start, self.pointer, self.target.logical_size()),
         };
         let window = || {
             let point = self.pressed.filter(|p| !p.dragged).map_or(self.pointer, |p| p.start);
@@ -226,10 +202,9 @@ impl Picker {
             return None;
         }
         if self.mode == Mode::Region
-            && let Some(region @ Selection::Region { start: a, end: b }) = self.region
+            && let Some(region @ Selection::Region { start, end }) = self.region
             && !self.pressed?.dragged
-            && (a.0.min(b.0)..a.0.max(b.0)).contains(&position.0)
-            && (a.1.min(b.1)..a.1.max(b.1)).contains(&position.1)
+            && (Region { start, end }).contains(position)
         {
             self.pressed = None;
             return Some(region);
@@ -237,7 +212,7 @@ impl Picker {
         let selection = self.selection();
         self.pressed = None;
         if let Some(Selection::Region { start, end }) = selection {
-            let (width, height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
+            let (width, height) = Region { start, end }.size();
             if width.min(height) < DRAG_THRESHOLD {
                 return None;
             }

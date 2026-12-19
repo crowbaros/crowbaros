@@ -3,6 +3,7 @@
 use super::{
     LauncherClient, Overlay, Screen, Shape, TempSocketDir, clipboard, edit_region, editing, saves_one_png, test_model,
 };
+use crate::screenshot::editor::canvas;
 use gpui::{Focusable, MouseButton, Pixels, Point, Role, TestAppContext, VisualTestContext, point, px};
 use std::os::unix::net::UnixListener;
 
@@ -46,7 +47,7 @@ fn check_edit(win: &mut VisualTestContext, text: &str, marks: usize) {
         let Screen::Edit(e) = &v.read(cx).screen else {
             panic!("not editing")
         };
-        let input = &e.label.as_ref().unwrap().input;
+        let input = &e.label.as_ref().unwrap().input.field;
         assert!(input.focus_handle(cx).is_focused(w));
         assert_eq!(input.read(cx).text(), text);
         assert_eq!(e.document.picture.layers.len(), marks);
@@ -113,7 +114,9 @@ fn ignoring_ends_with_the_edit_and_cancelling_keeps_the_original_label(cx: &mut 
         };
         assert!(e.label.is_none());
         let mark = e.picture().layers[0].clone();
-        let p = e.viewport(crate::screenshot::input::window_size(w)).screen(mark.start);
+        let p = e
+            .viewport(canvas(crate::screenshot::input::window_size(w)))
+            .screen(mark.start);
         (mark, point(px(p.x + 5.), px(p.y + 5.)))
     });
     win.simulate_click(at, Default::default());
@@ -200,7 +203,7 @@ fn check_output(
     peer: std::thread::JoinHandle<Vec<u8>>,
     expected: &str,
 ) {
-    use crate::screenshot::{document::Mark, lettering::text_extent};
+    use crate::screenshot::{document::Mark, editor::FONT};
 
     let previous = cx.read_from_clipboard();
     let view = editing(&mut win);
@@ -221,8 +224,8 @@ fn check_output(
             panic!("expected a single label")
         };
         let wrap = picture.crop.width as f32;
-        let extent = text_extent(expected, mark.width, wrap).unwrap();
-        assert!(extent.y > text_extent("notes", mark.width, wrap).unwrap().y);
+        let extent = FONT.text_extent(expected, mark.width, wrap).unwrap();
+        assert!(extent.y > FONT.text_extent("notes", mark.width, wrap).unwrap().y);
         picture.layers.push(Mark {
             start: mark.start,
             end: mark.start + extent,

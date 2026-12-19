@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
+use crowbar_markup::Point as Pt;
 use crowbar_ui::TextInput;
 use gpui::{prelude::*, *};
-use tiny_skia::Point as Pt;
 
 use super::{
     Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
-    document::{Mark, Shape},
-    editor::{Label, Tool, color_for_key},
-    lettering,
+    document::Shape,
+    editor::{LabelInput, Tool, canvas, color_for_key},
     menu::{Choice, EditMenu, navigate},
     picker::Mode,
 };
@@ -29,11 +28,7 @@ pub(super) fn sample(preview: &RenderImage, crop: PixelRect, at: Pt) -> Option<u
     if preview.size(0) != size(crop.width.into(), crop.height.into()) {
         return None;
     }
-    let x = (at.x as u32).saturating_sub(crop.x).min(crop.width - 1);
-    let y = (at.y as u32).saturating_sub(crop.y).min(crop.height - 1);
-    let offset = (y as usize * crop.width as usize + x as usize) * 4;
-    let bgra = preview.as_bytes(0)?.get(offset..offset + 4)?;
-    (bgra[3] != 0).then(|| u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]))
+    crop.sample_bgra(preview.as_bytes(0)?, at)
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +167,7 @@ impl Overlay {
         if let Screen::Edit(editor) = &self.screen
             && let Some(label) = &editor.label
         {
-            w.focus(&label.input.focus_handle(cx), cx);
+            w.focus(&label.input.field.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -185,7 +180,7 @@ impl Overlay {
             || editor
                 .label
                 .as_ref()
-                .is_some_and(|label| menu != EditMenu::Style || label.input.read(cx).is_composing())
+                .is_some_and(|label| menu != EditMenu::Style || label.input.field.read(cx).is_composing())
         {
             return;
         }
@@ -443,16 +438,16 @@ impl Overlay {
             Action::Color(color) => editor.color(color),
             Action::Size(up) => editor.change_size(up, None),
             Action::WheelSize(up) => editor.change_size(up, Some(cx.background_executor().now())),
-            Action::Nudge(delta, held) => editor.nudge(window_size(w), delta, held),
+            Action::Nudge(delta, held) => editor.nudge(canvas(window_size(w)), delta, held),
             Action::Duplicate => editor.duplicate(),
             Action::Delete => editor.delete(),
-            Action::Zoom(scale) => editor.zoom_centered(window_size(w), scale),
+            Action::Zoom(scale) => editor.zoom_centered(canvas(window_size(w)), scale),
             Action::Fit => editor.fit(),
         }
         if self.sheet.is_none()
             && let Some(label) = &editor.label
         {
-            w.focus(&label.input.focus_handle(cx), cx);
+            w.focus(&label.input.field.focus_handle(cx), cx);
         }
         if matches!(
             action,
@@ -472,42 +467,22 @@ impl Overlay {
     fn begin_text(&mut self, at: Pt, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Edit(editor) = &mut self.screen else { return };
         let palette = self.model.read(cx).palette();
-        let (text, color, width, pill, wrap) = if let Some(index) = index {
-            let mark = &editor.document.picture.layers[index];
-            let Shape::Text { text, pill, wrap } = &mark.shape else {
-                return;
-            };
-            (text.as_ref(), mark.color, mark.width, *pill, *wrap)
-        } else {
-            (
-                "",
-                editor.color,
-                editor.width,
-                editor.pill,
-                editor.picture().crop.width as f32,
-            )
-        };
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new("Type a label…", 512, cx)
-                .with_aria_label("Screenshot label")
-                .with_submit_cancel_keys(false);
-            input.set_palette(palette.ui);
-            input.set_text(text, cx);
-            input.begin_writing(cx);
-            input
-        });
-        w.prevent_default();
-        w.focus(&input.focus_handle(cx), cx);
-        editor.selected = None;
-        editor.label = Some(Label {
-            _changes: cx.observe(&input, |_, _, cx| cx.notify()),
-            input,
-            point: at,
-            index,
-            color,
-            width,
-            pill,
-            wrap,
+        editor.begin_text(at, index, |text| {
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new("Type a label…", 512, cx)
+                    .with_aria_label("Screenshot label")
+                    .with_submit_cancel_keys(false);
+                input.set_palette(palette.ui);
+                input.set_text(text, cx);
+                input.begin_writing(cx);
+                input
+            });
+            w.prevent_default();
+            w.focus(&input.focus_handle(cx), cx);
+            LabelInput {
+                _changes: cx.observe(&input, |_, _, cx| cx.notify()),
+                field: input,
+            }
         });
         cx.notify();
     }
@@ -528,67 +503,18 @@ impl Overlay {
             return true;
         };
         let Some(label) = &editor.label else { return true };
-        let input = label.input.read(cx);
+        let input = label.input.field.read(cx);
         if input.is_composing() {
             return false;
         }
-        let text = input.text().trim();
-        let mut picture = editor.document.picture.clone();
-        if text.is_empty() {
-            if let Some(index) = label.index {
-                picture.layers.remove(index);
-            }
-        } else {
-            let crop = picture.crop;
-            let wrap = label.wrap;
-            let size = match lettering::text_extent(text, label.width, wrap) {
-                Ok(size) => size,
-                Err(message) => {
-                    self.error = Some(message);
-                    w.focus(&label.input.focus_handle(cx), cx);
-                    cx.notify();
-                    return false;
-                }
-            };
-            let start = if label.index.is_some() {
-                label.point
-            } else {
-                Pt::from_xy(
-                    label
-                        .point
-                        .x
-                        .min((crop.x + crop.width) as f32 - size.x)
-                        .max(crop.x as f32),
-                    label
-                        .point
-                        .y
-                        .min((crop.y + crop.height) as f32 - size.y)
-                        .max(crop.y as f32),
-                )
-            };
-            let mark = Mark {
-                shape: Shape::Text {
-                    text: text.into(),
-                    pill: label.pill,
-                    wrap,
-                },
-                start,
-                end: start + size,
-                width: label.width,
-                color: label.color,
-            };
-            if let Some(index) = label.index {
-                picture.layers[index] = mark;
-            } else {
-                picture.layers.push(mark);
-            }
-        }
-        if picture.layers != editor.document.picture.layers {
-            editor.document.commit(picture);
+        let field = label.input.field.clone();
+        if let Err(message) = editor.finish_text(input.text()) {
+            self.error = Some(message);
+            w.focus(&field.focus_handle(cx), cx);
+            cx.notify();
+            return false;
         }
         self.error = None;
-        editor.label = None;
-        editor.choose(Tool::Select);
         w.focus(&self.focus, cx);
         self.redraw(w, cx);
         true
@@ -621,7 +547,7 @@ impl Overlay {
             }
             Screen::Edit(editor) => {
                 let pos = position(e.position);
-                let viewport = editor.viewport(window_size(w));
+                let viewport = editor.viewport(canvas(window_size(w)));
                 let at = viewport.image(pos);
                 let tolerance = 6. / viewport.scale;
                 if e.button == MouseButton::Right {
@@ -722,11 +648,11 @@ impl Overlay {
                 let at = if pan {
                     position(pos)
                 } else {
-                    editor.viewport(window_size(w)).image(position(pos))
+                    editor.viewport(canvas(window_size(w))).image(position(pos))
                 };
                 let redraw = editor.motion(at, modifiers.shift, modifiers.alt);
                 if pan {
-                    editor.clamp_pan(window_size(w));
+                    editor.clamp_pan(canvas(window_size(w)));
                 }
                 if release.is_some() {
                     editor.finish();
@@ -751,7 +677,7 @@ impl Overlay {
                 return;
             }
             editor.zoom_at(
-                window_size(w),
+                canvas(window_size(w)),
                 position(event.position),
                 if delta.y > 0. { 1.12 } else { 1. / 1.12 },
             );
@@ -761,7 +687,7 @@ impl Overlay {
             } else {
                 delta
             };
-            editor.pan_by(window_size(w), delta);
+            editor.pan_by(canvas(window_size(w)), delta);
         } else if delta.y != 0. {
             self.action(Action::WheelSize(delta.y > 0.), w, cx);
         }

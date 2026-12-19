@@ -12,16 +12,16 @@ use std::{
     thread,
 };
 
+use crowbar_markup::Point as Pt;
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ImageFormat, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
 use image::{Rgba, RgbaImage};
-use tiny_skia::Point as Pt;
 
 use super::{
     Frame, Overlay, Screen, Target,
     document::{Document, Shape},
-    editor::{Editor, Tool},
+    editor::{Editor, Tool, canvas},
     open,
 };
 use crate::{
@@ -39,7 +39,7 @@ fn pixels(w: u32, h: u32) -> RgbaImage {
 }
 
 fn editor() -> Editor {
-    Editor::new(Document::new(Arc::new(pixels(160, 120)), 1.))
+    Editor::new(Document::new(Arc::new(pixels(160, 120)), 1., super::editor::FONT))
 }
 
 fn draw(editor: &mut Editor, tool: Tool, a: Pt, b: Pt) {
@@ -132,13 +132,13 @@ fn zoom_follows_the_pointer_and_does_not_change_export_resolution() {
     let mut e = editor();
     let window = Pt::from_xy(1280., 800.);
     let pointer = Pt::from_xy(600., 400.);
-    let at = e.viewport(window).image(pointer);
-    e.zoom_at(window, pointer, 1.5);
-    assert!(e.viewport(window).image(pointer).distance(at) < 0.001);
+    let at = e.viewport(canvas(window)).image(pointer);
+    e.zoom_at(canvas(window), pointer, 1.5);
+    assert!(e.viewport(canvas(window)).image(pointer).distance(at) < 0.001);
     e.pan_from(pointer);
     e.motion(pointer + Pt::from_xy(8., 10.), false, false);
     e.finish();
-    assert_eq!(e.viewport(window).screen(at), Pt::from_xy(608., 410.));
+    assert_eq!(e.viewport(canvas(window)).screen(at), Pt::from_xy(608., 410.));
     assert_eq!(e.picture().render().unwrap().dimensions(), (160, 120));
 }
 
@@ -239,7 +239,7 @@ fn typing_shortcut_letters_in_a_label_only_changes_the_text(cx: &mut TestAppCont
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("missing editor")
         };
-        let input = &e.label.as_ref().expect("label field open").input;
+        let input = &e.label.as_ref().expect("label field open").input.field;
         assert!(
             input.focus_handle(cx).is_focused(w),
             "text field must have keyboard focus"
@@ -251,7 +251,7 @@ fn typing_shortcut_letters_in_a_label_only_changes_the_text(cx: &mut TestAppCont
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("missing editor")
         };
-        assert_eq!(e.label.as_ref().unwrap().input.read(cx).text(), "redact");
+        assert_eq!(e.label.as_ref().unwrap().input.field.read(cx).text(), "redact");
     });
     win.simulate_keystrokes("enter");
     win.update(|w, cx| {
@@ -439,7 +439,7 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
         };
-        let viewport = e.viewport(super::input::window_size(w));
+        let viewport = e.viewport(canvas(super::input::window_size(w)));
         for (handle, _) in e.crop_handles(viewport) {
             assert!(
                 px(handle.y - 5.) > top && px(handle.y + 5.) < bottom,
@@ -537,7 +537,7 @@ fn resizing_during_selection_keeps_the_visible_region_aligned_with_the_frozen_pi
 #[test]
 fn crop_handles_move_only_the_chosen_edges_and_undo_restores_hidden_pixels() {
     let mut e = editor();
-    let viewport = e.viewport(Pt::from_xy(800., 600.));
+    let viewport = e.viewport(canvas(Pt::from_xy(800., 600.)));
     let handles = e.crop_handles(viewport);
     assert_eq!(handles.len(), 8);
     for (at, side) in handles {
@@ -560,7 +560,7 @@ fn crop_handles_move_only_the_chosen_edges_and_undo_restores_hidden_pixels() {
 #[test]
 fn cutting_both_axes_preserves_the_remaining_pixels_and_moves_redaction_with_them() {
     let original = Arc::new(RgbaImage::from_fn(20, 16, |x, y| Rgba([x as u8, y as u8, 160, 255])));
-    let mut e = Editor::new(Document::new(original.clone(), 1.));
+    let mut e = Editor::new(Document::new(original.clone(), 1., super::editor::FONT));
     draw(&mut e, Tool::Redact, Pt::from_xy(10., 7.), Pt::from_xy(16., 14.));
     draw(&mut e, Tool::Crop, Pt::from_xy(2., 2.), Pt::from_xy(19., 15.));
     let cropped = e.picture().render().unwrap();
@@ -595,7 +595,7 @@ fn intersecting_inserted_strips_preserve_each_rgba_byte_around_the_gap() {
         let n = (x + 2 * y) as u8;
         Rgba([n, n + 10, n + 20, n + 30])
     });
-    let mut e = Editor::new(Document::new(Arc::new(source.clone()), 1.));
+    let mut e = Editor::new(Document::new(Arc::new(source.clone()), 1., super::editor::FONT));
     for end in [Pt::from_xy(2., 1.), Pt::from_xy(1., 2.)] {
         e.choose(Tool::Cut);
         e.choose(Tool::Cut);
@@ -668,7 +668,11 @@ fn the_shortcuts_card_can_be_closed_without_losing_a_selection(cx: &mut TestAppC
 fn mosaic_redaction_is_opaque_and_independent_of_the_hidden_content() {
     let mut renders = Vec::new();
     for base in [BASE, Rgba([0, 0, 0, 255])] {
-        let mut e = Editor::new(Document::new(Arc::new(RgbaImage::from_pixel(72, 64, base)), 1.));
+        let mut e = Editor::new(Document::new(
+            Arc::new(RgbaImage::from_pixel(72, 64, base)),
+            1.,
+            super::editor::FONT,
+        ));
         e.choose(Tool::Redact);
         draw(&mut e, Tool::Redact, Pt::from_xy(68.9, 45.2), Pt::from_xy(1.6, 3.2));
         let result = e.picture().render().unwrap();
@@ -852,7 +856,7 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
 
 #[test]
 fn resizing_labels_and_numbers_keeps_the_opposite_handle_fixed_at_both_limits() {
-    use super::{document::Mark, lettering::text_extent};
+    use super::{document::Mark, editor::FONT};
     let text = "Hello world";
     let start = Pt::from_xy(400., 300.);
     let mut label = Mark {
@@ -862,7 +866,7 @@ fn resizing_labels_and_numbers_keeps_the_opposite_handle_fixed_at_both_limits() 
             wrap: 300.,
         },
         start,
-        end: start + text_extent(text, 4., 300.).unwrap(),
+        end: start + FONT.text_extent(text, 4., 300.).unwrap(),
         color: 0,
         width: 4.,
     };
@@ -877,15 +881,17 @@ fn resizing_labels_and_numbers_keeps_the_opposite_handle_fixed_at_both_limits() 
     let badge_corner = start + Pt::from_xy(number.radius(), number.radius());
     for factor in [0.5, 0.05, 0.05, 2., 16., 12., 32.] {
         let ratio = Pt::from_xy(factor, factor);
-        label.scale(fixed, ratio);
+        label.scale(fixed, ratio, FONT);
         assert!(label.drawable());
         assert!(label.end.distance(fixed) < 0.001);
-        let actual = text_extent(text, label.width, label.end.x - label.start.x).unwrap();
+        let actual = FONT
+            .text_extent(text, label.width, label.end.x - label.start.x)
+            .unwrap();
         assert!(
             (label.end - label.start).distance(actual) < 0.01,
             "label size at {factor}"
         );
-        number.scale(badge_corner, ratio);
+        number.scale(badge_corner, ratio, FONT);
         let bottom_right = number.start + Pt::from_xy(number.radius(), number.radius());
         assert!(bottom_right.distance(badge_corner) < 0.001);
     }
@@ -922,7 +928,7 @@ fn a_label_keeps_focus_for_styling_and_a_click_away_only_finishes_the_label(cx: 
             panic!("not editing")
         };
         assert!(e.picture().layers.is_empty());
-        assert!(e.label.as_ref().unwrap().input.focus_handle(cx).is_focused(w));
+        assert!(e.label.as_ref().unwrap().input.field.focus_handle(cx).is_focused(w));
     });
     win.simulate_input("!");
     drag(&mut win, (300., 295.), (380., 380.));
@@ -1131,7 +1137,7 @@ fn reversing_a_pan_moves_at_once_and_horizontal_scrolling_leaves_zoom_and_size_a
             let Screen::Edit(e) = &v.screen else {
                 panic!("not editing")
             };
-            (e.viewport(Pt::from_xy(800., 600.)).origin, e.zoom, e.width)
+            (e.viewport(canvas(Pt::from_xy(800., 600.))).origin, e.zoom, e.width)
         })
     };
     scroll(&mut win, 5000., 0., false);
@@ -1156,7 +1162,7 @@ fn the_crop_can_be_widened_after_annotating_but_never_beyond_the_edited_source()
         draw(&mut e, Tool::Crop, Pt::from_xy(0., 0.), Pt::from_xy(100., 70.));
         draw(&mut e, Tool::Redact, Pt::from_xy(40., 30.), Pt::from_xy(50., 40.));
         e.choose(Tool::Select);
-        let viewport = e.viewport(Pt::from_xy(800., 600.));
+        let viewport = e.viewport(canvas(Pt::from_xy(800., 600.)));
         let (handle, _) = e.crop_handles(viewport)[4];
         assert!(e.begin_recrop(viewport, handle));
         e.motion(viewport.image(handle) + Pt::from_xy(200., 200.), false, false);
@@ -1208,10 +1214,10 @@ fn pressing_print_again_dismisses_the_picker_and_keeps_the_editor(cx: &mut TestA
 #[test]
 fn tools_start_at_the_same_logical_size_on_scaled_displays() {
     for scale in [1., 1.5, 2.] {
-        let mut e = Editor::new(Document::new(Arc::new(pixels(200, 200)), scale));
+        let mut e = Editor::new(Document::new(Arc::new(pixels(200, 200)), scale, super::editor::FONT));
         draw(&mut e, Tool::Number, Pt::from_xy(100., 100.), Pt::from_xy(100., 100.));
         assert_eq!(e.picture().layers[0].radius() / scale, 18.);
-        assert_eq!(super::lettering::font_size(e.width) / scale, 22.);
+        assert_eq!(crowbar_markup::lettering::font_size(e.width) / scale, 22.);
         e.change_size(true, None);
         assert_eq!(e.width / scale, 5.);
     }
@@ -1363,7 +1369,7 @@ fn leaving_an_unchanged_saved_capture_returns_to_its_open_action(cx: &mut TestAp
 
 #[test]
 fn duplicating_a_marker_numbers_the_copy_and_offsets_it_at_display_scale() {
-    let mut e = Editor::new(Document::new(Arc::new(pixels(500, 400)), 2.));
+    let mut e = Editor::new(Document::new(Arc::new(pixels(500, 400)), 2., super::editor::FONT));
     let at = Pt::from_xy(100., 100.);
     draw(&mut e, Tool::Number, at, at);
     e.choose(Tool::Select);

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{LauncherClient, Overlay, Screen, click, drag, show, test_model};
-use crate::screenshot::{editor::Tool, picker::Mode};
+use crate::screenshot::{
+    editor::{Tool, canvas},
+    picker::Mode,
+};
 use gpui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
 fn resize(win: &mut VisualTestContext, width: f32, height: f32) {
@@ -477,7 +480,7 @@ fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx
             let Screen::Edit(e) = &view.read(cx).screen else {
                 panic!("not editing")
             };
-            let viewport = e.viewport(super::super::input::window_size(w));
+            let viewport = e.viewport(canvas(super::super::input::window_size(w)));
             assert!(viewport.contains(super::Pt::from_xy(position.x.into(), position.y.into())));
             assert!(
                 e.picture().layers.is_empty() && e.label.is_none() && !e.dragging(),

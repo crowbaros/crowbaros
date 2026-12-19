@@ -740,6 +740,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
       ▼       ▼              ▼                       ▼
   Layer 2 (domain — headless, no UI crates)
     libs/crowbar-transfer (base/transfer only)
+    libs/crowbar-markup ──► crowbar-theme
     libs/crowbar-spelling  libs/crowbar-vendor-apps (Packages, Lever Settings, the crowbar command)
                              │
                              ▼
@@ -756,7 +757,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc`, `crowbar-protocol` | External crates only (`crowbar-calc` has zero dependencies). `crowbar-protocol`, the desktop's wire contracts, may also use `crowbar-ipc`, the transport they travel over | Any other workspace crate, `crowbar-ipc -> crowbar-protocol`, `fulcrum-*`, GPUI/UI crates |
-| **Domain** | `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-transfer`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the installer engine, may also use `crowbar-actions`, whose vendor-app and theme package ports it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps` and `crowbar-actions -> crowbar-transfer`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
+| **Domain** | `crowbar-markup`, `crowbar-spelling`, `crowbar-theme`, `crowbar-actions`, `crowbar-transfer`, `crowbar-vendor-apps` | `crowbar-markup` uses `crowbar-theme` for contrast. The other Domain crates may use Foundation crates. `crowbar-actions` may also use `crowbar-theme`, `crowbar-spelling` for word validation and `fulcrum-wire`; `crowbar-vendor-apps`, the installer engine, may also use `crowbar-actions`, whose vendor-app and theme package ports it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps` and `crowbar-actions -> crowbar-transfer`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
