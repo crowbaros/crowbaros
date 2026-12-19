@@ -27,8 +27,8 @@ pub(crate) fn render(
         *model = Some(p.default_model.clone());
     }
     let mut choices = vec![
-        ("Automatic".to_string(), CapabilityTarget::Auto),
-        ("Off".to_string(), CapabilityTarget::Off),
+        ("Automatic".to_string(), CapabilityTarget::Auto, true),
+        ("Off".to_string(), CapabilityTarget::Off, true),
     ];
     for harness in &image.harnesses {
         let readiness = if harness.ready { "" } else { " (not ready)" };
@@ -37,13 +37,24 @@ pub(crate) fn render(
             CapabilityTarget::Harness {
                 instance: harness.instance.clone(),
             },
+            true,
         ));
     }
-    for p in image.providers.iter().filter(|p| p.enabled) {
-        let pinned = match &image.configured {
+    for p in &image.providers {
+        let pinned = match &configured {
             CapabilityTarget::Provider { provider, model } if provider == &p.id => model.as_ref(),
             _ => None,
         };
+        if !p.enabled {
+            if let Some(model) = pinned {
+                choices.push((
+                    format!("Provider · {} / {model} (disabled)", p.name),
+                    configured.clone(),
+                    false,
+                ));
+            }
+            continue;
+        }
         let models = std::iter::once(&p.default_model)
             .chain(p.models.iter().filter(|m| **m != p.default_model))
             .chain(pinned.filter(|m| **m != p.default_model && !p.models.contains(m)));
@@ -54,6 +65,7 @@ pub(crate) fn render(
                     provider: p.id.clone(),
                     model: Some(model.clone()),
                 },
+                true,
             ));
         }
     }
@@ -84,7 +96,7 @@ pub(crate) fn render(
             .text_color(rgb(palette.text))
             .child(status),
     );
-    for (label, target) in choices {
+    for (label, target, selectable) in choices {
         let id = match &target {
             CapabilityTarget::Auto => "capability-auto".to_string(),
             CapabilityTarget::Off => "capability-off".to_string(),
@@ -104,7 +116,7 @@ pub(crate) fn render(
             if selected { "Selected" } else { "Use" },
             selected,
             false,
-            enabled,
+            enabled && selectable,
             WidgetCtx::new(&focus, focus.is_focused(window), palette),
             view.action_cb(cx, move |this, window, cx| {
                 let image_generation = target.clone();

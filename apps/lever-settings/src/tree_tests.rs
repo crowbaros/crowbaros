@@ -2860,3 +2860,26 @@ fn the_next_provider_watch_can_select_a_newly_saved_provider_after_an_unrelated_
     state.apply_status(complete);
     assert_eq!(state.selected_status(), Some(&new));
 }
+
+#[gpui::test]
+fn provider_choices_identify_a_disabled_pin_without_offering_it_as_a_target(cx: &mut TestAppContext) {
+    let (view, window) = open("capabilities-provider", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let image = &mut status.image_generation;
+            image.providers[0].enabled = false;
+            image.state = crowbar_protocol::lever::CapabilityAvailability::Unavailable;
+            image.reason = Some("The Provider is disabled.".into());
+            image.resolved = None;
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let pin = tree
+        .find(Role::RadioButton, "Provider · OpenAI Images / gpt-image-1 (disabled)")
+        .unwrap();
+    assert_eq!(pin.selected, Some(true));
+    assert!(pin.disabled);
+}
