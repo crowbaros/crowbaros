@@ -614,6 +614,28 @@ fn check_says_a_running_app_runs_and_leaves_an_app_that_updates_itself_unasked()
     assert_eq!(answer["results"][0]["status"], "available", "{answer}");
     assert_eq!(answer["results"][0]["running"][0]["pid"], running.id(), "{answer}");
 
+    let kept = person.home().join(".codex/server");
+    std::fs::create_dir_all(&kept).unwrap();
+    let server = kept.join("codex-server");
+    std::fs::copy("/bin/sleep", &server).unwrap();
+    let mut serving = Command::new(&server).arg("30").spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let answer = loop {
+        let out = person.ok(&["vendor-apps", "check", "--json"]);
+        let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+        if answer["results"][0]["running"].is_array() || std::time::Instant::now() > deadline {
+            break answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(
+        answer["results"][0]["running"][0]["pid"],
+        serving.id(),
+        "a program the app runs from what it keeps is its own: {answer}"
+    );
+
     let recipe = person
         .recipe()
         .replace("updates_itself = false", "updates_itself = true");

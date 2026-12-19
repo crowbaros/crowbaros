@@ -108,11 +108,22 @@ pub(crate) fn check_apps(
                     message,
                 }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
                 Ok(Lookup::Newer(newer)) => {
-                    let Newer { release, reported, .. } = *newer;
+                    let Newer {
+                        found,
+                        release,
+                        reported,
+                        ..
+                    } = *newer;
+                    let keeps = record
+                        .removal
+                        .as_ref()
+                        .or(found.recipe.remove.as_ref())
+                        .map_or(&[][..], |removal| &removal.keeps[..]);
                     let folder = cx.home.app(name);
                     let real = leftovers::resolved(&folder);
+                    let (folders, _) = own_folders(cx, [folder, real], keeps);
                     VendorAppCheckItem {
-                        running: leftovers::running_from(&[folder, real]),
+                        running: leftovers::running_from(&folders),
                         ..item(VendorAppCheckStatus::Available, Some(release.tag), reported.ok(), None)
                     }
                 }
@@ -482,6 +493,25 @@ pub(crate) fn remove_app(
     })
 }
 
+/// Where the app's own programs may run from: its folders, and each path it
+/// keeps that passes the recipe's check, as named and as it resolves. Also
+/// gives those kept paths, each once.
+fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String]) -> (Vec<PathBuf>, Vec<&'k String>) {
+    let mut named: Vec<&String> = Vec::new();
+    for path in keeps {
+        if !named.contains(&path) && crowbar_actions::vendor_apps::recipe::check_keeps(path).is_ok() {
+            named.push(path);
+        }
+    }
+    let mut folders = app_folders.to_vec();
+    for kept_path in &named {
+        let path = cx.home.root().join(kept_path);
+        folders.push(leftovers::resolved(&path));
+        folders.push(path);
+    }
+    (folders, named)
+}
+
 /// Says which of the app's own processes still run, from its folder or
 /// from what it keeps, and what it keeps, with each one's size and how to
 /// stop or delete it. Nothing is stopped or deleted.
@@ -493,32 +523,23 @@ fn say_what_is_left(
     out: &mut Output<'_>,
 ) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
-    let mut kept = Vec::new();
-    let mut named: Vec<&String> = Vec::new();
+    let (folders, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
-        if named.contains(&path) {
-            continue;
-        }
         if let Err(e) = crowbar_actions::vendor_apps::recipe::check_keeps(path) {
             out.err_line(&format!(
                 "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
             ));
-            continue;
         }
-        named.push(path);
-        if let Some(bytes) = leftovers::size(&cx.home.root().join(path)) {
-            kept.push(VendorAppKept {
-                path: path.clone(),
+    }
+    let kept: Vec<VendorAppKept> = named
+        .iter()
+        .filter_map(|path| {
+            leftovers::size(&cx.home.root().join(path)).map(|bytes| VendorAppKept {
+                path: (*path).clone(),
                 bytes,
-            });
-        }
-    }
-    let mut folders = app_folders.to_vec();
-    for kept_path in &named {
-        let path = cx.home.root().join(kept_path);
-        folders.push(leftovers::resolved(&path));
-        folders.push(path);
-    }
+            })
+        })
+        .collect();
     let still_running = leftovers::running_from(&folders);
     if !still_running.is_empty() {
         out.out_line(&format!("{name}'s own processes still run:"));
