@@ -1252,14 +1252,14 @@ impl Viewer {
             self.fetch_thumbnails(cx);
         }
     }
-    pub(crate) fn zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+    pub(crate) fn step_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
         if matches!(self.document, Some(Document::Pdf(_))) {
-            self.view.zoom = view_model::step_pdf_zoom(self.view.zoom, factor > 1.);
+            self.view.zoom = view_model::step_pdf_zoom(self.view.zoom, zoom_in);
         } else {
-            self.view.zoom_by(factor);
+            self.view.zoom_by(if zoom_in { 1.2 } else { 1. / 1.2 });
         }
         self.reanchor_pdf_horizontal(center_norm);
         self.refresh_pdf_layout(cx);

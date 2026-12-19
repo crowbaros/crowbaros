@@ -867,8 +867,8 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
-            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
-            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(1. / 1.2, cx)))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.step_zoom(true, cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.step_zoom(false, cx)))
             .on_action(cx.listener(|s, _: &Fit, _, cx| {
                 s.scale = ImageScale::Fit;
                 s.view.actual_size();
