@@ -275,6 +275,7 @@ impl Viewer {
     fn replace_document(&mut self, path: PathBuf) {
         self.generation += 1;
         self.fill.clear(&mut self.retired);
+        self.prompt = None;
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
@@ -317,9 +318,15 @@ impl Viewer {
     }
 
     pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() {
+        if self.busy || matches!(self.prompt, Some(Prompt::Find | Prompt::Page)) {
             return;
         }
+        if self.may_leave_fill(true, w, cx) {
+            self.choose_replacement(w, cx);
+        }
+    }
+
+    pub(crate) fn choose_replacement(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let request = crowbar_ui::choose_file("Open", cx);
         self.busy = true;
         cx.notify();

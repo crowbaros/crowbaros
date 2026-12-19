@@ -452,9 +452,13 @@ fn placing_and_reselecting_items_keeps_them_in_view_on_a_zoomed_page(cx: &mut gp
     let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
     win.simulate_resize(size(px(720.), px(520.)));
     win.run_until_parked();
+    for _ in 0..7 {
+        win.simulate_keystrokes("ctrl-=");
+    }
+    win.run_until_parked();
     win.update(|_, cx| {
         view.update(cx, |s, cx| {
-            s.zoom(3., cx);
+            assert_eq!(s.view.zoom, 3.);
             s.set_pdf_scroll_x(0., cx);
         });
     });
@@ -500,4 +504,100 @@ fn placing_and_reselecting_items_keeps_them_in_view_on_a_zoomed_page(cx: &mut gp
     win.run_until_parked();
     click(win, "Next item");
     is_visible(win);
+}
+
+#[gpui::test]
+fn closing_or_opening_another_file_requires_a_choice_until_the_copy_is_saved(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s d");
+    win.run_until_parked();
+    assert!(!win.simulate_close());
+    win.run_until_parked();
+    click(win, "Keep editing");
+    win.simulate_keystrokes("ctrl-s");
+    win.simulate_new_path_selection(|_| None);
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-o");
+    win.run_until_parked();
+    click(win, "Keep editing");
+    assert_eq!(win.update(|_, cx| viewer.read(cx).fill.items.len()), 1);
+    win.simulate_keystrokes("ctrl-s");
+    win.simulate_new_path_selection(|_| Some(dir.path().join("Form-signed.pdf")));
+    win.run_until_parked();
+    assert!(win.simulate_close());
+    win.simulate_keystrokes("right escape ctrl-q");
+    win.run_until_parked();
+    click(win, "Keep editing");
+    assert_eq!(win.update(|_, cx| viewer.read(cx).fill.items.len()), 1);
+}
+
+#[gpui::test]
+fn signing_keeps_image_shortcuts_out_of_the_unsigned_page(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s d ctrl-e ctrl-shift-l");
+    win.run_until_parked();
+    assert!(win.update(|_, cx| viewer.read(cx).markup.is_none()));
+    win.simulate_keystrokes("ctrl-s");
+    assert!(win.did_prompt_for_new_path());
+    win.simulate_new_path_selection(|_| Some(dir.path().join("Form-signed.pdf")));
+    win.run_until_parked();
+    assert!(dir.path().join("Form-signed.pdf").is_file());
+    win.simulate_keystrokes("escape ctrl-e");
+    win.run_until_parked();
+    assert!(win.update(|_, cx| viewer.read(cx).markup.is_some()));
+}
+
+#[gpui::test]
+fn a_pending_text_box_survives_close_and_a_failed_or_canceled_open(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    let other = dir.path().join("Next.pdf");
+    fixture(&other);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s t");
+    win.simulate_input("Note");
+    assert!(!win.simulate_close());
+    win.run_until_parked();
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.simulate_input("s");
+    for selection in [None, Some(vec![dir.path().join("missing.pdf")])] {
+        win.simulate_keystrokes("ctrl-o");
+        win.run_until_parked();
+        win.simulate_keystrokes("tab enter");
+        win.run_until_parked();
+        win.simulate_path_prompt_response(|_| selection);
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert_eq!(s.path.as_ref(), Some(&path));
+            assert_eq!(s.field.read(cx).value().as_str(), "Notes");
+            assert!(!s.fill.draft.confirming_close);
+        });
+    }
+    win.simulate_keystrokes("enter ctrl-o");
+    win.run_until_parked();
+    assert_eq!(win.update(|_, cx| viewer.read(cx).fill.items.len()), 1);
+    click(win, "Discard edits");
+    win.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert_eq!(s.path.as_ref(), Some(&other));
+        assert!(s.prompt.is_none() && s.fill.items.is_empty() && !s.fill.active);
+    });
+    assert!(win.simulate_close());
 }

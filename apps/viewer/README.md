@@ -110,8 +110,10 @@ owner-only permissions. Anyone with access to that account can reuse them.
 **Save copy…** suggests `<name>-signed.pdf` in Files. Choose a new name
 if it already exists. Viewer works from the PDF opened at the start of
 the session and never overwrites the original or another file. **Done**
-leaves the items in memory for further editing. Save before closing the
-window or opening another document. The copy contains permanent page
+returns to the original page and keeps the items in memory. Reopen
+**Fill & Sign** to keep editing. Viewer asks before discarding unsaved
+edits on close or when opening another document. Open the signed copy to
+quote or mark up the filled page. The copy contains permanent page
 content, including searchable text. A visual signature provides no
 certificate or cryptographic proof of identity.
 

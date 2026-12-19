@@ -44,12 +44,16 @@ impl Viewer {
                 let dy = f32::from(event.position.y - start.y);
                 let (w, h) = (f32::from(size.width), f32::from(size.height));
                 if let Some(item) = self.fill.items.get_mut(index) {
-                    item.area = if resize {
+                    let next = if resize {
                         let (sx, sy) = (area.width * w, area.height * h);
                         area.scaled(1. + (dx * sx + dy * sy) / (sx * sx + sy * sy))
                     } else {
                         area.moved(area.x + dx / w, area.y + dy / h)
                     };
+                    if next != item.area {
+                        item.area = next;
+                        self.fill.draft.changed();
+                    }
                 }
                 cx.notify();
             }
@@ -65,7 +69,10 @@ impl Viewer {
         entity: Entity<Self>,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     ) -> Div {
-        let active = self.fill.active && !self.busy && self.prompt.is_none() && self.fill.photo.is_none();
+        if !self.fill.active {
+            return div();
+        }
+        let active = !self.busy && self.prompt.is_none() && self.fill.photo.is_none();
         let p = self.palette;
         let mut layer = div().absolute().inset_0();
         if active {

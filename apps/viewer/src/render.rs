@@ -80,7 +80,7 @@ impl Viewer {
                             button.bg(rgb(self.palette.surface_elevated))
                         }),
                 )
-                .child(self.button("find", "Find", Find, ready, w))
+                .child(self.button("find", "Find", Find, ready && !self.fill.active, w))
                 .child(
                     self.button("text", "Select text", Text, !self.fill.active, w)
                         .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
@@ -99,6 +99,9 @@ impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for image in self.retired.drain(..) {
             let _ = w.drop_image(image);
+        }
+        if let Some(confirmation) = self.fill_confirmation(w, cx) {
+            return confirmation;
         }
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
@@ -877,6 +880,7 @@ impl Render for Viewer {
                     })),
             );
         }
+        let weak = cx.weak_entity();
         let mut root = div()
             .size_full()
             .flex()
@@ -897,7 +901,11 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|s, _: &Quit, w, cx| {
+                if s.may_close(w, cx) {
+                    w.remove_window();
+                }
+            }))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.step_zoom(true, cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.step_zoom(false, cx)))
             .on_action(cx.listener(|s, _: &Fit, _, cx| {
@@ -1008,7 +1016,12 @@ impl Render for Viewer {
             .child(
                 crowbar_ui::titlebar(
                     title,
-                    crowbar_ui::window_controls(p, w, |w, _| w.remove_window()).focus(&self.window_controls_focus),
+                    crowbar_ui::window_controls(p, w, move |w, cx| {
+                        if weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true) {
+                            w.remove_window();
+                        }
+                    })
+                    .focus(&self.window_controls_focus),
                     p,
                 )
                 .when(has, |bar| {
@@ -1050,7 +1063,12 @@ impl Render for Viewer {
                     ),
             );
         }
-        if let Some(prompt) = self.prompt {
+        if let Some(prompt) = self.prompt
+            && !self.busy
+        {
+            if matches!(prompt, Prompt::FillText(..)) && self.focus.is_focused(w) {
+                self.field.update(cx, |field, cx| field.focus(w, cx));
+            }
             root = root.child(
                 div()
                     .key_context("ViewerPrompt")

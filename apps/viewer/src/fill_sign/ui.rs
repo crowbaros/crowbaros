@@ -83,6 +83,7 @@ impl Editor {
             self.items.push(Item { page, area, mark });
             self.anchor = None;
         }
+        self.draft.changed();
         self.managing = false;
         Ok(format!("Page {} · Drag to move · Shift+arrows resize", page + 1))
     }
@@ -241,6 +242,7 @@ impl Viewer {
             Command::Delete => {
                 if let Some(index) = self.fill.selected.take() {
                     let item = self.fill.items.remove(index);
+                    self.fill.draft.changed();
                     if let Mark::Ink(ink) = item.mark
                         && Arc::strong_count(&ink) == 1
                     {
@@ -258,6 +260,9 @@ impl Viewer {
                     } else {
                         a.moved(a.x + dx, a.y + dy)
                     };
+                    if item.area != a {
+                        self.fill.draft.changed();
+                    }
                     self.status = format!(
                         "Page {} · Left {:.1}% · Top {:.1}% · Width {:.1}%",
                         item.page + 1,
@@ -551,6 +556,7 @@ impl Viewer {
         self.busy = true;
         self.status = "Choose a new PDF filename.".into();
         let items = self.fill.items.clone();
+        let revision = self.fill.draft.revision();
         cx.spawn_in(w, async move |this, cx| {
             let result = match picker.await {
                 Ok(Ok(Some(dest))) => {
@@ -559,18 +565,23 @@ impl Viewer {
                         cx.notify();
                     });
                     cx.background_executor()
-                        .spawn(async move {
-                            export::save(&doc, &source, &dest, &items).map(|()| format!("Saved {}", dest.display()))
-                        })
+                        .spawn(async move { export::save(&doc, &source, &dest, &items).map(|()| Some(dest)) })
                         .await
                 }
-                Ok(Ok(None)) => Ok("Save canceled. Your items are still here.".into()),
+                Ok(Ok(None)) => Ok(None),
                 _ => Err("Cannot choose a PDF destination. Try again.".into()),
             };
             let _ = this.update_in(cx, |s, w, cx| {
                 s.focus.focus(w, cx);
                 s.busy = false;
-                s.status = result.unwrap_or_else(|e| e);
+                s.status = match result {
+                    Ok(Some(dest)) => {
+                        s.fill.draft.saved(revision);
+                        format!("Saved {}", dest.display())
+                    }
+                    Ok(None) => "Save canceled. Your items are still here.".into(),
+                    Err(e) => e,
+                };
                 cx.notify();
             });
         })

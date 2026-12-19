@@ -209,7 +209,9 @@ impl Viewer {
     }
 
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(m) = &mut self.markup else { return true };
+        let Some(m) = &mut self.markup else {
+            return self.may_leave_fill(false, w, cx);
+        };
         if self.busy
             || m.editor.dragging()
             || m.selecting
@@ -221,7 +223,7 @@ impl Viewer {
             return false;
         }
         if !m.edited() && m.editor.label.is_none() {
-            return true;
+            return self.may_leave_fill(false, w, cx);
         }
         m.discard = Some(Discard::CloseWindow);
         self.focus.focus(w, cx);
@@ -231,7 +233,11 @@ impl Viewer {
 
     pub(super) fn discard_edits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match self.markup.as_ref().and_then(|m| m.discard) {
-            Some(Discard::CloseWindow) => w.remove_window(),
+            Some(Discard::CloseWindow) => {
+                if self.may_leave_fill(false, w, cx) {
+                    w.remove_window();
+                }
+            }
             Some(Discard::LeaveMarkup) => self.close_markup(w, cx),
             None => {}
         }

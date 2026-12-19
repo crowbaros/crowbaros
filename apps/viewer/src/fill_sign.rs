@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod close;
 mod export;
 mod ink;
 mod overlay;
@@ -81,7 +82,7 @@ fn today() -> String {
     format_date(Local::now().date_naive(), &locale)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Area {
     x: f32,
     y: f32,
@@ -159,6 +160,8 @@ impl Mark {
 #[derive(Default)]
 pub(crate) struct Editor {
     pub(crate) active: bool,
+    draft: crowbar_ui::DraftGuard,
+    replacing: bool,
     items: Vec<Item>,
     selected: Option<usize>,
     drag: Option<view::Drag>,
