@@ -1097,18 +1097,22 @@ class Desktop(BuildFixture):
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
-    def test_installed_guides_name_the_calling_harness_on_both_artwork_commands(self):
+    def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         wallpaper = guide.read_text().split('## Wallpaper requests\n', 1)[1].split('\n## ', 1)[0]
         commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme artwork [^`]+)`', wallpaper)]
-        check, returned = [cmd for cmd in commands if '--json' in cmd]
-        self.assertNotIn('--offer', check)
-        self.assertIn('--offer', returned)
-        for command in (check, returned):
-            self.assertIn('--harness', command)
-            self.assertEqual(command[command.index('--harness') + 1], '$kind')
-        self.assertNotIn('several harnesses', ' '.join(wallpaper.lower().split()))
+        self.assertEqual(commands, [
+            ['crowbar', 'theme', 'artwork', '--json'],
+            ['crowbar', 'theme', 'artwork', '--offer', '$offer', '--image', '$absolute_path', '--json'],
+            ['crowbar', 'theme', 'artwork', '--cancel', '$id'],
+        ])
+        text = ' '.join(wallpaper.split())
+        for phrase in ('`generate_image`', 'native generator', 'same Harness instance', '16:9',
+                       'Lever Settings', 'ignore late results', 'private draft', 'separate choice'):
+            self.assertIn(phrase, text)
+        for stale in ('--harness', 'imagegen', '--prompt'):
+            self.assertNotIn(stale, text)
 
     def test_installed_guide_imports_local_and_github_colors_as_a_private_draft(self):
         self.install_skills()

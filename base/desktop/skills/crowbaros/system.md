@@ -25,31 +25,30 @@ refuses or the person declines, stop. Never switch Providers to get around it.
 
 ## Wallpaper requests
 
-For an existing picture, use the local theme tools. For original artwork,
-only when the person asks, confirm you have a working native image
-generator in this turn. If you know your harness kind, use its name
-from `crowbar describe` as `$kind` on both calls. In the asking thread,
-check `crowbar theme artwork --harness "$kind" --json`. If you don't
-know your kind, omit `--harness "$kind"` on both calls. Never guess,
-try another harness or read thread history for this check.
+For an existing picture, use the local theme tools. When the person asks
+for original artwork, check `crowbar theme artwork --json` in the asking
+thread. An `offered` result names the destination and supplies `offer`.
+Otherwise explain the limit and offer Lever Settings or local **Generate**
+in Theme Studio.
 
-An `offered` result means the harness lists a generator. If either check
-fails, explain the limit and offer **Generate** in Theme Studio. Never
-switch providers, set up a key or use an outside API.
+Use Lever's `generate_image` tool for a 16:9 wallpaper with the offered
+target. State the purpose, Provider or Harness, Model and destination.
+Honor the thread's permissions.
+Use the native generator only when Lever defers to this same Harness
+instance. If generation fails, report the failure. Never switch accounts
+or bypass a refusal with a direct call.
 
-Give the generator only the brief the person chose and any image they
-expressly shared for this purpose. Choosing a file in Studio is local.
-Do not attach a window, draft, wallpaper, conversation or other context.
-If the person cancels, stop the request and ignore any late result.
+Send only the chosen prompt and reference images expressly shared for
+this request. Leave the desktop, draft and conversation out. On cancel,
+stop generation and ignore late results.
 
-Return one generated picture in the same turn with
-`crowbar theme artwork --harness "$kind" --offer "$offer" --image "$absolute_path" --json`.
-Never reuse an offer in a later turn. On `review`, give the name and ID
-and invite the person to open **Drafts** in Theme Studio. If they cancel
-after the return, discard just that trial with
-`crowbar theme artwork --cancel "$id"`. Use `--keep "$id"` only if they
-choose to keep it after review. Applying the saved draft to the desktop
-takes a separate choice.
+Return one picture in the same turn with
+`crowbar theme artwork --offer "$offer" --image "$absolute_path" --json`.
+On `review`, give the private draft's name and ID and invite the person
+to inspect it in Theme Studio's **Drafts**. If they cancel after the return,
+discard just that draft with `crowbar theme artwork --cancel "$id"`.
+Use `--keep "$id"` only when they choose to keep it after review.
+Applying the saved draft takes a separate choice.
 
 ## Importing colors
 

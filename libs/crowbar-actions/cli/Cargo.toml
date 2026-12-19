@@ -22,6 +22,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+crowbar-actions = { path = "..", features = ["test-support"] }
 backhand = { workspace = true }
 crowbar-ipc = { path = "../../crowbar-ipc", features = ["test-support"] }
 flate2 = { workspace = true }

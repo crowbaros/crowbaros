@@ -153,23 +153,31 @@ pub(super) fn drafts(id: ActionId) -> ActionDescriptor {
 pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
     let trial = json!({"type":"string","pattern":"^art-[0-9a-f]{24}$"});
     let offer = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
-    let harness = json!({"type":"string","enum":crowbar_protocol::lever::HarnessKind::ALL,
-        "description":"Your current harness kind only. Use the same value on return. Do not guess or try another."});
+    let target = json!({"oneOf":[
+        {"type":"object","required":["kind","provider","provider_name","model"],"additionalProperties":false,
+            "properties":{"kind":{"const":"provider"},"provider":{"type":"string"},"provider_name":{"type":"string"},"model":{"type":"string"}}},
+        {"type":"object","required":["kind","instance","name"],"additionalProperties":false,
+            "properties":{"kind":{"const":"harness"},"instance":{"type":"string"},"name":{"type":"string"}}}
+    ]});
     action(
         id,
-        "Pass your own harness kind if known, otherwise {}. Only on request with an offer and a working native generator in this turn, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
-        "Check for a listed generator. Pass your own harness kind if you know it. Confirm access in this turn or offer local Generate. Return the image and offer with the same harness in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Applying a kept draft is a separate decision.",
+        "Check Lever image generation with {}. In an Agent thread use generate_image or the native generator when deferred, then return one picture with the offer for review in Theme Studio.",
+        "Check the Provider or Harness and Model with no arguments. A person can use the offer to generate a wallpaper from a prompt and one optional reference. In a thread use generate_image and return the result with the same offer. Keep or cancel a reviewed draft offline by ID. Applying a kept draft is a separate decision.",
         json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
-            "harness":harness,
+            "generate":{"type":"object","required":["offer","prompt"],"additionalProperties":false,
+                "description":"Direct person requests only. Sends the prompt and any explicit reference to the disclosed target.",
+                "properties":{"offer":offer,
+                    "prompt":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_IMAGE_PROMPT_BYTES,"description":"Wallpaper description, up to 16 KiB of UTF-8."},
+                    "reference":{"type":"string","pattern":"^/","description":"Absolute path to one expressly chosen PNG, JPEG or WebP."}}},
             "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,
-                "properties":{"image":image(),"offer":offer,"harness":harness}},
+                "properties":{"image":image(),"offer":offer}},
             "keep":trial, "cancel":trial
         }}),
         json!({"type":"object","additionalProperties":false,"required":["status"],
-            "properties":{"status":{"type":"string"},"offer":offer,"id":trial,"name":name(),"revision":revision()},
+            "properties":{"status":{"type":"string"},"offer":offer,"target":target,"id":trial,"name":name(),"revision":revision()},
             "oneOf":[
-                {"properties":{"status":{"enum":["unavailable","no-model","ask-agent","unknown","unsupported"]}},"maxProperties":1},
-                {"properties":{"status":{"const":"offered"}},"required":["offer"],"maxProperties":2},
+                {"properties":{"status":{"enum":["unavailable","ambiguous","off"]}},"maxProperties":1},
+                {"properties":{"status":{"const":"offered"}},"required":["offer","target"],"maxProperties":3},
                 {"properties":{"status":{"const":"review"}},"required":["id","revision","name"],"maxProperties":4},
                 {"properties":{"status":{"const":"kept"}},"required":["id","revision"],"maxProperties":3},
                 {"properties":{"status":{"const":"discarded"}},"required":["id"],"maxProperties":2}

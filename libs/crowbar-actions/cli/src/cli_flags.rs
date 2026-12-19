@@ -787,7 +787,7 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
             ),
             (ActionId::ThemePreview, "--variant") => ("variant", Value::from(value()?)),
-            (ActionId::ThemeArtwork, "--keep" | "--cancel" | "--image" | "--offer" | "--harness") => {
+            (ActionId::ThemeArtwork, "--keep" | "--cancel" | "--image" | "--offer" | "--prompt" | "--reference") => {
                 (&flag[2..], Value::from(value()?))
             }
             (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
@@ -862,16 +862,14 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
     if id == ActionId::ThemeArtwork {
         return match args.len() {
             0 => Ok(json!({})),
-            1 if args.contains_key("keep") || args.contains_key("cancel") || args.contains_key("harness") => {
-                Ok(Value::Object(args))
-            }
+            1 if args.contains_key("keep") || args.contains_key("cancel") => Ok(Value::Object(args)),
+            2 if args.contains_key("image") && args.contains_key("offer") => Ok(json!({"returned":args})),
             2 | 3
-                if args.contains_key("offer")
-                    && args.contains_key("image")
-                    && !args.contains_key("cancel")
-                    && !args.contains_key("keep") =>
+                if args.contains_key("prompt")
+                    && args.contains_key("offer")
+                    && (args.len() == 2 || args.contains_key("reference")) =>
             {
-                Ok(json!({"returned":args}))
+                Ok(json!({"generate":args}))
             }
             _ => Err(usage()),
         };

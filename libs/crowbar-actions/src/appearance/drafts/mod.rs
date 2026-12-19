@@ -3,6 +3,8 @@
 
 mod actions;
 mod artwork;
+#[cfg(any(test, feature = "test-support"))]
+pub mod artwork_fixture;
 mod colors;
 mod imports;
 mod pictures;
@@ -18,7 +20,10 @@ pub use actions::{
     DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
     list, save, save_as_theme,
 };
-pub use artwork::{ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, keep_artwork};
+pub use artwork::{
+    ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, generate_artwork,
+    keep_artwork,
+};
 pub use colors::{ColorChange, ColorReport, RoleColor};
 pub use imports::{ImportFormat, ImportReport, ImportSource, import_omarchy, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};

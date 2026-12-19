@@ -233,10 +233,12 @@ and colors. Try the current draft colors, update the wallpaper or keep
 both with **Add as new**. Escape discards the preview.
 
 For an original picture, [**Agent artwork…**](../../apps/theme-studio/README.md#agent-artwork)
-checks availability. Ask in an Agent thread and choose what to share.
-Open the result in **Drafts**, try the colors and choose **Keep draft**
-or **Discard…**. Keeping the draft leaves the desktop alone.
-**Generate** works on this computer even without a Model.
+checks availability. Enter a prompt and optionally choose a reference
+image. Check the destination before choosing **Generate**. Cancel or
+press Escape to stop generation. Review the result in **Drafts**, try
+the colors and choose **Keep draft** or **Discard artwork…**. Keeping the
+draft leaves the desktop alone. If Lever needs a default, choose it in
+Lever Settings or use the local wallpaper generator, which works offline.
 
 Open [**Edit colors**](../../apps/theme-studio/README.md#edit-colors)
 to choose a role and see its uses. Inspect the linked value, type a
@@ -306,15 +308,15 @@ ask for a new choice.
 | “Make this warmer.” | Apply a reversible adjustment and identify what changed |
 | “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
-| “Draw a sunset over a bay for my desktop.” | Check the harness for a listed generator, confirm access in this turn and return one picture for review, or offer local generation |
+| “Draw a sunset over a bay for my desktop.” | Check Lever's image generation capability, return one picture for review or offer local generation |
 | “Compare this update with my theme.” | Show the releases, sources, changes, missing assets and conflicts. Wait for approval and keep Apply separate |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
 | “Undo the Agent's style change.” | Review the named edit and ask before replacing settings you changed later |
 
 Use named actions and the same conflict handling as the controls. A request
 to design or compare grants no additional access to windows or files.
-Use the person's chosen image locally. Offer image generation only through
-a capable harness under the person's sharing choices. The Agent can set
+Use local pictures on this computer unless the person explicitly chooses
+a reference to send to the disclosed image generator. The Agent can set
 up a requested rule, which the person can inspect and change in Settings.
 
 ## Take it back

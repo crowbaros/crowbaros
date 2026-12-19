@@ -272,11 +272,11 @@ pub(super) fn save_kept(
 pub(super) fn stage_artwork(
     paths: &AppearancePaths,
     draft: &Draft,
-    confirm_offer: impl FnOnce() -> Result<(), ActionError>,
+    before_publish: impl FnOnce() -> Result<(), ActionError>,
 ) -> Result<DraftInfo, ActionError> {
     let mut info = DraftInfo::new(draft, String::new(), 1, None);
     info.artwork = true;
-    write(paths, draft, info, confirm_offer)?
+    write(paths, draft, info, before_publish)?
         .saved
         .map(|row| row.info)
         .ok_or_else(|| ActionError::internal("Missing draft identity."))

@@ -146,6 +146,13 @@ impl Studio {
             return;
         }
         if !Self::single_row_only(w)
+            && let Some(page) = &self.generation
+        {
+            self.browsing = false;
+            page.tab(backwards, &mut self.controls, w, cx);
+            return;
+        }
+        if !Self::single_row_only(w)
             && let Some(export) = &self.export
         {
             self.browsing = false;
@@ -779,9 +786,7 @@ impl Studio {
                 )
             })
             .child(strip)
-            .when(count < PICTURE_LIMIT, |d| {
-                d.child(div().flex().child(self.check_artwork(w, cx)))
-            })
+            .child(div().flex().child(self.check_artwork(w, cx)))
     }
 
     fn compare_button(&mut self, width: f32, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -885,7 +890,11 @@ impl Studio {
         } else {
             ("Expand", "Full screen")
         };
-        let tiny = (self.colors.open() || self.comparison.is_some() || self.art.open() || self.export.is_some())
+        let tiny = (self.colors.open()
+            || self.comparison.is_some()
+            || self.art.open()
+            || self.export.is_some()
+            || self.generation.is_some())
             && !single
             && w.viewport_size().width < px(340.);
         let label = if tiny {
@@ -917,8 +926,18 @@ impl Studio {
 
     fn single_row(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let trying = self.comparison.as_ref().is_some_and(super::compare::Comparison::trying);
-        let cancel = Control::Compare(CompareCommand::Try);
-        if !(self.fullscreen.is_focused(w) || trying && self.controls.get(&cancel).is_some_and(|h| h.is_focused(w))) {
+        let running = self
+            .generation
+            .as_ref()
+            .is_some_and(super::generation::Workspace::running);
+        let cancel = if running {
+            Control::Generation(super::generation::Command::Cancel)
+        } else {
+            Control::Compare(CompareCommand::Try)
+        };
+        if !(self.fullscreen.is_focused(w)
+            || (running || trying) && self.controls.get(&cancel).is_some_and(|h| h.is_focused(w)))
+        {
             self.compact_focus = w.focused(cx);
             self.fullscreen.focus(w, cx);
         }
@@ -928,21 +947,17 @@ impl Studio {
             .items_center()
             .px_1()
             .gap_1()
-            .when(trying, |row| {
+            .when(trying || running, |row| {
+                let action = if running {
+                    Action::Generation(super::generation::Command::Cancel)
+                } else {
+                    Action::Compare(CompareCommand::Try)
+                };
                 row.child(
-                    self.control(
-                        ControlSpec::new(
-                            "cancel-small-trial",
-                            cancel,
-                            "Cancel",
-                            Action::Compare(CompareCommand::Try),
-                        ),
-                        w,
-                        cx,
-                    )
-                    .aria_label("Cancel desktop preview")
-                    .px_1()
-                    .h(px(26.)),
+                    self.control(ControlSpec::new("cancel-small-trial", cancel, "Cancel", action), w, cx)
+                        .when(trying, |button| button.aria_label("Cancel desktop preview"))
+                        .px_1()
+                        .h(px(26.)),
                 )
             })
             .child(
@@ -1044,7 +1059,8 @@ impl Render for Studio {
             || comparing
             || self.import.is_some()
             || self.export.is_some()
-            || self.versions.is_some();
+            || self.versions.is_some()
+            || self.generation.is_some();
         let minimal = (short || workspace) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
@@ -1115,6 +1131,8 @@ impl Render for Studio {
             ))
         } else if self.versions.is_some() {
             Some(("Theme versions", super::versions::panel(self, w, cx)))
+        } else if self.generation.is_some() {
+            Some(("Agent artwork", super::generation::panel(self, w, cx)))
         } else if self.export.is_some() {
             Some(("Export theme", super::export::panel(self, w, cx)))
         } else if let Some(view) = &self.comparison {
@@ -1281,6 +1299,8 @@ impl Render for Studio {
                     s.execute(Action::CancelDecision, w, cx);
                 } else if s.import.is_some() {
                     s.execute(Action::Import(super::import::Command::Cancel), w, cx);
+                } else if s.generation.is_some() {
+                    s.execute(Action::Generation(super::generation::Command::Cancel), w, cx);
                 } else if s.versions.is_some() {
                     s.execute(Action::Version(super::versions::Command::Back), w, cx);
                 } else if s.export.is_some() {
@@ -1314,8 +1334,12 @@ impl Render for Studio {
                     }
                     return;
                 }
-                if let Some(view) = &s.export {
-                    if !s.busy && !Self::single_row_only(w) && view.scroll(event, w, cx) {
+                if s.generation.is_some() || s.export.is_some() {
+                    if !s.busy
+                        && !Self::single_row_only(w)
+                        && (s.generation.as_ref().is_some_and(|view| view.scroll(event, w, cx))
+                            || s.export.as_ref().is_some_and(|view| view.scroll(event, w, cx)))
+                    {
                         s.browsing = true;
                         cx.stop_propagation();
                         cx.notify();

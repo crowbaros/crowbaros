@@ -1479,6 +1479,7 @@ dependencies = [
  "crowbar-spelling",
  "crowbar-theme",
  "fulcrum-wire",
+ "image",
  "libc",
  "rustix",
  "serde",

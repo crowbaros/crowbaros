@@ -149,6 +149,7 @@ pub(super) enum Outcome {
     Suggested(String),
     Decision(Decision),
     Dismissed(String),
+    ArtworkStatus(Result<drafts::ArtworkOffer, String>),
     ArtworkDiscarded,
     Applied(String, String),
     Installed(String, String),
@@ -204,25 +205,10 @@ impl Job {
                 drafts::cancel_suggestions(paths, &request)?;
                 Outcome::Dismissed(request)
             }
-            Self::CheckArtwork => {
-                let status = drafts::artwork_offer(paths);
-                let detail = match status {
-                    drafts::ArtworkResult::AskAgent =>
-                        "Ask the Agent in a thread to check image generation. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
-                    drafts::ArtworkResult::Unknown =>
-                        "The Agent could not confirm image generation. Ask in a thread. Use Generate for local wallpapers.".to_owned(),
-                    drafts::ArtworkResult::Offered { .. } =>
-                        "An image generator is listed. Ask the Agent to check access. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
-                    reason => reason.message(),
-                };
-                Outcome::Decision(Decision {
-                    question: "Agent artwork".into(),
-                    detail,
-                    label: "Generate",
-                    proceed: Proceed::Generate,
-                    back: Control::CheckArtwork,
-                })
-            }
+            Self::CheckArtwork => Outcome::ArtworkStatus(match drafts::artwork_offer(paths) {
+                drafts::ArtworkResult::Offered(offer) => Ok(offer),
+                reason => Err(reason.message()),
+            }),
             Self::DiscardArtwork => {
                 let draft = current.ok_or_else(missing)?;
                 drafts::discard_artwork(paths, draft.saved().ok_or_else(missing)?)?;

@@ -3,6 +3,7 @@ mod artwork;
 mod colors;
 mod compare;
 mod export;
+mod generation;
 mod imports;
 mod install;
 mod suggestions;

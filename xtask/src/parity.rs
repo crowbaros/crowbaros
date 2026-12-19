@@ -735,6 +735,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         required_calls: &[
             (
+                "apps/theme-studio/src/ui/generation.rs",
+                &["crowbar_actions::appearance::drafts::generate_artwork"],
+            ),
+            (
                 "apps/theme-studio/src/ui/export/mod.rs",
                 &["crowbar_actions::appearance::export::export_saved"],
             ),

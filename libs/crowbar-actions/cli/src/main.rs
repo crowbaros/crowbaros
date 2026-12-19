@@ -251,6 +251,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             | ActionId::ThemeInstall
             | ActionId::ThemeDownload
             | ActionId::ThemeUpdate
+            | ActionId::ThemeArtwork
     ) {
         Some(terminal::CaughtSignals::catch().ok_or_else(|| {
             (

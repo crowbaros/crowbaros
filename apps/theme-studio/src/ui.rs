@@ -4,6 +4,7 @@ mod colors;
 mod compare;
 mod editor;
 mod export;
+mod generation;
 mod import;
 mod library;
 mod review;
@@ -93,6 +94,7 @@ enum Section {
 #[derive(Clone)]
 enum Start {
     Blank,
+    LocalWallpaper,
     Import,
     Duplicate(String),
     Open(String),
@@ -135,6 +137,7 @@ enum Action {
     Compare(CompareCommand),
     Artwork(ArtCommand),
     Export(ExportCommand),
+    Generation(generation::Command),
     Remove,
 }
 
@@ -161,6 +164,7 @@ enum StudioControl {
     Compare(CompareCommand),
     Artwork(ArtCommand),
     Export(ExportCommand),
+    Generation(generation::Command),
     Library,
     Section(Section),
     Row(Section, String),
@@ -264,6 +268,7 @@ struct Studio {
     comparison: Option<compare::Comparison>,
     export: Option<export::Workspace>,
     import: Option<import::Workspace>,
+    generation: Option<generation::Workspace>,
     colors: colors::Workspace,
     art: wallpapers::Workspace,
     palette: UiPalette,
@@ -359,6 +364,7 @@ impl Studio {
             comparison: None,
             export: None,
             import: None,
+            generation: None,
             colors: colors::Workspace::new(w, cx),
             art: wallpapers::Workspace::new(w, cx),
             palette,
@@ -390,6 +396,7 @@ impl Studio {
     fn interactive(&self) -> bool {
         !self.busy
             && self.import.is_none()
+            && self.generation.is_none()
             && !self.draft.confirming_close
             && self.decision.is_none()
             && !self.naming_theme
@@ -432,7 +439,7 @@ impl Studio {
 
     fn live_edit(&self, cx: &App) -> Option<LiveEdit> {
         let draft = self.design.as_ref()?;
-        if self.comparison.is_some() || self.superseded() {
+        if self.comparison.is_some() || self.generation.is_some() || self.superseded() {
             return None;
         }
         let colors = self.colors.open().then(|| self.colors.preview(draft, cx));
@@ -559,7 +566,7 @@ impl Studio {
             Job::Duplicate(_) | Job::Open(_) => "Opening design…",
             Job::Save(_) | Job::Create(_) => "Saving…",
             Job::Suggest(_) => "Preparing three warmer versions…",
-            Job::CheckArtwork => "Checking the Agent…",
+            Job::CheckArtwork => "Checking image generation…",
             Job::DiscardArtwork => "Discarding artwork…",
             Job::ApplyDraft(_) => "Applying draft…",
             _ => "",
@@ -661,6 +668,7 @@ impl Studio {
             }
             Outcome::Decision(decision) => self.ask(decision, w, cx),
             Outcome::Dismissed(request) => self.dismissed(&request, w, cx),
+            Outcome::ArtworkStatus(status) => generation::Workspace::show(self, status, w, cx),
             Outcome::ArtworkDiscarded => {
                 self.clear_design(w);
                 self.message = "Artwork discarded. Desktop unchanged.".into();
@@ -745,12 +753,10 @@ impl Studio {
         if confirm {
             match decision.proceed {
                 Proceed::Run(job) => self.run_job(job, w, cx),
-                Proceed::Generate => {
-                    if self.design.is_none() {
-                        self.begin(Start::Blank, w, cx);
-                    }
-                    self.artwork_command(ArtCommand::Open, true, w, cx);
+                Proceed::Generate if self.design.is_none() || self.previews.len() == PICTURE_LIMIT => {
+                    self.execute(Action::Start(Start::LocalWallpaper), w, cx);
                 }
+                Proceed::Generate => self.artwork_command(ArtCommand::Open, true, w, cx),
             }
         }
     }
@@ -882,6 +888,7 @@ impl Studio {
         self.cancel_color_drag(w, cx);
         self.import = None;
         self.comparison = None;
+        self.generation = None;
         if self
             .draft
             .request_close_if(self.draft.is_dirty() || self.colors.pending(cx) || self.art.pending(cx))
@@ -901,6 +908,10 @@ impl Studio {
     fn begin(&mut self, start: Start, w: &mut Window, cx: &mut Context<Self>) {
         match start {
             Start::Blank => self.set_design(Artwork::blank(), false, w, cx),
+            Start::LocalWallpaper => {
+                self.set_design(Artwork::blank(), false, w, cx);
+                self.artwork_command(ArtCommand::Open, true, w, cx);
+            }
             Start::Duplicate(id) => self.run_job(Job::Duplicate(id), w, cx),
             Start::Import => {
                 if Self::single_row_only(w) {
@@ -1160,6 +1171,12 @@ impl Studio {
         {
             return;
         }
+        if self.generation.is_some() {
+            if let Action::Generation(command) = action {
+                generation::Workspace::command(self, command, w, cx);
+            }
+            return;
+        }
         if self.versions.is_some() {
             if let Action::Version(command) = action {
                 versions::Workspace::command(self, command, w, cx);
@@ -1231,9 +1248,7 @@ impl Studio {
             Action::Browse(section) => self.browse(section, w, cx),
             Action::Back => self.focus_editor(w, cx),
             Action::Compare(command) => self.compare_command(command, w, cx),
-            Action::CheckArtwork
-                if !Self::single_row_only(w) && !self.library.standalone() && self.previews.len() < PICTURE_LIMIT =>
-            {
+            Action::CheckArtwork if !Self::single_row_only(w) && !self.library.standalone() => {
                 self.run_job(Job::CheckArtwork, w, cx);
             }
             Action::DiscardArtwork if self.reviewing_artwork() => self.review_discard(w, cx),
@@ -1490,6 +1505,7 @@ fn init(cx: &mut App) {
         KeyBinding::new("ctrl-u", ThemeVersions, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-o", AddImage, Some("ThemeStudio")),
         KeyBinding::new("ctrl-shift-i", CheckArtwork, Some("ThemeStudio")),
+        KeyBinding::new("ctrl-shift-i", CheckArtwork, Some("ThemeStudio > Input")),
         KeyBinding::new("ctrl-shift-g", MakeWallpaper, Some("ThemeStudio")),
         KeyBinding::new("ctrl-enter", UseWallpaper, Some("ThemeStudioArtwork")),
         KeyBinding::new("ctrl-n", StartBlank, Some("ThemeStudio")),
