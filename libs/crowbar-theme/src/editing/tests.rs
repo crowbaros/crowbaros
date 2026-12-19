@@ -124,6 +124,30 @@ fn the_gamut_mask_includes_the_second_interval_near_blue() {
 }
 
 #[test]
+fn contrast_follows_the_blue_interval_as_it_narrows_or_widens_between_rows() {
+    let targets = ContrastTargets::against([(0x808080, 4.5)], Vision::Standard);
+    for (hue, width, height, row, failing, passing) in [
+        (264.084, 401, 101, 77, 158..=159, 152..=152),
+        (264.068, 720, 320, 246, 284..=284, 280..=281),
+    ] {
+        let plane = ColorPlane::for_display(width, height, hue, &targets);
+        let above = row * usize::from(width);
+        let below = above + usize::from(width);
+        for x in failing {
+            let i = above + x;
+            assert!(plane.in_gamut[i] && !plane.passes[i] && !plane.boundary[i]);
+        }
+        let mut line = false;
+        for x in passing {
+            let i = below + x;
+            assert!(plane.in_gamut[i] && plane.passes[i]);
+            line |= plane.boundary[i];
+        }
+        assert!(line, "{hue}");
+    }
+}
+
+#[test]
 fn each_plane_pixel_and_boundary_agree_with_wcag_in_both_directions() {
     let backgrounds = [(0x030508, 4.5), (0xf4f7f9, 3.)];
     for vision in Vision::ALL {

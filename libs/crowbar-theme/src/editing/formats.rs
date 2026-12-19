@@ -261,11 +261,10 @@ impl SrgbGamut {
         self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&chroma))
     }
 
-    pub(super) fn thin_interval_column(&self, width: usize) -> Option<usize> {
+    pub(super) fn second_interval_center(&self, width: usize) -> Option<usize> {
         let &(lo, hi) = self.0.get(1)?;
         let scale = width.checked_sub(1)? as f64 / MAX_CHROMA;
-        let (left, right) = (lo * scale, hi * scale);
-        (left.ceil() >= right.floor()).then(|| f64::midpoint(left, right).round() as usize)
+        Some((f64::midpoint(lo, hi) * scale).round() as usize)
     }
 
     fn neighbors(&self, chroma: f64) -> (f64, f64) {

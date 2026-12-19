@@ -298,7 +298,7 @@ impl ColorPlane {
         Self::sample(width, height, hue, targets, false)
     }
 
-    /// Trace a narrow second gamut interval and its contrast crossings at the nearest pixel in each row.
+    /// Trace the second gamut interval and its contrast crossings even where it narrows to less than a pixel.
     pub fn for_display(width: u16, height: u16, hue: f64, targets: &ContrastTargets) -> Self {
         Self::sample(width, height, hue, targets, true)
     }
@@ -355,7 +355,7 @@ impl ColorPlane {
                 }
             }
             if trace {
-                let current = gamut.thin_interval_column(width).map(|x| y * width + x);
+                let current = gamut.second_interval_center(width).map(|x| y * width + x);
                 if let Some(i) = current {
                     plane.in_gamut[i] = true;
                     if let Some(above) = previous {
