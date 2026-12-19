@@ -1,6 +1,3 @@
-//! Direct Providers, their keyring API keys, the Capability slots, and the
-//! non-secret `capability-status` snapshot with its route resolution.
-
 use super::super::Service;
 use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
 use crate::factory;
@@ -50,7 +47,12 @@ fn refuse_control(provider: &ProviderConfig) -> Result<(), RequestOutcome> {
         provider.api_key_secret.as_deref(),
         provider.default_model.as_deref(),
     ];
-    if fields.into_iter().flatten().chain(provider.models.iter().map(String::as_str)).any(has_control) {
+    if fields
+        .into_iter()
+        .flatten()
+        .chain(provider.models.iter().map(String::as_str))
+        .any(has_control)
+    {
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
             "Use Provider fields without control characters.",
@@ -84,7 +86,10 @@ fn validate_next(next: &LeverSettings) -> Result<(), RequestOutcome> {
 fn normalize_provider(mut provider: ProviderConfig) -> ProviderConfig {
     provider.id = provider.id.trim().to_string();
     provider.name = provider.name.trim().to_string();
-    provider.base_url = provider.base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    provider.base_url = provider
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     provider.api_key_secret = provider
         .api_key_secret
         .map(|s| s.trim().to_string())
@@ -242,7 +247,9 @@ impl Service {
         let mut candidates: Vec<RouteCandidate<&str>> = settings
             .instances
             .iter()
-            .filter(|inst| Self::image_capable(inst) || settings.capabilities.image_generation.instance() == Some(&inst.id))
+            .filter(|inst| {
+                Self::image_capable(inst) || settings.capabilities.image_generation.instance() == Some(&inst.id)
+            })
             .map(|inst| RouteCandidate {
                 backend: CapabilityBackend::Harness,
                 id: inst.id.as_str(),
@@ -400,7 +407,11 @@ impl Service {
         self.capability_reply()
     }
 
-    pub(in super::super) fn handle_update_provider(&mut self, provider: ProviderConfig, log: &mut Log) -> RequestOutcome {
+    pub(in super::super) fn handle_update_provider(
+        &mut self,
+        provider: ProviderConfig,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if let Err(outcome) = refuse_control(&provider) {
             return outcome;
         }

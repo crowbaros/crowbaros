@@ -380,7 +380,10 @@ impl Keyring for MemoryKeyring {
         if state.locked {
             return SecretPresence::Locked(KEYRING_LOCKED_DETAIL.to_string());
         }
-        if state.entries.contains_key(&entry_key(Space::Provider, provider_id, name)) {
+        if state
+            .entries
+            .contains_key(&entry_key(Space::Provider, provider_id, name))
+        {
             SecretPresence::Set
         } else {
             SecretPresence::NotSet
@@ -1056,7 +1059,10 @@ mod tests {
     #[test]
     fn provider_keys_live_apart_from_harness_variables_and_fail_closed_when_locked() {
         let kr = MemoryKeyring::locked();
-        assert!(matches!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Locked(_)));
+        assert!(matches!(
+            kr.provider_secret_status("img", "API_KEY"),
+            SecretPresence::Locked(_)
+        ));
         assert!(kr.read_provider_secret("img", "API_KEY").unwrap_err().is_locked());
         assert!(
             kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k1"))
@@ -1069,16 +1075,21 @@ mod tests {
         kr.set_locked(false);
         assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::NotSet);
         assert!(kr.read_provider_secret("img", "API_KEY").unwrap().is_none());
-        kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k1")).unwrap();
+        kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k1"))
+            .unwrap();
         kr.set("img", "API_KEY", &SecretValue::new("harness-value")).unwrap();
-        kr.set_provider_secret("other", "API_KEY", &SecretValue::new("k2")).unwrap();
+        kr.set_provider_secret("other", "API_KEY", &SecretValue::new("k2"))
+            .unwrap();
         assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Set);
         assert_eq!(kr.provider_secret_status("img", "OTHER"), SecretPresence::NotSet);
         assert_eq!(
             kr.read_provider_secret("img", "API_KEY").unwrap().unwrap().as_str(),
             "k1"
         );
-        assert_eq!(kr.read_env("img", &["API_KEY".into()]).unwrap()[0].1.as_str(), "harness-value");
+        assert_eq!(
+            kr.read_env("img", &["API_KEY".into()]).unwrap()[0].1.as_str(),
+            "harness-value"
+        );
 
         kr.remove_instance("img").unwrap();
         assert_eq!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Set);
@@ -1094,7 +1105,10 @@ mod tests {
     #[test]
     fn locked_keyring_refuses_every_provider_operation() {
         let kr = LockedKeyring;
-        assert!(matches!(kr.provider_secret_status("img", "API_KEY"), SecretPresence::Locked(_)));
+        assert!(matches!(
+            kr.provider_secret_status("img", "API_KEY"),
+            SecretPresence::Locked(_)
+        ));
         assert!(kr.read_provider_secret("img", "API_KEY").unwrap_err().is_locked());
         assert!(
             kr.set_provider_secret("img", "API_KEY", &SecretValue::new("k"))
@@ -1115,7 +1129,10 @@ mod tests {
         assert_eq!(instance.get(ATTR_OWNER_KEY), Some(&ATTR_OWNER_VAL));
         assert_eq!(instance.get(ATTR_INSTANCE_KEY), Some(&"img"));
         assert!(!instance.contains_key(ATTR_VARIABLE_KEY));
-        assert_ne!(Scope::provider("img").label("API_KEY"), Scope::instance("img").label("API_KEY"));
+        assert_ne!(
+            Scope::provider("img").label("API_KEY"),
+            Scope::instance("img").label("API_KEY")
+        );
     }
 
     #[test]

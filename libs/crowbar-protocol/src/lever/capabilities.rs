@@ -546,10 +546,7 @@ fn is_valid_host(host: &str) -> bool {
 /// Whether `id` can name a Model: 1-200 characters, no surrounding
 /// whitespace, and no control characters.
 pub fn is_valid_model_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.trim() == id
-        && id.chars().count() <= MAX_MODEL_ID_CHARS
-        && !id.chars().any(char::is_control)
+    !id.is_empty() && id.trim() == id && id.chars().count() <= MAX_MODEL_ID_CHARS && !id.chars().any(char::is_control)
 }
 
 /// Whether `name` can name a Provider's keyring secret: 1-128 ASCII letters,
@@ -557,7 +554,9 @@ pub fn is_valid_model_id(id: &str) -> bool {
 pub fn is_valid_secret_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_SECRET_NAME_BYTES
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 #[cfg(kani)]
@@ -607,11 +606,11 @@ mod proofs {
         }
     }
 
-    /// Contract: for any choice, caller request and up to three candidates,
-    /// `resolve_route` never resolves an Off slot; when a caller request or
-    /// pin names a backend it resolves to exactly that backend or to no
-    /// backend; and Automatic resolves only to the single ready candidate,
-    /// reporting ambiguity with the exact count when there are several.
+    /// Off refuses all requests. A request or pin selects its first matching
+    /// candidate only when ready. Automatic requires one ready candidate and
+    /// counts all ambiguous choices. Covers both backend kinds, all readiness
+    /// states, IDs 0 through 3, zero to three candidates and all caller choices.
+    /// Unwind bound 5. No assumptions or stubs.
     #[kani::proof]
     #[kani::unwind(5)]
     fn resolve_route_never_substitutes_a_backend() {
@@ -634,12 +633,19 @@ mod proofs {
             RouteChoice::Auto => request,
         };
         match named {
-            Some((backend, id)) => match route {
-                Route::Resolved(b, i) | Route::Missing(b, i) | Route::NotReady(b, i, _) => {
-                    assert!(b == backend && i == id);
+            Some((backend, id)) => {
+                let mut expected = Route::Missing(backend, id);
+                for candidate in candidates {
+                    if candidate.backend == backend && candidate.id == id {
+                        expected = match candidate.readiness {
+                            BackendReadiness::Ready => Route::Resolved(backend, id),
+                            other => Route::NotReady(backend, id, other),
+                        };
+                        break;
+                    }
                 }
-                _ => panic!("a named backend resolves to itself or to nothing"),
-            },
+                assert!(route == expected);
+            }
             None => match route {
                 Route::Resolved(b, i) => {
                     assert!(ready == 1);
@@ -709,7 +715,11 @@ mod tests {
         out
     }
 
-    fn check_route(choice: RouteChoice<u8>, request: Option<(CapabilityBackend, u8)>, candidates: &[RouteCandidate<u8>]) {
+    fn check_route(
+        choice: RouteChoice<u8>,
+        request: Option<(CapabilityBackend, u8)>,
+        candidates: &[RouteCandidate<u8>],
+    ) {
         let route = resolve_route(choice, request, candidates);
         let ready: Vec<_> = candidates
             .iter()
@@ -853,9 +863,7 @@ mod tests {
             provider: "img".into(),
             model: Some("m".into()),
         };
-        let harness = CapabilityTarget::Harness {
-            instance: "agy".into(),
-        };
+        let harness = CapabilityTarget::Harness { instance: "agy".into() };
         assert_eq!(RouteChoice::of(&CapabilityTarget::Auto), RouteChoice::Auto);
         assert_eq!(RouteChoice::of(&CapabilityTarget::Off), RouteChoice::Off);
         assert_eq!(
@@ -874,9 +882,7 @@ mod tests {
             (CapabilityTarget::Auto, json!({})),
             (CapabilityTarget::Off, json!({"image_generation": {"mode": "off"}})),
             (
-                CapabilityTarget::Harness {
-                    instance: "agy".into(),
-                },
+                CapabilityTarget::Harness { instance: "agy".into() },
                 json!({"image_generation": {"mode": "harness", "instance": "agy"}}),
             ),
             (
@@ -907,7 +913,10 @@ mod tests {
             serde_json::from_value(json!({"id": "img", "kind": "google-gemini", "name": "Gemini"})).unwrap();
         assert!(minimal.enabled);
         assert!(!minimal.needs_secret());
-        assert_eq!(minimal.effective_base_url(), "https://generativelanguage.googleapis.com");
+        assert_eq!(
+            minimal.effective_base_url(),
+            "https://generativelanguage.googleapis.com"
+        );
         assert_eq!(minimal.effective_default_model(), "gemini-2.5-flash-image");
         assert_eq!(
             serde_json::to_value(&minimal).unwrap(),
@@ -920,17 +929,59 @@ mod tests {
     fn base_urls_take_http_or_https_hosts_and_refuse_credentials_queries_and_control_characters() {
         for (raw, host, port, path, loopback, insecure) in [
             ("https://api.openai.com", "api.openai.com", None, "", false, false),
-            ("https://api.example.org/v1/", "api.example.org", None, "/v1/", false, false),
-            ("HTTPS://Api.Example.org:8443/v1", "Api.Example.org", Some(8443), "/v1", false, false),
+            (
+                "https://api.example.org/v1/",
+                "api.example.org",
+                None,
+                "/v1/",
+                false,
+                false,
+            ),
+            (
+                "HTTPS://Api.Example.org:8443/v1",
+                "Api.Example.org",
+                Some(8443),
+                "/v1",
+                false,
+                false,
+            ),
             ("http://localhost:8080", "localhost", Some(8080), "", true, false),
             ("http://LOCALHOST/v1", "LOCALHOST", None, "/v1", true, false),
-            ("http://127.0.0.1:11434/v1", "127.0.0.1", Some(11434), "/v1", true, false),
+            (
+                "http://127.0.0.1:11434/v1",
+                "127.0.0.1",
+                Some(11434),
+                "/v1",
+                true,
+                false,
+            ),
             ("http://[::1]:9000", "[::1]", Some(9000), "", true, false),
-            ("http://192.168.1.20:8000", "192.168.1.20", Some(8000), "", false, true),
-            ("http://[fe80::1]", "[fe80::1]", None, "", false, true),
-            ("http://inference.lan", "inference.lan", None, "", false, true),
-            ("http://[::ffff:192.168.0.1]:81", "[::ffff:192.168.0.1]", Some(81), "", false, true),
-            ("https://10.0.0.7:65535/api", "10.0.0.7", Some(65535), "/api", false, false),
+            ("http://192.0.2.20:8000", "192.0.2.20", Some(8000), "", false, true),
+            ("http://[2001:db8::1]", "[2001:db8::1]", None, "", false, true),
+            (
+                "http://inference.example.org",
+                "inference.example.org",
+                None,
+                "",
+                false,
+                true,
+            ),
+            (
+                "http://[::ffff:192.0.2.1]:81",
+                "[::ffff:192.0.2.1]",
+                Some(81),
+                "",
+                false,
+                true,
+            ),
+            (
+                "https://192.0.2.7:65535/api",
+                "192.0.2.7",
+                Some(65535),
+                "/api",
+                false,
+                false,
+            ),
             ("https://a-b.c1.example", "a-b.c1.example", None, "", false, false),
         ] {
             let url = check_base_url(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
@@ -1000,8 +1051,16 @@ mod tests {
                     assert!(url.path.is_empty() || url.path.starts_with('/'), "{raw}");
                     assert!(url.port.is_none_or(|p| p > 0), "{raw}");
                     if let Some(inner) = url.host.strip_prefix('[') {
-                        assert!(inner.trim_end_matches(']').parse::<std::net::Ipv6Addr>().is_ok(), "{raw}");
-                    } else if url.host.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit())) {
+                        assert!(
+                            inner.trim_end_matches(']').parse::<std::net::Ipv6Addr>().is_ok(),
+                            "{raw}"
+                        );
+                    } else if url
+                        .host
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+                    {
                         assert!(url.host.parse::<std::net::Ipv4Addr>().is_ok(), "{raw}");
                     }
                 }
@@ -1024,13 +1083,27 @@ mod tests {
         for ok in ["gpt-image-1", "models/gemini-2.5-flash-image", "a b", "ü"] {
             assert!(is_valid_model_id(ok), "{ok}");
         }
-        for bad in ["", " gpt", "gpt ", "a\u{0}b", "a\nb", &"m".repeat(MAX_MODEL_ID_CHARS + 1)] {
+        for bad in [
+            "",
+            " gpt",
+            "gpt ",
+            "a\u{0}b",
+            "a\nb",
+            &"m".repeat(MAX_MODEL_ID_CHARS + 1),
+        ] {
             assert!(!is_valid_model_id(bad), "{bad:?}");
         }
         for ok in ["API_KEY", "openai.key-2"] {
             assert!(is_valid_secret_name(ok), "{ok}");
         }
-        for bad in ["", "API KEY", "KEY=1", "kéy", "a\u{7}", &"K".repeat(MAX_SECRET_NAME_BYTES + 1)] {
+        for bad in [
+            "",
+            "API KEY",
+            "KEY=1",
+            "kéy",
+            "a\u{7}",
+            &"K".repeat(MAX_SECRET_NAME_BYTES + 1),
+        ] {
             assert!(!is_valid_secret_name(bad), "{bad:?}");
         }
     }

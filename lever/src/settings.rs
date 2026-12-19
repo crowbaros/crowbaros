@@ -509,7 +509,9 @@ pub fn validate_capabilities(
             CapabilityTarget::Auto | CapabilityTarget::Off => {}
             CapabilityTarget::Provider { provider, model } => {
                 if !ids.contains(provider.as_str()) {
-                    return Err(format!("Capability {slot} names Provider '{provider}', which is not configured."));
+                    return Err(format!(
+                        "Capability {slot} names Provider '{provider}', which is not configured."
+                    ));
                 }
                 if let Some(model) = model.as_deref()
                     && !is_valid_model_id(model)
@@ -1289,7 +1291,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:8080/v1beta".into()),
             models: vec!["gemini-2.5-flash-image".into(), "local-model".into()],
             default_model: Some("local-model".into()),
-            ..a_provider("local", "Local Gemini")
+            ..a_provider("local", "Local")
         });
         settings.capabilities.image_generation = CapabilityTarget::Provider {
             provider: "local".into(),
@@ -1398,7 +1400,7 @@ mod tests {
             with(&|v| v["providers"][0]["base_url"] = "api.openai.com".into()),
             with(&|v| v["providers"][0]["base_url"] = "https://key@api.openai.com".into()),
             with(&|v| v["providers"][0]["base_url"] = "https://api.openai.com/?key=1".into()),
-            with(&|v| v["providers"][0]["base_url"] = "http://192.168.1.5:8080".into()),
+            with(&|v| v["providers"][0]["base_url"] = "http://192.0.2.5:8080".into()),
             with(&|v| v["providers"][0]["api_key_secret"] = "API KEY".into()),
             with(&|v| {
                 v["providers"][0].as_object_mut().unwrap().remove("api_key_secret");
@@ -1410,9 +1412,16 @@ mod tests {
             with(&|v| v["providers"][0]["default_model"] = " padded".into()),
             with(&|v| v["providers"][0]["models"] = serde_json::json!(["a", "a"])),
             with(&|v| v["providers"][0]["models"] = serde_json::json!(["bad\u{0}model"])),
-            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "nope"})),
-            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "harness", "instance": "nope"})),
-            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"})),
+            with(&|v| {
+                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "provider", "provider": "nope"})
+            }),
+            with(&|v| {
+                v["capabilities"]["image_generation"] = serde_json::json!({"mode": "harness", "instance": "nope"})
+            }),
+            with(&|v| {
+                v["capabilities"]["image_generation"] =
+                    serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"})
+            }),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "sometimes"})),
             with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
         ];
@@ -1425,10 +1434,12 @@ mod tests {
             assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
         }
         let mut too_many = saved.clone();
-        too_many.providers = (0..=MAX_PROVIDERS).map(|n| a_provider(&format!("p{n}"), &format!("P{n}"))).collect();
+        too_many.providers = (0..=MAX_PROVIDERS)
+            .map(|n| a_provider(&format!("p{n}"), &format!("P{n}")))
+            .collect();
         assert!(mgr.save(too_many).is_err());
         let mut lan = saved.clone();
-        lan.providers[0].base_url = Some("http://192.168.1.5:8080".into());
+        lan.providers[0].base_url = Some("http://192.0.2.5:8080".into());
         assert!(mgr.save(lan.clone()).is_err());
         lan.providers[0].allow_insecure_http = true;
         mgr.save(lan).unwrap();
