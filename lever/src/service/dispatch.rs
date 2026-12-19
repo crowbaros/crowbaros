@@ -120,7 +120,11 @@ impl Service {
         self.peers.request_sender = None;
         self.peers.request_process = None;
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
-        outcome.broadcasts.extend(self.capability_broadcast_if_changed());
+        if outcome.broadcasts.iter().any(|broadcast| {
+            matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), crowbar_protocol::lever::Event::Instances(_)))
+        }) {
+            outcome.broadcasts.extend(self.capability_broadcast_if_changed());
+        }
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
@@ -161,6 +165,23 @@ impl Service {
         }
 
         let request = decode::request(op, value);
+        if self.request_from_thread()
+            && matches!(
+                request,
+                Ok(ClientRequest::CapabilityStatus
+                    | ClientRequest::AddProvider { .. }
+                    | ClientRequest::UpdateProvider { .. }
+                    | ClientRequest::RemoveProvider { .. }
+                    | ClientRequest::SetProviderSecret { .. }
+                    | ClientRequest::RemoveProviderSecret { .. }
+                    | ClientRequest::SetCapabilities { .. })
+            )
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can read or change capability settings.",
+            );
+        }
         let writes_settings = match &request {
             Ok(request) => decode::writes_settings(request),
             Err(_) => decode::unread_frame_writes_settings(op),

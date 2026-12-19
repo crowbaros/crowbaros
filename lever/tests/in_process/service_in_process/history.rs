@@ -6,6 +6,32 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 #[test]
+fn only_the_verified_person_can_read_or_change_capability_settings() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let provider = json!({"id":"images","name":"Images","kind":"openai-images"});
+    for request in [
+        json!({"op":"capability-status"}),
+        json!({"op":"add-provider","provider":provider}),
+        json!({"op":"update-provider","provider":provider}),
+        json!({"op":"remove-provider","id":"images"}),
+        json!({"op":"set-provider-secret","provider":"images","value":"example"}),
+        json!({"op":"remove-provider-secret","provider":"images"}),
+        json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"off"}}}),
+    ] {
+        for outcome in [
+            svc.handle_thread_request(1, true, "t-book", &request, &mut log),
+            svc.handle_request_from(2, true, false, None, &request, &mut log),
+        ] {
+            assert_eq!(outcome.reply.unwrap()["code"], "unauthorized", "{}", request["op"]);
+            assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+        }
+    }
+    assert_eq!(handle.spawns(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn an_unverified_process_cannot_subscribe_to_the_persons_history() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
