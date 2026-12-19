@@ -83,8 +83,18 @@ pub(crate) fn render(
             .text_color(rgb(palette.text))
             .child(status),
     );
-    for (i, (label, target)) in choices.into_iter().enumerate() {
-        let id = format!("capability-target-{i}");
+    for (label, target) in choices {
+        let id = match &target {
+            CapabilityTarget::Auto => "capability-auto".to_string(),
+            CapabilityTarget::Off => "capability-off".to_string(),
+            CapabilityTarget::Harness { instance } => format!("capability-harness-{instance}"),
+            CapabilityTarget::Provider { provider, model } => {
+                format!(
+                    "capability-provider-{provider}/{}",
+                    model.as_deref().unwrap_or_default()
+                )
+            }
+        };
         let focus = view.focus_for(&id, cx);
         let selected = configured == target;
         let button = subtle_button(

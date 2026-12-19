@@ -150,14 +150,7 @@ impl LeverSettingsView {
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
         let project_folder_input = make_input("Project folder", "Absolute project folder", 4096, true, palette, cx);
         let new_model_id_input = make_input("Model ID", "provider/model-id", 160, true, palette, cx);
-        let new_model_name_input = make_input(
-            "Model name",
-            "Display name",
-            MAX_PROVIDER_NAME_CHARS,
-            false,
-            palette,
-            cx,
-        );
+        let new_model_name_input = make_input("Model name", "Display name", 120, false, palette, cx);
 
         let wiz_name_input = make_input("Name", "e.g. Claude Work", 80, false, palette, cx);
         let wiz_id_input = make_input("ID", "e.g. claude-work", 64, true, palette, cx);
@@ -178,13 +171,20 @@ impl LeverSettingsView {
         let provider_name_input = make_input(
             "Provider name",
             "Display name",
-            MAX_PROVIDER_NAME_CHARS,
+            MAX_PROVIDER_NAME_CHARS * char::MAX.len_utf8(),
             false,
             palette,
             cx,
         );
         let provider_base_url_input = make_input("Base URL", "https://…", MAX_BASE_URL_BYTES, true, palette, cx);
-        let provider_model_id_input = make_input("Model ID", "Default Model", MAX_MODEL_ID_CHARS, true, palette, cx);
+        let provider_model_id_input = make_input(
+            "Model ID",
+            "Default Model",
+            MAX_MODEL_ID_CHARS * char::MAX.len_utf8(),
+            true,
+            palette,
+            cx,
+        );
         let provider_secret_input = make_masked_input("Provider API key", MAX_PROVIDER_SECRET_BYTES, palette, cx);
 
         let mut subs = vec![cx.on_focus_lost(window, Self::restore_focus)];
@@ -896,10 +896,10 @@ impl LeverSettingsView {
                     false,
                 ),
                 PendingConfirm::DiscardUnsavedClose => (
-                    if self.providers.draft_is_dirty() {
-                        "You have unsaved Provider edits.".into()
-                    } else {
-                        "You have unsaved harness edits.".into()
+                    match (self.state.draft_is_dirty(), self.providers.draft_is_dirty()) {
+                        (true, true) => "You have unsaved harness and Provider edits.".into(),
+                        (false, true) => "You have unsaved Provider edits.".into(),
+                        (_, false) => "You have unsaved harness edits.".into(),
                     },
                     "Keep editing",
                     "Discard & close",

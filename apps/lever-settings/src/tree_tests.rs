@@ -2731,3 +2731,80 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     click(window, Role::ListBoxOption, "Use Lever Settings");
     view.read_with(window, |v, _| assert!(v.projects.current().unwrap().start.is_empty()));
 }
+
+#[gpui::test]
+fn provider_watch_keeps_valid_unicode_names_and_model_ids_intact(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS};
+    let (view, window) = open("providers-configured", cx);
+    let name = "🎨".repeat(MAX_PROVIDER_NAME_CHARS);
+    let model = "🌲".repeat(MAX_MODEL_ID_CHARS);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            let provider = &mut status.image_generation.providers[0];
+            provider.name = name.clone();
+            provider.default_model = model.clone();
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.provider_name_input.read(cx).text(), name);
+        assert_eq!(v.provider_model_id_input.read(cx).text(), model);
+        assert!(!v.providers.draft_is_dirty());
+    });
+}
+
+#[gpui::test]
+fn provider_watch_keeps_keyboard_focus_on_the_same_capability_choice(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("capabilities-ambiguous", cx);
+    let label = "Provider · OpenAI Images / gpt-image-1";
+    tab_to(window, label);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut status = v.providers.status.clone();
+            status.image_generation.harnesses.clear();
+            v.apply_provider_update(status, cx);
+            cx.notify();
+        });
+    });
+    assert_eq!(focus_name(window), label);
+    window.simulate_keystrokes("space");
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::RadioButton, label)
+            .unwrap()
+            .selected,
+        Some(true)
+    );
+}
+
+#[gpui::test]
+fn provider_close_names_both_unsaved_drafts(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("unsaved", cx);
+    click(window, Role::Tab, "Providers");
+    tab_to(window, "Provider name");
+    window.simulate_input(" work");
+    window.simulate_keystrokes("ctrl-q");
+    assert_eq!(focus_name(window), "Keep editing");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "You have unsaved harness and Provider edits.")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn provider_limits_leave_the_harness_model_name_capacity_intact(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let name = "m".repeat(120);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_model_name_input.update(cx, |i, cx| i.set_text(&name, cx));
+        });
+    });
+    view.read_with(window, |v, cx| assert_eq!(v.new_model_name_input.read(cx).text(), name));
+}
