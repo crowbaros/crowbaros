@@ -6,6 +6,7 @@ import subprocess
 import time
 
 import guest
+from scenarios import visual_quote
 
 
 def opened(session, *chord):
@@ -79,6 +80,23 @@ print(hashlib.sha256(p.stdout).hexdigest())
                  lambda: 'SHELL screenshot open=false' in session.shell_log()[offset:])
     session.wait('Escape restores Calculator focus', focused)
     session.check('cancelling creates no screenshot', files() == before)
+
+    opened(session, 'sysrq')
+    session.key('ctrl', 'shift', 'a')
+    visual_quote.review_capture(session, f'screenshot-{theme}-area-quote', lambda: drag(240, 180, 600, 420))
+    session.wait('Quote returns focus to Calculator', focused)
+    session.check('quoting a selection creates no screenshot', files() == before)
+
+    opened(session, 'sysrq')
+    session.key('e')
+    offset = len(session.shell_log())
+    drag(240, 180, 600, 420)
+    session.wait('edit before quoting', lambda: 'SHELL screenshot edit=true' in session.shell_log()[offset:])
+    session.key('d')
+    drag(600, 440, 680, 520)
+    visual_quote.review_capture(session, f'screenshot-{theme}-edited-quote', lambda: session.key('ctrl', 'shift', 'a'))
+    session.wait('Quote returns focus after markup', focused)
+    session.check('quoting an edit creates no screenshot', files() == before)
 
     opened(session, 'meta_l', 'shift', 's')
     drag(240, 180, 600, 420, 'region-overlay')

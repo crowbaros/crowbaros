@@ -138,7 +138,10 @@ class DocumentChecks(unittest.TestCase):
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
         self.session.clipboard.side_effect = [png, text]
-        return self.run_check('viewer')
+        with patch.object(documents, 'viewer_quotes') as quotes:
+            checks = self.run_check('viewer')
+        quotes.assert_called_once_with(self.session, '/tmp/with space')
+        return checks
 
     def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
         self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',

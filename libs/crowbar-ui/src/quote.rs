@@ -3,6 +3,7 @@ use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitE
 pub use crowbar_protocol::quote::{QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn full_path(path: &Path) -> Result<&str, String> {
     path.to_str()
@@ -95,16 +96,12 @@ pub fn png(pixels: &image::RgbaImage, label: &str) -> Result<QuoteImage, String>
     if pixels.width() == 0 || pixels.height() == 0 {
         return Err("Select a nonempty image.".into());
     }
-    for edge in [1920, 1280, 960, 640] {
+    let longest = pixels.width().max(pixels.height());
+    for edge in [1920u32, 1280, 960, 640] {
         let scaled;
-        let image = if pixels.width().max(pixels.height()) > edge {
-            scaled = image::imageops::thumbnail(
-                pixels,
-                (u64::from(pixels.width()) * u64::from(edge) / u64::from(pixels.width().max(pixels.height()))).max(1)
-                    as u32,
-                (u64::from(pixels.height()) * u64::from(edge) / u64::from(pixels.width().max(pixels.height()))).max(1)
-                    as u32,
-            );
+        let image = if longest > edge {
+            let fit = |n: u32| ((u64::from(n) * u64::from(edge) / u64::from(longest)) as u32).max(1);
+            scaled = image::imageops::thumbnail(pixels, fit(pixels.width()), fit(pixels.height()));
             &scaled
         } else {
             pixels
@@ -159,14 +156,46 @@ pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>
     );
 }
 
+static ACTIVE_SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct Submission;
+
+impl Submission {
+    fn reserve() -> Result<Self, String> {
+        ACTIVE_SUBMISSIONS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
+            .map(|_| Self)
+            .map_err(|_| "Finish an open quote before asking again.".to_owned())
+    }
+}
+
+impl Drop for Submission {
+    fn drop(&mut self) {
+        ACTIVE_SUBMISSIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn send(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    let slot = Submission::reserve()?;
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("quote-intake".into())
+        .spawn(move || {
+            let result = work();
+            drop(slot);
+            let _ = tx.try_send(result);
+        })
+        .map_err(|_| "Could not start the quote. Try again.")?;
+    rx.recv().await.map_err(|_| "The quote was interrupted.")?
+}
+
 fn submit<V: 'static>(
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
     cx: &mut Context<V>,
     failed: fn(&mut V, String),
 ) {
-    let task = cx.background_executor().spawn(async move { work() });
     cx.spawn(async move |this, cx| {
-        if let Err(error) = task.await {
+        if let Err(error) = send(work).await {
             let _ = this.update(cx, |view, cx| {
                 failed(view, error);
                 cx.notify();
@@ -179,6 +208,30 @@ fn submit<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_work_is_bounded_and_dropping_a_slot_releases_it() {
+        let slots = (0..4).map(|_| Submission::reserve().unwrap()).collect::<Vec<_>>();
+        assert!(Submission::reserve().is_err());
+        drop(slots);
+        assert!(Submission::reserve().is_ok());
+    }
+
+    #[test]
+    fn quote_png_limits_long_edges_without_discarding_a_one_pixel_dimension() {
+        for (w, h, expected) in [(3400, 1, (1920, 1)), (1, 3400, (1, 1920)), (4, 7, (4, 7))] {
+            let color = image::Rgba([240, 120, 40, 255]);
+            let pixels = image::RgbaImage::from_pixel(w, h, color);
+            let encoded = png(&pixels, "Selection").unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded.data_base64)
+                .unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), expected);
+            assert!(decoded.pixels().all(|p| *p == color));
+        }
+        assert!(png(&image::RgbaImage::new(0, 1), "Empty").is_err());
+    }
 
     #[test]
     fn paths_quote_names_only_and_never_turn_a_single_name_into_several() {

@@ -5,7 +5,7 @@ import struct
 
 from desktop_session import canvas_fraction, frames_differ, like
 import guest
-from scenarios import apps
+from scenarios import apps, notifications, visual_quote
 
 
 NOTE = '# Field notes\n\nStatus: **draft**\n\n- Check the route\n- Pack water\n'
@@ -109,6 +109,39 @@ def viewer(session):
         apps.write_viewer_fixtures(session, directory)
         viewer_images(session, directory)
         viewer_pdf(session, directory)
+        viewer_quotes(session, directory)
+
+
+def viewer_quotes(session, directory):
+    filename = 'sample.png'
+    window = open_document(session, 'Viewer', directory + '/' + filename, '/tmp/viewer-quotes.log')
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+        name = 'viewer-' + theme
+        frame(session, 'Viewer', filename, window, theme + '-08-picture',
+              lambda body: color_size(body, (221, 163, 74))[0] > 90)
+        visual_quote.offer(session, name + '-09')
+        session.key('ctrl', 'shift', 'l')
+        session.key('right')
+        session.key('shift', 'down')
+        session.capture(name + '-10-lasso')
+        visual_quote.review_capture(session, name + '-11-area', lambda: session.key('ret'))
+        session.key('esc')
+        session.tap('d')
+        session.qmp.pointer(480 / 1280, 400 / 960)
+        session.button(True)
+        try:
+            session.qmp.pointer(570 / 1280, 480 / 960)
+        finally:
+            session.button(False)
+        session.wait('Redact obscures the center of the picture',
+                     lambda: session.region(name + '-12-redact', 505, 425, 32, 32) == bytes(32 * 32 * 3))
+        visual_quote.review_capture(session, name + '-13-marked', lambda: session.key('ctrl', 'shift', 'a'))
+        session.key('ctrl', 'z')
+        session.key('esc')
+        session.wait('Quote returns focus to the original Viewer window', lambda: focused(session, 'Viewer', filename) == window)
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
 
 
 def color_size(body, color):
