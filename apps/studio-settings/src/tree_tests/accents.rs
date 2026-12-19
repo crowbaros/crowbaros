@@ -782,7 +782,7 @@ fn turning_on_studio_mode_elsewhere_interrupts_an_accent_drag(cx: &mut TestAppCo
     keypress(cx, "ctrl-s");
     let saved = appearance::get(&paths).unwrap();
     assert!(saved.studio);
-    assert_eq!(saved.theme_accent.map(|color| color.rgb()), Some(0x123456));
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x123456);
 }
 
 #[gpui::test]
