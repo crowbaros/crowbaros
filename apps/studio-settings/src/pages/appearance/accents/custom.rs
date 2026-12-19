@@ -87,6 +87,10 @@ impl Custom {
         Some((state.chosen_key()?, state.accents(state.chosen_design())))
     }
 
+    pub(super) fn observe_local_edit(&mut self, state: &AppearanceState) {
+        self.observed = Self::observe(state);
+    }
+
     pub(super) fn open(&mut self, state: &AppearanceState, cx: &mut Context<Settings>) {
         if self.session.is_some() {
             return;
@@ -118,7 +122,7 @@ impl Custom {
         self.picker.cancel_drag();
         self.session = None;
         state.accent_preview = None;
-        self.observed = Self::observe(state);
+        self.observe_local_edit(state);
     }
 
     fn finish(this: &mut Settings, w: &mut Window, cx: &mut Context<Settings>) {
@@ -143,7 +147,7 @@ impl Custom {
             state.set_theme_accent(Some(value));
             state.mark_changed();
             state.log_preview();
-            self.observed = Self::observe(state);
+            self.observe_local_edit(state);
         }
     }
 

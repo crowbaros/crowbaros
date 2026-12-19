@@ -87,6 +87,7 @@ impl Controls {
                     .is_none()
                     .then_some(current.choice);
                 state.change_personalization(|prefs| prefs.locked_accent = locked);
+                controls.custom.observe_local_edit(state);
             }
         }
         state.mark_changed();

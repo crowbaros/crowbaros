@@ -634,6 +634,49 @@ fn a_custom_hex_choice_shows_its_adjustment_and_escapes_to_the_previous_selectio
 }
 
 #[gpui::test]
+fn toggling_the_lock_preserves_the_open_or_closed_custom_picker_and_its_escape_target(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    let toggle = |cx: &mut VisualTestContext| click_control(cx, Role::Switch, "Lock across themes");
+    let closed = |cx: &mut VisualTestContext| {
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::TextInput, "Custom accent hex")
+                .is_none()
+        );
+    };
+    toggle(cx);
+    closed(cx);
+    toggle(cx);
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#bada55");
+    toggle(cx);
+    assert_eq!(hex_entry(cx), "#bada55");
+    keypress(cx, "escape");
+    closed(cx);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: Inherited")
+            .is_some()
+    );
+    toggle(cx);
+    source(cx, "#49d7e8 · Theme default");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    replace_hex(cx, "#c0ffee");
+    click_control(cx, Role::Button, "Done");
+    for _ in 0..2 {
+        toggle(cx);
+        closed(cx);
+    }
+    source(cx, "#c0ffee · This theme");
+}
+
+#[gpui::test]
 fn cli_accents_open_with_their_own_color_and_a_cross_theme_lock_stays_independent(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
@@ -656,7 +699,7 @@ fn cli_accents_open_with_their_own_color_and_a_cross_theme_lock_stays_independen
     check(cx);
     keypress(cx, "escape");
     click_control(cx, Role::Switch, "Lock across themes");
-    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Hue").is_none());
     keypress(cx, "escape");
     click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     keypress(cx, "ctrl-i");
