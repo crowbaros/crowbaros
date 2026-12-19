@@ -527,16 +527,15 @@ fn the_connection_limit_refuses_excess_guests_then_reclaims_the_slot() {
     assert_eq!(Response::read(split).status, 503);
     assert_eq!(endpoint.get("").status, 503);
     drop(held);
-    wait_for_slot(&endpoint);
+    assert_eq!(wait_for_slot(&endpoint, "/state"), 200);
 }
 
-fn wait_for_slot(endpoint: &Endpoint) {
+fn wait_for_slot(endpoint: &Endpoint, route: &str) -> u16 {
     let start = Instant::now();
     loop {
-        let status = endpoint.get("/state").status;
+        let status = endpoint.get(route).status;
         if status != 503 {
-            assert_eq!(status, 200);
-            break;
+            return status;
         }
         assert!(start.elapsed() < WAIT, "Worker did not exit");
         thread::sleep(Duration::from_millis(10));
@@ -650,9 +649,8 @@ fn unstage_interrupts_a_blocked_write_without_waiting_for_the_guest_to_read() {
         assert_ne!(held.read_line(&mut line).unwrap(), 0);
     }
     assert!(server.unstage_file(&item.id));
-    wait_for_slot(&endpoint);
+    assert_eq!(wait_for_slot(&endpoint, &route), 404);
     assert!(io::copy(&mut held, &mut io::sink()).unwrap() < item.length);
-    assert_eq!(endpoint.get(&route).status, 404);
 }
 
 #[test]
