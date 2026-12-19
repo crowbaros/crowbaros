@@ -68,7 +68,12 @@ pub(super) fn build(pages: &BTreeMap<usize, Option<Page>>, items: &[Item]) -> Re
         }
         content.push_str("Q\n");
         let stream = pdf.stream("", content.as_bytes());
-        let id=pdf.add(format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 {font_id} 0 R >> /XObject << {resources} >> >> /Contents {stream} 0 R >>").into_bytes());
+        let object = format!(
+            "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {w} {h}] \
+             /Resources << /Font << /F1 {font_id} 0 R >> /XObject << {resources} >> >> \
+             /Contents {stream} 0 R >>"
+        );
+        let id = pdf.add(object.into_bytes());
         write!(kids, " {id} 0 R").map_err(|e| e.to_string())?;
     }
     pdf.embed_font(font_id, &face, glyphs)?;
@@ -123,7 +128,12 @@ impl PdfBuilder {
         let ttf = crowbar_ui::MANROPE_REGULAR_TTF;
         let file = self.stream(&format!("/Length1 {}", ttf.len()), ttf);
         let mut widths = String::new();
-        let mut cmap="/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Manrope-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n".to_string();
+        let mut cmap = String::from(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+             /CMapName /Manrope-UCS def\n/CMapType 2 def\n\
+             1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
         let size = FontSize::new(1000.);
         let advances = face.glyph_metrics(size, LocationRef::default());
         for chunk in glyphs.into_iter().collect::<Vec<_>>().chunks(100) {
@@ -155,9 +165,23 @@ impl PdfBuilder {
             metrics.cap_height.unwrap_or(metrics.ascent),
         ]
         .map(f32::round);
-        let desc=self.add(format!("<< /Type /FontDescriptor /FontName /Manrope-Regular /Flags 32 /FontBBox [{left} {bottom} {right} {top}] /Ascent {asc} /Descent {desc} /CapHeight {cap} /ItalicAngle 0 /StemV 80 /FontFile2 {file} 0 R >>").into_bytes());
-        let cid=self.add(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Manrope-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc} 0 R /CIDToGIDMap /Identity /W [{widths}] >>").into_bytes());
-        self.set(id,format!("<< /Type /Font /Subtype /Type0 /BaseFont /Manrope-Regular /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {map} 0 R >>").into_bytes());
+        let descriptor = format!(
+            "<< /Type /FontDescriptor /FontName /Manrope-Regular /Flags 32 \
+             /FontBBox [{left} {bottom} {right} {top}] /Ascent {asc} /Descent {desc} \
+             /CapHeight {cap} /ItalicAngle 0 /StemV 80 /FontFile2 {file} 0 R >>"
+        );
+        let descriptor_id = self.add(descriptor.into_bytes());
+        let descendant = format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Manrope-Regular \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /FontDescriptor {descriptor_id} 0 R /CIDToGIDMap /Identity /W [{widths}] >>"
+        );
+        let cid = self.add(descendant.into_bytes());
+        let font = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Manrope-Regular /Encoding /Identity-H \
+             /DescendantFonts [{cid} 0 R] /ToUnicode {map} 0 R >>"
+        );
+        self.set(id, font.into_bytes());
         Ok(())
     }
 

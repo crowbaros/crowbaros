@@ -80,6 +80,33 @@ fn signed_copy_reopens_with_original_vectors_text_and_upright_marks_only_on_edit
     export::save(&doc, &path, &dest, &items).unwrap();
     assert_eq!(hash, Sha256::digest(fs::read(&path).unwrap()));
     pdf_document::run_pdf_tool("qpdf", &["--check".into(), dest.clone().into()], 1024 * 1024).unwrap();
+    let metadata = pdf_document::run_pdf_tool(
+        "qpdf",
+        &[
+            "--json=2".into(),
+            "--json-key=pages".into(),
+            "--json-key=qpdf".into(),
+            dest.clone().into(),
+        ],
+        1024 * 1024,
+    )
+    .unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+    let page = |i: usize| {
+        let id = data["pages"][i]["object"].as_str().unwrap();
+        &data["qpdf"][1][format!("obj:{id}")]["value"]
+    };
+    assert_eq!(page(2)["/Rotate"], 90);
+    assert_eq!(page(2)["/UserUnit"].as_f64(), Some(2.));
+    assert_eq!(page(4)["/UserUnit"].as_f64(), Some(1.5));
+    assert!(page(4).get("/TrimBox").is_none());
+    for (name, expected) in [
+        ("/CropBox", [0., 40., 380., 310.]),
+        ("/TrimBox", [50., 80., 320., 270.]),
+    ] {
+        let values: [f64; 4] = serde_json::from_value(page(2)[name].clone()).unwrap();
+        assert_eq!(values, expected);
+    }
     let copy = PdfDocument::open(&dest).unwrap();
     assert_eq!(copy.page_count(), 5);
     assert_eq!(doc.page_size(2).unwrap(), (300., 400.));
@@ -147,6 +174,7 @@ fn failed_exports_never_publish_a_partial_file_or_replace_an_alias() {
     assert!(export::save(&doc, &path, &copy, std::slice::from_ref(&item)).is_err());
     fs::remove_file(&copy).unwrap();
     for items in [
+        vec![],
         vec![item.clone(); MAX_ITEMS + 1],
         vec![Item {
             page: 5,
@@ -158,6 +186,8 @@ fn failed_exports_never_publish_a_partial_file_or_replace_an_alias() {
         assert!(export::save(&doc, &path, &copy, &items).is_err());
         assert!(!copy.exists());
     }
+    assert!(export::save(&doc, &path, &copy, &[stamp(0, 0.1, 0.1, Mark::Text("a".repeat(513)))]).is_err());
+    assert!(!copy.exists());
     assert_eq!(bytes, fs::read(&path).unwrap());
     fs::write(&path, b"new source").unwrap();
     export::save(&doc, &path, &copy, &[item]).unwrap();
