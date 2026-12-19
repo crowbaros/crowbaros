@@ -13,6 +13,25 @@ import guest
 from scenarios import shell as shell_scenarios
 
 
+def rgb_png(width, height, rows):
+    def chunk(kind, body):
+        return struct.pack('!I', len(body)) + kind + body + struct.pack('!I', zlib.crc32(kind + body))
+
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+def paper_signature():
+    rows = bytearray()
+    for y in range(60):
+        rows.append(0)
+        for x in range(240):
+            ink = 12 <= x < 228 and abs(y - 10 - abs((x - 12) % 72 - 36)) < 3
+            rows.extend(bytes([18 if ink else 248]) * 3)
+    return rgb_png(240, 60, rows)
+
+
 def viewer_fixtures():
     """Real images and a PDF longer than the visible thumbnail rail."""
     width, height = 320, 200
@@ -22,12 +41,7 @@ def viewer_fixtures():
         for x in range(width):
             rows.extend((42 + x // 2, 68 + y // 2, 130) if x < 210 else (221, 163, 74))
 
-    def chunk(kind, body):
-        return struct.pack('!I', len(body)) + kind + body + struct.pack('!I', zlib.crc32(kind + body))
-
-    png = (b'\x89PNG\r\n\x1a\n'
-           + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
-           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    png = rgb_png(width, height, rows)
     pages = 12
     font = 3 + pages
     outline = font + 1 + pages
@@ -65,10 +79,7 @@ def viewer_fixtures():
         pdf.extend(f'{offset:010} 00000 n \n'.encode())
     pdf.extend(f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
     # Use distinct dimensions (200x320 vs 320x200) so sibling navigation cannot pass without switching.
-    sibling = (b'\x89PNG\r\n\x1a\n'
-               + chunk(b'IHDR', struct.pack('!2I5B', 200, 320, 8, 2, 0, 0, 0))
-               + chunk(b'IDAT', zlib.compress((b'\0' + bytes((74, 163, 221)) * 200) * 320))
-               + chunk(b'IEND', b''))
+    sibling = rgb_png(200, 320, (b'\0' + bytes((74, 163, 221)) * 200) * 320)
     return {'sample.png': png, 'sibling.png': sibling, 'sample.pdf': bytes(pdf)}
 
 

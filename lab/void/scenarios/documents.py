@@ -112,6 +112,7 @@ def viewer(session):
         viewer_pdf(session, directory)
         viewer_quotes(session, directory)
         viewer_reading(session, directory)
+        viewer_signing(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -340,5 +341,90 @@ def viewer_reading(session, directory):
     session.key('ctrl', 'shift', 'c')
     session.wait('The first bookmark restores the heading', lambda:
                  b'A quiet place to read' in (session.clipboard('text/plain;charset=utf-8') or b''))
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
+
+
+def filled_page(body):
+    left, top, scale = heading_bounds(body)
+    y = top - 80 - round(42 * scale)
+
+    def has_ink(x):
+        center = left - 64 + round(x * scale)
+        return sum(v < 100 for row in body[y-24:y+24] for v in row[3*(center-55):3*(center+55):3]) >= 70
+
+    return all(has_ink(x) for x in (70, 180, 279))
+
+
+def viewer_signing(session, directory):
+    person, _ = session.person()
+    photo = directory + '/paper.png'
+    encoded = base64.b64encode(apps.paper_signature()).decode('ascii')
+    session.python(f'import base64; from pathlib import Path; Path({photo!r}).write_bytes(base64.b64decode({encoded!r}))',
+                   person)
+    path = shlex.quote(directory + '/sample.pdf')
+    destination = directory + '/sample-signed.pdf'
+    copy = shlex.quote(destination)
+    sha = session.run('sha256sum ' + path)
+    library = shlex.quote(directory + '/data/crowbaros-viewer/signatures')
+    session.as_app('XDG_DATA_HOME=' + shlex.quote(directory + '/data') + ' crowbaros-viewer ' + path,
+                   '/tmp/viewer-signing.log')
+    window = session.wait('Viewer opens the form', lambda: focused(session, 'Viewer', 'sample.pdf'))
+
+    def picker():
+        return session.snapshot()['active'].get('class') == 'com.crowbaros.Files'
+
+    def page(body):
+        return color_size(body, (38, 64, 97))[0] > 300
+
+    before = frame(session, 'Viewer', 'sample.pdf', window, '22-original', page)
+    session.key('ctrl', 'shift', 's')
+    form = frame(session, 'Viewer', 'sample.pdf', window, '23-fill', page, before)
+    left, top, scale = heading_bounds(form)
+
+    def spot(x):
+        session.click(round(left + x * scale), round(top - 42 * scale))
+
+    spot(70)
+    session.key('s')
+    session.key('i')
+    session.wait('Files opens the signature picker', picker)
+    session.key('ctrl', 'l')
+    session.type(photo)
+    session.key('ret')
+    session.wait('Viewer returns to the form', lambda: focused(session, 'Viewer', 'sample.pdf') == window)
+    preview = frame(session, 'Viewer', 'sample.pdf', window, '24-paper', page, form)
+    session.key('left')
+    session.key('left')
+    session.capture('viewer-25-threshold')
+    session.click(910, 144)
+    session.wait('Viewer keeps a private signature', lambda: session.run(
+        'stat -c %a ' + library + ' ' + library + '/*.png').splitlines() == ['700', '600'])
+    frame(session, 'Viewer', 'sample.pdf', window, '26-ink', page, preview)
+    session.key('shift', 'right')
+    session.key('right')
+    spot(180)
+    session.key('t')
+    session.type('Receipt')
+    session.key('ret')
+    spot(279)
+    session.key('d')
+    frame(session, 'Viewer', 'sample.pdf', window, '27-entries', filled_page)
+    notifications.use_theme(session, 'light')
+    frame(session, 'Viewer', 'sample.pdf', window, '28-light', filled_page)
+    session.key('ctrl', 's')
+    session.wait('Files opens the signed copy picker', picker)
+    session.capture('viewer-29-save')
+    session.key('ctrl', 'ret')
+    session.wait('Viewer saves the suggested copy', lambda: session.run('test -s ' + copy + ' && echo saved'))
+    session.run('qpdf --check ' + copy)
+    text = session.run('pdftotext -f 1 -l 1 ' + copy + ' -')
+    session.check('The original PDF has the same SHA-256', session.run('sha256sum ' + path) == sha)
+    session.check('The original text, entry and date remain searchable',
+                  'CrowbarOS makes room to read.' in text and 'Receipt' in text
+                  and bool(re.search(r'\d{1,4}[-./]\d{1,2}[-./]\d{1,4}', text)))
+    close_document(session, 'Viewer', 'q')
+    signed = open_document(session, 'Viewer', destination, '/tmp/viewer-signed.log')
+    frame(session, 'Viewer', 'sample-signed.pdf', signed, '30-reopened', filled_page)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
