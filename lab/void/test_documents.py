@@ -153,8 +153,14 @@ class DocumentChecks(unittest.TestCase):
         before = [plain] * 590
         after = [updated] * 70 + [panel] * 520
         self.assertFalse(documents.match_highlights(before, after))
-        after[360:380] = [updated] * 20
+        active = bytes(204 * 3) + bytes((175, 237, 245)) * 65 + bytes(607 * 3)
+        inactive = bytes(204 * 3) + bytes((215, 246, 250)) * 65 + bytes(607 * 3)
+        before[340:352], before[386:398] = [active] * 12, [inactive] * 12
+        after[340:352], after[386:398] = [inactive] * 12, [inactive] * 12
+        self.assertFalse(documents.match_highlights(before, after))
+        after[386:398] = [active] * 12
         self.assertTrue(documents.match_highlights(before, after))
+        self.assertFalse(documents.match_highlights(after, before))
 
     def test_pdf_drag_tracks_the_large_heading_and_ignores_the_rail(self):
         blue = bytes((38, 64, 97))

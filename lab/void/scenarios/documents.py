@@ -247,10 +247,16 @@ def viewer_pdf(session, directory):
 
 
 def match_highlights(first, second):
-    def printed_lines(frame):
-        return [row[170 * 3:490 * 3] for row in frame[220:510]]
+    def fading_rows(before, after):
+        for y in range(220, 510):
+            old, new = before[y], after[y]
+            if sum(new[x] - old[x] > 24 and abs(new[x + 2] - old[x + 2]) < 20
+                   for x in range(170 * 3, 490 * 3, 3)) >= 20:
+                yield y
 
-    return frames_differ(printed_lines(first), printed_lines(second), channels=600)
+    fading = list(fading_rows(first, second))
+    deepening = list(fading_rows(second, first))
+    return len(fading) >= 4 and len(deepening) >= 4 and fading[-1] + 15 < deepening[0]
 
 
 def heading_bounds(body):
