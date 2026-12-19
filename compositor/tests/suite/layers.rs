@@ -234,6 +234,68 @@ fn the_layer_shell_errors() {
     );
 }
 
+/// A layer surface may commit state, such as its input region, after it
+/// acknowledges its first configure and before its first buffer. Only a
+/// mapped surface that loses its buffer unmaps, so that buffer still maps it.
+#[test]
+fn commits_without_a_buffer_before_the_first_buffer_leave_the_layer_ready_to_map() {
+    for commits in 1..=3 {
+        let compositor = Compositor::start();
+        let mut shell = compositor.shell();
+        let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
+        let surface = shell.create_surface().unwrap();
+        let layer = shell.new_id(zwlr_layer_surface_v1::NAME);
+        shell
+            .request(
+                layer_shell,
+                zwlr_layer_shell_v1::Request::GetLayerSurface {
+                    id: layer,
+                    surface: fulcrum_wire::ObjectId(surface),
+                    output: None,
+                    layer: OVERLAY,
+                    namespace: "test-osd".into(),
+                },
+            )
+            .unwrap();
+        shell
+            .request(
+                layer.0,
+                zwlr_layer_surface_v1::Request::SetSize { width: 0, height: 44 },
+            )
+            .unwrap();
+        shell
+            .request(
+                layer.0,
+                zwlr_layer_surface_v1::Request::SetAnchor {
+                    anchor: BOTTOM | LEFT | RIGHT,
+                },
+            )
+            .unwrap();
+        shell.request(surface, wl_surface::Request::Commit).unwrap();
+        shell
+            .wait_until(|client| client.layer_sizes.contains_key(&layer.0))
+            .unwrap();
+        for _ in 0..commits {
+            shell.request(surface, wl_surface::Request::Commit).unwrap();
+        }
+        let size = shell.layer_sizes[&layer.0];
+        let buffer = shell.shm_buffer((size.0 as i32, size.1 as i32), 0xff20_4060).unwrap();
+        shell.show(surface, Some(&buffer)).unwrap();
+
+        let reply = shell.roundtrip();
+        assert!(
+            reply.is_ok(),
+            "after {commits} commit(s) without a buffer: {:?}",
+            shell.error
+        );
+        assert_eq!(
+            compositor.screen(0).pixel(OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 - 1),
+            Some(0xff20_4060),
+            "after {commits} commit(s) without a buffer the layer is not shown"
+        );
+    }
+}
+
 #[test]
 fn a_layer_on_an_output_that_goes_is_closed() {
     let compositor = Compositor::start();
