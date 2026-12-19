@@ -402,6 +402,7 @@ accent set on the [command line](../../libs/crowbar-actions/README.md#personal-a
 opens here too. Drag up for more lightness or right for more chroma.
 The muted area lies beyond sRGB. The line marks the contrast limit
 against the theme's surfaces. Tab to the hue strip to change hue.
+If a different hue or lightness limits chroma, moving back restores it.
 Use arrows for small steps, Shift with arrows for larger steps and
 Home or End for the limits. Page Up and Page Down move hue by 30°.
 

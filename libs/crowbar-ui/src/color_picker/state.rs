@@ -15,6 +15,7 @@ pub(super) struct Selection {
     pub(super) lightness: f64,
     pub(super) chroma: f64,
     pub(super) hue: f64,
+    requested_chroma: f64,
 }
 
 impl Selection {
@@ -23,11 +24,14 @@ impl Selection {
             return self;
         }
         let [lightness, chroma, hue] = rgb_to_oklch(rgb);
+        let hue = if chroma < 1e-7 { self.hue } else { hue };
+        let chroma = SrgbGamut::new(lightness, hue).clamp(chroma);
         Self {
             rgb,
             lightness,
-            chroma: SrgbGamut::new(lightness, hue).clamp(chroma),
-            hue: if chroma < 1e-7 { self.hue } else { hue },
+            chroma,
+            hue,
+            requested_chroma: chroma,
         }
     }
 
@@ -42,7 +46,7 @@ impl Selection {
     fn clamped(mut self) -> Self {
         self.hue = self.hue.clamp(0., 360.);
         self.lightness = self.lightness.clamp(0., 1.);
-        self.at_chroma(SrgbGamut::new(self.lightness, self.hue).clamp(self.chroma))
+        self.at_chroma(SrgbGamut::new(self.lightness, self.hue).clamp(self.requested_chroma))
     }
 
     pub(super) fn step(mut self, part: Part, key: &str, modifiers: Modifiers) -> Option<Self> {
@@ -54,12 +58,13 @@ impl Selection {
             (Part::Plane, "left" | "right") => {
                 let delta = if key == "left" { -0.002 } else { 0.002 };
                 let gamut = SrgbGamut::new(self.lightness, self.hue);
-                return Some(self.at_chroma(gamut.step(self.chroma, delta * step)));
+                self.requested_chroma = gamut.step(self.chroma, delta * step);
+                return Some(self.at_chroma(self.requested_chroma));
             }
             (Part::Plane, "down") => self.lightness -= 0.01 * step,
             (Part::Plane, "up") => self.lightness += 0.01 * step,
-            (Part::Plane, "home") => self.chroma = 0.,
-            (Part::Plane, "end") => self.chroma = MAX_CHROMA,
+            (Part::Plane, "home") => self.requested_chroma = 0.,
+            (Part::Plane, "end") => self.requested_chroma = MAX_CHROMA,
             (Part::Hue, "left" | "down") => self.hue -= step,
             (Part::Hue, "right" | "up") => self.hue += step,
             (Part::Hue, "home") => self.hue = 0.,
@@ -93,7 +98,7 @@ impl Drag {
         match self.part {
             Part::Plane => Selection {
                 lightness: 1. - y,
-                chroma: x * MAX_CHROMA,
+                requested_chroma: x.clamp(0., 1.) * MAX_CHROMA,
                 ..self.start
             },
             Part::Hue => Selection {

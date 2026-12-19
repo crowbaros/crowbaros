@@ -1725,6 +1725,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "image",
+ "proptest",
  "rustix",
  "serde_json",
  "unicode-segmentation",

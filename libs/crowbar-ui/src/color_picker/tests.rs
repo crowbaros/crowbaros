@@ -4,6 +4,7 @@ use super::*;
 use crate::{assert_window_tree, capture_window_tree};
 use crowbar_theme::editing::{Vision, max_srgb_chroma};
 use gpui::{Context, Modifiers, Render, TestAppContext, point, size};
+use proptest::prelude::*;
 
 struct Editor {
     picker: ColorPicker,
@@ -143,6 +144,65 @@ fn syncing_display_primaries_places_the_cursor_inside_the_gamut_without_changing
         assert!(SrgbGamut::new(c.lightness, c.hue).contains(c.chroma), "{rgb:06x}");
         assert_eq!(oklch_to_rgb(c.lightness, c.chroma, c.hue).rgb, rgb);
     }
+}
+
+proptest! {
+    #[test]
+    fn reversing_lightness_or_hue_steps_inside_the_axis_restores_the_color(
+        rgb in 0u32..=0xffffff, coarse in any::<bool>(), count in 1..=4u8,
+    ) {
+        let start = Selection::default().sync(rgb);
+        let modifiers = if coarse { Modifiers::shift() } else { Modifiers::none() };
+        let distance = f64::from(count) * if coarse { 10. } else { 1. };
+        for (part, room, more, less) in [
+            (Part::Plane, (1. - start.lightness) * 100., "up", "down"),
+            (Part::Hue, 360. - start.hue, "right", "left"),
+        ] {
+            let keys = if room >= distance { [more, less] } else { [less, more] };
+            let mut cursor = start;
+            for key in keys {
+                for _ in 0..count {
+                    cursor = cursor.step(part, key, modifiers).unwrap();
+                    cursor = cursor.sync(cursor.rgb);
+                }
+            }
+            prop_assert_eq!(cursor.rgb, rgb);
+            prop_assert!((cursor.chroma - start.chroma).abs() < 1e-8);
+        }
+    }
+}
+
+#[gpui::test]
+fn lightness_and_hue_keys_restore_saturated_colors_after_gamut_clipping(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    for rgb in [0xff8800, 0x00ff00, 0x0000ff] {
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.color = rgb;
+                e.picker.focus(w, cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-up shift-down");
+        assert_eq!(cx.read(|cx| editor.read(cx).color), rgb);
+        cx.update(|w, cx| editor.read(cx).picker.0.hue.clone().focus(w, cx));
+        cx.simulate_keystrokes("shift-right shift-left");
+        assert_eq!(cx.read(|cx| editor.read(cx).color), rgb);
+    }
+}
+
+#[test]
+fn choosing_new_chroma_or_an_external_color_replaces_the_clipped_request() {
+    let step = |color: Selection, key| color.step(Part::Plane, key, Modifiers::shift()).unwrap();
+    let green = Selection::default().sync(0x00ff00);
+    let pale = step(green, "up");
+    assert!(pale.chroma < green.chroma);
+    let muted = step(pale, "left");
+    assert!((step(muted, "down").chroma - muted.chroma).abs() < 1e-8);
+    assert_eq!(step(step(pale, "home"), "down").chroma, 0.);
+    let next = pale.sync(0x778899);
+    assert_eq!(step(step(next, "up"), "down").rgb, 0x778899);
 }
 
 #[test]
