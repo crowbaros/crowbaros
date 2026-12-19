@@ -103,27 +103,38 @@ impl AgentState {
 
     pub(crate) fn draft_labels(
         &self,
-        project: Option<&ProjectStart>,
+        project: Option<&crowbar_protocol::lever::ProjectSummary>,
         inherited_instance: bool,
         instance: &mut Option<String>,
         model: &mut Option<String>,
     ) {
+        let cwd = project.map(|p| p.primary.as_str());
+        let project = project.map(|p| &p.start);
         if (inherited_instance || instance.is_none())
             && let Some(id) = self.inherited_instance(project)
         {
             *instance = Some(id.to_owned());
         }
-        if model.is_none() {
-            *model = match (project, instance.as_deref()) {
-                (Some(start), Some(id)) => self
-                    .defaults_for(start)
-                    .model(id)
-                    .filter(|(model, source)| *source == StartSource::Project || !self.model_hidden(Some(id), model))
-                    .map(|(model, _)| model.to_owned()),
-                (None, id) => self.last_model.clone().filter(|model| !self.model_hidden(id, model)),
-                _ => None,
-            };
+        if model.is_some() {
+            return;
         }
+        let id = instance.as_deref();
+        let available = |model: &str| {
+            if self.cwd() == cwd && self.active_instance() == id {
+                self.inherited_model_available(model)
+            } else {
+                !self.model_hidden(id, model)
+            }
+        };
+        *model = match (project, id) {
+            (Some(start), Some(id)) => self
+                .defaults_for(start)
+                .model(id)
+                .filter(|(model, source)| *source == StartSource::Project || available(model))
+                .map(|(model, _)| model.to_owned()),
+            (None, _) => self.last_model.clone().filter(|model| available(model)),
+            _ => None,
+        };
     }
 
     pub(crate) fn project_sources(&self) -> Option<[(&'static str, &'static str); 4]> {
@@ -291,11 +302,14 @@ impl AgentState {
         self.project_defaults()?
             .effort(self.active_instance()?, model.as_deref())
             .filter(|(effort, source)| {
-                *source == StartSource::Project
-                    || model
-                        .as_deref()
-                        .and_then(|id| self.efforts_for(id))
-                        .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
+                if *source == StartSource::Project {
+                    return true;
+                }
+                let Some(id) = model.as_deref() else {
+                    return !self.offer_known;
+                };
+                self.efforts_for(id)
+                    .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
             })
     }
 

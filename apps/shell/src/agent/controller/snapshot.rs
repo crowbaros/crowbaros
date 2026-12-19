@@ -114,7 +114,7 @@ impl AgentController {
         let mut unsent_threads = self.composer.unsent_threads.clone();
         for draft in &mut unsent_threads {
             self.state.draft_labels(
-                draft.project.as_ref().map(|p| &p.start),
+                draft.project.as_ref(),
                 draft.inherited_instance,
                 &mut draft.instance,
                 &mut draft.model,

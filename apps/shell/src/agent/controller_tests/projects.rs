@@ -1371,6 +1371,11 @@ fn inherited_defaults_require_a_harness_that_can_select_the_model() {
             assert!(ctrl.state().draft_problem().is_none());
             assert_eq!(ctrl.state().no_models_available(), supported);
             ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+            assert_eq!(
+                ctrl.render_snapshot().unsent_threads[0].model,
+                None,
+                "project={project}, supported={supported}, added={added}"
+            );
             let effects = ctrl.handle_intent(AgentIntent::Enter);
             if supported {
                 no_start(&effects);
@@ -1387,6 +1392,65 @@ fn inherited_defaults_require_a_harness_that_can_select_the_model() {
             }
         }
     }
+}
+
+#[test]
+fn an_unavailable_inherited_model_only_changes_draft_labels_in_the_checked_folder() {
+    let mut ctrl = project_with_settings();
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("At home".into()));
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("In project".into()));
+    ctrl.handle_intent(AgentIntent::PickerOpened);
+    let mut offer = sample_offer();
+    offer.instance = Some("other".into());
+    offer.models.retain(|model| model.id != "beta/pro");
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.unsent_threads.len(), 2);
+    for draft in &snapshot.unsent_threads {
+        assert_eq!(
+            draft.model.as_deref(),
+            draft.project.is_none().then_some("beta/pro"),
+            "{}",
+            draft.text
+        );
+    }
+}
+
+#[test]
+fn a_project_does_not_send_an_inherited_effort_without_a_selectable_model() {
+    let mut ctrl = project_with_settings();
+    let AgentEvent::Instances(mut snapshot) = settings_event() else {
+        unreachable!()
+    };
+    snapshot.new_thread.model = None;
+    ctrl.handle_event(AgentEvent::Instances(snapshot));
+    act(&mut ctrl, ThreadAction::NewInProject("two".into()));
+    ctrl.handle_intent(AgentIntent::PickerOpened);
+    let mut offer = sample_offer();
+    offer.instance = Some("other".into());
+    offer.supported = false;
+    offer.models.clear();
+    offer.default_model = None;
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(offer)));
+    ctrl.handle_intent(AgentIntent::PickerClosed);
+    assert_eq!(ctrl.state().shown_model(), None);
+    assert_eq!(ctrl.state().shown_effort(), None);
+    assert!(ctrl.state().draft_problem().is_none());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Send {
+                model: None,
+                effort: None,
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
 }
 
 #[test]

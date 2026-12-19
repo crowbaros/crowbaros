@@ -620,8 +620,8 @@ historical behavior evidence, not a current Fedora workflow.
   Models, it refreshes them when their visibility changes in Lever Settings.
   An empty composer follows the saved default while it is available. An
   explicit pick, a project's own Model or a thread's Model takes precedence.
-  If the harness cannot select a Model, the composer shows the harness
-  and leaves the inherited Model and effort out of the first message.
+  If the harness cannot select a Model, the composer shows the harness’s
+  name and leaves the inherited Model and effort out of the first message.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Taking one puts `/` and its name in the message box, for
