@@ -1649,6 +1649,8 @@ fn ask_first_permission_classifies_every_builtin_mcp_tool() {
         };
         assert_eq!(obj.get(&key), Some(&json!({ "*": expected })), "tool {key}");
     }
+    let image_key = format!("{}_{}", crate::mcp::MCP_SERVER_NAME, crate::mcp::TOOL_GENERATE_IMAGE);
+    assert_eq!(obj.get(&image_key), Some(&json!({ "*": "ask" })));
 }
 
 #[test]

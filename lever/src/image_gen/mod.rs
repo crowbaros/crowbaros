@@ -1,6 +1,8 @@
+pub(crate) mod deferral;
 mod gemini;
 pub(crate) mod http;
 mod openai;
+pub(crate) mod staging;
 pub(crate) mod storage;
 pub(crate) mod validate;
 
@@ -136,7 +138,7 @@ pub(crate) struct ImageCompletion {
 const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 const MAX_PREVIEW_EDGE: u32 = 1920;
 
-fn image_preview(image: &validate::VerifiedOutputImage) -> Option<McpImageBlock> {
+pub(crate) fn image_preview(image: &validate::VerifiedOutputImage) -> Option<McpImageBlock> {
     (image.bytes.len() <= MAX_PREVIEW_BYTES && image.width.max(image.height) <= MAX_PREVIEW_EDGE).then(|| {
         McpImageBlock {
             data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),

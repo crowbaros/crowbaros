@@ -6,10 +6,10 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
-    CancelCapabilityRequest, CapabilityAvailability, CapabilityResolvedTarget, CapabilityTarget, ClientRequest,
-    ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply, ReviewMembers, ReviewRequest,
-    ThreadState,
+    CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
+    ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply,
+    ReviewMembers, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -23,6 +23,7 @@ pub(crate) struct GenerateImageArgs {
     pub(crate) size: Option<String>,
     pub(crate) output_path: Option<String>,
     pub(crate) provider: Option<String>,
+    pub(crate) harness: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) json: bool,
 }
@@ -40,6 +41,15 @@ fn resolve_cli_path(raw: &str) -> Result<String> {
         .into_os_string()
         .into_string()
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "An image path must be valid UTF-8."))
+}
+
+fn format_harness_capability(capability_label: Option<&str>, model: Option<&str>) -> Option<String> {
+    match (capability_label, model) {
+        (Some(label), Some(model)) if label != model => Some(format!("{label} ({model})")),
+        (Some(label), _) => Some(label.to_string()),
+        (None, Some(model)) => Some(model.to_string()),
+        (None, None) => None,
+    }
 }
 
 pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<Ended> {
@@ -79,8 +89,17 @@ pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<En
                 plain(provider),
                 plain(model)
             ),
-            CapabilityResolvedTarget::Harness { instance, name } => {
-                println!("  Target: {} ({})", plain(name), plain(instance));
+            CapabilityResolvedTarget::Harness {
+                instance,
+                name,
+                model,
+                capability_label,
+            } => {
+                if let Some(desc) = format_harness_capability(capability_label.as_deref(), model.as_deref()) {
+                    println!("  Target: {} ({}) · {}", plain(name), plain(instance), plain(&desc));
+                } else {
+                    println!("  Target: {} ({})", plain(name), plain(instance));
+                }
             }
         }
     }
@@ -91,7 +110,17 @@ pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<En
         println!("Image-capable harnesses:");
         for harness in &ig.harnesses {
             let state = if harness.ready { "ready" } else { "not ready" };
-            println!("  {} ({}, {state})", plain(&harness.name), plain(&harness.instance));
+            if let Some(desc) = format_harness_capability(harness.capability_label.as_deref(), harness.model.as_deref())
+            {
+                println!(
+                    "  {} ({}, {state}) · {}",
+                    plain(&harness.name),
+                    plain(&harness.instance),
+                    plain(&desc)
+                );
+            } else {
+                println!("  {} ({}, {state})", plain(&harness.name), plain(&harness.instance));
+            }
         }
     }
     if ig.providers.is_empty() {
@@ -118,11 +147,43 @@ pub(crate) fn capability_status(lever: &mut Connection, json: bool) -> Result<En
     Ok(Ended::Done)
 }
 
+struct DisclosedImageTarget {
+    backend: CapabilityBackend,
+    id: String,
+    name: String,
+    display_model: String,
+    request_model: Option<String>,
+}
+
+fn disclosed_harness(
+    id: &str,
+    name: &str,
+    capability_label: Option<&str>,
+    verified_model: Option<&str>,
+    requested_model: Option<&str>,
+) -> std::result::Result<DisclosedImageTarget, String> {
+    if let (Some(verified), Some(requested)) = (verified_model, requested_model)
+        && requested != verified
+    {
+        return Err(format!("{name} can only generate images with {verified}."));
+    }
+    let model = verified_model.or(requested_model);
+    Ok(DisclosedImageTarget {
+        backend: CapabilityBackend::Harness,
+        id: id.to_owned(),
+        name: name.to_owned(),
+        display_model: format_harness_capability(capability_label, model)
+            .unwrap_or_else(|| "image-generator".to_string()),
+        request_model: model.map(str::to_string),
+    })
+}
+
 fn select_disclosed_target(
     status: &crowbar_protocol::lever::CapabilityStatus,
     provider_override: Option<&str>,
+    harness_override: Option<&str>,
     model_override: Option<&str>,
-) -> std::result::Result<(String, String, String), String> {
+) -> std::result::Result<DisclosedImageTarget, String> {
     let ig = &status.image_generation;
     if ig.state == CapabilityAvailability::Off {
         return Err(ig
@@ -139,6 +200,24 @@ fn select_disclosed_target(
         }
         None => None,
     };
+    if let Some(req_id) = harness_override {
+        let Some(harness) = ig.harnesses.iter().find(|h| h.instance == req_id) else {
+            return Err(format!("There is no ready image-capable harness '{req_id}'."));
+        };
+        if !harness.ready {
+            return Err(format!(
+                "Harness {} ({}) is not installed, signed in or able to run.",
+                harness.name, harness.instance
+            ));
+        }
+        return disclosed_harness(
+            &harness.instance,
+            &harness.name,
+            harness.capability_label.as_deref(),
+            harness.model.as_deref(),
+            explicit_model,
+        );
+    }
     if let Some(req_id) = provider_override {
         let Some(provider) = ig.providers.iter().find(|p| p.id == req_id) else {
             return Err(format!("There is no configured Provider '{req_id}'."));
@@ -166,7 +245,13 @@ fn select_disclosed_target(
             .or(pinned_model)
             .unwrap_or(&provider.default_model)
             .to_string();
-        return Ok((provider.id.clone(), provider.name.clone(), model));
+        return Ok(DisclosedImageTarget {
+            backend: CapabilityBackend::Provider,
+            id: provider.id.clone(),
+            name: provider.name.clone(),
+            display_model: model.clone(),
+            request_model: Some(model),
+        });
     }
 
     match ig.resolved.as_ref() {
@@ -176,11 +261,26 @@ fn select_disclosed_target(
             model,
         }) => {
             let chosen_model = explicit_model.unwrap_or(model).to_string();
-            Ok((provider.clone(), provider_name.clone(), chosen_model))
+            Ok(DisclosedImageTarget {
+                backend: CapabilityBackend::Provider,
+                id: provider.clone(),
+                name: provider_name.clone(),
+                display_model: chosen_model.clone(),
+                request_model: Some(chosen_model),
+            })
         }
-        Some(CapabilityResolvedTarget::Harness { instance, name }) => Err(format!(
-            "Harness {name} ({instance}) cannot run this request. Choose a direct image Provider in Lever Settings."
-        )),
+        Some(CapabilityResolvedTarget::Harness {
+            instance,
+            name,
+            model,
+            capability_label,
+        }) => disclosed_harness(
+            instance,
+            name,
+            capability_label.as_deref(),
+            model.as_deref(),
+            explicit_model,
+        ),
         None => Err(ig
             .reason
             .clone()
@@ -209,31 +309,42 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
     let Reply::CapabilityStatus(status) = status_reply else {
         return Ok(Ended::Failed);
     };
-    let (chosen_provider, chosen_name, chosen_model) =
-        match select_disclosed_target(&status, args.provider.as_deref(), args.model.as_deref()) {
-            Ok(target) => target,
-            Err(why) => {
-                eprintln!("crowbar-agent: {}", plain(&why));
-                return Ok(Ended::Failed);
-            }
-        };
-
-    let Some(expected) = status
-        .image_generation
-        .providers
-        .into_iter()
-        .find(|provider| provider.id == chosen_provider)
-    else {
-        eprintln!("crowbar-agent: The selected Provider is no longer configured.");
-        return Ok(Ended::Failed);
+    let target = match select_disclosed_target(
+        &status,
+        args.provider.as_deref(),
+        args.harness.as_deref(),
+        args.model.as_deref(),
+    ) {
+        Ok(target) => target,
+        Err(why) => {
+            eprintln!("crowbar-agent: {}", plain(&why));
+            return Ok(Ended::Failed);
+        }
     };
 
+    let expected = match target.backend {
+        CapabilityBackend::Provider => {
+            let Some(provider) = status
+                .image_generation
+                .providers
+                .into_iter()
+                .find(|p| p.id == target.id)
+            else {
+                eprintln!("crowbar-agent: The selected Provider is no longer configured.");
+                return Ok(Ended::Failed);
+            };
+            Some(provider)
+        }
+        CapabilityBackend::Harness => None,
+    };
+    let endpoint = expected
+        .as_ref()
+        .map_or_default(|p| format!(" · {}", plain(&p.base_url)));
     eprintln!(
-        "Generating image via {} ({}) · {} · {}",
-        plain(&chosen_name),
-        plain(&chosen_provider),
-        plain(&chosen_model),
-        plain(&expected.base_url)
+        "Generating image via {} ({}) · {}{endpoint}",
+        plain(&target.name),
+        plain(&target.id),
+        plain(&target.display_model)
     );
     if !reference_images.is_empty() {
         let refs: Vec<String> = reference_images.iter().map(|p| plain(p).into_owned()).collect();
@@ -252,9 +363,10 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
         aspect_ratio: args.aspect_ratio.clone(),
         size: args.size.clone(),
         output_path,
-        provider: Some(chosen_provider),
-        expected_provider: Some(Box::new(expected)),
-        model: Some(chosen_model),
+        backend: Some(target.backend),
+        provider: Some(target.id),
+        model: target.request_model,
+        expected_provider: expected.map(Box::new),
     });
 
     let reply = match lever.request(&request) {
@@ -286,7 +398,11 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
             result.bytes
         );
         println!("  SHA-256:  {}", plain(&result.sha256));
-        println!("  Provider: {} ({})", plain(&result.provider), plain(&result.model));
+        let label = match target.backend {
+            CapabilityBackend::Provider => "Provider",
+            CapabilityBackend::Harness => "Harness",
+        };
+        println!("  {label}: {} ({})", plain(&result.provider), plain(&result.model));
     }
     Ok(Ended::Done)
 }
@@ -1612,6 +1728,7 @@ mod tests {
             size: None,
             output_path: Some("/tmp/out.png".into()),
             provider: None,
+            harness: None,
             model: Some("dall-e-3".into()),
             json: true,
         };
@@ -1625,6 +1742,7 @@ mod tests {
         };
         let payload = serde_json::to_value(req).unwrap();
         assert_eq!(payload["expected_provider"]["base_url"], "http://127.0.0.1:8080");
+        assert_eq!(req.backend, Some(CapabilityBackend::Provider));
         assert_eq!(req.provider.as_deref(), Some("local-images"));
         assert_eq!(req.model.as_deref(), Some("dall-e-3"));
 
@@ -1641,5 +1759,98 @@ mod tests {
         drop(lever);
         let sent = handle.join().unwrap();
         assert_eq!(sent, vec![ClientRequest::CapabilityStatus]);
+    }
+
+    const SHARED_ID_STATUS: &str = r#"{
+        "reply":"capability-status",
+        "image_generation":{
+            "state":"ready",
+            "configured":{"mode":"harness","instance":"shared"},
+            "resolved":{"kind":"harness","instance":"shared","name":"Antigravity","model":"gemini-4-neon","capability_label":"image-generator"},
+            "harnesses":[{
+                "instance":"shared",
+                "name":"Antigravity",
+                "model":"gemini-4-neon",
+                "capability_label":"image-generator",
+                "ready":true
+            }],
+            "providers":[{
+                "id":"shared",
+                "kind":"openai-images",
+                "name":"Shared Provider",
+                "base_url":"http://127.0.0.1:8080",
+                "default_model":"gpt-image-1",
+                "enabled":true,
+                "key_status":"not-required"
+            }]
+        }
+    }"#;
+
+    #[test]
+    fn generate_image_only_offers_the_verified_model_for_a_default_or_named_harness() {
+        let Reply::CapabilityStatus(status) = serde_json::from_str(SHARED_ID_STATUS).unwrap() else {
+            panic!("expected capability status");
+        };
+        for harness in [None, Some("shared")] {
+            let selected = |model| select_disclosed_target(&status, None, harness, Some(model));
+            assert!(matches!(selected("other-model"), Err(message) if message.contains("gemini-4-neon")));
+            let target = selected("gemini-4-neon").unwrap();
+            assert_eq!(target.display_model, "image-generator (gemini-4-neon)");
+            assert_eq!(target.request_model.as_deref(), Some("gemini-4-neon"));
+        }
+    }
+
+    #[test]
+    fn generate_image_discloses_and_pins_harness_and_disambiguates_shared_ids() {
+        let generated = r#"{
+            "reply":"generated-image",
+            "path":"/tmp/out.png",
+            "mime_type":"image/png",
+            "width":32,
+            "height":32,
+            "sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "bytes":64,
+            "provider":"shared",
+            "model":"gemini-4-neon"
+        }"#;
+
+        let (mut lever, handle, _quiet) =
+            crate::connection::mock_lever_turns(vec![SHARED_ID_STATUS.to_string(), generated.to_string()]);
+        let resolved_harness = GenerateImageArgs {
+            prompt: "A bridge".into(),
+            reference_images: Vec::new(),
+            aspect_ratio: None,
+            size: None,
+            output_path: Some("/tmp/out.png".into()),
+            provider: None,
+            harness: None,
+            model: None,
+            json: true,
+        };
+        assert_eq!(generate_image(&mut lever, &resolved_harness).unwrap(), Ended::Done);
+        drop(lever);
+        let sent = handle.join().unwrap();
+        let ClientRequest::GenerateImage(req) = &sent[1] else {
+            panic!("expected GenerateImage");
+        };
+        assert_eq!(req.backend, Some(CapabilityBackend::Harness));
+        assert_eq!(req.provider.as_deref(), Some("shared"));
+        assert_eq!(req.model.as_deref(), Some("gemini-4-neon"));
+
+        let (mut lever, handle, _quiet) =
+            crate::connection::mock_lever_turns(vec![SHARED_ID_STATUS.to_string(), generated.to_string()]);
+        let explicit_provider = GenerateImageArgs {
+            provider: Some("shared".into()),
+            ..resolved_harness
+        };
+        assert_eq!(generate_image(&mut lever, &explicit_provider).unwrap(), Ended::Done);
+        drop(lever);
+        let sent = handle.join().unwrap();
+        let ClientRequest::GenerateImage(req) = &sent[1] else {
+            panic!("expected GenerateImage");
+        };
+        assert_eq!(req.backend, Some(CapabilityBackend::Provider));
+        assert_eq!(req.provider.as_deref(), Some("shared"));
+        assert_eq!(req.model.as_deref(), Some("gpt-image-1"));
     }
 }

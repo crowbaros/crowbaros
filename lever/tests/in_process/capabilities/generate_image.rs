@@ -951,6 +951,41 @@ fn an_unprocessed_hand_edit_invalidates_a_pending_approval() {
 }
 
 #[test]
+fn a_tool_list_during_keyring_refresh_uses_the_completed_provider_probe() {
+    let (_listener, url) = unused_destination();
+    let mut caller = Caller::new("ask-first", &url);
+    let gate = caller.keyring.arm_status_pause();
+    let status = caller
+        .svc
+        .handle_request(42, true, false, &json!({"op":"capability-status"}), &mut caller.log);
+    let list = json!({"op":"mcp-list-tools","auth":caller.call["auth"]});
+    let tools = caller.svc.handle_request(43, false, true, &list, &mut caller.log);
+    let (lock, cv) = &*gate;
+    lock.lock().unwrap().1 = true;
+    cv.notify_all();
+    caller.keyring.clear_status_pause();
+    assert!(status.reply.is_none());
+    assert!(tools.reply.is_none(), "the client caches this list");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let list = loop {
+        let effects = caller.svc.on_probe_ready(&mut caller.log);
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 43) {
+            break reply.message;
+        }
+        assert!(Instant::now() < deadline, "missing tool list after probe");
+        std::thread::yield_now();
+    };
+    assert!(
+        list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "generate_image")
+    );
+    assert_eq!(caller.keyring.read_count(), 0);
+}
+
+#[test]
 fn keyring_refresh_refuses_new_calls_and_invalidates_pending_approvals() {
     let (listener, url) = unused_destination();
     let mut caller = Caller::new("ask-first", &url);

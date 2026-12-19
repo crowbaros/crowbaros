@@ -1135,7 +1135,7 @@ impl TurnTracker {
                     || self.has_pending_steer(tid)
                     || has_delete
             }
-            HarnessKey::Probe(_) | HarnessKey::Title(_) => has_delete,
+            HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => has_delete,
         }
     }
 
@@ -1606,6 +1606,7 @@ impl Service {
             .chain(self.discovery.pending_send_thread_ids())
             .chain(self.root_ask_thread_ids())
             .chain(self.pending_actions.active_thread_ids())
+            .chain(self.active_harness_image_thread_ids())
             .collect();
         threads.sort();
         threads.dedup();
@@ -1623,6 +1624,7 @@ impl Service {
             || self.waits.has_work_for_thread(thread_id)
             || self.has_root_ask(thread_id)
             || self.pending_actions.has_work_for_thread(thread_id)
+            || self.has_harness_image_work_for_thread(thread_id)
             || self.setup_pending(thread_id)
     }
 
@@ -1945,6 +1947,7 @@ impl Service {
             && !self.captures.has_work_for_thread(tid)
             && !self.waits.has_work_for_thread(tid)
             && !self.pending_actions.has_work_for_thread(tid)
+            && !self.has_harness_image_work_for_thread(tid)
             && !self.discovery.has_dispatched_history_load(tid)
             && !self.turns.has_in_flight_delete_for(&key);
         turn_allows_recovery && no_active_work && (has_held_turn || has_held_history || has_held_delete)

@@ -138,11 +138,53 @@ pub struct ReviewSession {
     pub effort: String,
 }
 
+/// Ephemeral, headless, unsaved image-generation session configuration passed
+/// when spawning a harness that declares native image generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EphemeralImageSession {
+    /// Private `0700` staging directory owned by Lever for this single run.
+    pub staging_dir: PathBuf,
+    /// Output subdirectory inside `staging_dir` where the harness writes the
+    /// generated image.
+    pub output_dir: PathBuf,
+    /// Absolute paths of staged read-only reference images inside `staging_dir`.
+    pub reference_paths: Vec<PathBuf>,
+}
+
+/// Prompt inputs handed to a harness adapter's native image-generation prompt
+/// builder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EphemeralImagePrompt<'a> {
+    pub prompt: &'a str,
+    pub aspect_ratio: Option<&'a str>,
+    pub size: Option<&'a str>,
+    pub reference_paths: &'a [PathBuf],
+}
+
+/// Static contract for a harness kind's built-in native image generator.
+#[derive(Clone, Copy)]
+pub struct NativeImageGeneratorSpec {
+    /// Product-facing capability label (for example `"image-generator"`).
+    pub capability_label: &'static str,
+    /// Single native tool name permitted inside the ephemeral session (for
+    /// example `"generate_image"` on Antigravity `1.6.1`).
+    pub native_tool: &'static str,
+    /// Verified underlying Model ID passed explicitly to the ephemeral session
+    /// (for example `"gemini-4-neon"` on Antigravity `1.6.1`).
+    pub model: &'static str,
+    /// Whether this configured instance and detected CLI version satisfy the
+    /// adapter's safety and isolation preconditions for ephemeral image runs.
+    pub supports_ephemeral: fn(&HarnessInstanceConfig, Option<&str>) -> bool,
+    /// Formats the single-turn prompt sent to the ephemeral session.
+    pub build_prompt: fn(&EphemeralImagePrompt<'_>) -> String,
+}
+
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
     pub review: Option<ReviewSession>,
     pub review_home: Option<PathBuf>,
+    pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
@@ -1237,8 +1279,9 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
-    /// Whether this kind generates images with a tool of its own.
-    pub native_image_generation: bool,
+    /// Native image-generation capability declared by this harness kind, when
+    /// supported for ephemeral headless runs and in-thread deferral.
+    pub native_image_generator: Option<NativeImageGeneratorSpec>,
 }
 
 impl HarnessKindSpec {

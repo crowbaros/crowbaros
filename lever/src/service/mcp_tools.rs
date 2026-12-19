@@ -237,9 +237,11 @@ impl Service {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
         if let HarnessKey::Thread(thread) = &owner
-            && self
+            && (self
                 .thread_harness(thread)
                 .is_some_and(|h| h.review_calls_ready().is_pending())
+                || (matches!(self.recorded().read_only_thread(thread), Ok(None))
+                    && self.capabilities().provider_keys_busy()))
         {
             self.mcp.waiting_lists.insert(peer_id, auth);
             return RequestOutcome {
@@ -250,14 +252,27 @@ impl Service {
         }
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
-        if let HarnessKey::Thread(thread) = owner
-            && self.offers_main_tools(&thread)
-        {
-            tools.extend(mcp::review_tool_definitions());
-            tools.push(mcp::launch_tool_definition());
-            tools.extend(mcp::thread_action_definitions());
-            tools.push(mcp::update_project_tool());
-            tools.push(mcp::run_project_script_tool());
+        if let HarnessKey::Thread(thread) = owner {
+            if self.offers_main_tools(&thread) {
+                tools.extend(mcp::review_tool_definitions());
+                tools.push(mcp::launch_tool_definition());
+                tools.extend(mcp::thread_action_definitions());
+                tools.push(mcp::update_project_tool());
+                tools.push(mcp::run_project_script_tool());
+            }
+            if matches!(self.recorded().read_only_thread(&thread), Ok(None)) {
+                match self.image_tool_policy_for_thread(&thread) {
+                    crate::image_gen::deferral::ImageToolPolicy::Expose {
+                        steer_to_lever_backend,
+                        target_label,
+                    } => {
+                        let steer = steer_to_lever_backend.then_some(target_label.as_str());
+                        tools.push(mcp::generate_image_tool_definition(steer));
+                    }
+                    crate::image_gen::deferral::ImageToolPolicy::DeferToNative { .. }
+                    | crate::image_gen::deferral::ImageToolPolicy::Unavailable { .. } => {}
+                }
+            }
         }
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools }.into()),
@@ -299,7 +314,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
-            Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image),
+            Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
             Confirmation::Action(held) if accepted => self.dispatch_bridge_call(

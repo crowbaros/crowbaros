@@ -188,7 +188,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,
-    native_image_generation: false,
+    native_image_generator: None,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::OpenCode.has_small_title_model());

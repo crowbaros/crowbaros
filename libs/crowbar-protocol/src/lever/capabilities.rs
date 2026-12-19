@@ -257,6 +257,10 @@ pub struct ProviderStatusWire {
 pub struct CapabilityHarnessWire {
     pub instance: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_label: Option<String>,
     pub ready: bool,
 }
 
@@ -272,6 +276,10 @@ pub enum CapabilityResolvedTarget {
     Harness {
         instance: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability_label: Option<String>,
     },
 }
 
@@ -349,6 +357,8 @@ pub struct GenerateImageRequest {
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<CapabilityBackend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The disclosed Provider snapshot. A change before dispatch refuses this call.
@@ -623,6 +633,260 @@ pub fn is_valid_secret_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
+/// Whether a thread exposes `generate_image` on its `crowbar` MCP bridge or
+/// defers to its own native image generator (`C09`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageToolPolicy {
+    /// Expose `generate_image` on the thread's MCP bridge. When
+    /// `steer_to_lever_backend` is true, the thread's own harness has a native
+    /// image generator, so the tool description steers it to honor the person's
+    /// Lever Settings choice instead.
+    Expose {
+        steer_to_lever_backend: bool,
+        target_label: String,
+    },
+    /// Omit `generate_image` from the thread's MCP tool list and defer
+    /// un-overridden calls to the thread's own native image generator.
+    DeferToNative {
+        instance_id: String,
+        native_tool: &'static str,
+    },
+    /// Omit `generate_image` because image generation is turned off or no
+    /// backend is currently available.
+    Unavailable { reason: String },
+}
+
+/// Allocation-free routing decision for whether a thread exposes
+/// `generate_image` on its `crowbar` MCP bridge or defers to its own native
+/// generator (`C09`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InThreadExposure {
+    /// Expose `generate_image` on MCP; `steer_to_lever` is true when the
+    /// thread's own harness also has a native generator that should yield to
+    /// Lever Settings' selected backend.
+    Expose { steer_to_lever: bool },
+    /// Omit `generate_image` from MCP and defer un-overridden calls to the
+    /// thread's own native generator so it never double-spawns itself.
+    DeferToNative,
+    /// Omit `generate_image` because the capability is off or unavailable.
+    Unavailable,
+}
+
+/// Pure, allocation-free `C09` in-thread deferral decision shared by
+/// [`evaluate_in_thread_policy`] and Kani verification.
+pub fn decide_in_thread_exposure<I: Copy + Eq>(
+    calling_id: I,
+    calling_has_native: bool,
+    availability: CapabilityAvailability,
+    resolved: Option<(CapabilityBackend, I)>,
+) -> InThreadExposure {
+    match availability {
+        CapabilityAvailability::Off | CapabilityAvailability::Unavailable => InThreadExposure::Unavailable,
+        CapabilityAvailability::Ambiguous => InThreadExposure::Expose { steer_to_lever: false },
+        CapabilityAvailability::Ready => match resolved {
+            Some((CapabilityBackend::Harness, id)) if calling_has_native && id == calling_id => {
+                InThreadExposure::DeferToNative
+            }
+            Some((CapabilityBackend::Harness | CapabilityBackend::Provider, _)) => InThreadExposure::Expose {
+                steer_to_lever: calling_has_native,
+            },
+            None => InThreadExposure::Unavailable,
+        },
+    }
+}
+
+/// Evaluates the `C09` in-thread deferral matrix for a thread running on
+/// `calling_instance_id` (whose harness kind declares `calling_native_tool`, if
+/// any) against Lever's resolved `image_generation` status.
+pub fn evaluate_in_thread_policy(
+    calling_instance_id: &str,
+    calling_native_tool: Option<&'static str>,
+    status: &ImageGenerationStatusWire,
+) -> ImageToolPolicy {
+    let resolved_key = status.resolved.as_ref().map(|target| match target {
+        CapabilityResolvedTarget::Harness { instance, .. } => (CapabilityBackend::Harness, instance.as_str()),
+        CapabilityResolvedTarget::Provider { provider, .. } => (CapabilityBackend::Provider, provider.as_str()),
+    });
+    match decide_in_thread_exposure(
+        calling_instance_id,
+        calling_native_tool.is_some(),
+        status.state,
+        resolved_key,
+    ) {
+        InThreadExposure::Unavailable => ImageToolPolicy::Unavailable {
+            reason: status
+                .reason
+                .clone()
+                .unwrap_or_else(|| "Image generation is not available. Configure it in Lever Settings.".to_string()),
+        },
+        InThreadExposure::DeferToNative => ImageToolPolicy::DeferToNative {
+            instance_id: calling_instance_id.to_string(),
+            native_tool: calling_native_tool.unwrap_or("generate_image"),
+        },
+        InThreadExposure::Expose { steer_to_lever } => {
+            let target_label = match &status.resolved {
+                Some(CapabilityResolvedTarget::Harness {
+                    name,
+                    model: Some(model),
+                    capability_label: Some(label),
+                    ..
+                }) => format!("{name} ({label} · {model})"),
+                Some(CapabilityResolvedTarget::Harness {
+                    name,
+                    model: Some(model),
+                    capability_label: None,
+                    ..
+                }) => format!("{name} ({model})"),
+                Some(CapabilityResolvedTarget::Harness {
+                    name,
+                    model: None,
+                    capability_label: Some(label),
+                    ..
+                }) => format!("{name} ({label})"),
+                Some(CapabilityResolvedTarget::Harness {
+                    name,
+                    model: None,
+                    capability_label: None,
+                    ..
+                }) => name.clone(),
+                Some(CapabilityResolvedTarget::Provider {
+                    provider_name, model, ..
+                }) => format!("{provider_name} ({model})"),
+                None => "Lever Settings image generation (multiple backends configured)".to_string(),
+            };
+            ImageToolPolicy::Expose {
+                steer_to_lever_backend: steer_to_lever,
+                target_label,
+            }
+        }
+    }
+}
+
+/// Whether the resolved destination, after any override, is the calling Harness itself.
+pub fn should_defer_in_thread_call<I: Copy + Eq>(
+    calling_id: I,
+    calling_has_native: bool,
+    resolved: (CapabilityBackend, I),
+) -> bool {
+    decide_in_thread_exposure(
+        calling_id,
+        calling_has_native,
+        CapabilityAvailability::Ready,
+        Some(resolved),
+    ) == InThreadExposure::DeferToNative
+}
+
+#[cfg(test)]
+mod deferral_tests {
+    use super::*;
+
+    fn status(state: CapabilityAvailability, resolved: Option<CapabilityResolvedTarget>) -> ImageGenerationStatusWire {
+        ImageGenerationStatusWire {
+            state,
+            configured: CapabilityTarget::Auto,
+            resolved,
+            reason: None,
+            reason_code: None,
+            providers: Vec::new(),
+            harnesses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn same_native_harness_defers_unless_explicitly_overridden_elsewhere() {
+        let st = status(
+            CapabilityAvailability::Ready,
+            Some(CapabilityResolvedTarget::Harness {
+                instance: "antigravity".into(),
+                name: "Antigravity".into(),
+                model: Some("gemini-4-neon".into()),
+                capability_label: Some("image-generator".into()),
+            }),
+        );
+        let policy = evaluate_in_thread_policy("antigravity", Some("generate_image"), &st);
+        assert_eq!(
+            policy,
+            ImageToolPolicy::DeferToNative {
+                instance_id: "antigravity".into(),
+                native_tool: "generate_image",
+            }
+        );
+        for (backend, id, expected) in [
+            (CapabilityBackend::Harness, "antigravity", true),
+            (CapabilityBackend::Harness, "antigravity-work", false),
+            (CapabilityBackend::Provider, "antigravity", false),
+            (CapabilityBackend::Provider, "openai", false),
+        ] {
+            assert_eq!(
+                should_defer_in_thread_call("antigravity", true, (backend, id)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn native_harness_steers_when_different_provider_or_harness_is_active() {
+        let provider_status = status(
+            CapabilityAvailability::Ready,
+            Some(CapabilityResolvedTarget::Provider {
+                provider: "openai".into(),
+                provider_name: "OpenAI".into(),
+                model: "gpt-image-1".into(),
+            }),
+        );
+        assert_eq!(
+            evaluate_in_thread_policy("antigravity", Some("generate_image"), &provider_status),
+            ImageToolPolicy::Expose {
+                steer_to_lever_backend: true,
+                target_label: "OpenAI (gpt-image-1)".into(),
+            }
+        );
+
+        let other_harness_status = status(
+            CapabilityAvailability::Ready,
+            Some(CapabilityResolvedTarget::Harness {
+                instance: "antigravity-work".into(),
+                name: "Antigravity Work".into(),
+                model: Some("gemini-4-neon".into()),
+                capability_label: Some("image-generator".into()),
+            }),
+        );
+        assert_eq!(
+            evaluate_in_thread_policy("antigravity", Some("generate_image"), &other_harness_status),
+            ImageToolPolicy::Expose {
+                steer_to_lever_backend: true,
+                target_label: "Antigravity Work (image-generator · gemini-4-neon)".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn non_native_harness_exposes_without_steering_when_ready_and_hides_when_off() {
+        let ready = status(
+            CapabilityAvailability::Ready,
+            Some(CapabilityResolvedTarget::Harness {
+                instance: "antigravity".into(),
+                name: "Antigravity".into(),
+                model: Some("gemini-4-neon".into()),
+                capability_label: Some("image-generator".into()),
+            }),
+        );
+        assert_eq!(
+            evaluate_in_thread_policy("claude", None, &ready),
+            ImageToolPolicy::Expose {
+                steer_to_lever_backend: false,
+                target_label: "Antigravity (image-generator · gemini-4-neon)".into(),
+            }
+        );
+
+        let off = status(CapabilityAvailability::Off, None);
+        assert!(matches!(
+            evaluate_in_thread_policy("claude", None, &off),
+            ImageToolPolicy::Unavailable { .. }
+        ));
+    }
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -664,7 +928,7 @@ mod proofs {
 
     fn any_request() -> Option<(CapabilityBackend, u8)> {
         if kani::any() {
-            Some((kani::any(), kani::any::<u8>() % 4))
+            Some((kani::any(), kani::any()))
         } else {
             None
         }
@@ -726,6 +990,65 @@ mod proofs {
                     assert!(ready == 0);
                 }
                 _ => panic!("Automatic resolves, is ambiguous, or finds no backend"),
+            },
+        }
+    }
+
+    /// Contract: across all availability states, calling harnesses, and resolved
+    /// targets, a native-image thread whose own instance is the resolved image
+    /// backend always defers to native (never exposes MCP `generate_image` and
+    /// refuses un-overridden or self-targeted calls while allowing overrides to
+    /// another backend). Every effective call destination is checked even if the
+    /// default differs. Any other harness or direct Provider exposes
+    /// `generate_image` with steering whenever the caller has a native tool.
+    #[kani::proof]
+    fn deferral_matrix_prevents_self_spawn_and_routes_cross_backend() {
+        let calling_id: u8 = kani::any();
+        let caller_has_native: bool = kani::any();
+        let availability = match kani::any::<u8>() % 4 {
+            0 => CapabilityAvailability::Ready,
+            1 => CapabilityAvailability::Unavailable,
+            2 => CapabilityAvailability::Ambiguous,
+            _ => CapabilityAvailability::Off,
+        };
+        let resolved: Option<(CapabilityBackend, u8)> = if kani::any() {
+            Some((kani::any(), kani::any::<u8>() % 4))
+        } else {
+            None
+        };
+        let effective: (CapabilityBackend, u8) = (kani::any(), kani::any());
+        let deferred = should_defer_in_thread_call(calling_id, caller_has_native, effective);
+        assert!(deferred == (caller_has_native && effective == (CapabilityBackend::Harness, calling_id)));
+
+        let exposure = decide_in_thread_exposure(calling_id, caller_has_native, availability, resolved);
+        match availability {
+            CapabilityAvailability::Off | CapabilityAvailability::Unavailable => {
+                assert!(exposure == InThreadExposure::Unavailable);
+            }
+            CapabilityAvailability::Ambiguous => {
+                assert!(exposure == InThreadExposure::Expose { steer_to_lever: false });
+            }
+            CapabilityAvailability::Ready => match resolved {
+                None => {
+                    assert!(exposure == InThreadExposure::Unavailable);
+                }
+                Some((CapabilityBackend::Harness, id)) if caller_has_native && id == calling_id => {
+                    assert!(exposure == InThreadExposure::DeferToNative);
+                    assert!(should_defer_in_thread_call(
+                        calling_id,
+                        caller_has_native,
+                        (CapabilityBackend::Harness, id)
+                    ));
+                }
+                Some(target) => {
+                    assert!(
+                        exposure
+                            == InThreadExposure::Expose {
+                                steer_to_lever: caller_has_native
+                            }
+                    );
+                    assert!(!should_defer_in_thread_call(calling_id, caller_has_native, target));
+                }
             },
         }
     }

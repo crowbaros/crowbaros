@@ -353,7 +353,7 @@ impl Service {
                 self.start_probes(inst_id);
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
-            HarnessKey::Title(_) => {}
+            HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {}
         }
         effects
     }

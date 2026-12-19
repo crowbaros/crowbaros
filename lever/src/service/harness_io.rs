@@ -10,7 +10,11 @@ use crate::log::Log;
 impl Service {
     /// Pollable descriptors for every running harness process.
     pub fn harness_poll_fds(&self) -> Vec<HarnessPollFd> {
-        self.harnesses.poll_fds().chain(self.title_poll_fds()).collect()
+        self.harnesses
+            .poll_fds()
+            .chain(self.title_poll_fds())
+            .chain(self.image_gen_poll_fds())
+            .collect()
     }
 
     /// Detects any harness process that exited on its own (even when a
@@ -89,6 +93,12 @@ impl Service {
                 replies: self.drain_peer_replies(),
             };
         }
+        if let HarnessKey::ImageGen(id) = key {
+            let mut replies: Vec<_> = self.on_image_gen_writable(*id, log).into_iter().collect();
+            let broadcasts = self.take_deferred_broadcasts();
+            replies.extend(self.drain_peer_replies());
+            return wire::Effects { broadcasts, replies };
+        }
         let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {
             let mut effects = wire::Effects::default();
@@ -161,6 +171,12 @@ impl Service {
                 replies: self.drain_peer_replies(),
             };
         }
+        if let HarnessKey::ImageGen(id) = key {
+            let mut replies = self.on_image_gen_readable(*id, log);
+            let broadcasts = self.take_deferred_broadcasts();
+            replies.extend(self.drain_peer_replies());
+            return wire::Effects { broadcasts, replies };
+        }
         // Mark file writes before draining harness events so a turn's own edits are not misattributed (#591).
         self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
@@ -192,6 +208,10 @@ impl Service {
         for id in self.title_run_ids() {
             effects.broadcasts.extend(self.on_title_readable(id, log));
         }
+        for id in self.image_gen_run_ids() {
+            effects.replies.extend(self.on_image_gen_readable(id, log));
+        }
+        effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
         effects
     }

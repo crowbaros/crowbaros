@@ -1327,15 +1327,32 @@ proposed work from what Lever supports today.
     using workspace `ureq` + `rustls`, with strict input and output image
     validation and atomic private writes (`0700`/`0600`).
   - Image-capable Harnesses (declared on `HarnessKindSpec`, starting with
-    verified Antigravity `image-generator`) run in an ephemeral, unsaved
-    headless session in a private staging directory (modeled on
-    [`titles.rs`](../lever/src/service/titles.rs)), writing no thread record
-    and tearing down on completion, timeout or Stop.
+    verified Antigravity `1.6.1` native `generate_image` on `gemini-4-neon`,
+    retaining the `image-generator` capability label) run in an ephemeral,
+    unsaved headless session in a private `0700` staging directory (modeled on
+    [`titles.rs`](../lever/src/service/titles.rs)), with reference decoding,
+    staging setup, output verification, atomic publication, and staging cleanup
+    off Lever's event loop, writing no thread record and tearing down on
+    completion, timeout or Stop. The [verified Antigravity adapter](development/lever-antigravity-images-2026-12-19.md)
+    requires Linux Landlock ABI 3 or later. Its child can execute the
+    resolved CLI and its loader, read runtime dependencies and staged
+    references, and write files only in private runtime and output folders.
+    It keeps network access and the session bus and runtime directory for
+    Secret Service sign-in. The file restrictions do not isolate the CLI
+    from other desktop services on the same bus or other same-user sockets.
+    Lever verifies the selected Model and destination before sending the
+    brief. `capability-status` discloses each Harness's
+    product capability label and verified underlying model, and
+    `generate-image` accepts an explicit `backend` (`provider` or `harness`) so
+    colliding IDs fail closed instead of guessing.
 - **In-thread native deferral.** When a thread's calling Harness instance is
   the resolved `image_generation` target, Lever omits/defers `generate_image`
   from that thread's MCP tool list so the harness uses its native generator
   without double-spawning. When Lever's selected target is a different
   Provider or Harness, Lever exposes `generate_image` on the MCP bridge.
+  Lever waits for pending Provider key checks before it lists tools.
+  Each call checks the resolved destination after applying any override.
+  A call targeting the same Harness instance always defers to its native tool.
 - **One operation across sockets, gated by mode and Stop.** Agent threads call
   `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
   Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,

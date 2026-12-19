@@ -185,7 +185,9 @@ fn an_accepted_cancellation_wins_over_a_preparation_error_waiting_for_the_loop()
     let (mut svc, handle, mut log, _) = build_service(&state, full_capabilities(), None);
     let project = open(&mut svc, &mut log, &root);
     let start = json!({"op":"create-project-copy","project":project,"key":"first","start":"remote-default"});
+    let idle = svc.wait_poll_fds();
     assert!(request(&mut svc, &mut log, 1, &start).is_none());
+    assert!(svc.wait_poll_fds().starts_with(&idle));
     wait_for_copy_step(&svc);
     let cancel = json!({"op":"cancel-project-copy","project":project,"key":"first"});
     assert_eq!(request(&mut svc, &mut log, 2, &cancel).unwrap()["reply"], "ok");

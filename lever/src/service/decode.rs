@@ -2072,6 +2072,7 @@ mod tests {
                 aspect_ratio: some("16:9"),
                 size: some("2K"),
                 output_path: some("/tmp/out.png"),
+                backend: None,
                 provider: some("openai"),
                 expected_provider: None,
                 model: some("gpt-image-1"),

@@ -188,7 +188,7 @@ impl DiscoveryCoordinator {
                     || self.has_pending_send(tid)
                     || self.pending_set_models.iter().any(|p| p.thread_id == *tid)
             }
-            HarnessKey::Probe(_) | HarnessKey::Title(_) => false,
+            HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => false,
         }
     }
 

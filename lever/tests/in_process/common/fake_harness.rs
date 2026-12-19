@@ -135,8 +135,10 @@ struct Inner {
     /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
     /// surviving child holding the stdout pipe open).
     exited_threads: HashSet<String>,
+    closed_inputs: HashSet<String>,
     deferred_reads: HashSet<String>,
     wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
+    launch_options: Vec<(String, HarnessLaunchOptions)>,
     spawns: usize,
 }
 
@@ -250,6 +252,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().wayland_displays.clone()
     }
 
+    pub(crate) fn launch_options(&self) -> Vec<(String, HarnessLaunchOptions)> {
+        self.inner.lock().unwrap().launch_options.clone()
+    }
+
     pub(crate) fn set_process(&self, thread: &str, process: crowbar_lever::channel::PeerProcess) {
         self.inner.lock().unwrap().processes.insert(thread.into(), process);
     }
@@ -351,6 +357,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().deferred_reads.insert(thread_id.to_owned());
     }
 
+    pub(crate) fn close_input(&self, thread_id: &str) {
+        self.inner.lock().unwrap().closed_inputs.insert(thread_id.to_owned());
+    }
+
     pub(crate) fn mark_exited(&self, thread_id: &str) {
         self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
     }
@@ -363,11 +373,12 @@ pub(crate) struct FakeHarnessFactory {
 impl HarnessFactory for FakeHarnessFactory {
     fn spawn(
         &mut self,
-        _config: &HarnessConfig,
+        config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let mut g = self.handle.inner.lock().unwrap();
         g.spawns += 1;
+        g.launch_options.push((config.id.clone(), options.clone()));
         g.wayland_displays
             .push((options.thread_id.clone(), options.wayland_display.clone()));
         g.fault = None;
@@ -542,7 +553,9 @@ impl Harness for FakeHarness {
     }
 
     fn on_writable(&mut self) -> bool {
-        true
+        self.owner
+            .as_ref()
+            .is_none_or(|id| !self.handle.inner.lock().unwrap().closed_inputs.contains(id))
     }
 
     fn has_pending_events(&self) -> bool {

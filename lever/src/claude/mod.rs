@@ -150,7 +150,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,
-    native_image_generation: false,
+    native_image_generator: None,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());

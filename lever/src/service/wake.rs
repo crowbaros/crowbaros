@@ -11,8 +11,9 @@ impl Service {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(self.capabilities().collect(log));
         if !self.capabilities().provider_keys_busy() {
+            self.finish_tool_lists(&mut effects.replies);
             for (peer_id, request) in self.take_deferred_capability_requests() {
-                let outcome = self.handle_generate_image(peer_id, request);
+                let outcome = self.handle_generate_image(peer_id, request, log);
                 effects.push_outcome(Some(peer_id), outcome);
             }
         }
@@ -69,6 +70,7 @@ impl Service {
     /// Descriptors that wake Lever for waits, actions and project folder checks.
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
+        fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
         if !self.checking_instances() {
@@ -150,6 +152,7 @@ impl Service {
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));
         effects.broadcasts.extend(self.process_titles(log));
+        effects.replies.extend(self.process_image_gen_runs(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
         self.take_fulcrum_input_on_wake();

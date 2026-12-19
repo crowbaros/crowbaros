@@ -60,8 +60,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent login [--harness ID]     sign in to a harness instance
        crowbar-agent capability-status [--json]    show specialized capability status
        crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
-                     [--size S] [--output PATH] [--provider ID] [--model M]
-                     [--json] \"<prompt>\"    generate or edit an image directly
+                     [--size S] [--output PATH] [--provider ID | --harness ID]
+                     [--model M] [--json] \"<prompt>\"
+                                              generate or edit an image directly
        crowbar-agent status                   Lever's status and available harnesses
 
 Use the mode ID shown by `crowbar-agent modes` for the selected harness.
@@ -439,6 +440,7 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
     let mut size = None;
     let mut output_path = None;
     let mut provider = None;
+    let mut harness = None;
     let mut model = None;
     let mut json = false;
     let mut prompt_words = Vec::new();
@@ -451,7 +453,7 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
         }
         match arg.as_str() {
             "--" => rest_are_prompt = true,
-            "--reference" | "--aspect-ratio" | "--size" | "--output" | "--provider" | "--model" => {
+            "--reference" | "--aspect-ratio" | "--size" | "--output" | "--provider" | "--harness" | "--model" => {
                 let value = iter
                     .next()
                     .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
@@ -465,6 +467,7 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
                     "--size" => &mut size,
                     "--output" => &mut output_path,
                     "--provider" => &mut provider,
+                    "--harness" => &mut harness,
                     _ => &mut model,
                 };
                 if slot.replace(value.clone()).is_some() {
@@ -475,6 +478,9 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
             other if other.starts_with('-') => return Err(format!("unknown option `{other}` for generate-image")),
             word => prompt_words.push(word.to_string()),
         }
+    }
+    if provider.is_some() && harness.is_some() {
+        return Err("use either --provider or --harness, not both".to_string());
     }
     let prompt = prompt_words.join(" ");
     if prompt.trim().is_empty() {
@@ -487,6 +493,7 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
         size,
         output_path,
         provider,
+        harness,
         model,
         json,
     }))
@@ -1787,6 +1794,7 @@ mod tests {
                 size: Some("2K".to_string()),
                 output_path: Some("out.png".to_string()),
                 provider: Some("openai".to_string()),
+                harness: None,
                 model: Some("gpt-image-1".to_string()),
                 json: true,
             })
@@ -1797,6 +1805,7 @@ mod tests {
             "--size",
             "--output",
             "--provider",
+            "--harness",
             "--model",
         ] {
             for value in ["", " ", "--json"] {
@@ -1806,6 +1815,22 @@ mod tests {
                 assert!(read(&["generate-image", flag, "first", flag, "second", "prompt"]).is_err());
             }
         }
+        let parsed_harness = read(&["generate-image", "--harness", "builtin-antigravity", "A", "bridge"]).unwrap();
+        assert_eq!(
+            parsed_harness,
+            Command::GenerateImage(GenerateImageArgs {
+                prompt: "A bridge".to_string(),
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                size: None,
+                output_path: None,
+                provider: None,
+                harness: Some("builtin-antigravity".to_string()),
+                model: None,
+                json: false,
+            })
+        );
+        assert!(read(&["generate-image", "--provider", "x", "--harness", "x", "prompt"]).is_err());
         assert!(read(&["generate-image"]).is_err());
         assert!(read(&["generate-image", "--unknown", "prompt"]).is_err());
     }

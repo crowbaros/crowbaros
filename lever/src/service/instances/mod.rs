@@ -13,6 +13,7 @@ pub(super) use projects::{
     LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
     ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
+pub(super) use providers::ResolvedImageTarget;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};
@@ -336,7 +337,7 @@ impl Service {
             .settings()
             .instances
             .iter()
-            .filter(|inst| inst.enabled && factory::describe(inst.kind).native_image_generation)
+            .filter(|inst| inst.enabled && factory::native_image_generator(inst.kind).is_some())
             .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
             .collect();
         Capabilities::new(&mut self.instances, &self.store, states)

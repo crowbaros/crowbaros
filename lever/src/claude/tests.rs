@@ -742,6 +742,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             prompt_suggestions: false,
             review: None,
             review_home: None,
+            image_generation: None,
             unsaved: false,
         };
         let mut h = ClaudeHarness::spawn_with_options(&cfg, opts).unwrap();
@@ -865,6 +866,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             prompt_suggestions: false,
             review: None,
             review_home: None,
+            image_generation: None,
             unsaved: false,
         },
     )
@@ -951,6 +953,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             prompt_suggestions: false,
             review: None,
             review_home: None,
+            image_generation: None,
             unsaved: false,
         },
     )
@@ -1128,6 +1131,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             prompt_suggestions: false,
             review: None,
             review_home: None,
+            image_generation: None,
             unsaved: false,
         },
     )
@@ -1194,6 +1198,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 prompt_suggestions: false,
                 review: None,
                 review_home: None,
+                image_generation: None,
                 unsaved: false,
             },
         )
@@ -1308,6 +1313,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             prompt_suggestions: false,
             review: None,
             review_home: None,
+            image_generation: None,
             unsaved: false,
         },
     )
@@ -1409,6 +1415,7 @@ fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
             assert!(auto, "read-only tool {name} must be auto-allowed");
         }
     }
+    assert!(!should_auto_allow_crowbar_mcp(crate::mcp::TOOL_GENERATE_IMAGE, &[]));
 }
 
 #[test]

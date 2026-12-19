@@ -453,8 +453,8 @@ impl Service {
             ClientRequest::SetCapabilities { capabilities } => {
                 self.capabilities().handle_set_capabilities(peer_id, capabilities, log)
             }
-            ClientRequest::GenerateImage(request) => self.handle_generate_image(peer_id, request),
-            ClientRequest::CancelCapability(request) => self.handle_cancel_capability(request),
+            ClientRequest::GenerateImage(request) => self.handle_generate_image(peer_id, request, log),
+            ClientRequest::CancelCapability(request) => self.handle_cancel_capability(request, log),
             ClientRequest::MakeProject {
                 thread,
                 name,
@@ -687,6 +687,7 @@ impl Service {
         let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
         self.peers.keep_broadcasts(cancelled_waits);
         self.cancel_peer_work(peer_id, "The connection closed.");
+        self.cancel_image_gen_for_peer(peer_id);
         if was_surface && !self.peers.has_surface() && self.any_share_waits() {
             let no_surface = self.withdraw_waiting_shares(
                 |_| true,

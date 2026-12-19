@@ -18,6 +18,7 @@ impl Service {
         self.cancel_reviews(None, None);
         self.cancel_launches(None, None);
         self.cancel_all_capabilities();
+        self.cancel_all_image_gen(log);
         let mut broadcasts = self.cancel_thread_actions(log);
         self.stop_project_actions(None, None);
         self.cancel_saved_starts();
@@ -56,6 +57,7 @@ impl Service {
     }
 
     pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
+        self.cancel_image_gen_for_thread(&child.thread, Some(child.turn), log);
         let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
         broadcasts.extend(self.withdraw_stopped_work(&child.thread, Some(child.turn), false, log));
         broadcasts.extend(self.stop_turn(&child.thread, Some(child.turn), false, log));
@@ -102,6 +104,7 @@ impl Service {
         self.cancel_reviews(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);
         self.stop_project_actions(Some(thread_id), returns_from);
+        self.cancel_image_gen_for_thread(thread_id, requested_turn, log);
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
@@ -173,6 +176,7 @@ impl Service {
         let mut broadcasts = Vec::new();
         for child in children {
             self.cancel_reviews(Some(child), None);
+            self.cancel_image_gen_for_thread(child, None, log);
             broadcasts.extend(self.cancel_suggestions(Some(child)));
             broadcasts.extend(self.stop_thread(child, None, log));
         }
@@ -198,6 +202,7 @@ impl Service {
 
     pub(super) fn stop_for_restart(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         self.cancel_reviews(Some(thread_id), Some(turn));
+        self.cancel_image_gen_for_thread(thread_id, Some(turn), log);
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
         let mut events = self.cancel_suggestions(Some(thread_id));
         events.extend(self.withdraw_stopped_work(thread_id, Some(turn), true, log));

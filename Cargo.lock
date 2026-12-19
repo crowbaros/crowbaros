@@ -1593,6 +1593,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "libc",
+ "linux-raw-sys",
  "png",
  "rusqlite",
  "rustix",

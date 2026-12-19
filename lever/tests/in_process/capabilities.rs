@@ -213,40 +213,30 @@ fn ask_capability_status(service: &mut Service, log: &mut Log, peer_id: u64) -> 
     wait_for_peer_reply(service, log, peer_id)
 }
 
-fn read_http_head(stream: &mut TcpStream) {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 2048];
-    let header_end = loop {
-        let n = stream.read(&mut buf).unwrap_or(0);
-        if n == 0 {
-            return;
+pub(super) fn read_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    use std::io::{BufRead, BufReader};
+    let mut input = BufReader::new(stream);
+    let mut headers = String::new();
+    loop {
+        if input.read_line(&mut headers).ok()? == 0 {
+            return None;
         }
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&raw[..header_end]);
-    let content_len = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let mut have = raw.len().saturating_sub(header_end);
-    while have < content_len {
-        let n = stream.read(&mut buf).unwrap_or(0);
-        if n == 0 {
+        if headers.ends_with("\r\n\r\n") {
             break;
         }
-        have += n;
     }
+    let length = headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+            .flatten()
+    })?;
+    let mut body = vec![0; length];
+    input.read_exact(&mut body).ok()?;
+    Some((headers, body))
 }
 
-fn write_json_response(stream: &mut TcpStream, status: u16, body: &Value) {
+pub(super) fn write_json_response(stream: &mut TcpStream, status: u16, body: &Value) {
     let bytes = serde_json::to_vec(body).unwrap();
     let header = format!(
         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -292,7 +282,7 @@ fn slow_fixture_server(png: Vec<u8>) -> (String, ServerGate, std::thread::JoinHa
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        read_http_head(&mut stream);
+        let _ = read_http_request(&mut stream);
         let (lock, cvar) = &*gate_srv;
         let mut st = lock.lock().unwrap();
         st.0 = true;
@@ -673,7 +663,7 @@ fn failing_selected_provider_returns_error_with_zero_fallback_to_second_provider
     let failing_port = failing_listener.local_addr().unwrap().port();
     let failing_srv = std::thread::spawn(move || {
         let (mut stream, _) = failing_listener.accept().unwrap();
-        read_http_head(&mut stream);
+        let _ = read_http_request(&mut stream);
         write_json_response(
             &mut stream,
             500,
@@ -724,6 +714,7 @@ fn failing_selected_provider_returns_error_with_zero_fallback_to_second_provider
             aspect_ratio: None,
             size: None,
             output_path: None,
+            backend: None,
             provider: None,
             expected_provider: None,
             model: None,
@@ -756,38 +747,9 @@ fn spawn_recording_openai_fixture(png: Vec<u8>) -> (String, Arc<Mutex<Vec<Value>
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 4096];
-        let header_end = loop {
-            let n = stream.read(&mut buf).unwrap_or(0);
-            if n == 0 {
-                return;
-            }
-            raw.extend_from_slice(&buf[..n]);
-            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-        };
-        let head = String::from_utf8_lossy(&raw[..header_end]);
-        let content_len = head
-            .lines()
-            .find_map(|line| {
-                let (k, v) = line.split_once(':')?;
-                k.eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        let mut body = raw[header_end..].to_vec();
-        while body.len() < content_len {
-            let n = stream.read(&mut buf).unwrap_or(0);
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..n]);
-        }
-        body.truncate(content_len);
-        if let Ok(parsed) = serde_json::from_slice::<Value>(&body) {
+        if let Some((_, body)) = read_http_request(&mut stream)
+            && let Ok(parsed) = serde_json::from_slice(&body)
+        {
             bodies_srv.lock().unwrap().push(parsed);
         }
         write_json_response(&mut stream, 200, &json!({ "data": [{ "b64_json": b64 }] }));
@@ -1132,7 +1094,7 @@ fn no_key_custom_provider_runs_under_locked_keyring_and_harness_pin_never_substi
             .reply
             .unwrap();
         assert_eq!(reply["reply"], "error");
-        assert_eq!(reply["code"], "unsupported");
+        assert_eq!(reply["code"], "refused");
     }
 }
 
