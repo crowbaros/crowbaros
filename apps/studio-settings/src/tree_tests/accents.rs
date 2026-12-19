@@ -594,6 +594,7 @@ fn an_invalid_custom_hex_cannot_save_the_last_valid_prefix(cx: &mut TestAppConte
     cx.simulate_resize(size(px(980.), px(720.)));
     cx.run_until_parked();
     keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
     click_control(cx, Role::RadioButton, "Accent: Custom");
     replace_hex(cx, "#123456");
     cx.simulate_input("7");
@@ -605,7 +606,7 @@ fn an_invalid_custom_hex_cannot_save_the_last_valid_prefix(cx: &mut TestAppConte
     assert_eq!(appearance::get(&paths).unwrap().revision, original.revision);
     assert!(save.disabled);
     assert_eq!(hex_entry(cx), "#1234567");
-    replace_hex(cx, "#123457");
+    replace_hex(cx, "#123456");
     assert!(
         !assert_window_tree(cx)
             .find(Role::Button, "Save changes")
@@ -615,7 +616,49 @@ fn an_invalid_custom_hex_cannot_save_the_last_valid_prefix(cx: &mut TestAppConte
     keypress(cx, "ctrl-s");
     let saved = appearance::get(&paths).unwrap();
     assert_eq!(saved.revision, original.revision + 1);
-    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x123457);
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x123456);
+}
+
+#[gpui::test]
+fn dismissing_invalid_hex_never_carries_the_prefix_into_a_theme_or_lock(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(920.)));
+    cx.run_until_parked();
+    let invalid = |cx: &mut VisualTestContext| {
+        click_control(cx, Role::RadioButton, "Accent: Custom");
+        replace_hex(cx, "#123456");
+        cx.simulate_input("7");
+        cx.run_until_parked();
+        assert_eq!(hex_entry(cx), "#1234567");
+    };
+    keypress(cx, "ctrl-i");
+    invalid(cx);
+    keypress(cx, "ctrl-i");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), original);
+    keypress(cx, "ctrl-i");
+    invalid(cx);
+    click_control(cx, Role::Tab, "Input");
+    click_control(cx, Role::Tab, "Appearance");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), original);
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    invalid(cx);
+    click_control(cx, Role::Switch, "Lock across themes");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "ctrl-s");
+    let saved = paths.theme_store().display_appearance().unwrap();
+    assert_eq!(saved.accents().locked.unwrap().rgb(), 0xff8c42);
+    let dark = crowbar_theme::builtin::nullkeel_dark();
+    assert_eq!(
+        saved.personalization().accents(&dark).adjustment.unwrap().rgb(),
+        0xff8c42
+    );
+    assert!(saved.accents().adjustment.is_none());
 }
 
 #[gpui::test]

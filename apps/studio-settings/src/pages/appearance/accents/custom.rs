@@ -19,6 +19,14 @@ impl Session {
     fn ready(&self) -> bool {
         self.valid && self.before_drag.is_none()
     }
+
+    fn restore(&self, state: &mut AppearanceState) {
+        if self.original != state.accents(state.chosen_design()).adjustment {
+            state.set_theme_accent(self.original);
+            state.mark_changed();
+            state.log_preview();
+        }
+    }
 }
 
 pub(super) struct Custom {
@@ -42,6 +50,13 @@ fn stored_custom(accents: Accents) -> Option<Accent> {
         .find(nonpreset)
 }
 
+fn picked_color(state: &AppearanceState) -> Option<Accent> {
+    let accents = state.accents(state.chosen_design());
+    stored_custom(accents)
+        .or(accents.adjustment)
+        .or_else(|| state.accent().map(|accent| accent.choice))
+}
+
 impl Custom {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let input = cx.new(|cx| {
@@ -62,11 +77,19 @@ impl Custom {
                 TextInputEvent::Changed => {
                     let parsed = field.read(cx).text().parse::<Accent>();
                     session.valid = parsed.is_ok();
-                    if let Ok(value) = parsed
-                        && value != session.color
-                    {
-                        controls.custom.commit(value, &mut page.state);
-                        this.close_guard.keep_editing();
+                    match parsed {
+                        Ok(value) if value != session.color => {
+                            controls.custom.commit(value, &mut page.state);
+                            this.close_guard.keep_editing();
+                        }
+                        Ok(_) => (),
+                        Err(_) => {
+                            session.restore(&mut page.state);
+                            if let Some(color) = picked_color(&page.state) {
+                                session.color = color;
+                            }
+                            controls.custom.observe_local_edit(&page.state);
+                        }
                     }
                     cx.notify();
                 }
@@ -103,11 +126,9 @@ impl Custom {
         if self.session.is_some() {
             return;
         }
-        let Some(accent) = state.accent() else { return };
-        let accents = state.accents(state.chosen_design());
-        let color = stored_custom(accents).or(accents.adjustment).unwrap_or(accent.choice);
+        let Some(color) = picked_color(state) else { return };
         self.session = Some(Session {
-            original: accents.adjustment,
+            original: state.accents(state.chosen_design()).adjustment,
             color,
             valid: true,
             before_drag: None,
@@ -295,11 +316,7 @@ impl Controls {
         let Some(session) = self.custom.session.take() else {
             return false;
         };
-        if session.original != state.accents(state.chosen_design()).adjustment {
-            state.set_theme_accent(session.original);
-            state.mark_changed();
-            state.log_preview();
-        }
+        session.restore(state);
         self.custom.close(state);
         w.focus(&self.choices[CUSTOM], cx);
         cx.notify();
