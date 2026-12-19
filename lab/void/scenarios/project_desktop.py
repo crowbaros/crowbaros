@@ -3,7 +3,7 @@ import shlex
 import time
 
 import guest
-from desktop_session import drawer_reached_lever_idle, frames_differ
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, frames_differ
 from scenarios import apps, documents
 from scenarios.agent_threads import StubModelSession
 
@@ -363,7 +363,7 @@ def exercise(stub, projects):
                   len(turns(stub)) == 4 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
                   and len(session.agent_view()['state']['threads']) == 3)
     arrange(stub, tid, editor, terminal)
-    session.key('meta_l', 'spc')
+    session.key(*AGENT_SUMMON)
     session.wait('the drawer reopens in the chosen thread', lambda: session.agent_view()['drawer_up'])
     session.key('ctrl', 'l')
     draft = session.wait('the unsent Beacon draft remains available',
@@ -381,7 +381,7 @@ def exercise(stub, projects):
 
 def run(session):
     with StubModelSession(session, ROOT, seed_clipboard=False, rules=script(), forbidden=(HELD,)) as stub:
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         projects = fixture(stub)
         stub.write_opencode_cfg(include_spare=False)

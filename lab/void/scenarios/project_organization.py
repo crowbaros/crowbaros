@@ -1,3 +1,4 @@
+from desktop_session import AGENT_SUMMON
 from scenarios import drafts, drawer, project_timing
 from scenarios.agent_threads import StubModelSession
 
@@ -27,7 +28,7 @@ def run(session):
     with StubModelSession(session, tmp=project_timing.ROOT, seed_clipboard=False) as stub:
         stub.write_opencode_cfg(include_spare=False)
         _, threads = project_timing.seed(stub, 'small', False)
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         view = session.wait('the drawer has both projects and the completed threads',
                             lambda: (v := session.agent_view()) and v['drawer_up'] and v['state']['connected']
                             and v['state']['threads'] == threads and len(v.get('projects', [])) == 2 and v)

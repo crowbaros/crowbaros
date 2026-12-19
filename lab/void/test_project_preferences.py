@@ -69,7 +69,7 @@ class ProjectPreferences(unittest.TestCase):
         self.assertEqual(self.session.key.call_args_list,
                          [call('ctrl', 'l'), call('down'), call('down'), call('shift', 'f10')] + [call('down')] * 7 + [call('ret'), call('tab')]
                          + [key for tabs in [2, 3, 4, 2] for key in [call('tab'), call('ret'), *[call('tab')] * tabs, call('ret')]]
-                         + [call('ret'), call('tab'), call('ret'), call('esc'), call('meta_l', 'spc'), call('ctrl', 'shift', 'n')])
+                         + [call('ret'), call('tab'), call('ret'), call('esc'), call('meta_l', 'l'), call('ctrl', 'shift', 'n')])
         self.assertEqual([c.args[1]['cwd'] for c in self.session.ask_framed.call_args_list], ['/second/Books'] * 2)
         self.assertEqual([c.args[1][:2] for c in self.capture.call_args_list], [f'{i:02}' for i in range(1, 9)])
 

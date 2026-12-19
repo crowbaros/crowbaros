@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from desktop_session import AGENT_SUMMON
 from scenarios import interactions
 from scenarios.agent_threads import StubModelSession
 
@@ -267,7 +268,7 @@ def run(session, size, baseline, runs, scroll):
         stub.write_opencode_cfg(include_spare=False)
         projects, threads = seed(stub, size, baseline)
         expected = {t['project'] for t in threads if t.get('project')}
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer has the verified Lever list', lambda: (v := session.agent_view()) and v['drawer_up']
                      and v['state']['connected'] and v['state']['threads'] == threads
                      and {p['id'] for p in v.get('projects', [])} == expected)

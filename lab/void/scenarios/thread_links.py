@@ -1,11 +1,11 @@
-from desktop_session import drawer_reached_lever_idle
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle
 from scenarios.agent_threads import StubModelSession
 from scenarios.drawer import frame
 
 
 def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         stub.write_opencode_cfg(include_spare=False)
         stub.refresh_lever_models()

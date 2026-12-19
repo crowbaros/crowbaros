@@ -34,6 +34,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
 import guest
+from desktop_session import AGENT_SUMMON
 
 WORK = guest.void_base.WORK
 KEY = WORK / "id_ed25519"
@@ -321,7 +322,7 @@ def surface(up):
     for _ in range(4):
         if surface_up() == up:
             return
-        monitor("sendkey meta_l-spc", wait=1.5)
+        monitor("sendkey " + "-".join(AGENT_SUMMON), wait=1.5)
     raise SystemExit(f"the Agent's surface did not come {'up' if up else 'down'}")
 
 

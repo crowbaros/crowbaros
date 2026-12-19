@@ -1,4 +1,4 @@
-from desktop_session import drawer_reached_lever_idle, qmp_keys_for_text
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, qmp_keys_for_text
 from scenarios.agent_threads import StubModelSession
 from scenarios.drawer import frame
 
@@ -28,7 +28,7 @@ LAYOUT_RULE = {'match': DRAFT, 'tool_call': {'name': 'shell', 'arguments': {
 def run(session):
     rules = [RULE, {'match': QUESTION, 'reply': AFTER}, LAYOUT_RULE]
     with StubModelSession(session, seed_clipboard=False, rules=rules) as stub:
-        session.key('meta_l', 'spc')
+        session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         stub.write_opencode_cfg(include_spare=False)
         stub.refresh_lever_models()

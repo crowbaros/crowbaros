@@ -185,7 +185,7 @@ Open `drawer-*.png` in order in the printed run directory.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Super+Space, Ctrl+P | 01 → 01a | The first summon offers Add project alongside the Lever Settings card. Open folder, Create folder and Clone a Git repository are separate choices. |
+| Super+L, Ctrl+P | 01 → 01a | The first summon offers Add project alongside the Lever Settings card. Open folder, Create folder and Clone a Git repository are separate choices. |
 | Enter, type the repository subfolder, Enter | 01b | The picker offers the CrowbarOS repository above the parent folder. Enter visits the repository and Ctrl+Enter opens it. |
 | Open Manuscript, then Add folder and choose Drawings | 01c → 01d | The current folder is clear before confirmation. Check the primary and additional paths. |
 | Reopen through an alias, open the other Manuscript, then choose Create folder | 01e → 01f | The destination is visible before Enter. Check the two Manuscript paths and the single entry for the original folder. |
@@ -195,10 +195,10 @@ Open `drawer-*.png` in order in the printed run directory.
 | Restart Lever, Ctrl+P, click the original Manuscript | 01g | Both folders are still present. No thread or Model has started. |
 | Close the picker, then the lab refreshes the Model list | 02 | The message box has the keyboard. Check the Model, mode and Send control. |
 | Type `please`, Shift+Enter, `show-markdown` | 03 | Both lines fit above the controls. Nothing has been sent. |
-| Super+Space twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
+| Super+L twice | 04 → 05 | The terminal gets the keyboard back. Both lines return with the drawer. |
 | Enter | 06 | One message and one answer. Check the heading, link, nested list, code block, quote and final line. |
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
-| Super+Space, Ctrl+L, click **+** beside Reading | 10 → 10a | The folded heading keeps its button. The empty draft points at the cloned checkout. No message has gone to that project. |
+| Super+L, Ctrl+L, click **+** beside Reading | 10 → 10a | The folded heading keeps its button. The empty draft points at the cloned checkout. No message has gone to that project. |
 | Ctrl+L, click **+** beside CrowbarOS | 11 | Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
 | Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
@@ -207,7 +207,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
-| Super+Space, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
+| Super+L, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
 | Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
@@ -245,7 +245,7 @@ Open `project-preferences-*.png` in order beside `results.json`.
 | Ctrl+L, Down twice, Shift+F10, Enter | 01 → 02 | The menu belongs to the second Books heading. Check its path and the sources of the inherited values in Lever Settings. |
 | Tab to each menu, Enter, Tab to a choice and Enter | 03 → 06 | The focus ring and selected value stay together. Choose OpenCode, Spare One, High and Ask first. |
 | Open Mode again and choose Use Lever Settings | 07 → 08 | Only Mode returns to its inherited source. No message has reached the Model. |
-| Escape, Super+Space, Ctrl+Shift+N, open the Model picker | 09 | The same project has the keyboard. The picker distinguishes the project choices from the inherited mode. |
+| Escape, Super+L, Ctrl+Shift+N, open the Model picker | 09 | The same project has the keyboard. The picker distinguishes the project choices from the inherited mode. |
 | Send, start another draft and explicitly pick Spare One and High | 10 | The first thread used the project's Model and effort. |
 | Ctrl+Shift+P, pick the other Books folder and send | 11 | The unavailable Model is named beside the intact draft. No second request reached the Model. |
 | Pick Stub One, return to the original Books folder and send | 12 → 13 | The explicit Model wins. Reopening the first thread shows its original Model, effort and message. |
@@ -714,7 +714,7 @@ the guest off.
 
 The check drives real QEMU keyboard/pointer events for unlock at boot (a
 wrong password, then the right one, with nothing typed first), launch, focus,
-workspaces, lock by Super+L and by the bar's button, Ctrl+Alt+Enter neither
+workspaces, the bar's lock button, Ctrl+Alt+Enter neither
 locking nor unlocking, the suspend hook's lock, a restart of the compositor's
 service mid-session that comes back locked behind the lock screen, with an
 app's window behind it hearing none of the keys typed, Settings
@@ -742,14 +742,14 @@ Super+1 to 9 show within two frames, by the times Fulcrum logs. It unplugs
 the only display, by forcing its connector off in sysfs while QEMU raises a
 hotplug event, and plugs it in
 again: the shell must stop once without panicking, wait for a display, and
-draw its layers when it comes back (#271). It summons the Agent's surface with Super+Space and checks where it comes
+draw its layers when it comes back (#271). It summons the Agent's surface with Super+L and checks where it comes
 up, by what Fulcrum and the shell log and by a pixel of the drawer's ground
 in a screenshot: on the right of the display, its full height and a third of
 its width, with the keyboard; Escape leaving it up; a click on a window
 taking the keyboard and leaving it up; the gesture bringing the keyboard
 back, then putting the drawer away with the keyboard back in the window that
 had it; the drawer over a fullscreen window; its close control; Super alone
-still opening the launcher; the gesture doing nothing while locked, with the
+and Super+Space opening the launcher; the gesture doing nothing while locked, with the
 drawer up or put away after unlock as it was; and, with a second display
 plugged in, the drawer on whichever display the pointer is on. A still
 desktop with the drawer up must commit and draw nothing, too. It checks that

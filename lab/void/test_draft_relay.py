@@ -212,7 +212,7 @@ class DraftJourney(unittest.TestCase):
         session.key.side_effect = lambda *keys: session.ready.assert_called_once_with()
         session.snapshot.return_value = {'active': {'address': ''}}
         drafts.restart_shell(session, connected=False)
-        session.key.assert_called_once_with('meta_l', 'spc')
+        session.key.assert_called_once_with('meta_l', 'l')
 
     def test_the_quote_must_be_visible_before_the_shortcut_opens_the_draft(self):
         stub = Mock()
