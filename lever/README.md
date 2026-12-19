@@ -1931,7 +1931,10 @@ Then select it for image generation.
   The Harness retains network access and receives the desktop D-Bus address
   and runtime directory for Secret Service sign-in. The Antigravity adapter
   refuses unverified versions, extra CLI flags, unverified Model overrides
-  and environment overrides. It redirects `--gemini-dir`, `HOME`, and XDG
+  and environment overrides. Only the built-in instance with no custom
+  Config folder has a verified sign-in for this flow. A Config folder
+  selects another profile with `--gemini-dir`, which the isolated session
+  cannot use. Lever redirects `--gemini-dir`, `HOME`, and XDG
   data, cache and configuration into the private staging directory, passes
   `--disable-telemetry --sandbox --include-default-customizations=false` with a
   restricted `--agent` (`mainAgent: true`, `excludeDefaultComponents: true`,

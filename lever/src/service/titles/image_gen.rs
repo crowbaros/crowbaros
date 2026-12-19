@@ -306,20 +306,6 @@ fn wake_loop(wake: &mut Option<UnixStream>) {
     }
 }
 
-fn size_label(size: crate::image_gen::validate::SizeSpec) -> String {
-    use crate::image_gen::validate::SizeSpec;
-    match size {
-        SizeSpec::Auto => "auto".to_string(),
-        SizeSpec::Tier1K => "1K".to_string(),
-        SizeSpec::Tier2K => "2K".to_string(),
-        SizeSpec::Tier4K => "4K".to_string(),
-        SizeSpec::Square => "square".to_string(),
-        SizeSpec::Landscape => "landscape".to_string(),
-        SizeSpec::Portrait => "portrait".to_string(),
-        SizeSpec::Dimensions { width, height } => format!("{width}x{height}"),
-    }
-}
-
 fn reply_for_caller(peer_id: u64, is_mcp: bool, outcome: Result<ImageCompletion, ImageGenError>) -> PeerReply {
     let message = if is_mcp {
         match outcome {
@@ -469,7 +455,7 @@ impl Service {
                         drop(staging);
                         return Err(ImageGenError::cancelled());
                     }
-                    let size_text = validated.sizing.size.map(size_label);
+                    let size_text = validated.sizing.size.map(|size| size.to_string());
                     let prompt = (build_prompt)(&EphemeralImagePrompt {
                         prompt: &validated.prompt,
                         reference_paths: staging.reference_paths(),

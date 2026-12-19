@@ -61,7 +61,7 @@ pub(crate) fn supported(instance: &HarnessInstanceConfig, version: Option<&str>)
     instance.enabled
         && version.map(str::trim) == Some(VERIFIED_VERSION)
         && instance.validate_launch().is_ok()
-        && allowed_args(&instance.args)
+        && allowed_args(&instance.effective_args())
         && instance.env.is_empty()
         && instance.sensitive_env.is_empty()
         && crate::sys::image_confinement_available()
@@ -325,6 +325,10 @@ mod tests {
         assert!(!supported(&inst, Some("1.6.1")));
         inst.enabled = true;
 
+        inst.config_dir = Some("/example/second-profile".into());
+        assert!(inst.validate_launch().is_ok());
+        assert!(!supported(&inst, Some("1.6.1")));
+        inst.config_dir = None;
         inst.args.push("--dangerously-skip-permissions".into());
         assert!(!supported(&inst, Some("1.6.1")));
         inst.args = vec!["acp".into(), "--disable-telemetry".into(), "--sandbox".into()];
