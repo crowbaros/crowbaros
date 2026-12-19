@@ -1595,6 +1595,9 @@ impl SettingsPage for AppearancePage {
 
     fn footer_status(&self) -> String {
         let state = &self.state;
+        if state.accent_preview.is_some() {
+            return "Preview in Settings. Release to choose this accent or press Esc to cancel.".into();
+        }
         if !state.status.is_empty() || state.in_flight() || state.load_error || !state.has_unsaved_edits() {
             return state.footer_status();
         }

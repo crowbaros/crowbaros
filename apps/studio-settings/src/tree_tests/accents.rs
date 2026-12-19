@@ -831,6 +831,10 @@ async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(
         cx.simulate_mouse_down(rail, Left, Modifiers::none());
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Settings preview").is_some());
+        assert_eq!(
+            cx.read(|cx| crate::pages::SettingsPage::footer_status(&view.read(cx).pages.appearance)),
+            "Preview in Settings. Release to choose this accent or press Esc to cancel."
+        );
         keypress(cx, "escape");
         cx.simulate_mouse_up(rail, Left, Modifiers::none());
         cx.run_until_parked();
