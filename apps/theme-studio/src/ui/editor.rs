@@ -431,6 +431,7 @@ impl Studio {
             )
             .h(px(28.))
             .px_2()
+            .gap_1()
             .key_context("ThemeStudioColors")
             .aria_expanded(custom)
             .aria_description("Choose a starting accent for this study")

@@ -44,7 +44,7 @@ fn hue_strip() -> Option<Arc<RenderImage>> {
         let (r, g, b) = rgb_components(oklch_to_rgb(0.72, 0.19, f64::from(hue)).rgb);
         pixels.extend_from_slice(&[r, g, b, 255]);
     }
-    render_image_from_rgba(361, 1, pixels)
+    render_image_from_rgba(361, 54, pixels.repeat(54))
 }
 
 #[derive(Default)]
@@ -122,6 +122,16 @@ impl Images {
 mod tests {
     use super::*;
     use crowbar_theme::editing::Vision;
+
+    #[test]
+    fn the_strip_is_opaque_and_covers_the_rail_without_stretching_one_texel() {
+        let image = hue_strip().unwrap();
+        let pixels = image.as_bytes(0).unwrap();
+        let row = &pixels[..361 * 4];
+        assert!(pixels.len() >= row.len() * 18);
+        assert!(pixels.chunks_exact(row.len()).all(|other| other == row));
+        assert!(row.chunks_exact(4).all(|c| c[3] == 255));
+    }
 
     #[gpui::test]
     fn the_cursor_reuses_the_plane_until_a_render_input_changes(cx: &mut gpui::TestAppContext) {

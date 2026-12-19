@@ -212,6 +212,7 @@ impl Controls {
             choices = choices.child(button);
         }
         let tools = Tools { palette: p, window, cx };
+        let expanded = self.custom.expanded();
         let local = Accent::adjustment_label(accents.adjustment);
         let locked = accents.locked.is_some();
         div()
@@ -227,14 +228,16 @@ impl Controls {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
+                    .when(expanded, gpui::Styled::gap_y_0)
                     .text_size(p.interface.px(13.))
                     .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.text))
                     .child(div().text_size(p.interface.px(15.)).child("Accent"))
                     .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
-                    .child(div().flex_1())
+                    .when(!expanded, |d| d.child(div().flex_1()))
                     .child(
                         div()
+                            .when(expanded, gpui::Styled::w_full)
                             .text_size(p.interface.px(12.))
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(rgb(p.muted))
@@ -242,7 +245,7 @@ impl Controls {
                     ),
             )
             .child(choices)
-            .when(self.custom.expanded(), |d| d.child(self.custom.panel(state, &tools)))
+            .when(expanded, |d| d.child(self.custom.panel(state, &tools)))
             .child(
                 div()
                     .flex()

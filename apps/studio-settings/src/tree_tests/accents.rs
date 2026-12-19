@@ -849,3 +849,38 @@ async fn a_personal_accent_drag_stays_local_until_release_and_escape_cancels_it(
         assert_eq!(palette(cx), saved);
     }
 }
+
+#[gpui::test]
+fn crossing_the_contrast_boundary_keeps_the_picker_under_the_pointer(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(bind_accent_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Custom");
+    let center = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let scale = cx.update(|w, _| w.scale_factor());
+        assert_window_tree(cx)
+            .find(Role::Slider, "Lightness and chroma")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap()
+    };
+    let start = center(cx);
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    for y in [-52., 52., -40., 40.] {
+        cx.simulate_mouse_move(start + point(px(-50.), px(y)), Left, Modifiers::none());
+        let moved = center(cx);
+        assert!((moved.y - start.y).abs() <= px(2.), "{start:?} to {moved:?}");
+        let adjusted = assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.name.starts_with("Accent: ") && c.name.contains("Adjusted for contrast"));
+        assert_eq!(adjusted, y > 0.);
+    }
+    cx.simulate_mouse_up(start, Left, Modifiers::none());
+}
