@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod fill_sign;
+
 use super::*;
 
 #[derive(Clone)]
@@ -315,6 +317,13 @@ impl Viewer {
         self.page_text = String::new();
         self.view = ViewState::default();
         self.scale = ImageScale::ShrinkToFit;
+    }
+
+    pub(crate) fn may_leave_fill(&mut self, replacing: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.field.read(cx);
+        let writing = matches!(self.prompt, Some(Prompt::FillText(..))) && !field.value().is_empty();
+        let blocked = self.busy || field.is_composing();
+        self.fill.may_leave(writing, replacing, blocked, w, cx)
     }
 
     pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {

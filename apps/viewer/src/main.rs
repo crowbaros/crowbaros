@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 mod app;
-mod fill_sign;
 mod image_document;
 mod markup;
 mod pdf_document;

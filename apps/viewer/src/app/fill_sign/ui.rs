@@ -189,18 +189,7 @@ impl Viewer {
         self.fill.anchor = None;
         self.select_page(page, cx);
         self.fill.selected = Some(index);
-        self.reanchor_pdf_horizontal(area.x + area.width / 2.);
-        let placement = self.pdf_page_placement(page);
-        let viewport = self.pdf_viewport();
-        let top = page as f32 * viewport.row_height;
-        let center = placement.top + placement.page_h * (area.y + area.height / 2.);
-        let offset = top + (center - viewport.pane_height / 2.).max(0.);
-        {
-            let mut scroll = self.scroll.0.borrow_mut();
-            scroll.deferred_scroll_to_item = None;
-            scroll.base_handle.set_offset(Point::new(px(0.), px(-offset)));
-        }
-        self.fetch_tiles(cx);
+        self.reveal_pdf_rect(page, (area.x, area.y, area.width, area.height), cx);
     }
 
     pub(super) fn fill_command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {

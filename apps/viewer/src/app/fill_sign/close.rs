@@ -4,27 +4,34 @@ use crate::app::Prompt;
 use crowbar_ui::{ButtonVariant, action_button};
 use gpui::{KeyDownEvent, Role};
 
-impl Viewer {
-    pub(crate) fn may_leave_fill(&mut self, replacing: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.fill.draft.confirming_close || self.fill.processing.is_some() {
+impl Editor {
+    pub(crate) fn may_leave(
+        &mut self,
+        writing: bool,
+        replacing: bool,
+        blocked: bool,
+        w: &mut Window,
+        cx: &mut Context<Viewer>,
+    ) -> bool {
+        if self.draft.confirming_close || self.processing.is_some() {
             return false;
         }
-        let writing = matches!(self.prompt, Some(Prompt::FillText(..))) && !self.field.read(cx).value().is_empty();
-        let pending = writing || (!self.fill.items.is_empty() && self.fill.draft.is_dirty());
-        if !pending {
+        let pending = writing || (!self.items.is_empty() && self.draft.is_dirty());
+        if pending && blocked {
+            return false;
+        }
+        if self.draft.request_close_if(pending) {
             return true;
         }
-        if self.busy || self.field.read(cx).is_composing() {
-            return false;
-        }
-        self.end_fill_drag();
-        self.fill.draft.request_close_if(pending);
-        self.fill.replacing = replacing;
-        self.fill.controls.handle("Keep editing", cx).focus(w, cx);
+        self.drag = None;
+        self.replacing = replacing;
+        self.controls.handle("Keep editing", cx).focus(w, cx);
         cx.notify();
         false
     }
+}
 
+impl Viewer {
     fn answer_fill(&mut self, discard: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.fill.draft.keep_editing();
         if matches!(self.prompt, Some(Prompt::FillText(..))) {
