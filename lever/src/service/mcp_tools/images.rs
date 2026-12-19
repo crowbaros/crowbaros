@@ -47,7 +47,10 @@ fn safe_field(value: &str) -> bool {
 
 fn parse_image(arguments: &Value) -> Option<ValidatedImageRequest> {
     let object = arguments.as_object()?;
-    if object.contains_key("request_id") || object.values().any(Value::is_null) {
+    if object.contains_key("request_id")
+        || object.contains_key("expected_provider")
+        || object.values().any(Value::is_null)
+    {
         return None;
     }
     let mut input = GenerateImageRequest::deserialize(arguments).ok()?;
@@ -83,7 +86,11 @@ impl PendingImage {
         } = &self.prepared;
         let managed = store_dir.join(GENERATED_IMAGES_DIR_NAME);
         let output = request.output_path.as_deref().unwrap_or(&managed).to_str()?;
-        if !safe_field(&spec.provider_name) || !safe_field(&spec.base_url) || !safe_field(output) {
+        if !safe_field(&spec.provider_name)
+            || !safe_field(&spec.base_url)
+            || !safe_field(&spec.model)
+            || !safe_field(output)
+        {
             return None;
         }
         let mut lines = vec![
@@ -342,6 +349,10 @@ mod tests {
         for input in [
             json!({"prompt":"ok","secret":"no"}),
             json!({"prompt":"ok","request_id":"no"}),
+            json!({"prompt":"ok","expected_provider":{
+                "id":"other","kind":"openai-images","name":"Other","enabled":true,"key_status":"not-required",
+                "base_url":"http://127.0.0.1:8080","default_model":"paint"
+            }}),
             json!({"prompt":"ok","reference_images":["/a","/b","/c","/d","/e"]}),
             json!({"prompt":"\u{202e}"}),
         ] {

@@ -207,6 +207,25 @@ fn approval_precedes_references_credentials_and_network_for_both_asking_modes() 
 }
 
 #[test]
+fn a_configured_model_cannot_change_direction_in_the_approval_detail() {
+    let (server, url) = unused_destination();
+    let mut caller = Caller::new("ask-first", &url);
+    let update = json!({"op":"update-provider","provider":{"id":"local","kind":"openai-images",
+        "name":"Local pictures","api_key_secret":"IMAGE_KEY","base_url":url,"default_model":"paint\u{202e}hidden"}});
+    let updated = caller
+        .svc
+        .handle_request(2, true, false, &update, &mut caller.log)
+        .reply
+        .unwrap_or_else(|| wait_for_peer_reply(&mut caller.svc, &mut caller.log, 2));
+    assert_eq!(updated["reply"], "capability-status");
+    let result = caller.generate(json!({"prompt":"city"}));
+    assert_eq!(result.reply.unwrap()["ok"], false);
+    assert!(result.broadcasts.is_empty());
+    assert_eq!(caller.keyring.read_count(), 0);
+    assert!(server.accept().is_err());
+}
+
+#[test]
 fn changed_destination_invalidates_an_outstanding_approval() {
     let (first, url) = unused_destination();
     let (second, other) = unused_destination();

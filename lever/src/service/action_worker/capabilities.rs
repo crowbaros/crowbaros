@@ -431,10 +431,8 @@ impl PendingActions {
     }
 
     pub(in crate::service) fn shutdown_capabilities(&mut self) {
-        self.capabilities.deferred.clear();
-        for (_, entry) in self.capabilities.active.drain() {
-            entry.cancel(&mut self.capabilities.records, "cancelled");
-        }
+        self.cancel_all_capabilities();
+        self.drain_capability_replies();
     }
 }
 
