@@ -183,9 +183,10 @@ fn withhold_act_detail(
 ) -> bool {
     let (previous_kind, previous_title) = previous.unwrap_or(("other", ""));
     let title = title.unwrap_or(previous_title);
+    let kind = kind.unwrap_or(previous_kind);
     crate::mcp::private_tool_detail(previous_kind, previous_title)
-        || crate::mcp::private_tool_detail(kind.unwrap_or(previous_kind), title)
-        || (!replaces_detail && crate::mcp::is_placeholder_act_title(title))
+        || crate::mcp::private_tool_detail(kind, title)
+        || (!replaces_detail && crate::mcp::unnamed_act(kind, title))
 }
 
 /// Redacts an act detail at the SQLite persistence boundary if it contains a

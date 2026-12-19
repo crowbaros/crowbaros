@@ -1511,33 +1511,32 @@ impl Service {
         else {
             return Effects::default();
         };
+        let target = super::shares::ShareActTarget {
+            thread_id,
+            scope_id: &sub.id,
+            turn,
+            harness_call_id,
+            is_new: false,
+        };
+        let image = title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
+            && !self.recorded().has_subagent_act(&sub.id, harness_call_id);
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
-        if title.is_some_and(crate::fulcrum::is_input_tool_title)
-            || (title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
-                && !self.recorded().has_subagent_act(&sub.id, harness_call_id))
-        {
+        if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.shares().input_act_suppressed(&call_key) {
+        if self.turns.shares_mut().suppress_image_act(&target, image)
+            || self.turns.shares().input_act_suppressed(&call_key)
+        {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
-            super::shares::ShareActTarget {
-                thread_id,
-                scope_id: &sub.id,
-                turn,
-                harness_call_id,
-                is_new: false,
-            },
-            fields,
-        );
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(target, fields);
         let patch = SubagentActPatch {
             subagent_id: &sub.id,
             thread_id,
@@ -1633,12 +1632,18 @@ impl Service {
         };
         broadcasts.extend(self.record().handoff_delivered(thread_id, log));
         broadcasts.extend(self.record().break_thought(thread_id, turn, log));
+        let target = super::shares::ShareActTarget {
+            thread_id,
+            scope_id: "",
+            turn,
+            harness_call_id,
+            is_new,
+        };
+        let image = is_new
+            && title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
+            && !self.recorded().has_act(thread_id, turn, harness_call_id);
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
-        if title.is_some_and(crate::fulcrum::is_input_tool_title)
-            || (is_new
-                && title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
-                && !self.recorded().has_act(thread_id, turn, harness_call_id))
-        {
+        if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             if !is_new {
                 self.record()
                     .discard_live_act_output_for_call(thread_id, turn, harness_call_id);
@@ -1649,7 +1654,9 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        if self.turns.shares().input_act_suppressed(&call_key) {
+        if self.turns.shares_mut().suppress_image_act(&target, image)
+            || self.turns.shares().input_act_suppressed(&call_key)
+        {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
@@ -1668,16 +1675,7 @@ impl Service {
             state,
             detail: detail.or(live_tail.as_deref()),
         };
-        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
-            super::shares::ShareActTarget {
-                thread_id,
-                scope_id: "",
-                turn,
-                harness_call_id,
-                is_new,
-            },
-            effective_fields,
-        );
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(target, effective_fields);
         if is_share {
             self.record()
                 .discard_live_act_output_for_call(thread_id, turn, harness_call_id);

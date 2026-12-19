@@ -624,7 +624,11 @@ pub(crate) fn is_placeholder_act_title(title: &str) -> bool {
 }
 
 fn can_be_image_tool(kind: &str) -> bool {
-    !matches!(kind, "command" | "edit")
+    matches!(kind, "other" | "" | TOOL_GENERATE_IMAGE)
+}
+
+pub(crate) fn unnamed_act(kind: &str, title: &str) -> bool {
+    title.trim().is_empty() || title == "Act" || (can_be_image_tool(kind) && is_placeholder_act_title(title))
 }
 
 pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
@@ -1906,7 +1910,12 @@ mod tests {
         ] {
             assert!(image_tool_title(title), "{title}");
             assert!(private_tool_detail("other", title), "{title}");
-            assert!(!private_tool_detail("command", title), "{title}");
+            for kind in [
+                "command", "edit", "read", "search", "fetch", "delete", "move", "think", "mode",
+            ] {
+                assert!(!image_tool_act(kind, title), "{kind} {title}");
+                assert!(!private_tool_detail(kind, title), "{kind} {title}");
+            }
         }
         for title in ["Run generate_image", "another_generate_image", "Generate image"] {
             assert!(!image_tool_title(title), "{title}");

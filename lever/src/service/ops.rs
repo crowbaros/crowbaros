@@ -2460,7 +2460,7 @@ impl Service {
                     act.state,
                     crowbar_protocol::lever::ActState::Pending | crowbar_protocol::lever::ActState::Working
                 ) && !crate::mcp::private_tool_detail(&act.kind, &act.title)
-                    && !crate::mcp::is_placeholder_act_title(&act.title)
+                    && !crate::mcp::unnamed_act(&act.kind, &act.title)
                     && crate::fulcrum::share_tool_kind(&act.title).is_none()
                     && let Some(live) = self.turns.live_act_output(thread_id, &act.id)
                 {

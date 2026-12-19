@@ -235,11 +235,23 @@ fn an_image_tool_name_in_a_command_description_does_not_replace_the_permission_d
 }
 
 #[test]
-fn typed_commands_keep_their_output_even_when_the_description_names_the_image_tool() {
-    for kind in ["command", "edit"] {
+fn typed_acts_keep_their_output_even_when_the_description_names_the_image_tool() {
+    for (kind, title) in [
+        ("command", "Run crowbar_generate_image"),
+        ("command", "act"),
+        ("command", "Tool"),
+        ("command", "MCP"),
+        ("edit", "Edit crowbar_generate_image"),
+        ("read", "Read crowbar_generate_image"),
+        ("search", "Grep crowbar_generate_image"),
+        ("fetch", "Fetch crowbar_generate_image"),
+        ("delete", "Delete crowbar_generate_image"),
+        ("move", "Move crowbar_generate_image"),
+        ("think", "Consider crowbar_generate_image"),
+        ("mode", "Select crowbar_generate_image"),
+    ] {
         let (_listener, url) = unused_destination();
         let mut caller = Caller::new("full-access", &url);
-        let title = "Run crowbar_generate_image";
         let act = |new, state: &str, title: Option<&str>| HarnessEvent::Act {
             thread_id: caller.thread.clone(),
             harness_call_id: "run".into(),
@@ -598,6 +610,94 @@ fn wrapped_image_acts_keep_their_details_and_output_out_of_the_drawer_and_histor
         );
         caller.check_private();
     }
+}
+
+#[test]
+fn late_renamed_image_updates_stay_private_until_a_new_turn_reuses_the_call_id() {
+    use crowbar_lever::harness::TurnOutcome;
+
+    let (_listener, url) = unused_destination();
+    let mut caller = Caller::new("full-access", &url);
+    let thread = caller.thread.clone();
+    let act = |new, title: &str, detail: &str| HarnessEvent::Act {
+        thread_id: thread.clone(),
+        harness_call_id: "reused".into(),
+        is_new: new,
+        kind: Some(if new && detail == FENCED { "other" } else { "command" }.into()),
+        title: Some(title.into()),
+        state: Some(if new { "working" } else { "done" }.into()),
+        detail: Some(detail.into()),
+    };
+    let child = |new| HarnessEvent::SubagentAct {
+        thread_id: thread.clone(),
+        harness_subagent_id: "worker".into(),
+        subagent_title: None,
+        harness_call_id: "reused".into(),
+        kind: Some(if new { "other" } else { "command" }.into()),
+        title: Some(
+            if new {
+                "Run crowbar_generate_image"
+            } else {
+                "Writing the picture"
+            }
+            .into(),
+        ),
+        state: Some(if new { "working" } else { "done" }.into()),
+        detail: Some(FENCED.into()),
+    };
+    caller.harness.push_events([
+        child(true),
+        act(true, "Run crowbar_generate_image", FENCED),
+        act(true, "Writing the picture", FENCED),
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+        act(false, "Writing the picture", FENCED),
+        child(false),
+    ]);
+    let effects = caller.svc.on_harness_readable(&mut caller.log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .all(|b| !b.message.to_string().contains(FENCED))
+    );
+    caller.check_private();
+    let send = json!({"op":"send","thread":thread,"text":"Run checks"});
+    let sent = caller
+        .svc
+        .handle_request(1, true, false, &send, &mut caller.log)
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    caller.harness.push_events([
+        act(false, "Writing the picture", FENCED),
+        act(true, "Run checks", "new call"),
+        act(false, "Checks done", "checks passed"),
+    ]);
+    let effects = caller.svc.on_harness_readable(&mut caller.log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .all(|b| !b.message.to_string().contains(FENCED))
+    );
+    let resumed = caller
+        .svc
+        .handle_request(
+            13,
+            true,
+            false,
+            &json!({"op":"resume","thread":thread}),
+            &mut caller.log,
+        )
+        .reply
+        .unwrap();
+    assert!(!resumed.to_string().contains(FENCED));
+    assert_eq!(resumed["turns"][1]["acts"][0]["detail"], "checks passed", "{resumed}");
+    caller.check_private();
 }
 
 #[test]

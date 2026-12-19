@@ -67,6 +67,7 @@ pub(super) struct ShareLedger {
     /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
     /// because `handle_mcp_input_tool` already records the canonical `input` act.
     suppressed_input_act_calls: HashSet<(String, String)>,
+    suppressed_image_acts: HashMap<(String, String, String), u64>,
 }
 
 impl ShareLedger {
@@ -209,6 +210,29 @@ impl ShareLedger {
 
     /// Has the harness's own row for an input tool's call left out, since
     /// Lever records the act itself.
+    pub(super) fn suppress_image_act(&mut self, target: &ShareActTarget<'_>, image: bool) -> bool {
+        if !image && self.suppressed_image_acts.is_empty() {
+            return false;
+        }
+        let key = (
+            target.thread_id.to_owned(),
+            target.scope_id.to_owned(),
+            target.harness_call_id.to_owned(),
+        );
+        if image {
+            self.suppressed_image_acts.insert(key, target.turn);
+            return true;
+        }
+        let Some(&turn) = self.suppressed_image_acts.get(&key) else {
+            return false;
+        };
+        if target.is_new && turn != target.turn {
+            self.suppressed_image_acts.remove(&key);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn suppress_input_act(&mut self, call: (String, String)) -> bool {
         self.suppressed_input_act_calls.insert(call)
     }
@@ -521,6 +545,7 @@ impl ShareLedger {
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
+        self.suppressed_image_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
     }
@@ -544,7 +569,9 @@ impl ShareLedger {
         if self.share_act_call(&call_key).is_some_and(|s| s.turn == turn) {
             return true;
         }
-        !self.is_known_non_share_act(&call_key) && crate::mcp::is_placeholder_act_title(title)
+        !self.is_known_non_share_act(&call_key)
+            && (crate::mcp::unnamed_act(kind, title)
+                || (self.has_pending_share_audit(thread_id) && crate::mcp::is_placeholder_act_title(title)))
     }
 
     pub(super) fn act_output_share_holdback(&self, thread_id: &str) -> usize {
