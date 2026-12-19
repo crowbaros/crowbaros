@@ -155,13 +155,14 @@ def stage(stub, first, note):
     open_drawer(session)
 
 
-def intact(record, first, second, home, project, folder, note):
+def intact(record, first, second, home, project, folder, note, *, home_instance):
     rows = {draft['id']: draft for draft in record['drafts']}
     if len(record['drafts']) != 3 or len(rows) != 3 or set(rows) != {first, second, home}:
         return False
     one, two, outside = rows[first], rows[second], rows[home]
     return (all(d['project'] and d['project']['id'] == project and d['project']['primary'] == folder for d in (one, two))
-            and outside['project'] is None and outside['instance'] == 'opencode'
+            and not one['inherited_instance'] and not two['inherited_instance']
+            and outside['project'] is None and outside['inherited_instance'] and outside['instance'] == home_instance
             and outside['model'] is None and outside['effort'] is None
             and (one['instance'], one['model'], one['effort']) == ('opencode', 'spare/spare-1', 'high')
             and (two['instance'], two['model'], two['effort']) == ('work', 'stub/stub-1', 'low')
@@ -206,7 +207,7 @@ Path({note!r}).write_text({SOURCE!r})
     composer(session, '')
     session.type(HOME)
     home = on_disk(session, HOME)['id']
-    instances = harnesses(stub)
+    primary, work = harnesses(stub)
     listing(stub, project, [home, first])
     stub.click_control(plus, click=session.click)
     composer(session, '', folder)
@@ -214,9 +215,13 @@ Path({note!r}).write_text({SOURCE!r})
     session.type(SECOND)
     second = on_disk(session, SECOND)['id']
     ids = [first, second, home]
+
+    def saved_choices(home_instance):
+        return intact(archive(session), *ids, project, folder, note, home_instance=home_instance)
+
     listing(stub, project, ids)
     session.check('each Draft has an independent destination, harness, Model and staged material',
-                  intact(archive(session), *ids, project, folder, note))
+                  saved_choices('opencode'))
     drawer.frame(session, 'drafts-02-list', min_canvas=0.30)
     stub.click_control('new-thread-in:' + projects[other], click=session.click)
     composer(session, '', other)
@@ -237,8 +242,9 @@ Path({note!r}).write_text({SOURCE!r})
     show_drawer(session, 'ctrl', 'o')
     session.type('c')
     on_disk(session, FIRST + 'abc')
-    for instance in instances:
-        configure(stub, 'update-instance', dict(instance, enabled=False))
+    configure(stub, 'update-instance', dict(primary, enabled=False))
+    session.wait('only the home draft follows the switch to Work', lambda: saved_choices('work'))
+    configure(stub, 'update-instance', dict(work, enabled=False))
     session.wait('no harness is available', lambda: session.agent_view()['state']['no_harness'])
     session.run('sv restart crowbar-lever')
     session.wait('Lever is back with the harnesses off', lambda: (v := session.agent_view())
@@ -259,9 +265,9 @@ Path({note!r}).write_text({SOURCE!r})
     session.type('z')
     on_disk(session, HOME + 'z')
     session.check('offline edits leave all three drafts intact and have sent nothing',
-                  intact(archive(session), *ids, project, folder, note)
+                  saved_choices('work')
                   and not stub.stub_requests() and not stub.lever_surface({'op': 'list'})['threads'])
-    configure(stub, 'update-instance', instances[0])
+    configure(stub, 'update-instance', primary)
     session.wait('the first harness is back', lambda: not session.agent_view()['state']['no_harness'])
     listing(stub, project, ids)
     open_row(stub, second, SECOND + 'x', folder)
@@ -274,6 +280,7 @@ Path({note!r}).write_text({SOURCE!r})
     listing(stub, project, ids)
     open_row(stub, home, HOME + 'z')
     on_disk(session, HOME + 'z')
+    session.wait('only the home draft follows the switch back to OpenCode', lambda: saved_choices('opencode'))
     drawer.frame(session, 'drafts-05-home')
     return project, ids
 

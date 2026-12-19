@@ -241,21 +241,29 @@ class DraftJourney(unittest.TestCase):
         a, b, c = 'draft:1', 'draft:2', 'draft:3'
         project = dict(id='p-1', primary='/work')
         note = '/work/intro.txt'
-        first = dict(id=a, project=project, instance='opencode', model='spare/spare-1', effort='high')
-        second = dict(id=b, project=project, instance='work', model='stub/stub-1', effort='low')
-        home = dict(id=c, project=None, instance='opencode', model=None, effort=None)
+        first = dict(id=a, project=project, inherited_instance=False, instance='opencode',
+                     model='spare/spare-1', effort='high')
+        second = dict(id=b, project=project, inherited_instance=False, instance='work',
+                      model='stub/stub-1', effort='low')
+        home = dict(id=c, project=None, inherited_instance=True, instance='opencode', model=None, effort=None)
         quotes = [dict(markdown=drafts.SOURCE, source=dict(file_path=note))]
         record = dict(drafts=[first, second, home], quotes={a: quotes}, documents={a: [dict(path=note)]}, pending=None)
 
-        def intact(**changes):
-            return drafts.intact({**record, **changes}, a, b, c, 'p-1', '/work', note)
+        def intact(home_instance='opencode', **changes):
+            return drafts.intact({**record, **changes}, a, b, c, 'p-1', '/work', note, home_instance=home_instance)
 
         self.assertTrue(intact())
+        self.assertFalse(intact(drafts=[first, second, dict(home, inherited_instance=False)]))
+        self.assertFalse(intact(drafts=[dict(first, inherited_instance=True), second, home]))
+        self.assertFalse(intact(drafts=[first, dict(second, inherited_instance=True), home]))
         self.assertFalse(intact(drafts=[first, second, second]))
         self.assertFalse(intact(drafts=[first, second, home, home]))
         self.assertFalse(intact(drafts=[first, dict(second, project=None), home]))
         self.assertFalse(intact(drafts=[first, dict(second, instance='opencode'), home]))
-        self.assertFalse(intact(drafts=[first, second, dict(home, instance='work')]))
+        offline = [first, second, dict(home, instance='work')]
+        self.assertTrue(intact('work', drafts=offline))
+        self.assertFalse(intact('work'))
+        self.assertFalse(intact(drafts=offline))
         self.assertFalse(intact(drafts=[first, second, dict(home, model='spare/spare-1')]))
         self.assertFalse(intact(drafts=[first, second, dict(home, effort='high')]))
         self.assertFalse(intact(quotes={b: quotes}))
