@@ -30,9 +30,10 @@ pub(crate) fn render(
         ("Automatic".to_string(), CapabilityTarget::Auto),
         ("Off".to_string(), CapabilityTarget::Off),
     ];
-    for harness in image.harnesses.iter().filter(|h| h.ready) {
+    for harness in &image.harnesses {
+        let readiness = if harness.ready { "" } else { " (not ready)" };
         choices.push((
-            format!("Harness · {}", harness.name),
+            format!("Harness · {}{readiness}", harness.name),
             CapabilityTarget::Harness {
                 instance: harness.instance.clone(),
             },
@@ -96,6 +97,7 @@ pub(crate) fn render(
             }
         };
         let focus = view.focus_for(&id, cx);
+        let after_save = focus.clone();
         let selected = configured == target;
         let button = subtle_button(
             id,
@@ -106,9 +108,13 @@ pub(crate) fn render(
             WidgetCtx::new(&focus, focus.is_focused(window), palette),
             view.action_cb(cx, move |this, window, cx| {
                 let image_generation = target.clone();
-                providers::change_provider(this, window, cx, Change::Choose, move |backend, _| {
-                    backend.set_capabilities(CapabilitySettings { image_generation })
-                });
+                providers::change_provider(
+                    this,
+                    window,
+                    cx,
+                    Change::Choose(after_save.clone()),
+                    move |backend, _| backend.set_capabilities(CapabilitySettings { image_generation }),
+                );
             }),
         )
         .role(Role::RadioButton)

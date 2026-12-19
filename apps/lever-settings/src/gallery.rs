@@ -291,7 +291,12 @@ impl LeverBackend for GalleryBackend {
         let mut snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let image = &mut snapshot.image_generation;
         match request {
-            ClientRequest::AddProvider { provider, api_key } => {
+            ClientRequest::AddProvider { mut provider, api_key } => {
+                if api_key.is_some() {
+                    provider
+                        .api_key_secret
+                        .get_or_insert_with(|| crowbar_protocol::lever::DEFAULT_PROVIDER_SECRET_NAME.into());
+                }
                 image.providers.push(ProviderStatusWire {
                     base_url: provider.effective_base_url().into(),
                     default_model: provider.effective_default_model().into(),
@@ -340,7 +345,12 @@ impl LeverBackend for GalleryBackend {
                     image.configured = CapabilityTarget::Off;
                 }
             }
-            ClientRequest::SetProviderSecret { provider, .. } => {
+            ClientRequest::SetProviderSecret { provider, value, .. } => {
+                if value.as_str().trim() != value.as_str() {
+                    return Err(BackendError::Transport(
+                        "Remove surrounding spaces from the API key.".into(),
+                    ));
+                }
                 if let Some(p) = image.providers.iter_mut().find(|p| p.id == provider) {
                     p.key_status = ProviderKeyStatus::Set;
                     p.api_key_secret

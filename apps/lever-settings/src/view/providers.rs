@@ -13,7 +13,7 @@ use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
 pub(super) enum Change {
     Save(String),
     Remove,
-    Choose,
+    Choose(gpui::FocusHandle),
 }
 
 type ResultSnapshot = Result<CapabilityStatus, BackendError>;
@@ -94,12 +94,18 @@ pub(super) fn change_provider(
             .await;
         let _ = this.update_in(cx, |this, window, cx| {
             this.state.notice = None;
+            if !this.providers.connected || !this.state.connected {
+                this.providers.finish_change(None);
+                this.sync_provider_disabled(cx);
+                cx.notify();
+                return;
+            }
             let snapshot = match result {
                 Ok(status) => {
                     this.state.notice = match &change {
                         Change::Save(_) => Some("Saved Provider settings.".into()),
                         Change::Remove => Some("Removed the Provider and its API key.".into()),
-                        Change::Choose => None,
+                        Change::Choose(_) => None,
                     };
                     Some(status)
                 }
@@ -115,14 +121,16 @@ pub(super) fn change_provider(
             let saved = snapshot.is_some();
             this.providers.finish_change(snapshot);
             if saved {
-                if let Change::Save(id) = change {
-                    this.providers.select(Some(id));
+                if let Change::Save(id) = &change {
+                    this.providers.select(Some(id.clone()));
                 }
                 this.sync_provider_inputs(cx);
             }
             this.sync_provider_disabled(cx);
             if this.state.page == PageId::Providers {
                 this.focus_provider(window, cx);
+            } else if let Change::Choose(focus) = change {
+                window.focus(&focus, cx);
             }
             cx.notify();
         });
@@ -135,7 +143,7 @@ fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Con
     if state.saving || state.conflict() || !state.draft_is_dirty() {
         return;
     }
-    let Some(mut provider) = state.draft.clone() else {
+    let Some(provider) = state.draft.clone() else {
         return;
     };
     let id = provider.id.clone();
@@ -143,9 +151,6 @@ fn save_provider(view: &mut LeverSettingsView, window: &mut Window, cx: &mut Con
         .secret_pending
         .then(|| SecretValue::new(view.provider_secret_input.update(cx, TextInput::take_text)));
     state.secret_pending = false;
-    if secret.is_some() && !provider.needs_secret() {
-        provider.api_key_secret = Some(DEFAULT_PROVIDER_SECRET_NAME.into());
-    }
     let clear = state.secret_clear
         || (!provider.needs_secret()
             && !provider.requires_secret()
@@ -389,6 +394,8 @@ pub(crate) fn render(
                 .child(warning),
         );
     }
+    let can_save =
+        enabled && !state.conflict() && !provider.name.trim().is_empty() && (!warning || provider.allow_insecure_http);
     let actions = div()
         .flex()
         .flex_wrap()
@@ -398,11 +405,7 @@ pub(crate) fn render(
             "Save Provider",
             true,
             false,
-            enabled
-                && dirty
-                && !state.conflict()
-                && !provider.name.trim().is_empty()
-                && (!warning || provider.allow_insecure_http),
+            can_save && dirty,
             WidgetCtx::new(&save, save.is_focused(window), palette),
             view.action_cb(cx, save_provider),
         ))
@@ -422,7 +425,7 @@ pub(crate) fn render(
             "Clear API key",
             false,
             false,
-            enabled && key_status == ProviderKeyStatus::Set && !state.secret_clear,
+            can_save && key_status == ProviderKeyStatus::Set && !state.secret_clear,
             WidgetCtx::new(&clear, clear.is_focused(window), palette),
             view.action_cb(cx, |this, w, cx| {
                 this.providers.secret_clear = true;

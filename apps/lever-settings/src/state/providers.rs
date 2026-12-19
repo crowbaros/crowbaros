@@ -145,15 +145,15 @@ impl ProviderSettingsState {
         if self.selected_status().is_none() {
             self.selected_id = self.status.image_generation.providers.first().map(|p| p.id.clone());
         }
-        self.draft = self.selected();
-        self.draft_base = self.draft.clone();
-        self.secret_pending = false;
-        self.secret_clear = false;
+        self.select(self.selected_id.clone());
     }
 
     pub(crate) fn select(&mut self, id: Option<String>) {
         self.selected_id = id;
-        self.reset_draft();
+        self.draft = self.selected();
+        self.draft_base = self.draft.clone();
+        self.secret_pending = false;
+        self.secret_clear = false;
     }
 
     pub(crate) fn begin_new(&mut self, kind: ProviderKind) {
