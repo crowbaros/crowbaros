@@ -48,6 +48,29 @@ pub(super) enum Action {
 }
 
 impl Overlay {
+    pub(super) fn ask_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.sheet.is_some() || !self.active(w, cx) {
+            return;
+        }
+        match &mut self.screen {
+            Screen::Pick(picker, _) if !picker.dragging() => {
+                if picker.mode != Mode::Smart
+                    && let Some(selection) = picker.selection()
+                {
+                    picker.ask = true;
+                    picker.annotate = false;
+                    self.capture(selection, w, cx);
+                } else {
+                    picker.ask = !picker.ask;
+                    picker.annotate = false;
+                    cx.notify();
+                }
+            }
+            Screen::Edit(_) => self.action(Action::Export(Output::Ask), w, cx),
+            Screen::Pick(..) => {}
+        }
+    }
+
     pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && self.sheet.is_none() && self.active(w, cx) {
             self.close(w, cx);

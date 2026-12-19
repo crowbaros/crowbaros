@@ -172,19 +172,6 @@ impl GlobalQuotePopover {
             cx.refresh_windows();
         }
     }
-
-    fn remove_image(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pos) = self.images.iter().position(|img| img.staged.id == id) {
-            let removed = self.images.remove(pos);
-            if let Some(OfferedSnapshot::Attached(kind)) = self.snapshot {
-                self.snapshot = Some(OfferedSnapshot::Removed(kind, removed));
-            } else {
-                cx.drop_image(removed.render, Some(w));
-            }
-            self.notice = None;
-            cx.notify();
-        }
-    }
 }
 
 impl Render for GlobalQuotePopover {

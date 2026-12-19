@@ -133,7 +133,14 @@ impl Viewer {
         quote::document("com.crowbaros.Viewer", self.path.as_deref(), None, page)
     }
 
-    pub(crate) fn quote_visible(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ask_agent(&mut self, _: &AskAgent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
+        self.quote_visible(cx);
+    }
+
+    fn quote_visible(&mut self, cx: &mut Context<Self>) {
         let request = self.quote(cx);
         let selected_text =
             self.text && self.text_page == Some(self.page) && !self.text_field.read(cx).selected_range().is_empty();

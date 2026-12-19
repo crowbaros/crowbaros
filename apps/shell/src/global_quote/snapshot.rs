@@ -45,6 +45,19 @@ impl Snapshot {
 }
 
 impl GlobalQuotePopover {
+    pub(super) fn remove_image(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pos) = self.images.iter().position(|img| img.staged.id == id) {
+            let removed = self.images.remove(pos);
+            if let Some(Snapshot::Attached(kind)) = self.snapshot {
+                self.snapshot = Some(Snapshot::Removed(kind, removed));
+            } else {
+                cx.drop_image(removed.render, Some(w));
+            }
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn preparing_image(&self) -> bool {
         matches!(self.snapshot, Some(Snapshot::Loading))
     }

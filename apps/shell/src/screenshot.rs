@@ -337,6 +337,37 @@ impl Overlay {
         .detach();
     }
 
+    fn quote_selection(&mut self, document: Document, w: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.origin;
+        let model = self.model.clone();
+        let handle = w.window_handle();
+        let work = cx
+            .background_executor()
+            .spawn(async move { quote::prepare(document, origin) });
+        cx.spawn(async move |_, cx| {
+            let quote = work.await;
+            cx.update(|cx| {
+                let state = model.read(cx);
+                let Some(view) = overlay(state).filter(|v| **v == handle) else {
+                    return;
+                };
+                if state.snapshot.locked {
+                    return;
+                }
+                if quote.is_some_and(|q| crate::global_quote::show_prepared(&model, &q, None, cx).is_ok()) {
+                    close_editor(&model, cx);
+                } else {
+                    let _ = view.update(cx, |view, _, cx| {
+                        view.busy = false;
+                        view.error = Some("Could not open Quote. Try a smaller selection or ask again.");
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
     fn publish(&mut self, document: Document, output: Output, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.active(w, cx) {
             return;

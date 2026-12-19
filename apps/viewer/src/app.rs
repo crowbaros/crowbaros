@@ -618,13 +618,6 @@ impl Viewer {
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
     }
 
-    pub(crate) fn ask_agent(&mut self, _: &AskAgent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() {
-            return;
-        }
-        self.quote_visible(cx);
-    }
-
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(Document::Image(loaded, _)) = &self.document else {
             return;
