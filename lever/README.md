@@ -2030,10 +2030,11 @@ intersection with this folder's rule. The route's `state` comes with a
 
 Global **Off** always wins. Every matching folder must allow the target and
 any pinned Model, including for explicit requests. A project pin selects
-the default within those limits. Otherwise Lever checks the global default
-or resolves Automatic among the permitted targets. It never substitutes
-another target for a blocked or unavailable pin. Matching includes enclosing
-folders and every symbolic link traversed. Use the real path to keep a
+the default within those limits. With no project pin, a global pin outside
+the folder's allowlist blocks a request that uses the default. Lever never
+substitutes another target for a blocked or unavailable pin. With Automatic,
+only permitted targets count. Matching includes enclosing folders and every
+symbolic link traversed. Use the real path to keep a
 rule at that location if a link changes. If any configured folder cannot
 be checked, Lever refuses the preview and thread generation. Restore the
 folder or remove its limit in **Lever Settings → Projects**.

@@ -60,16 +60,19 @@ impl LeverSettingsView {
         let backend = self.backend.clone();
         editor.preview = None;
         editor.check = Some(cx.spawn(async move |this, cx| {
-            let result = cx
+            let (folder, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    backend
+                    let result = backend
                         .project_capability_status(&folder)
-                        .map_err(|err| err.to_string())
+                        .map_err(|err| err.to_string());
+                    (folder, result)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(editor) = &mut this.project_images {
+                if let Some(editor) = &mut this.project_images
+                    && editor.folder == folder
+                {
                     editor.preview = Some(result);
                     cx.notify();
                 }
