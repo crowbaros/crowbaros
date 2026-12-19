@@ -96,13 +96,16 @@ def agent_surface(session):
     session.key('meta_l', 'f')
     session.wait('Terminal leaves fullscreen', lambda: drawn('15-after-fullscreen', point=(300, 1)))
 
-    launcher, surfaces = shell('SHELL launcher open=true'), shell(opened)
-    session.key('meta_l')
-    session.wait('Super opens the launcher', lambda: shell('SHELL launcher open=true') > launcher)
-    session.check("Super tapped alone still opens the launcher, and not the Agent's surface", shell(opened) == surfaces)
-    closed = shell('SHELL launcher open=false')
-    session.key('meta_l')
-    session.wait('Super closes the launcher', lambda: shell('SHELL launcher open=false') > closed)
+    for label, chord in (('Super', ('meta_l',)), ('Super+Space', ('meta_l', 'spc'))):
+        launcher, surfaces = shell('SHELL launcher open=true'), shell(opened)
+        session.key(*chord)
+        session.wait(f'{label} opens the launcher', lambda: shell('SHELL launcher open=true') > launcher)
+        session.wait('the launcher takes the keyboard', lambda: not active())
+        session.check(f"{label} opens the launcher and leaves the Agent's surface closed", shell(opened) == surfaces)
+        closed = shell('SHELL launcher open=false')
+        session.key(*chord)
+        session.wait(f'{label} closes the launcher', lambda: shell('SHELL launcher open=false') > closed)
+        session.wait('Terminal has the keyboard back', lambda: active() == terminal['address'])
 
     summon(opened)
     session.wait("the Agent's surface takes the keyboard", lambda: not active())

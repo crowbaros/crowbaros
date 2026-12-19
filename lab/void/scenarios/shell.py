@@ -260,11 +260,13 @@ def launcher_popovers_and_locks(session):
                   and 'SHELL calendar open=false' in shell_log()
                   and session.snapshot()['active']['address'] == terminal['address'])
     locks = shell_log().count('SHELL lock open=true')
+    bar_locks = session.count('session locked by=shell')
     session.click(1232, 12)
     session.wait("the bar's lock button locks", lambda: session.snapshot().get('locked')
                  and shell_log().count('SHELL lock open=true') > locks)
     session.capture('01-locked')
-    session.check("the bar's lock button shows the lock screen", session.snapshot()['locked'])
+    session.check("the bar's lock button shows the lock screen",
+                  session.count('session locked by=shell') > bar_locks and session.snapshot()['locked'])
     # Type the real password first so Ctrl+Alt+Enter would unlock if Enter leaked to the lock screen.
     session.wait('the lock screen is shown', session.lock_screen_shown)
     session.type('crowbar')
@@ -279,10 +281,11 @@ def launcher_popovers_and_locks(session):
     session.key('ctrl', 'alt', 'ret')
     time.sleep(1)
     session.check('Ctrl+Alt+Enter does not lock', not session.snapshot()['locked'])
+    authority_locks = session.count('session locked by=authority')
     session.lock()
     session.wait('the suspend hook locks', lambda: session.snapshot().get('locked'))
     session.check('the suspend hook locks the session before the machine sleeps',
-                  session.count('session locked by=authority') > 0)
+                  session.count('session locked by=authority') > authority_locks)
     session.unlock()
     session.wait('the password unlocks after the suspend hook', lambda: not session.snapshot().get('locked'))
     return terminal
