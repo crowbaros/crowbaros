@@ -10,7 +10,7 @@ use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, TextName};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -121,7 +121,7 @@ impl Service {
         self.peers.request_process = None;
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
-            matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), crowbar_protocol::lever::Event::Instances(_)))
+            matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), WireEvent::Instances(_)))
         }) {
             outcome.broadcasts.extend(self.capability_broadcast_if_changed());
         }
@@ -165,18 +165,17 @@ impl Service {
         }
 
         let request = decode::request(op, value);
-        if self.request_from_thread()
-            && matches!(
-                request,
-                Ok(ClientRequest::CapabilityStatus
-                    | ClientRequest::AddProvider { .. }
-                    | ClientRequest::UpdateProvider { .. }
-                    | ClientRequest::RemoveProvider { .. }
-                    | ClientRequest::SetProviderSecret { .. }
-                    | ClientRequest::RemoveProviderSecret { .. }
-                    | ClientRequest::SetCapabilities { .. })
-            )
-        {
+        let capability_settings = matches!(
+            request,
+            Ok(ClientRequest::CapabilityStatus
+                | ClientRequest::AddProvider { .. }
+                | ClientRequest::UpdateProvider { .. }
+                | ClientRequest::RemoveProvider { .. }
+                | ClientRequest::SetProviderSecret { .. }
+                | ClientRequest::RemoveProviderSecret { .. }
+                | ClientRequest::SetCapabilities { .. })
+        );
+        if capability_settings && self.request_from_thread() {
             return error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can read or change capability settings.",
@@ -191,6 +190,12 @@ impl Service {
             && let Some(outcome) = self.refuse_if_settings_error(is_person)
         {
             return outcome;
+        }
+        if capability_settings && writes_settings && !self.instances.backing_file_unchanged() {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Lever settings changed. Check the current settings before trying again.",
+            );
         }
         let outcome = match request {
             Ok(request) => self.handle(peer_id, is_person, request, value, log),

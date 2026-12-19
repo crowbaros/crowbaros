@@ -165,6 +165,10 @@ impl InstanceCoordinator {
         self.settings.error()
     }
 
+    pub(super) fn backing_file_unchanged(&self) -> bool {
+        self.settings.backing_file_unchanged()
+    }
+
     /// Where the settings file is, when the settings are kept in one.
     pub(super) fn settings_path(&self) -> Option<String> {
         self.settings.path_string()

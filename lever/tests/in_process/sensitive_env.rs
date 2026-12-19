@@ -232,6 +232,38 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
+fn provider_edits_preserve_a_pending_file_change_and_the_saved_key() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    let (mut svc, mut log, _, path, _, _) = make_service(&dir, None, Arc::clone(&keyring));
+    let provider = json!({"id":"art","kind":"openai-images","name":"Art"});
+    let added = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"add-provider","provider":provider,"api_key":"test-value"}),
+        &mut log,
+    );
+    assert_eq!(added.reply.unwrap()["reply"], "capability-status");
+    let pending = br#"{"version":1}"#;
+    std::fs::write(&path, pending).unwrap();
+    for request in [
+        json!({"op":"set-provider-secret","provider":"art","value":"replacement"}),
+        json!({"op":"remove-provider-secret","provider":"art"}),
+        json!({"op":"update-provider","provider":provider}),
+        json!({"op":"remove-provider","id":"art"}),
+        json!({"op":"add-provider","provider":{"id":"new","kind":"openai-images","name":"New"}}),
+        json!({"op":"set-capabilities","capabilities":{"image_generation":{"mode":"off"}}}),
+    ] {
+        let reply = svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+        assert_eq!(reply["code"], "refused", "{}", request["op"]);
+        assert_eq!(std::fs::read(&path).unwrap(), pending);
+        assert!(keyring.holds_value("test-value"));
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn sensitive_value_never_reaches_file_record_log_or_any_reply() {
     let dir = TempDir::new();
     let keyring = MemoryKeyring::unlocked();
