@@ -1110,7 +1110,7 @@ class Desktop(BuildFixture):
             self.assertEqual(command[command.index('--harness') + 1], '$kind')
         self.assertNotIn('several harnesses', ' '.join(wallpaper.lower().split()))
 
-    def test_installed_guide_imports_local_colors_as_a_private_draft(self):
+    def test_installed_guide_imports_local_and_github_colors_as_a_private_draft(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         section = guide.read_text().split('## Importing colors\n', 1)[1].split('\n## ', 1)[0]
@@ -1120,9 +1120,15 @@ class Desktop(BuildFixture):
             ['crowbar', 'theme', 'create', '$name', '--import', 'base24', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'ghostty', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
+            ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$repository', '--json'],
             ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
+            ['crowbar', 'theme', 'preview', '--draft', '$id', '--expected-revision', '$revision', '--json'],
+            ['crowbar', 'theme', 'apply', '--draft', '$id', '--expected-revision', '$revision',
+             '--expected-appearance', '$appearance', '--json'],
         ])
-        for text in ('private draft', 'Never run', 'credits', 'Apply separately',
+        for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
+                     'omarchy.org/themes/', 'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
+                     'crowbar appearance get --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
             self.assertIn(text, ' '.join(section.split()))

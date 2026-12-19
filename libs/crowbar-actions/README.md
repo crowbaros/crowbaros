@@ -1453,7 +1453,7 @@ crowbar theme create "Sea Mist copy" --from sea-mist
 
 - `theme create NAME` starts blank, with `--from ID` to duplicate a
   catalog design, with `--image PATH` to study a picture, or with
-  [`--import FORMAT PATH`](#import-local-colors) for a palette. Use an
+  [`--import FORMAT SOURCE`](#import-local-colors) for a palette. Use an
   unused name of up to 80 UTF-8 bytes including an ASCII letter or
   digit. No path separators, consecutive periods or control characters.
   A rename keeps the initial ID, so another draft cannot use that ID
@@ -1500,7 +1500,7 @@ crowbar theme drafts --colors estuary --json
 crowbar theme drafts --wallpapers estuary --json
 ```
 
-Choose one local source. The JSON form takes absolute paths.
+Choose one source. The JSON form takes absolute paths for local files.
 
 - For [Base16](../../docs/appearance/theme-spec.md#base16-import), use
   `{"name":"Night Ferry","import":{"format":"base16","path":"/themes/night.yaml"}}`.
@@ -1524,6 +1524,31 @@ Choose one local source. The JSON form takes absolute paths.
   Choose the folder or its `colors.toml`. The draft includes private
   copies of compatible pictures. An absent `backgrounds/` folder is fine.
 
+To import an Omarchy theme directly, use the public GitHub repository
+linked from the chosen [community theme](https://omarchy.org/themes/).
+
+```sh
+crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
+crowbar theme preview --draft bebop --expected-revision 1 --json
+```
+
+Lever's `theme_create` tool accepts
+`{"name":"Bebop","import":{"format":"omarchy","repository":"https://github.com/dalejandrot/omarchy-bebop-theme"}}`.
+Use `repository` or `path`, never both. Append `/tree/REF` to select
+a branch, tag or commit. Otherwise the reader resolves the default
+branch. Check the resolved commit in `import.source`. Only the palette,
+optional license and eligible wallpaper files are downloaded. The reader
+checks for `light.mode` in the listing and skips scripts and app configs.
+
+The Omarchy reader derives a name from the folder or repository and
+fills missing credits from the owner and `LICENSE`. The requested draft
+name stays yours. Check `import.mapping` for v4 depth and syntax colors.
+Elevated follows the direction from Canvas to Surface. `light_foreground`
+supplies Comment, `orange` supplies Number and a legible `brown` supplies
+Punctuation. The first 16 compatible pictures in filename order stay
+private. `import.skipped` reports omitted pictures, video wallpapers,
+mismatched extensions and ignored executable bits.
+
 Choose only one of `import`, `image` and `from`. No scripts run.
 The action saves revision 1. Check `import.source`,
 `credits`, `inferred`, `skipped` and `export` in the result. Edits and
@@ -1532,7 +1557,9 @@ both detail queries keep that report. In a detail query look under
 and paths stay private. Imported pictures have no recipe.
 
 Review the design in [Theme Studio](../../apps/theme-studio/README.md#start-a-draft).
-Saving to the catalog and applying to the desktop are separate choices.
+To try it, use the returned ID and revision for a
+[temporary preview](#preview-a-saved-draft). Even for an install request,
+the Agent asks for separate confirmation before [applying](#apply-a-draft).
 The `private-pictures` export rule keeps the public credit and omits
 imported pictures. Check permission before sharing the palette.
 

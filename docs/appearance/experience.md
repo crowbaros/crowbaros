@@ -212,7 +212,10 @@ Choose **Import colors…** (Ctrl+P) to start from
 [Base16 YAML](../../apps/theme-studio/README.md#import-a-base16-scheme),
 [Base24 YAML](../../apps/theme-studio/README.md#import-a-base24-scheme),
 a [Ghostty theme](../../apps/theme-studio/README.md#import-a-ghostty-theme)
-or an [Omarchy colors.toml](../../apps/theme-studio/README.md#import-an-omarchy-theme).
+or an [Omarchy theme](../../apps/theme-studio/README.md#import-an-omarchy-theme).
+Choose a local file or paste the public GitHub URL for an Omarchy
+theme and choose **Preview draft**. A download opens in the editor
+without changing the desktop. Cancel to keep your current design.
 Inspect the preview, credits, inferred roles, skipped fields and sharing
 limits. For Base24, the report shows which desktop roles use the extra
 shades and how the bright colors line up in the terminal. For Ghostty,

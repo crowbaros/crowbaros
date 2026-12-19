@@ -590,8 +590,11 @@ accent edits and switches together publishes one revision.
 share a private, revisioned design store. Drafts have no active desktop
 reference. The Files context action uses the normal app launcher with
 one local file. The editor takes that path, a file drop or a picker
-result through the same bounded decoder. For [local color imports](appearance/architecture.md#local-color-imports)
+result through the same bounded decoder. For [color imports](appearance/architecture.md#local-color-imports)
 the editor and `theme create` use the reader in `crowbar-actions`.
+It also owns public Omarchy imports from GitHub. It runs Base's
+`curl` for bounded HTTPS reads of one revision, then uses the same
+conversion and image checks as a local import.
 It returns the editable palette, verified pictures and a report for
 review. The color editor samples the local preview or the draft's own
 palette. [Color plans](../libs/crowbar-theme/src/editing/)

@@ -698,6 +698,21 @@ action supplies the format explicitly, runs the same reader, assigns
 the requested name and saves revision 1. A conflicting declaration
 stops the import.
 
+For a public Omarchy repository, the
+[GitHub reader](../../libs/crowbar-actions/src/appearance/drafts/imports/omarchy/github.rs)
+resolves the requested ref or `HEAD` to a commit. It asks the GitHub API
+for the root tree and, if present, the `backgrounds` tree. Each listing
+must be complete and fit 256 KiB and 64 entries. It constructs raw file
+URLs at that commit for the [allowlisted data](theme-spec.md#omarchy-import)
+and verifies each size. Only the marker's presence and size matter.
+No archive, clone, redirects or URLs supplied by a listing are needed.
+The reader runs `/usr/bin/curl` with an empty environment and no user
+configuration, caps the response body and checks for cancellation while
+waiting. Each request has 30 seconds and the import has two minutes.
+Fetched pictures use temporary file handles with no public path.
+Closing the import cancels the worker and discards any late result.
+The editor waits for a visual edit before starting desktop preview.
+
 All readers share file limits, public label and RGB validation and
 tone inference. Conversion starts no processes and makes no network
 requests or package installations. The readers open regular files
@@ -705,7 +720,7 @@ without following links. The YAML and Ghostty readers read only the
 selected file. Importing a Ghostty theme never calls the terminal,
 follows configuration references or writes managed colors.
 The Omarchy reader budgets the picture bytes before decoding and
-keeps a read-only handle, a thumbnail and a digest per picture. The
+keeps an open handle, a thumbnail and a digest per picture. The
 first save checks those bytes against the preview. A replacement at
 the same path cannot change the picture held by the editor. A write
 to the opened picture invalidates the save.
@@ -713,7 +728,8 @@ to the opened picture invalidates the save.
 The starting palette uses the same color plan as a duplicate. The
 optional `design.import` report records the original source label,
 credits, inferred roles, skipped fields and export restrictions.
-For Base24, `mapping` describes the original desktop assignments,
+For Omarchy, `mapping` records the supplied depth and syntax roles
+and the priority of named terminal colors. For Base24, it describes the original desktop assignments,
 terminal white and the bright ANSI order. For Ghostty, it describes
 the cursor, selection and indexed palette. The terminal uses Line as
 its selection background and derives legible text from Text. A supplied

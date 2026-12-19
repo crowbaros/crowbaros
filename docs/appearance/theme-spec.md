@@ -251,9 +251,15 @@ required. Reject duplicate or unknown keys and unsupported versions.
 
 ### Omarchy import
 
-Choose a local theme folder or its `colors.toml` for
-[an editable draft](architecture.md#local-color-imports). The palette
-is flat UTF-8 TOML up to 256 KiB with at most 128 fields. Use one
+Choose a local theme folder, its `colors.toml` or a public GitHub
+repository for [an editable draft](architecture.md#local-color-imports).
+Use `https://github.com/OWNER/REPO` for the default branch or append
+`/tree/REF` for a branch, tag or commit. Read one resolved commit and
+show it in the report. Import only the root palette, optional marker
+and license notice, and pictures directly inside `backgrounds/`. Ignore
+installers, hooks and app settings. Import never installs a package.
+
+The palette is flat UTF-8 TOML up to 256 KiB with at most 128 fields. Use one
 assignment per line, simple keys of up to 32 ASCII letters, digits,
 hyphens or underscores, and quoted six-digit RGB colors with an
 optional `#`. Blank lines and comments are fine. Duplicate keys, nested
@@ -263,14 +269,23 @@ Other scalar settings contribute only their field names to the report.
 - `background`, `foreground` and `accent` supply Canvas, Text and Accent.
   Accept `bg` and `fg` as short names. If Accent is missing, use ANSI 4.
   Require all three colors after fallback. `mode` can be `light` or
-  `dark`. If missing, infer the tone from background and foreground luminance.
+  `dark`. Without it, the presence of `light.mode` (up to 4 KiB)
+  selects Light. Otherwise infer the tone from background and foreground
+  luminance.
 - ANSI 0 through 7 use background, red, green, yellow, blue, magenta,
   cyan and foreground. ANSI 8 uses `muted`. ANSI 9 through 15 use the
   corresponding `bright_` names. Accept `purple`, `bright_purple` and
   `bright_fg`. Named colors take priority over `color0` through
   `color15`. Report the unused names.
-- `lighter_background` (`lighter_bg`) supplies Surface.
-  `dark_foreground` (`dark_fg`) supplies Muted.
+- `lighter_background` (`lighter_bg`) supplies Surface. On a light
+  palette, fall back to `dark_background` when available. For Elevated,
+  continue in the direction from Canvas to Surface. When Surface is as
+  dark as Canvas or darker on a light palette, prefer a still darker
+  `dark_background` or `darker_background` in that order. Otherwise
+  derive Elevated without reversing the change in luminance.
+- `dark_foreground` (`dark_fg`) supplies Muted. Map `light_foreground`
+  to Comment and `orange` to Number. Use `brown` for Punctuation when
+  it has at least 4.5:1 contrast against both Canvas and Surface.
   `selection` (`selection_background`) supplies Selection. Derive
   missing roles from the palette and list them for review. For
   example, use ANSI 8 for Line when available and infer Danger,
@@ -279,19 +294,27 @@ Other scalar settings contribute only their field names to the report.
   labels. The combined public credit, including the format name, must
   fit 128 characters. Refuse paths, addresses and control characters
   before trimming spaces from labels.
-  Without a name, use a suitable folder name or a generic label.
+  Without a name, use the repository or folder name, turning
+  `omarchy-bebop-theme` into “Bebop”. Prefer a generic label to an
+  unsafe name. Fill missing attribution from the GitHub owner and a
+  plain UTF-8 `LICENSE` (up to 64 KiB). Keep only a suitable license
+  title and copyright line that fit the remaining public credit.
   A credit or license label cannot establish permission to redistribute.
 
 Only the direct entries of `backgrounds/` are considered for pictures.
-Read at most 64 entries, including skipped items. Take up to 16 PNG,
-JPEG, WebP, GIF, BMP or TIFF pictures in filename order. Match the
-extension to the contents. Apply the [image limits](../../apps/theme-studio/README.md)
-and a combined 128 MiB limit. An absent folder or no matching pictures
-leaves an editable palette. A malformed picture or a limit violation
-stops the import. Palette and picture files must be regular, without
-executable bits, symbolic links or extra hard links. Leave scripts,
-application files and subdirectories alone. Omit imported pictures
-from portable exports.
+Read at most 64 entries, including skipped items. Take the first 16
+compatible PNG, JPEG, WebP, GIF, BMP or TIFF pictures in filename order.
+Count remaining candidates without reading them. Report the counts
+of skipped videos, other entries and mismatched image extensions.
+Apply the [image limits](../../apps/theme-studio/README.md) and a
+combined 128 MiB limit to the pictures read, including mismatches.
+An absent folder or no matching pictures leaves an editable palette.
+A corrupt picture or a byte or decode limit violation stops the import.
+
+Read regular files only. Ignore and report ordinary executable bits on
+`colors.toml` and pictures. Reject symbolic links, extra hard links,
+special permission bits and executable markers or notices. Never run
+anything from the theme. Omit imported pictures from portable exports.
 
 ### Base16 import
 
