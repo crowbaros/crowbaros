@@ -211,6 +211,7 @@ fn make_request(prompt: &str) -> GenerateImageRequest {
         size: None,
         output_path: None,
         provider: None,
+        expected_provider: None,
         model: None,
     }
 }

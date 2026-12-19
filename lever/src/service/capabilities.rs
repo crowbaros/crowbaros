@@ -25,9 +25,17 @@ impl Service {
                 "Lever's state directory is unavailable for generated images.",
             )
         })?;
-        let spec = self
-            .capabilities()
-            .resolve_direct_image_target(validated.provider.as_deref(), validated.model.as_deref())?;
+        let capabilities = self.capabilities();
+        let spec =
+            capabilities.resolve_direct_image_target(validated.provider.as_deref(), validated.model.as_deref())?;
+        if let Some(expected) = request.expected_provider.as_deref()
+            && (expected.id != spec.provider_id || !capabilities.matches_provider(expected))
+        {
+            return Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "The image Provider changed. Check the new destination before trying again.",
+            ));
+        }
         Ok(PreparedImageGeneration {
             store_dir,
             spec,

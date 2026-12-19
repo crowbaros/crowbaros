@@ -547,6 +547,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             size: None,
             output_path: None,
             provider: None,
+            expected_provider: None,
             model: None,
         }),
         ClientRequest::CancelCapability(crowbar_protocol::lever::CancelCapabilityRequest {

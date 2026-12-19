@@ -351,6 +351,9 @@ pub struct GenerateImageRequest {
     pub output_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The disclosed Provider snapshot. A change before dispatch refuses this call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_provider: Option<Box<ProviderStatusWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }

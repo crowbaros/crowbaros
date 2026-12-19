@@ -714,6 +714,7 @@ fn failing_selected_provider_returns_error_with_zero_fallback_to_second_provider
             size: None,
             output_path: None,
             provider: None,
+            expected_provider: None,
             model: None,
         },
     ))
@@ -824,7 +825,21 @@ fn overrides_including_model_only_resolve_strictly_with_no_auto_or_pinned_fallba
     };
 
     let (mut service, mut log) = build_service(&dir, settings.clone(), Arc::clone(&keyring) as Arc<dyn Keyring>);
-    let _ = ask_capability_status(&mut service, &mut log, 39);
+    let status = ask_capability_status(&mut service, &mut log, 39);
+    let mut stale = status["image_generation"]["providers"][0].clone();
+    stale["base_url"] = json!("https://images.example.org");
+    let stale_result = service.handle_request(
+        42,
+        true,
+        false,
+        &json!({
+            "op":"generate-image", "prompt":"A sunrise", "provider":"p1",
+            "expected_provider":stale,
+        }),
+        &mut log,
+    );
+    assert_eq!(stale_result.reply.unwrap()["code"], "refused");
+    assert_eq!(keyring.read_calls.load(Ordering::SeqCst), 0);
 
     let model_only = service.handle_request(
         40,

@@ -2056,6 +2056,7 @@ mod tests {
                 size: some("2K"),
                 output_path: some("/tmp/out.png"),
                 provider: some("openai"),
+                expected_provider: None,
                 model: some("gpt-image-1"),
             }),
             ClientRequest::CancelCapability(crowbar_protocol::lever::CancelCapabilityRequest {

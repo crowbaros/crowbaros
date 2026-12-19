@@ -218,11 +218,22 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
             }
         };
 
+    let Some(expected) = status
+        .image_generation
+        .providers
+        .into_iter()
+        .find(|provider| provider.id == chosen_provider)
+    else {
+        eprintln!("crowbar-agent: The selected Provider is no longer configured.");
+        return Ok(Ended::Failed);
+    };
+
     eprintln!(
-        "Generating image via {} ({}) · {}",
+        "Generating image via {} ({}) · {} · {}",
         plain(&chosen_name),
         plain(&chosen_provider),
-        plain(&chosen_model)
+        plain(&chosen_model),
+        plain(&expected.base_url)
     );
     if !reference_images.is_empty() {
         let refs: Vec<String> = reference_images.iter().map(|p| plain(p).into_owned()).collect();
@@ -242,6 +253,7 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
         size: args.size.clone(),
         output_path,
         provider: Some(chosen_provider),
+        expected_provider: Some(Box::new(expected)),
         model: Some(chosen_model),
     });
 
@@ -1611,6 +1623,8 @@ mod tests {
         let ClientRequest::GenerateImage(req) = &sent[1] else {
             panic!("expected GenerateImage");
         };
+        let payload = serde_json::to_value(req).unwrap();
+        assert_eq!(payload["expected_provider"]["base_url"], "http://127.0.0.1:8080");
         assert_eq!(req.provider.as_deref(), Some("local-images"));
         assert_eq!(req.model.as_deref(), Some("dall-e-3"));
 

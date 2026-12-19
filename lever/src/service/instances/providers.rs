@@ -222,31 +222,33 @@ impl<'a> Capabilities<'a> {
         }
     }
 
-    /// The non-secret status of every Capability slot, with the Providers
-    /// and image-capable harness instances that could serve it.
-    fn capability_status(&self) -> CapabilityStatus {
+    fn provider_status(&self, p: &ProviderConfig) -> ProviderStatusWire {
+        let key_status = self.instances.provider_keys.status(p);
+        let base_url = p.effective_base_url().to_string();
+        ProviderStatusWire {
+            id: p.id.clone(),
+            kind: p.kind,
+            name: p.name.clone(),
+            insecure_http_warning: check_base_url(&base_url).is_ok_and(|url| url.is_insecure()),
+            base_url,
+            default_model: p.effective_default_model().to_string(),
+            models: p.models.clone(),
+            enabled: p.enabled,
+            key_status,
+            api_key_secret: p.api_key_secret.clone(),
+            allow_insecure_http: p.allow_insecure_http,
+        }
+    }
+
+    pub(in super::super) fn matches_provider(&self, expected: &ProviderStatusWire) -> bool {
+        self.instances
+            .settings()
+            .provider(&expected.id)
+            .is_some_and(|p| self.provider_status(p) == *expected)
+    }
+
+    fn image_candidates(&self) -> Vec<RouteCandidate<&str>> {
         let settings = self.instances.settings();
-        let providers: Vec<ProviderStatusWire> = settings
-            .providers
-            .iter()
-            .map(|p| {
-                let key_status = self.instances.provider_keys.status(p);
-                let base_url = p.effective_base_url().to_string();
-                ProviderStatusWire {
-                    id: p.id.clone(),
-                    kind: p.kind,
-                    name: p.name.clone(),
-                    insecure_http_warning: check_base_url(&base_url).is_ok_and(|url| url.is_insecure()),
-                    base_url,
-                    default_model: p.effective_default_model().to_string(),
-                    models: p.models.clone(),
-                    enabled: p.enabled,
-                    key_status,
-                    api_key_secret: p.api_key_secret.clone(),
-                    allow_insecure_http: p.allow_insecure_http,
-                }
-            })
-            .collect();
         let mut candidates: Vec<RouteCandidate<&str>> = settings
             .instances
             .iter()
@@ -259,6 +261,20 @@ impl<'a> Capabilities<'a> {
                 readiness: self.harness_readiness(inst),
             })
             .collect();
+        candidates.extend(settings.providers.iter().map(|p| RouteCandidate {
+            backend: CapabilityBackend::Provider,
+            id: p.id.as_str(),
+            readiness: provider_readiness(p, self.instances.provider_keys.status(p)),
+        }));
+        candidates
+    }
+
+    /// The non-secret status of every Capability slot, with the Providers
+    /// and image-capable harness instances that could serve it.
+    fn capability_status(&self) -> CapabilityStatus {
+        let settings = self.instances.settings();
+        let providers = settings.providers.iter().map(|p| self.provider_status(p)).collect();
+        let candidates = self.image_candidates();
         let harnesses = settings
             .instances
             .iter()
@@ -269,11 +285,6 @@ impl<'a> Capabilities<'a> {
                 ready: self.harness_readiness(inst) == BackendReadiness::Ready,
             })
             .collect();
-        candidates.extend(settings.providers.iter().map(|p| RouteCandidate {
-            backend: CapabilityBackend::Provider,
-            id: p.id.as_str(),
-            readiness: provider_readiness(p, self.instances.provider_keys.status(p)),
-        }));
         let configured = settings.capabilities.image_generation.clone();
         let route = resolve_route(RouteChoice::of(&configured), None, &candidates);
         let resolved = match route {
@@ -403,24 +414,7 @@ impl<'a> Capabilities<'a> {
         }
 
         let settings = self.instances.settings();
-        let mut candidates: Vec<RouteCandidate<&str>> = settings
-            .instances
-            .iter()
-            .filter(|inst| {
-                Self::image_capable(inst) || settings.capabilities.image_generation.instance() == Some(&inst.id)
-            })
-            .map(|inst| RouteCandidate {
-                backend: CapabilityBackend::Harness,
-                id: inst.id.as_str(),
-                readiness: self.harness_readiness(inst),
-            })
-            .collect();
-        candidates.extend(settings.providers.iter().map(|p| RouteCandidate {
-            backend: CapabilityBackend::Provider,
-            id: p.id.as_str(),
-            readiness: provider_readiness(p, self.instances.provider_keys.status(p)),
-        }));
-
+        let candidates = self.image_candidates();
         let configured = &settings.capabilities.image_generation;
         let explicit_request = provider_override.map(|id| (CapabilityBackend::Provider, id));
         let route = resolve_route(RouteChoice::of(configured), explicit_request, &candidates);
