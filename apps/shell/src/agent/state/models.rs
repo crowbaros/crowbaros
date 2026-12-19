@@ -103,13 +103,12 @@ impl AgentState {
 
     pub(crate) fn draft_labels(
         &self,
-        project: Option<&crowbar_protocol::lever::ProjectSummary>,
+        project: Option<&ProjectStart>,
+        in_current_folder: bool,
         inherited_instance: bool,
         instance: &mut Option<String>,
         model: &mut Option<String>,
     ) {
-        let cwd = project.map(|p| p.primary.as_str());
-        let project = project.map(|p| &p.start);
         if (inherited_instance || instance.is_none())
             && let Some(id) = self.inherited_instance(project)
         {
@@ -120,7 +119,7 @@ impl AgentState {
         }
         let id = instance.as_deref();
         let available = |model: &str| {
-            if self.cwd.path.as_deref() == cwd && self.active_instance() == id {
+            if in_current_folder && self.active_instance() == id {
                 self.inherited_model_available(model)
             } else {
                 !self.model_hidden(id, model)
