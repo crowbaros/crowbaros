@@ -267,16 +267,17 @@ impl Packages {
     }
 
     fn check_vendor_apps(&mut self, cx: &mut Context<Self>) {
+        self.workflow.vendor_check_generation += 1;
+        self.workflow.vendor_checks.clear();
+        self.workflow.vendor_checking = false;
         if !self
             .workflow
             .vendor_apps
             .iter()
             .any(|a| a.installed && a.updates_itself == Some(false))
         {
-            self.workflow.vendor_checks.clear();
             return;
         }
-        self.workflow.vendor_check_generation += 1;
         let generation = self.workflow.vendor_check_generation;
         self.workflow.vendor_checking = true;
         cx.notify();

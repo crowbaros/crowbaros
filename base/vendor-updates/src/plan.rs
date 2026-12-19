@@ -27,8 +27,8 @@ pub(crate) struct Plan {
     /// The releases of each app the person was told of since its card last
     /// went unseen, kept until the app is up to date or no longer installed.
     announced: BTreeMap<String, BTreeSet<String>>,
-    /// No card before this time.
-    quiet_until: Option<u64>,
+    /// When the last card went unseen: none is shown for [`RESEND`] after.
+    unseen: Option<u64>,
 }
 
 /// What to do now.
@@ -46,7 +46,7 @@ impl Plan {
         if self.due(now) {
             return Some(Act::Check);
         }
-        let quiet = self.quiet_until.is_some_and(|until| now < until);
+        let quiet = self.unseen.is_some_and(|unseen| waited(now, unseen, RESEND));
         let news = self.available.iter().any(|(name, release)| !self.told(name, release));
         (news && !quiet).then(|| Act::Notify(self.available.clone()))
     }
@@ -58,11 +58,10 @@ impl Plan {
     }
 
     fn due(&self, now: u64) -> bool {
-        let waited = |since: u64, wait: u64| now >= since && now - since < wait;
-        if self.failed.is_some_and(|failed| waited(failed, RETRY)) {
+        if self.failed.is_some_and(|failed| waited(now, failed, RETRY)) {
             return false;
         }
-        !self.checked.is_some_and(|checked| waited(checked, INTERVAL))
+        !self.checked.is_some_and(|checked| waited(now, checked, INTERVAL))
     }
 
     /// A check ended at `now` with `result`. It reached no vendor when every
@@ -122,8 +121,14 @@ impl Plan {
     /// shown: they are told again after [`RESEND`].
     pub(crate) fn unseen(&mut self, now: u64) {
         self.announced.clear();
-        self.quiet_until = Some(now.saturating_add(RESEND));
+        self.unseen = Some(now);
     }
+}
+
+/// Whether, at `now`, less than `wait` has passed since `since`. A clock
+/// that went back before `since` has waited, so it never holds anything off.
+fn waited(now: u64, since: u64, wait: u64) -> bool {
+    now >= since && now - since < wait
 }
 
 #[cfg(test)]
@@ -206,11 +211,11 @@ mod tests {
             at: u64,
             shown: BTreeMap<String, String>,
         },
-        /// Nothing more to do for now; `untold` names what is available and
-        /// the person was not told of, and `quiet` says a card just went unseen.
+        /// Nothing more to do for now; `untold` says something is available
+        /// that the person was not told of.
         Settled {
+            at: u64,
             untold: bool,
-            quiet: bool,
         },
         Unseen {
             at: u64,
@@ -268,8 +273,8 @@ mod tests {
                 }
             }
             done.push(Done::Settled {
+                at: now,
                 untold: plan.available.iter().any(|(name, release)| !plan.told(name, release)),
-                quiet: plan.quiet_until.is_some_and(|until| now < until),
             });
             prop_assert_eq_free(plan.next(now), None);
             match step {
@@ -347,14 +352,20 @@ mod tests {
         }
 
         #[test]
-        fn what_a_check_finds_available_is_told_at_once_unless_a_card_just_went_unseen(
+        fn what_a_check_finds_available_is_told_at_once_unless_a_card_went_unseen_moments_before(
             steps in prop::collection::vec(step(), 1..40),
             answers in answers(),
         ) {
             let (_, done) = drive(&steps, &answers);
+            let mut unseen: Option<u64> = None;
             for event in &done {
-                if let Done::Settled { untold, quiet } = event {
-                    prop_assert!(!untold || *quiet, "a release went untold: {done:?}");
+                match event {
+                    Done::Unseen { at } => unseen = Some(*at),
+                    Done::Settled { at, untold: true } => {
+                        let quiet = unseen.is_some_and(|u| *at >= u && at - u < RESEND);
+                        prop_assert!(quiet, "a release went untold at {at}: {done:?}");
+                    }
+                    _ => {}
                 }
             }
         }
@@ -439,6 +450,26 @@ mod tests {
         plan.unseen(110);
         assert_eq!(plan.next(110 + RESEND - 1), None);
         assert_eq!(plan.next(110 + RESEND), Some(Act::Notify(shown)));
+    }
+
+    #[test]
+    fn a_clock_set_back_after_a_card_went_unseen_does_not_hold_the_next_one_off() {
+        let mut plan = Plan::default();
+        plan.checked(
+            100 + RESEND * 10,
+            &VendorAppCheckResult {
+                results: vec![item("codex", VendorAppCheckStatus::Available, Some("v2"))],
+            },
+        );
+        plan.unseen(100 + RESEND * 10);
+        assert!(matches!(plan.next(100), Some(Act::Check)));
+        plan.checked(
+            100,
+            &VendorAppCheckResult {
+                results: vec![item("codex", VendorAppCheckStatus::Available, Some("v2"))],
+            },
+        );
+        assert!(matches!(plan.next(101), Some(Act::Notify(_))));
     }
 
     #[test]

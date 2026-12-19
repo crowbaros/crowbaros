@@ -88,7 +88,13 @@ until [ "$(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null)" -gt "${befor
 done
 echo "offered $(($(grep -c "offered updates for $NAME" "$LOG" 2>/dev/null) - ${before:-0}))"
 echo "owner $(stat -c '%u %a' "$STATE" 2>/dev/null)"
-echo "kept $(grep -c '"v2.0.0"' "$STATE" 2>/dev/null)"
+announced() {
+  python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1])).get("announced", {}).get(sys.argv[2]) == ["v2.0.0"]))' \
+    "$STATE" "$NAME" 2>/dev/null || echo 0
+}
+t=$(($(date +%s) + 10))
+until [ "$(announced)" = 1 ]; do [ "$(date +%s)" -ge "$t" ] && break; sleep 0.2; done
+echo "kept $(announced)"
 echo "fetched $(grep -a -c 'v2.0.0/tool.tar.gz' "$w/requests")"
 echo "run $(person "$h/.local/bin/$NAME" --version 2>&1)"
 echo "process $(pgrep -u "$u" -x -f /usr/local/bin/$SERVICE | wc -l)"

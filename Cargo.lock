@@ -1754,7 +1754,6 @@ version = "0.1.0"
 dependencies = [
  "crowbar-actions",
  "crowbar-fs",
- "crowbar-ipc",
  "crowbar-protocol",
  "proptest",
  "serde",

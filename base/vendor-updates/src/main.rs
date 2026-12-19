@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         if notices.went_unseen() {
             plan.unseen(now());
+            keep(&state, &plan);
         }
         while let Some(act) = plan.next(now()) {
             match act {
@@ -49,14 +50,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 },
             }
-            if let Err(error) = write_plan(&state, &plan) {
-                eprintln!(
-                    "could not keep the vendor-app check's state in {}: {error}",
-                    state.display()
-                );
-            }
+            keep(&state, &plan);
         }
         std::thread::sleep(LOOK);
+    }
+}
+
+fn keep(state: &Path, plan: &Plan) {
+    if let Err(error) = write_plan(state, plan) {
+        eprintln!(
+            "could not keep the vendor-app check's state in {}: {error}",
+            state.display()
+        );
     }
 }
 
@@ -139,10 +144,23 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn crowbar_saying(dir: &Path, script: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
         let path = dir.join("crowbar");
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// Runs [`check`], again while the script was just written and another
+    /// test's fork still holds it open for writing.
+    fn checked(crowbar: &Path) -> Result<VendorAppCheckResult, String> {
+        for _ in 0..50 {
+            match check(crowbar) {
+                Err(error) if error.contains("Text file busy") => std::thread::sleep(Duration::from_millis(20)),
+                other => return other,
+            }
+        }
+        check(crowbar)
     }
 
     #[test]
@@ -153,7 +171,7 @@ mod tests {
             r#"[ "$*" = "vendor-apps check --json" ] || exit 9
 echo '{"results":[{"name":"codex","status":"available","release":"rust-v2","version":"codex-cli 1"}]}'"#,
         );
-        let result = check(&crowbar).unwrap();
+        let result = checked(&crowbar).unwrap();
         assert_eq!(result.available().collect::<Vec<_>>(), [("codex", "rust-v2")]);
     }
 
@@ -161,9 +179,11 @@ echo '{"results":[{"name":"codex","status":"available","release":"rust-v2","vers
     fn a_check_whose_command_fails_or_answers_nonsense_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let fails = crowbar_saying(dir.path(), "echo 'no home' >&2; exit 4");
-        assert!(check(&fails).unwrap_err().contains("no home"));
-        let nonsense = crowbar_saying(dir.path(), "echo 'not json'");
-        assert!(check(&nonsense).unwrap_err().contains("could not be read"));
+        let error = checked(&fails).unwrap_err();
+        assert!(error.contains("no home"), "{error}");
+        let nonsense = crowbar_saying(&dir.path().join("other"), "echo 'not json'");
+        let error = checked(&nonsense).unwrap_err();
+        assert!(error.contains("could not be read"), "{error}");
         assert!(check(&dir.path().join("missing")).is_err());
     }
 

@@ -36,6 +36,9 @@ impl Notices {
             .bus
             .lock()
             .map_err(|_| "the notification link was poisoned".to_string())?;
+        if bus.as_ref().is_some_and(|connection| connection.inner().is_closed()) {
+            *bus = None;
+        }
         if bus.is_none() {
             *bus = Some(self.connect()?);
         }
@@ -63,7 +66,9 @@ impl Notices {
         let id: u32 = match reply.and_then(|message| message.body().deserialize()) {
             Ok(id) => id,
             Err(error) => {
-                *bus = None;
+                if let Some(connection) = bus.take() {
+                    let _ = zbus::block_on(connection.inner().clone().close());
+                }
                 return Err(error.to_string());
             }
         };
@@ -95,7 +100,11 @@ impl Notices {
                     let Ok((id, reason)) = message.body().deserialize::<(u32, u32)>() else {
                         continue;
                     };
-                    if id == 0 || id != shown.load(Ordering::SeqCst) {
+                    if id == 0
+                        || shown
+                            .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_err()
+                    {
                         continue;
                     }
                     match went(reason) {
