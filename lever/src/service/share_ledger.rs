@@ -208,8 +208,6 @@ impl ShareLedger {
         self.fulcrum_turn_active.remove(thread_id)
     }
 
-    /// Has the harness's own row for an input tool's call left out, since
-    /// Lever records the act itself.
     pub(super) fn suppress_image_act(&mut self, target: &ShareActTarget<'_>, image: bool) -> bool {
         if !image && self.suppressed_image_acts.is_empty() {
             return false;
@@ -233,6 +231,8 @@ impl ShareLedger {
         true
     }
 
+    /// Has the harness's own row for an input tool's call left out, since
+    /// Lever records the act itself.
     pub(super) fn suppress_input_act(&mut self, call: (String, String)) -> bool {
         self.suppressed_input_act_calls.insert(call)
     }
