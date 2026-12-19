@@ -1612,7 +1612,10 @@ class CachedBuildTimes(unittest.TestCase):
 
 class FormalVerification(unittest.TestCase):
     def test_discovery_finds_verified_crates_and_ignores_comments(self):
-        self.assertEqual(verify.discover_verified_packages(REPO_ROOT), {'crowbar-protocol': 'Cargo.toml'})
+        self.assertEqual(verify.discover_verified_packages(REPO_ROOT), {
+            'crowbar-markup': 'Cargo.toml',
+            'crowbar-protocol': 'Cargo.toml',
+        })
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a", "b"]\n')
