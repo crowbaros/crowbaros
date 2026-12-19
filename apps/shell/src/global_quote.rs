@@ -206,13 +206,23 @@ impl Render for GlobalQuotePopover {
         let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
         let menu_open = self.picker.is_some();
         let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
+        let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
+        let (thumb_w, thumb_h) = if self.images.len() == 1 {
+            (width - 26., (max_card_h - 364.).clamp(72., 144.))
+        } else {
+            (76., 56.)
+        };
+        let columns = ((width - 20.) / (thumb_w + 6.)).floor().max(1.) as usize;
+        let rows = self.images.len().div_ceil(columns);
         let est_height = if menu_open {
             490.
         } else {
-            POPOVER_EST_HEIGHT + if has_images { 68. } else { 0. } + if has_preview { 86. } else { 0. }
+            POPOVER_EST_HEIGHT
+                + rows as f32 * (thumb_h + 6.)
+                + if has_preview { 86. } else { 0. }
+                + if self.snapshot.is_some() { 38. } else { 0. }
         }
         .min(max_card_h);
-        let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
         let (left, top) = place_popover(
             self.pointer,
             (viewport.width.into(), viewport.height.into()),
@@ -235,8 +245,8 @@ impl Render for GlobalQuotePopover {
                         img_item.staged.height
                     ))
                     .relative()
-                    .w(px(76.))
-                    .h(px(56.))
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
                     .rounded(px(6.))
                     .overflow_hidden()
                     .border_1()
@@ -251,7 +261,7 @@ impl Render for GlobalQuotePopover {
                             .absolute()
                             .top(px(3.))
                             .right(px(3.))
-                            .size(px(16.))
+                            .size(px(22.))
                             .rounded_full()
                             .bg(rgba(0x0000_00b0))
                             .flex()
