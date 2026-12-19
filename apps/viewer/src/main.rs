@@ -6,6 +6,7 @@ mod handoff;
 mod image_document;
 mod markup;
 mod media;
+mod media_view;
 mod media_worker;
 mod modern;
 mod mpv_ffi;
@@ -47,6 +48,8 @@ actions!(
         MarkUp,
         AskArea,
         SaveCopy,
+        PlayPause,
+        FrameTheme,
         Quit,
         ZoomIn,
         ZoomOut,

@@ -142,6 +142,7 @@ impl Render for Viewer {
         }
         let p = self.palette;
         let has = self.document.is_some();
+        let playing_media = matches!(self.document, Some(Document::Media(_)));
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
         let title = self
             .path
@@ -153,7 +154,9 @@ impl Render for Viewer {
         } else {
             w.set_window_title("Viewer");
         }
-        let content: AnyElement = if let Some(comparison) = self.comparison() {
+        let content: AnyElement = if let Some(Document::Media(media)) = &self.document {
+            media_view::surface(self, media, w, cx)
+        } else if let Some(comparison) = self.comparison() {
             comparison
         } else if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
@@ -991,6 +994,12 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(|s, _: &PlayPause, _, cx| media_view::toggle(s, cx)))
+            .on_action(cx.listener(|s, _: &FrameTheme, w, cx| {
+                if matches!(s.document, Some(Document::Media(_))) {
+                    s.save_picture(true, w, cx);
+                }
+            }))
             .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
             .on_action(cx.listener(|s, _: &PreviousFile, _, cx| s.step_file(false, cx)))
             .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))
@@ -1059,7 +1068,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &ToggleChrome, w, cx| s.toggle_chrome(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
             .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))
-            .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| s.toggle_playback(cx)))
+            .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| {
+                if matches!(s.document, Some(Document::Media(_))) {
+                    media_view::toggle(s, cx);
+                } else {
+                    s.toggle_playback(cx);
+                }
+            }))
             .on_action(cx.listener(|s, _: &NextFrame, _, cx| s.step_frame(true, cx)))
             .on_action(cx.listener(|s, _: &PreviousFrame, _, cx| s.step_frame(false, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
@@ -1087,7 +1102,13 @@ impl Render for Viewer {
                     )
                     .when(has, |bar| {
                         bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
-                            .trailing(self.toolbar(pdf, w))
+                            .trailing(if playing_media {
+                                self.button("media-info", "Media tools", Inspector, true, w)
+                                    .aria_keyshortcuts("Control+I")
+                                    .into_any_element()
+                            } else {
+                                self.toolbar(pdf, w).into_any_element()
+                            })
                     }),
                 )
             });
@@ -1225,7 +1246,10 @@ impl Render for Viewer {
                             )
                         })
                         .when(has && !self.fill.active, |footer| {
-                            let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
+                            let ready = (self.visible_raster().is_some()
+                                || matches!(&self.document, Some(Document::Media(media)) if media.frame().is_some()))
+                                && !self.busy
+                                && self.prompt.is_none();
                             footer
                                 .child(
                                     self.button("mark-up", "Mark up", MarkUp, ready, w)
@@ -1288,7 +1312,7 @@ impl Render for Viewer {
                                 .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
                                 .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
                         })
-                        .when(has, |footer| {
+                        .when(has && !playing_media, |footer| {
                             footer.child(
                                 div()
                                     .font(p.mono.font())

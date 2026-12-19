@@ -206,7 +206,7 @@ impl Player {
                     match (event.key, prop.format) {
                         (POSITION, DOUBLE) => {
                             let time = unsafe { *prop.data.cast::<f64>() };
-                            state.position = crate::media_worker::seconds(time).map(|_| time);
+                            state.position = crate::media_worker::milliseconds(time).map(|_| time);
                         }
                         (PAUSED, FLAG) => state.paused = unsafe { *prop.data.cast::<c_int>() != 0 },
                         (END, FLAG) => state.ended = unsafe { *prop.data.cast::<c_int>() != 0 },

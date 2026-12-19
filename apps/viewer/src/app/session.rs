@@ -30,9 +30,6 @@ impl Loaded {
         scale_factor: f32,
         motion: fn() -> bool,
     ) -> Result<Self, String> {
-        if matches!(browser::kind(path), browser::Kind::Audio | browser::Kind::Video) {
-            return Err("Media playback is unavailable in this build.".into());
-        }
         let watch = watch::Subscription::new(path).ok();
         let target = FileTarget::inspect(path).ok();
         let (document, raster, page, text, pdf, playback) = if is_pdf(path) {
@@ -100,6 +97,7 @@ pub(super) struct Outcome(
     pub(super) Collection,
     pub(super) Option<Result<Loaded, String>>,
     pub(super) String,
+    pub(super) Option<PathBuf>,
 );
 impl Request {
     pub(super) fn run(self, width: f32, scale_factor: f32, motion: fn() -> bool) -> Result<Outcome, String> {
@@ -108,9 +106,17 @@ impl Request {
             Request::Select(items, status) => (items, 0, 0, status),
             Request::Reload(items, page, turns) => (items, page, turns, String::new()),
         };
-        let loaded = collection
+        let media = collection
             .current
-            .map(|index| Loaded::read(&collection.paths[index], page, turns, width, scale_factor, motion));
-        Ok(Outcome(collection, loaded, status))
+            .and_then(|index| media::is_media(&collection.paths[index]).then(|| collection.paths[index].clone()));
+        let loaded = media
+            .is_none()
+            .then(|| {
+                collection
+                    .current
+                    .map(|index| Loaded::read(&collection.paths[index], page, turns, width, scale_factor, motion))
+            })
+            .flatten();
+        Ok(Outcome(collection, loaded, status, media))
     }
 }

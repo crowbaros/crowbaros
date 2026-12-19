@@ -136,10 +136,14 @@ impl Viewer {
         match self.document.as_ref()? {
             Document::Pdf(_) => self.pages.get(&self.page),
             Document::Image(..) => self.raster.as_ref(),
+            Document::Media(_) => None,
         }
     }
 
     fn visual_source(&self) -> Result<QuoteRequest, String> {
+        if let Some(Document::Media(media)) = &self.document {
+            return media.request(self.path.as_deref());
+        }
         let page = matches!(self.document, Some(Document::Pdf(_))).then_some(self.page as u32 + 1);
         quote::document("com.crowbaros.Viewer", self.path.as_deref(), None, page)
     }
@@ -153,6 +157,12 @@ impl Viewer {
 
     fn quote_visible(&mut self, cx: &mut Context<Self>) {
         let request = self.quote(cx);
+        if let Some(Document::Media(media)) = &self.document
+            && let Ok(request) = request
+        {
+            media.offer(request, cx);
+            return;
+        }
         let selected_text = self.page_text_range().is_some() || self.panel_selection(cx).is_some();
         let failed = |s: &mut Self, error| s.status = error;
         match (request, self.markup.as_ref(), self.visible_raster().cloned()) {
@@ -183,7 +193,18 @@ impl Viewer {
         if self.busy || self.prompt.is_some() || self.markup.is_some() {
             return;
         }
-        let Some(raster) = self.visible_raster().cloned() else {
+        let frame = if let Some(Document::Media(media)) = &self.document {
+            if let Err(error) = media.freeze() {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+            media.frame()
+        } else {
+            None
+        };
+        let raster = self.visible_raster().cloned();
+        if raster.is_none() && frame.is_none() {
             self.status = "Wait for the picture or page to load.".into();
             cx.notify();
             return;
@@ -193,9 +214,15 @@ impl Viewer {
         }
         let request = self.visual_source();
         self.busy = true;
-        let task = cx
-            .background_executor()
-            .spawn(async move { Markup::new(raster, request?, lasso) });
+        let task = cx.background_executor().spawn(async move {
+            let raster = if let Some(frame) = frame {
+                let pixels = frame.pixels()?;
+                Raster::new(pixels.width(), pixels.height(), pixels.into_raw()).ok_or("Invalid video frame.")?
+            } else {
+                raster.ok_or("No visible image.")?
+            };
+            Markup::new(raster, request?, lasso)
+        });
         cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |s, w, cx| {
@@ -352,8 +379,10 @@ impl Viewer {
         }
         let Some(path) = self.path.as_ref() else { return };
         let Some(dir) = path.parent() else { return };
-        let Some(raster) = self.visible_raster().cloned() else {
-            return;
+        let raster = self.visible_raster().cloned();
+        let frame = match &self.document {
+            Some(Document::Media(media)) => media.frame(),
+            _ => None,
         };
         if self
             .markup
@@ -369,8 +398,15 @@ impl Viewer {
             }
             picture
         });
+        if raster.is_none() && frame.is_none() {
+            return;
+        }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Picture");
-        let name = format!("{stem}-edited.png");
+        let name = if frame.is_some() {
+            format!("{stem}-frame.png")
+        } else {
+            format!("{stem}-edited.png")
+        };
         let picker = cx.prompt_for_new_path(dir, Some(&name));
         self.busy = true;
         cx.notify();
@@ -381,7 +417,11 @@ impl Viewer {
                         .spawn(async move {
                             let pixels = match picture {
                                 Some(picture) => picture.render().map_err(|e| e.to_string())?,
-                                None => Arc::new(raster.pixels()?),
+                                None => Arc::new(if let Some(frame) = frame {
+                                    frame.pixels()?
+                                } else {
+                                    raster.ok_or("No picture.")?.pixels()?
+                                }),
                             };
                             let saved = save_copy(&path, &pixels)?;
                             if theme {

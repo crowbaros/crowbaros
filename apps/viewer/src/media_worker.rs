@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-use crate::{image_document, worker};
+use crate::{child, image_document};
 use serde::Deserialize;
-use std::{fs::File, io::Cursor, os::fd::AsRawFd, path::Path, process::Command, sync::atomic::AtomicBool};
+use std::{
+    ffi::OsString, fs::File, io::Cursor, os::fd::AsRawFd, path::Path, process::Command, sync::atomic::AtomicBool,
+    time::Duration,
+};
 
 const FORMATS: &str = "mov,matroska,avi,mpeg,mpegts,asf,ogg,flac,wav,aac,mp3,opus,aiff";
 const INPUT: &str = "/proc/self/fd/0";
@@ -66,13 +69,13 @@ pub(crate) struct Tags {
     pub(crate) title: Option<String>,
 }
 
-pub(crate) fn seconds(value: f64) -> Option<u64> {
+pub(crate) fn milliseconds(value: f64) -> Option<u64> {
     (value.is_finite() && (0.0..=9_000_000_000.0).contains(&value)).then(|| (value * 1000.).round() as u64)
 }
 
 impl Info {
     pub(crate) fn duration(&self) -> Option<u64> {
-        seconds(self.format.duration.as_ref()?.parse().ok()?).filter(|&ms| ms > 0)
+        milliseconds(self.format.duration.as_ref()?.parse().ok()?).filter(|&ms| ms > 0)
     }
 
     pub(crate) fn video(&self) -> Option<&Stream> {
@@ -115,7 +118,7 @@ impl Info {
             }
         }
         info.chapters.retain(|c| {
-            let time = |s: &str| s.parse().ok().and_then(seconds);
+            let time = |s: &str| s.parse().ok().and_then(milliseconds);
             matches!((time(&c.start_time),time(&c.end_time)),(Some(start),Some(end)) if end >= start)
         });
         Ok(info)
@@ -139,6 +142,30 @@ fn input(command: &mut Command, file: &File) -> Result<(), String> {
     Ok(())
 }
 
+fn run_command(command: Command, file: &File, limit: u64, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let args = command.get_args().map(OsString::from).collect::<Vec<_>>();
+    let limits = child::Limits {
+        memory: 1 << 30,
+        cpu_seconds: 10,
+        output: limit,
+        wall: Duration::from_secs(12),
+    };
+    child::run_bounded_with_input(&program, &args, limits, Some(file), cancelled).map_err(|failure| match failure {
+        child::Failure::Start(error) => format!("Cannot start {program}: {error}"),
+        child::Failure::Exit => format!("{program} could not read the file within its limits."),
+        child::Failure::Timeout => {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                "Reading stopped.".into()
+            } else {
+                format!("{program} took too long. Try a smaller file.")
+            }
+        }
+        child::Failure::TooLarge => format!("{program} exceeded the output limit."),
+        child::Failure::Wait(error) | child::Failure::Io(error) => format!("Cannot read {program}: {error}"),
+    })
+}
+
 impl Source {
     pub(crate) fn open(path: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
         let (file, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_INPUT))
@@ -148,7 +175,7 @@ impl Source {
         command.args(["-of","json","-show_entries",
             "format=format_name,duration:stream=index,codec_name,codec_type,width,height:stream_disposition=attached_pic,default:stream_side_data=rotation:chapter=start_time,end_time:chapter_tags=title",
             "-i",INPUT]);
-        let info = Info::parse(&worker::run(command, 2 << 20, cancelled)?)?;
+        let info = Info::parse(&run_command(command, &file, 2 << 20, cancelled)?)?;
         Ok(Self { file, info })
     }
 
@@ -174,7 +201,7 @@ impl Source {
 
     fn extract(&self, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
-        seconds(at).ok_or("Invalid frame time.")?;
+        milliseconds(at).ok_or("Invalid frame time.")?;
         let mut command = Command::new("ffmpeg");
         input(&mut command, &self.file)?;
         command.args([
@@ -196,7 +223,12 @@ impl Source {
             command.args(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
         }
         command.args(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
-        let png = worker::run(command, if preview { 128 << 10 } else { MAX_FRAME }, cancelled)?;
+        let png = run_command(
+            command,
+            &self.file,
+            if preview { 128 << 10 } else { MAX_FRAME },
+            cancelled,
+        )?;
         if png.is_empty() {
             return Err("No video frame at this position.".into());
         }
