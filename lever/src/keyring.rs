@@ -1,11 +1,13 @@
-//! The person's keyring seam for sensitive harness environment variables.
+//! The person's keyring seam for sensitive harness environment variables and
+//! Provider API keys.
 //!
-//! Sensitive variable values live in `gnome-keyring` behind the Freedesktop
-//! Secret Service (`org.freedesktop.secrets`) on the person's session bus,
-//! never in `lever.json`, Lever's SQLite record, or its log. Lever checks
-//! whether the keyring is unlocked and which variable names are stored without
+//! Sensitive variable values and Provider API keys live in `gnome-keyring`
+//! behind the Freedesktop Secret Service (`org.freedesktop.secrets`) on the
+//! person's session bus, never in `lever.json`, Lever's SQLite record, or its
+//! log. Each kind of entry has its own attribute namespace. Lever checks
+//! whether the keyring is unlocked and which entries are stored without
 //! reading any values, and reads values only at the moment it starts a harness
-//! process.
+//! process or calls a Provider.
 //!
 //! Nothing in [`SecretServiceKeyring`] or [`KeyringSignal`] runs in host unit
 //! tests: tests inject [`MemoryKeyring`] / [`LockedKeyring`] without a bus, and
@@ -50,6 +52,9 @@ pub const ATTR_OWNER_KEY: &str = "crowbaros";
 pub const ATTR_OWNER_VAL: &str = "lever-env";
 pub const ATTR_INSTANCE_KEY: &str = "instance";
 pub const ATTR_VARIABLE_KEY: &str = "variable";
+/// Attribute value identifying Lever's Provider API key entries.
+pub const ATTR_PROVIDER_OWNER_VAL: &str = "lever-provider";
+pub const ATTR_PROVIDER_KEY: &str = "provider";
 
 /// Bounded D-Bus call timeout so a stalled daemon cannot wedge Lever.
 const DBUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -70,6 +75,15 @@ pub enum KeyringStatus {
     /// The keyring is unlocked; `set` holds the subset of requested variable
     /// names that currently have a stored secret (in the requested order).
     Unlocked { set: Vec<String> },
+}
+
+/// Non-secret status of one Provider API key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretPresence {
+    Set,
+    NotSet,
+    /// The keyring is locked, not yet created, or the session bus is unavailable.
+    Locked(String),
 }
 
 /// Failure when reading, writing, or deleting a secret in the keyring.
@@ -116,6 +130,21 @@ pub trait Keyring: Send + Sync {
 
     /// Removes every stored secret belonging to `instance_id` from the keyring.
     fn remove_instance(&self, instance_id: &str) -> Result<(), KeyringError>;
+
+    /// Checks whether `provider_id` has an API key stored under `name`,
+    /// without reading it.
+    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence;
+
+    /// Reads `provider_id`'s API key stored under `name` right before Lever
+    /// calls the Provider, or `None` when none is stored.
+    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError>;
+
+    /// Stores or replaces `provider_id`'s API key under `name`.
+    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError>;
+
+    /// Removes every API key stored for `provider_id` (idempotent if absent,
+    /// once unlocked).
+    fn remove_provider_secrets(&self, provider_id: &str) -> Result<(), KeyringError>;
 }
 
 /// Keyring implementation that always reports locked (used when no keyring is
@@ -143,6 +172,22 @@ impl Keyring for LockedKeyring {
     fn remove_instance(&self, _instance_id: &str) -> Result<(), KeyringError> {
         Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
     }
+
+    fn provider_secret_status(&self, _provider_id: &str, _name: &str) -> SecretPresence {
+        SecretPresence::Locked(KEYRING_LOCKED_DETAIL.to_string())
+    }
+
+    fn read_provider_secret(&self, _provider_id: &str, _name: &str) -> Result<Option<SecretValue>, KeyringError> {
+        Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
+    }
+
+    fn set_provider_secret(&self, _provider_id: &str, _name: &str, _value: &SecretValue) -> Result<(), KeyringError> {
+        Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
+    }
+
+    fn remove_provider_secrets(&self, _provider_id: &str) -> Result<(), KeyringError> {
+        Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()))
+    }
 }
 
 /// In-memory keyring fake for bus-free unit and integration tests.
@@ -153,11 +198,39 @@ pub struct MemoryKeyring {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Space {
+    Env,
+    Provider,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type EntryKey = (Space, String, String);
+
+#[cfg(any(test, feature = "test-support"))]
+fn entry_key(space: Space, id: &str, name: &str) -> EntryKey {
+    (space, id.to_string(), name.to_string())
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 struct MemoryKeyringState {
     locked: bool,
     fail_next: Option<KeyringError>,
-    entries: BTreeMap<(String, String), SecretValue>,
+    entries: BTreeMap<EntryKey, SecretValue>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MemoryKeyringState {
+    fn writable(&mut self) -> Result<(), KeyringError> {
+        if let Some(err) = self.fail_next.take() {
+            return Err(err);
+        }
+        if self.locked {
+            return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -191,7 +264,38 @@ impl MemoryKeyring {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
-            .insert((instance_id.to_string(), name.to_string()), SecretValue::new(value));
+            .insert(entry_key(Space::Env, instance_id, name), SecretValue::new(value));
+    }
+
+    /// Pre-populates a Provider API key even while the fake keyring is locked.
+    pub fn seed_provider(&self, provider_id: &str, name: &str, value: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .insert(entry_key(Space::Provider, provider_id, name), SecretValue::new(value));
+    }
+
+    /// The secret names stored for `provider_id`.
+    pub fn provider_keys_for(&self, provider_id: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .keys()
+            .filter(|(space, id, _)| *space == Space::Provider && id == provider_id)
+            .map(|(_, _, name)| name.clone())
+            .collect()
+    }
+
+    /// Whether any stored entry, of any kind, holds `needle` in its value.
+    pub fn holds_value(&self, needle: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .values()
+            .any(|v| v.as_str() == needle)
     }
 
     pub fn contains(&self, instance_id: &str, name: &str) -> bool {
@@ -199,7 +303,7 @@ impl MemoryKeyring {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
-            .contains_key(&(instance_id.to_string(), name.to_string()))
+            .contains_key(&entry_key(Space::Env, instance_id, name))
     }
 
     pub fn keys_for(&self, instance_id: &str) -> Vec<String> {
@@ -208,8 +312,8 @@ impl MemoryKeyring {
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .keys()
-            .filter(|(inst, _)| inst == instance_id)
-            .map(|(_, var)| var.clone())
+            .filter(|(space, inst, _)| *space == Space::Env && inst == instance_id)
+            .map(|(_, _, var)| var.clone())
             .collect()
     }
 }
@@ -223,7 +327,7 @@ impl Keyring for MemoryKeyring {
         }
         let set = names
             .iter()
-            .filter(|name| state.entries.contains_key(&(instance_id.to_string(), (*name).clone())))
+            .filter(|name| state.entries.contains_key(&entry_key(Space::Env, instance_id, name)))
             .cloned()
             .collect();
         KeyringStatus::Unlocked { set }
@@ -239,7 +343,7 @@ impl Keyring for MemoryKeyring {
         }
         let mut out = Vec::new();
         for name in names {
-            if let Some(val) = state.entries.get(&(instance_id.to_string(), name.clone())) {
+            if let Some(val) = state.entries.get(&entry_key(Space::Env, instance_id, name)) {
                 out.push((name.clone(), val.clone()));
             }
         }
@@ -248,39 +352,65 @@ impl Keyring for MemoryKeyring {
 
     fn set(&self, instance_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(err) = state.fail_next.take() {
-            return Err(err);
-        }
-        if state.locked {
-            return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
-        }
+        state.writable()?;
         state
             .entries
-            .insert((instance_id.to_string(), name.to_string()), value.clone());
+            .insert(entry_key(Space::Env, instance_id, name), value.clone());
         Ok(())
     }
 
     fn remove(&self, instance_id: &str, name: &str) -> Result<(), KeyringError> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(err) = state.fail_next.take() {
-            return Err(err);
-        }
-        if state.locked {
-            return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
-        }
-        state.entries.remove(&(instance_id.to_string(), name.to_string()));
+        state.writable()?;
+        state.entries.remove(&entry_key(Space::Env, instance_id, name));
         Ok(())
     }
 
     fn remove_instance(&self, instance_id: &str) -> Result<(), KeyringError> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(err) = state.fail_next.take() {
-            return Err(err);
-        }
+        state.writable()?;
+        state
+            .entries
+            .retain(|(space, inst, _), _| *space != Space::Env || inst != instance_id);
+        Ok(())
+    }
+
+    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if state.locked {
-            return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
+            return SecretPresence::Locked(KEYRING_LOCKED_DETAIL.to_string());
         }
-        state.entries.retain(|(inst, _), _| inst != instance_id);
+        if state.entries.contains_key(&entry_key(Space::Provider, provider_id, name)) {
+            SecretPresence::Set
+        } else {
+            SecretPresence::NotSet
+        }
+    }
+
+    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError> {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.writable()?;
+        Ok(state
+            .entries
+            .get(&entry_key(Space::Provider, provider_id, name))
+            .cloned())
+    }
+
+    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.writable()?;
+        state
+            .entries
+            .insert(entry_key(Space::Provider, provider_id, name), value.clone());
+        Ok(())
+    }
+
+    fn remove_provider_secrets(&self, provider_id: &str) -> Result<(), KeyringError> {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.writable()?;
+        state
+            .entries
+            .retain(|(space, id, _), _| *space != Space::Provider || id != provider_id);
         Ok(())
     }
 }
@@ -361,14 +491,49 @@ fn classify_dbus_error(context: &str, err: &str) -> KeyringError {
     KeyringError::Failed(format!("Keyring {context} failed: {err}"))
 }
 
-fn item_attributes<'a>(instance_id: &'a str, name: Option<&'a str>) -> HashMap<&'a str, &'a str> {
-    let mut attrs = HashMap::with_capacity(3);
-    attrs.insert(ATTR_OWNER_KEY, ATTR_OWNER_VAL);
-    attrs.insert(ATTR_INSTANCE_KEY, instance_id);
-    if let Some(var) = name {
-        attrs.insert(ATTR_VARIABLE_KEY, var);
+/// Which entries an operation reaches: one harness instance's sensitive
+/// variables or one Provider's API keys.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    owner: &'static str,
+    key: &'static str,
+    id: &'a str,
+}
+
+impl<'a> Scope<'a> {
+    const fn instance(id: &'a str) -> Self {
+        Self {
+            owner: ATTR_OWNER_VAL,
+            key: ATTR_INSTANCE_KEY,
+            id,
+        }
     }
-    attrs
+
+    const fn provider(id: &'a str) -> Self {
+        Self {
+            owner: ATTR_PROVIDER_OWNER_VAL,
+            key: ATTR_PROVIDER_KEY,
+            id,
+        }
+    }
+
+    fn attributes(self, name: Option<&'a str>) -> HashMap<&'a str, &'a str> {
+        let mut attrs = HashMap::with_capacity(3);
+        attrs.insert(ATTR_OWNER_KEY, self.owner);
+        attrs.insert(self.key, self.id);
+        if let Some(var) = name {
+            attrs.insert(ATTR_VARIABLE_KEY, var);
+        }
+        attrs
+    }
+
+    fn label(self, name: &str) -> String {
+        if self.owner == ATTR_PROVIDER_OWNER_VAL {
+            format!("CrowbarOS Provider {}: {name}", self.id)
+        } else {
+            format!("CrowbarOS harness {}: {name}", self.id)
+        }
+    }
 }
 
 /// RAII guard closing a Secret Service session on drop.
@@ -492,8 +657,8 @@ impl SecretServiceKeyring {
     }
 }
 
-impl Keyring for SecretServiceKeyring {
-    fn status(&self, instance_id: &str, names: &[String]) -> KeyringStatus {
+impl SecretServiceKeyring {
+    fn status_in(&self, scope: Scope<'_>, names: &[String]) -> KeyringStatus {
         let conn = match self.connect() {
             Ok(c) => c,
             Err(e) => return KeyringStatus::Locked(e.message().to_string()),
@@ -505,7 +670,7 @@ impl Keyring for SecretServiceKeyring {
         if names.is_empty() {
             return KeyringStatus::Unlocked { set: Vec::new() };
         }
-        let attrs = item_attributes(instance_id, None);
+        let attrs = scope.attributes(None);
         let items = match self.search_items(&conn, &collection, &attrs) {
             Ok(items) => items,
             Err(e) => return KeyringStatus::Locked(e.message().to_string()),
@@ -551,7 +716,7 @@ impl Keyring for SecretServiceKeyring {
         KeyringStatus::Unlocked { set }
     }
 
-    fn read_env(&self, instance_id: &str, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
+    fn read_in(&self, scope: Scope<'_>, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
         if names.is_empty() {
             return Ok(Vec::new());
         }
@@ -560,7 +725,7 @@ impl Keyring for SecretServiceKeyring {
         let session = self.open_plain_session(&conn)?;
         let mut out = Vec::new();
         for name in names {
-            let attrs = item_attributes(instance_id, Some(name));
+            let attrs = scope.attributes(Some(name));
             let items = self.search_items(&conn, &collection, &attrs)?;
             let Some(item) = items.first() else {
                 continue;
@@ -585,12 +750,12 @@ impl Keyring for SecretServiceKeyring {
         Ok(out)
     }
 
-    fn set(&self, instance_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
+    fn set_in(&self, scope: Scope<'_>, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
         let conn = self.connect()?;
         let collection = self.unlocked_collection(&conn)?;
         let session = self.open_plain_session(&conn)?;
-        let attrs = item_attributes(instance_id, Some(name));
-        let label = format!("CrowbarOS harness {instance_id}: {name}");
+        let attrs = scope.attributes(Some(name));
+        let label = scope.label(name);
         let mut props: HashMap<&str, Value<'_>> = HashMap::with_capacity(2);
         props.insert("org.freedesktop.Secret.Item.Label", Value::from(label.as_str()));
         props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));
@@ -615,20 +780,57 @@ impl Keyring for SecretServiceKeyring {
         Ok(())
     }
 
-    fn remove(&self, instance_id: &str, name: &str) -> Result<(), KeyringError> {
+    fn remove_in(&self, scope: Scope<'_>, name: Option<&str>) -> Result<(), KeyringError> {
         let conn = self.connect()?;
         let collection = self.unlocked_collection(&conn)?;
-        let attrs = item_attributes(instance_id, Some(name));
+        let attrs = scope.attributes(name);
         let items = self.search_items(&conn, &collection, &attrs)?;
         self.delete_items(&conn, &items)
     }
+}
+
+impl Keyring for SecretServiceKeyring {
+    fn status(&self, instance_id: &str, names: &[String]) -> KeyringStatus {
+        self.status_in(Scope::instance(instance_id), names)
+    }
+
+    fn read_env(&self, instance_id: &str, names: &[String]) -> Result<Vec<(String, SecretValue)>, KeyringError> {
+        self.read_in(Scope::instance(instance_id), names)
+    }
+
+    fn set(&self, instance_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
+        self.set_in(Scope::instance(instance_id), name, value)
+    }
+
+    fn remove(&self, instance_id: &str, name: &str) -> Result<(), KeyringError> {
+        self.remove_in(Scope::instance(instance_id), Some(name))
+    }
 
     fn remove_instance(&self, instance_id: &str) -> Result<(), KeyringError> {
-        let conn = self.connect()?;
-        let collection = self.unlocked_collection(&conn)?;
-        let attrs = item_attributes(instance_id, None);
-        let items = self.search_items(&conn, &collection, &attrs)?;
-        self.delete_items(&conn, &items)
+        self.remove_in(Scope::instance(instance_id), None)
+    }
+
+    fn provider_secret_status(&self, provider_id: &str, name: &str) -> SecretPresence {
+        match self.status_in(Scope::provider(provider_id), &[name.to_string()]) {
+            KeyringStatus::Locked(detail) => SecretPresence::Locked(detail),
+            KeyringStatus::Unlocked { set } if set.iter().any(|n| n == name) => SecretPresence::Set,
+            KeyringStatus::Unlocked { .. } => SecretPresence::NotSet,
+        }
+    }
+
+    fn read_provider_secret(&self, provider_id: &str, name: &str) -> Result<Option<SecretValue>, KeyringError> {
+        Ok(self
+            .read_in(Scope::provider(provider_id), &[name.to_string()])?
+            .into_iter()
+            .find_map(|(n, value)| (n == name).then_some(value)))
+    }
+
+    fn set_provider_secret(&self, provider_id: &str, name: &str, value: &SecretValue) -> Result<(), KeyringError> {
+        self.set_in(Scope::provider(provider_id), name, value)
+    }
+
+    fn remove_provider_secrets(&self, provider_id: &str) -> Result<(), KeyringError> {
+        self.remove_in(Scope::provider(provider_id), None)
     }
 }
 

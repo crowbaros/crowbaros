@@ -362,6 +362,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Models(_)
         | Event::FreeModels { .. }
         | Event::Instances(_)
+        | Event::CapabilityStatus(_)
         | Event::Closed { .. }
         | Event::Unknown => None,
     }

@@ -1,8 +1,8 @@
 //! Lever's harness-instance settings file (`~/.config/crowbaros/lever.json`)
 //! and live `inotify` watcher.
 //!
-//! Holds the configured harness instances and the start for new threads, and
-//! nothing secret. With no file on disk Lever behaves as on a fresh install:
+//! Holds the configured harness instances, the start for new threads, the
+//! direct Providers and the Capability slots, and nothing secret. With no file on disk Lever behaves as on a fresh install:
 //! OpenCode on and the other built-ins off. A file that
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
@@ -14,8 +14,9 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    DelegationSettings, HarnessInstanceConfig, HarnessKind, NewThreadStart, ProjectDelegation, SETTINGS_FILE_NAME,
-    STARTING_MODES, SecretValue, TitleModel, expand_tilde,
+    CapabilitySettings, CapabilityTarget, DelegationSettings, HarnessInstanceConfig, HarnessKind, MAX_PROVIDER_MODELS,
+    MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME,
+    STARTING_MODES, SecretValue, TitleModel, check_base_url, expand_tilde, is_valid_model_id, is_valid_secret_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -26,8 +27,9 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 const BASIC_SETTINGS_VERSION: u32 = 1;
+const PROJECT_SETTINGS_VERSION: u32 = 2;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -169,6 +171,10 @@ pub struct LeverSettings {
     pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_delegation: Vec<ProjectDelegation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
+    #[serde(default, skip_serializing_if = "CapabilitySettings::is_default")]
+    pub capabilities: CapabilitySettings,
 }
 
 impl Default for LeverSettings {
@@ -180,16 +186,38 @@ impl Default for LeverSettings {
             titles: TitleModel::default(),
             delegation: DelegationSettings::default(),
             project_delegation: Vec::new(),
+            providers: Vec::new(),
+            capabilities: CapabilitySettings::default(),
         }
     }
 }
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if self.project_delegation.is_empty() {
-            BASIC_SETTINGS_VERSION
-        } else {
+        if !self.providers.is_empty() || !self.capabilities.is_default() {
             SETTINGS_VERSION
+        } else if !self.project_delegation.is_empty() {
+            PROJECT_SETTINGS_VERSION
+        } else {
+            BASIC_SETTINGS_VERSION
+        }
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// Points every Capability slot that names a Provider or Harness
+    /// instance no longer configured back to Automatic.
+    pub fn forget_missing_targets(&mut self) {
+        let providers: HashSet<String> = self.providers.iter().map(|p| p.id.clone()).collect();
+        let instances: HashSet<String> = self.instances.iter().map(|i| i.id.clone()).collect();
+        for slot in self.capabilities.slots_mut() {
+            let gone = slot.provider().is_some_and(|id| !providers.contains(id))
+                || slot.instance().is_some_and(|id| !instances.contains(id));
+            if gone {
+                *slot = CapabilityTarget::Auto;
+            }
         }
     }
 
@@ -396,13 +424,114 @@ pub(crate) fn validate_projects(projects: &[ProjectDelegation]) -> Result<(), St
     Ok(())
 }
 
+/// Validates one Provider configuration.
+pub fn validate_provider(provider: &ProviderConfig) -> Result<(), String> {
+    if !is_valid_instance_id(&provider.id) {
+        return Err(format!(
+            "Invalid Provider ID {:?}: use 1-64 letters, digits, '-' or '_', starting with a letter or digit.",
+            provider.id
+        ));
+    }
+    let name = provider.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_PROVIDER_NAME_CHARS || has_control(&provider.name) {
+        return Err(format!(
+            "Invalid name for Provider '{}': expected 1-{MAX_PROVIDER_NAME_CHARS} printable characters.",
+            provider.id
+        ));
+    }
+    if let Some(raw) = provider.base_url.as_deref() {
+        let url = check_base_url(raw).map_err(|e| format!("Invalid base URL for Provider '{}': {e}", provider.id))?;
+        if url.is_insecure() && !provider.allow_insecure_http {
+            return Err(format!(
+                "Provider '{}' uses plain HTTP to another machine. Use HTTPS, or allow plain HTTP for this Provider.",
+                provider.id
+            ));
+        }
+    }
+    if let Some(secret) = provider.api_key_secret.as_deref()
+        && !is_valid_secret_name(secret)
+    {
+        return Err(format!(
+            "Invalid API key secret name {secret:?} for Provider '{}': use 1-128 letters, digits, '_', '-' or '.'.",
+            provider.id
+        ));
+    }
+    if provider.models.len() > MAX_PROVIDER_MODELS {
+        return Err(format!(
+            "Provider '{}' lists more than {MAX_PROVIDER_MODELS} Models.",
+            provider.id
+        ));
+    }
+    let mut models = HashSet::new();
+    for model in provider.default_model.iter().chain(&provider.models) {
+        if !is_valid_model_id(model) {
+            return Err(format!("Invalid Model ID {model:?} for Provider '{}'.", provider.id));
+        }
+    }
+    for model in &provider.models {
+        if !models.insert(model.as_str()) {
+            return Err(format!("Provider '{}' lists Model '{model}' twice.", provider.id));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the configured Providers and Capability slots against the
+/// harness instances they may name.
+pub fn validate_capabilities(
+    providers: &[ProviderConfig],
+    capabilities: &CapabilitySettings,
+    instances: &[HarnessInstanceConfig],
+) -> Result<(), String> {
+    if providers.len() > MAX_PROVIDERS {
+        return Err(format!("Configure up to {MAX_PROVIDERS} Providers."));
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for provider in providers {
+        validate_provider(provider)?;
+        if !ids.insert(provider.id.as_str()) {
+            return Err(format!("Duplicate Provider ID '{}'.", provider.id));
+        }
+        if !names.insert(provider.name.trim().to_lowercase()) {
+            return Err(format!("Duplicate Provider name '{}'.", provider.name.trim()));
+        }
+    }
+    for (slot, target) in capabilities.slots() {
+        match target {
+            CapabilityTarget::Auto | CapabilityTarget::Off => {}
+            CapabilityTarget::Provider { provider, model } => {
+                if !ids.contains(provider.as_str()) {
+                    return Err(format!("Capability {slot} names Provider '{provider}', which is not configured."));
+                }
+                if let Some(model) = model.as_deref()
+                    && !is_valid_model_id(model)
+                {
+                    return Err(format!("Invalid Model ID {model:?} for capability {slot}."));
+                }
+            }
+            CapabilityTarget::Harness { instance } => {
+                if !instances.iter().any(|i| &i.id == instance) {
+                    return Err(format!(
+                        "Capability {slot} names harness instance '{instance}', which is not configured."
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
-    if !matches!(settings.version, BASIC_SETTINGS_VERSION | SETTINGS_VERSION) {
+    if !matches!(
+        settings.version,
+        BASIC_SETTINGS_VERSION | PROJECT_SETTINGS_VERSION | SETTINGS_VERSION
+    ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
     }
     if settings.version != settings.file_version() {
-        return Err("Use settings version 2 with project delegation limits and version 1 without them.".into());
+        return Err("Use settings version 3 with Providers or Capability choices, version 2 with project delegation limits, and version 1 with neither.".into());
     }
     let mut ids = HashSet::new();
     let mut builtins = HashSet::new();
@@ -440,6 +569,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     {
         return Err("Choose configured harness instances for project delegation.".into());
     }
+    validate_capabilities(&settings.providers, &settings.capabilities, &settings.instances)?;
     Ok(())
 }
 

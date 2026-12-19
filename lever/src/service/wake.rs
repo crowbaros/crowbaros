@@ -22,6 +22,7 @@ impl Service {
             }
         }
         effects.broadcasts.extend(self.take_deferred_broadcasts());
+        effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects.extend(answered);
         effects
     }

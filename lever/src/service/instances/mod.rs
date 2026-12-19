@@ -4,6 +4,7 @@
 
 mod ops;
 mod projects;
+mod providers;
 
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
@@ -20,7 +21,8 @@ use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
+    CapabilityStatus, ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, ProviderKeyStatus,
+    Reply as WireReply, SecretValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
@@ -61,6 +63,11 @@ pub(super) struct InstanceCoordinator {
     /// Cached per-instance continuation keys refreshed whenever settings load
     /// or change so hot-path ownership checks avoid filesystem syscalls.
     continuation_keys: HashMap<String, String>,
+    /// What Lever last read of each Provider's keyring entry, until the
+    /// keyring or that Provider changes.
+    provider_keys: HashMap<String, ProviderKeyStatus>,
+    /// The `capability-status` Lever last sent watchers.
+    last_capabilities: Option<CapabilityStatus>,
 }
 
 fn compute_continuation_keys(settings: &LeverSettings) -> HashMap<String, String> {
@@ -132,6 +139,8 @@ impl InstanceCoordinator {
             dynamic_discovery,
             skills_sync: None,
             continuation_keys,
+            provider_keys: HashMap::new(),
+            last_capabilities: None,
         }
     }
 
@@ -381,7 +390,10 @@ impl Service {
         if let Some(sig) = self.instances.keyring_signal.as_ref() {
             sig.drain();
         }
-        self.refresh_keyring_instances(log)
+        self.forget_provider_keys();
+        let mut effects = self.refresh_keyring_instances(log);
+        effects.broadcasts.extend(self.capability_broadcast_if_changed());
+        effects
     }
 
     /// Notes whether the desktop is locked, and says whether it was
@@ -469,12 +481,15 @@ impl Service {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
                 let mut effects = self.apply_settings_diff(&prev, true, log);
                 effects.broadcasts.extend(self.take_deferred_broadcasts());
+                effects.broadcasts.extend(self.capability_broadcast_if_changed());
                 effects
             }
             ReloadOutcome::Error(err) => {
                 let _ = log.write(Event::Error, &format!("settings reload failed: {err}"));
+                let mut broadcasts = vec![self.instances_broadcast()];
+                broadcasts.extend(self.capability_broadcast_if_changed());
                 Effects {
-                    broadcasts: vec![self.instances_broadcast()],
+                    broadcasts,
                     replies: Vec::new(),
                 }
             }
@@ -669,6 +684,19 @@ impl Service {
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();
 
+        if clean_removed_secrets {
+            for old in prev.providers.iter().filter(|old| old.needs_secret()) {
+                let kept = next
+                    .provider(&old.id)
+                    .is_some_and(|new| new.api_key_secret == old.api_key_secret);
+                if !kept {
+                    let _ = self.instances.keyring.remove_provider_secrets(&old.id);
+                }
+            }
+        }
+        if prev.providers != next.providers {
+            self.forget_provider_keys();
+        }
         for old in &prev.instances {
             match next.instance(&old.id) {
                 None => {

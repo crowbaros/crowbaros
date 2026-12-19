@@ -289,6 +289,7 @@ impl Service {
         if next.titles.instance.as_deref() == Some(id) {
             next.titles = Default::default();
         }
+        next.forget_missing_targets();
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);
         }

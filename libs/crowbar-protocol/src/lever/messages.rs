@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::capabilities::{CapabilitySettings, CapabilityStatus, ProviderConfig};
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
@@ -485,6 +486,28 @@ pub enum ClientRequest {
     SetTitleModel {
         titles: TitleModel,
     },
+    CapabilityStatus,
+    AddProvider {
+        provider: ProviderConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<SecretValue>,
+    },
+    UpdateProvider {
+        provider: ProviderConfig,
+    },
+    RemoveProvider {
+        id: String,
+    },
+    SetProviderSecret {
+        provider: String,
+        value: SecretValue,
+    },
+    RemoveProviderSecret {
+        provider: String,
+    },
+    SetCapabilities {
+        capabilities: CapabilitySettings,
+    },
     Waits {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
@@ -731,6 +754,7 @@ pub enum Reply {
     TitleModel {
         titles: TitleModel,
     },
+    CapabilityStatus(CapabilityStatus),
     Transcript {
         thread: String,
         markdown: String,
@@ -856,6 +880,7 @@ pub enum Event {
     },
     Models(Offer),
     Instances(InstancesSnapshot),
+    CapabilityStatus(CapabilityStatus),
     FreeModels {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,

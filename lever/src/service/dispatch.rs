@@ -120,6 +120,7 @@ impl Service {
         self.peers.request_sender = None;
         self.peers.request_process = None;
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
+        outcome.broadcasts.extend(self.capability_broadcast_if_changed());
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.refresh_idle_timers();
@@ -401,6 +402,15 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::CapabilityStatus => self.handle_capability_status(),
+            ClientRequest::AddProvider { provider, api_key } => self.handle_add_provider(provider, api_key, log),
+            ClientRequest::UpdateProvider { provider } => self.handle_update_provider(provider, log),
+            ClientRequest::RemoveProvider { id } => self.handle_remove_provider(&id, log),
+            ClientRequest::SetProviderSecret { provider, value } => {
+                self.handle_set_provider_secret(&provider, value, log)
+            }
+            ClientRequest::RemoveProviderSecret { provider } => self.handle_remove_provider_secret(&provider, log),
+            ClientRequest::SetCapabilities { capabilities } => self.handle_set_capabilities(capabilities, log),
             ClientRequest::MakeProject {
                 thread,
                 name,
@@ -655,6 +665,13 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-project-start"
         | "set-delegation"
         | "set-title-model"
+        | "capability-status"
+        | "add-provider"
+        | "update-provider"
+        | "remove-provider"
+        | "set-provider-secret"
+        | "remove-provider-secret"
+        | "set-capabilities"
         | "add-instance"
         | "update-instance"
         | "instance-revision"

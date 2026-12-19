@@ -287,6 +287,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::ReviewTargets { .. }
         | WireReply::TitleModel { .. }
+        | WireReply::CapabilityStatus(_)
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
         | WireReply::ProjectUpdated { .. }
@@ -321,7 +322,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             models_chosen,
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
-        WireEvent::ProjectScript(_) => None,
+        WireEvent::ProjectScript(_) | WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects, None)),
         WireEvent::ThreadChanges {
             threads,
