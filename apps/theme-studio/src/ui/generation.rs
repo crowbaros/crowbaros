@@ -97,6 +97,10 @@ impl Workspace {
         self.running.is_some()
     }
 
+    pub(super) fn stopping(&self) -> bool {
+        self.running.as_ref().is_some_and(|run| run.after_cleanup.is_some())
+    }
+
     pub(super) fn close_after_cleanup(&mut self) -> bool {
         let Some(running) = &mut self.running else { return false };
         running.request.cancel();
@@ -274,7 +278,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
     let p = s.palette;
     let narrow = w.viewport_size().width < px(480.);
     let running = page.running();
-    let stopping = page.running.as_ref().is_some_and(|run| run.after_cleanup.is_some());
+    let stopping = page.stopping();
     let mut button = |command: Command, label: &'static str, cx: &mut Context<Studio>| {
         ControlSpec::new(
             format!("generation-{command:?}"),

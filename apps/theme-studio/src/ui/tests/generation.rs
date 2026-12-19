@@ -341,6 +341,9 @@ async fn the_last_window_waits_for_private_artwork_cleanup_even_after_escape(cx:
         thread::sleep(Duration::from_millis(5));
     }
     keys(cx, &keys_to_close);
+    cx.simulate_resize(size(px(213.), px(104.)));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Cancel").unwrap().disabled);
     cx.condition(&studio, |s, _| s.generation.is_none()).await;
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));

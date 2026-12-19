@@ -930,13 +930,17 @@ impl Studio {
             .generation
             .as_ref()
             .is_some_and(super::generation::Workspace::running);
+        let stopping = self
+            .generation
+            .as_ref()
+            .is_some_and(super::generation::Workspace::stopping);
         let cancel = if running {
             Control::Generation(super::generation::Command::Cancel)
         } else {
             Control::Compare(CompareCommand::Try)
         };
         if !(self.fullscreen.is_focused(w)
-            || (running || trying) && self.controls.get(&cancel).is_some_and(|h| h.is_focused(w)))
+            || !stopping && (running || trying) && self.controls.get(&cancel).is_some_and(|h| h.is_focused(w)))
         {
             self.compact_focus = w.focused(cx);
             self.fullscreen.focus(w, cx);
@@ -954,10 +958,14 @@ impl Studio {
                     Action::Compare(CompareCommand::Try)
                 };
                 row.child(
-                    self.control(ControlSpec::new("cancel-small-trial", cancel, "Cancel", action), w, cx)
-                        .when(trying, |button| button.aria_label("Cancel desktop preview"))
-                        .px_1()
-                        .h(px(26.)),
+                    self.control(
+                        ControlSpec::new("cancel-small-trial", cancel, "Cancel", action).enabled(!stopping),
+                        w,
+                        cx,
+                    )
+                    .when(trying, |button| button.aria_label("Cancel desktop preview"))
+                    .px_1()
+                    .h(px(26.)),
                 )
             })
             .child(
