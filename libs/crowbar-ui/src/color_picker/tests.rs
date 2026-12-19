@@ -186,7 +186,7 @@ fn lightness_and_hue_keys_restore_saturated_colors_after_gamut_clipping(cx: &mut
                 e.color = rgb;
                 e.picker.focus(w, cx);
                 cx.notify();
-            })
+            });
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("shift-up shift-down");
