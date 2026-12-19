@@ -221,18 +221,14 @@ impl ColorPicker {
         let focused = focus.is_focused(window);
         let bounds = Rc::new(Cell::new(None));
         let area = bounds.clone();
-        let paint = self.clone();
+        let picker = self.clone();
         let on_drag = listener.clone();
         let surface = canvas(
             move |bounds, _, _| area.set(Some(bounds)),
             move |bounds, (), window, _| {
-                paint
-                    .0
-                    .images
-                    .borrow_mut()
-                    .paint(part, c, targets, p.canvas, bounds, window);
+                picker.paint(part, c, targets, p.canvas, bounds, window);
                 if part == Part::Plane {
-                    paint.track_drag(on_drag, window);
+                    picker.track_drag(on_drag, window);
                 }
             },
         )

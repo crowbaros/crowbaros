@@ -238,6 +238,36 @@ fn blue_stays_selectable_beyond_the_first_edge_and_arrows_can_cross_the_gap() {
 }
 
 #[gpui::test]
+fn only_a_hue_drag_limits_the_plane_resolution_until_release_or_escape(cx: &mut TestAppContext) {
+    let (editor, cx) = fixture(cx);
+    cx.simulate_resize(size(px(810.), px(520.)));
+    cx.run_until_parked();
+    let scale = cx.update(|w, _| w.scale_factor());
+    let tree = assert_window_tree(cx);
+    let center = |name| tree.find(Role::Slider, name).unwrap().center_logical(scale).unwrap();
+    let image = |cx: &gpui::VisualTestContext| cx.read(|cx| editor.read(cx).picker.plane_for_test().unwrap());
+    let original = image(cx);
+    let plane = center("Lightness and chroma");
+    cx.simulate_mouse_down(plane, MouseButton::Left, Modifiers::none());
+    assert!(std::sync::Arc::ptr_eq(&original, &image(cx)));
+    cx.simulate_mouse_up(plane, MouseButton::Left, Modifiers::none());
+    let hue = center("Hue");
+    let preview = size(gpui::DevicePixels(320), gpui::DevicePixels(144));
+    assert_ne!(original.size(0), preview);
+    for cancel in [true, false] {
+        cx.simulate_mouse_down(hue, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(hue + point(px(45.), px(0.)), MouseButton::Left, Modifiers::none());
+        assert_eq!(image(cx).size(0), preview);
+        if cancel {
+            cx.simulate_keystrokes("escape");
+            assert_eq!(image(cx).size(0), original.size(0));
+        }
+        cx.simulate_mouse_up(hue, MouseButton::Left, Modifiers::none());
+        assert_eq!(image(cx).size(0), original.size(0));
+    }
+}
+
+#[gpui::test]
 fn the_hue_rail_preserves_lightness_and_cancels_an_interrupted_drag(cx: &mut TestAppContext) {
     let (editor, cx) = fixture(cx);
     let tree = assert_window_tree(cx);

@@ -53,13 +53,6 @@ pub(super) struct Images {
     strip: Option<Arc<RenderImage>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl super::ColorPicker {
-    pub fn plane_for_test(&self) -> Option<Arc<RenderImage>> {
-        self.0.images.borrow().plane.as_ref().map(|(_, image)| image.clone())
-    }
-}
-
 impl Images {
     fn plane(&mut self, key: PlaneKey, window: &mut Window) -> Option<Arc<RenderImage>> {
         if let Some((last, image)) = &self.plane
@@ -73,9 +66,16 @@ impl Images {
         }
         Some(next)
     }
+}
+
+impl super::ColorPicker {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn plane_for_test(&self) -> Option<Arc<RenderImage>> {
+        self.0.images.borrow().plane.as_ref().map(|(_, image)| image.clone())
+    }
 
     pub(super) fn paint(
-        &mut self,
+        &self,
         part: Part,
         selection: Selection,
         targets: ContrastTargets,
@@ -83,26 +83,32 @@ impl Images {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) {
+        let mut images = self.0.images.borrow_mut();
         let image = match part {
-            Part::Plane => self.plane(
-                PlaneKey {
-                    hue: selection.hue.to_bits(),
-                    width: (f32::from(bounds.size.width) * window.scale_factor())
-                        .round()
-                        .clamp(2., 720.) as u16,
-                    height: (f32::from(bounds.size.height) * window.scale_factor())
-                        .round()
-                        .clamp(2., 320.) as u16,
-                    canvas,
-                    targets,
-                },
-                window,
-            ),
+            Part::Plane => {
+                let limit = if self.0.drag.get().is_some_and(|drag| drag.part == Part::Hue) {
+                    size(320., 144.)
+                } else {
+                    size(720., 320.)
+                };
+                let pixels =
+                    |axis: Pixels, max| (f32::from(axis) * window.scale_factor()).round().clamp(2., max) as u16;
+                images.plane(
+                    PlaneKey {
+                        hue: selection.hue.to_bits(),
+                        width: pixels(bounds.size.width, limit.width),
+                        height: pixels(bounds.size.height, limit.height),
+                        canvas,
+                        targets,
+                    },
+                    window,
+                )
+            }
             Part::Hue => {
-                if self.strip.is_none() {
-                    self.strip = hue_strip();
+                if images.strip.is_none() {
+                    images.strip = hue_strip();
                 }
-                self.strip.clone()
+                images.strip.clone()
             }
         };
         if let Some(image) = image {
