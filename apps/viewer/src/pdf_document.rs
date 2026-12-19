@@ -1392,6 +1392,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn finding_a_corner_at_high_zoom_reveals_its_words_even_when_the_next_layout_is_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let file = fixture_corner_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(980.), gpui::px(620.)));
+        win.run_until_parked();
+        for _ in 0..7 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.simulate_keystrokes("ctrl-f");
+        win.simulate_input("RightBottom");
+        win.simulate_keystrokes("enter");
+        for (step, page) in [("", 0), ("f3", 1), ("shift-f3", 0)] {
+            if !step.is_empty() {
+                win.update(|_, cx| view.update(cx, |s, _| s.page_layouts.remove(&page)));
+                win.simulate_keystrokes(step);
+            }
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.page, page);
+                let layout = &s.page_layouts[&page];
+                let rect = layout.search_highlights("RightBottom")[0].rects[0];
+                let (x, y, w, h) = rect.normalized(layout.width, layout.height).unwrap();
+                let visible =
+                    crate::view_model::visible_page_norm_rect(page, s.pdf_page_aspect(page), s.pdf_viewport()).unwrap();
+                assert!(
+                    visible.0 <= x && visible.1 <= y && x + w <= visible.2 && y + h <= visible.3,
+                    "page {page} match {:?} viewport {visible:?}",
+                    (x, y, w, h)
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn zoomed_300_percent_pdf_reaches_all_four_edges_keeps_tiles_selection_and_outline_aligned(
         cx: &mut gpui::TestAppContext,
     ) {

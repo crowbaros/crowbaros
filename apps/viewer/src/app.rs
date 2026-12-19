@@ -70,6 +70,7 @@ pub(crate) struct Viewer {
     pub(crate) search_query: String,
     pub(crate) matches: Vec<SearchHit>,
     pub(crate) match_index: usize,
+    reveal_match: bool,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) status: String,
     pub(crate) busy: bool,
@@ -133,6 +134,7 @@ impl Viewer {
             search_query: String::new(),
             matches: Vec::new(),
             match_index: 0,
+            reveal_match: false,
             prompt: None,
             status: String::new(),
             busy: false,
@@ -273,6 +275,7 @@ impl Viewer {
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
+        self.reveal_match = false;
         self.text_page = None;
         self.text_focus_pending = false;
         self.search_query.clear();
@@ -455,6 +458,7 @@ impl Viewer {
                     });
                 }
                 s.clamp_pdf_scroll_x();
+                s.reveal_search_hit(cx);
                 eprintln!("VIEWER page={}", page + 1);
                 s.fetch_pages(cx);
                 s.fetch_tiles(cx);
@@ -464,21 +468,32 @@ impl Viewer {
         .detach();
     }
 
-    pub(crate) fn fetch_tiles(&mut self, cx: &mut Context<Self>) {
-        let Some(Document::Pdf(doc)) = &self.document else {
-            return;
-        };
+    pub(crate) fn pdf_viewport(&self) -> view_model::PdfViewport {
         let (layout_width, row_height) = self.pdf_layout();
         let (pane_width, pane_height) = self.pdf_pane_size();
         let scroll_offset_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
-        let viewport = view_model::PdfViewport {
+        view_model::PdfViewport {
             scroll_offset_x: self.pdf_scroll_x,
             scroll_offset_y,
             pane_width,
             pane_height,
             layout_width,
             row_height,
+        }
+    }
+
+    pub(crate) fn fetch_tiles(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
         };
+        let viewport = self.pdf_viewport();
+        let view_model::PdfViewport {
+            pane_height,
+            pane_width,
+            layout_width,
+            row_height,
+            ..
+        } = viewport;
         let visible = view_model::visible_pdf_pages(self.page, doc.page_count(), pane_height, row_height);
         let mut wanted = Vec::new();
         for index in visible {
@@ -660,15 +675,65 @@ impl Viewer {
             hit.offset
         );
         self.select_page(page, cx);
-        if let Some(occ) = self.active_match_index_on_page(page)
-            && let Some(layout) = self.page_layouts.get(&page)
-            && let Some(hit) = layout.search_highlights(&self.search_query).get(occ)
-            && let Some(first_rect) = hit.rects.first()
-            && let Some((nx, _, nw, _)) = first_rect.normalized(layout.width, layout.height)
-        {
-            self.reanchor_pdf_horizontal((nx + nw * 0.5).clamp(0.0, 1.0));
-        }
         self.refresh_pdf_layout(cx);
+        self.reveal_match = true;
+        self.reveal_search_hit(cx);
+    }
+
+    fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
+        if !self.reveal_match {
+            return;
+        }
+        let page = self.page;
+        let Some(index) = self.active_match_index_on_page(page) else {
+            self.reveal_match = false;
+            return;
+        };
+        let Some(layout) = self.page_layouts.get(&page) else {
+            return;
+        };
+        self.reveal_match = false;
+        if let Some(hit) = layout.search_highlights(&self.search_query).get(index)
+            && let Some(first) = hit.rects.first()
+            && let Some(rect) = first.normalized(layout.width, layout.height)
+        {
+            self.reveal_pdf_rect(page, rect, cx);
+        }
+    }
+
+    pub(crate) fn reveal_pdf_rect(
+        &mut self,
+        page: usize,
+        (x, y, width, height): (f32, f32, f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = self.pdf_viewport();
+        let placement = self.pdf_page_placement(page);
+        let top = page as f32 * viewport.row_height;
+        let y_start = placement.top + y * placement.page_h;
+        let y_end = y_start + height * placement.page_h;
+        let offset = {
+            let scroll = self.scroll.0.borrow();
+            if scroll.deferred_scroll_to_item.is_some() {
+                0.
+            } else {
+                -viewport.scroll_offset_y - top
+            }
+        };
+        if y_start < offset || y_end > offset + viewport.pane_height {
+            let center = f32::midpoint(y_start, y_end);
+            let max = (viewport.row_height - viewport.pane_height).max(0.);
+            let target = top + (center - viewport.pane_height / 2.).clamp(0., max);
+            let mut scroll = self.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(Point::new(px(0.), px(-target)));
+        }
+        if placement.left + x * placement.page_w < 0.
+            || placement.left + (x + width) * placement.page_w > viewport.pane_width
+        {
+            self.reanchor_pdf_horizontal(x + width / 2.);
+        }
+        self.fetch_tiles(cx);
     }
 
     pub(crate) fn move_match(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -753,6 +818,7 @@ impl Viewer {
     }
     pub(crate) fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
         if let Some(Document::Pdf(doc)) = &self.document {
+            self.reveal_match = false;
             let page = page.min(doc.page_count() - 1);
             if self.page != page {
                 self.text_page = None;
@@ -1007,6 +1073,9 @@ impl Viewer {
             },
         };
         self.page_selection = Some(sel);
+        if let Some(rect) = layout.words[sel.focus].bounds.normalized(layout.width, layout.height) {
+            self.reveal_pdf_rect(self.page, rect, cx);
+        }
         cx.notify();
     }
 
