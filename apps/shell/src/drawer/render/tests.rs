@@ -1635,15 +1635,15 @@ fn the_composer_names_its_model_under_a_stationary_pointer_as_discovery_finishes
             win.run_until_parked();
         };
         const COLD: &str = "Tip: OpenCode · Big Pickle";
-        const LOADED: &str = "Tip: OpenCode · OpenCode / Big Pickle";
+        const LOADED: &str = "Tip: OpenCode / Big Pickle";
         const REFRESHED: &str = "Tip: OpenCode · Flint 1.1 Free";
         let check = |win: &mut gpui::VisualTestContext, name: &str, tip: &'static str, checked: bool| {
-            let label = format!("OpenCode · {name}");
+            let label = tip.strip_prefix("Tip: ").unwrap();
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
             assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.role() == Role::Button && node.label() == Some(&label)),
+                tree.nodes.iter().any(|(_, node)| node.role() == Role::Button
+                    && node.toggled().is_none()
+                    && node.label() == Some(label)),
                 "{label}"
             );
             assert!(win.debug_bounds(tip).is_some(), "tooltip for {label} at {width}");

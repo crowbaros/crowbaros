@@ -186,6 +186,7 @@ impl ComposerModel {
     fn with_harness(&self, name: &str) -> String {
         if self.has_model
             && let Some(mark) = &self.harness
+            && !name.split_once(" / ").is_some_and(|(prefix, _)| prefix == mark.name)
         {
             format!("{} · {name}", mark.name)
         } else {
