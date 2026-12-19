@@ -77,7 +77,7 @@ pub(super) fn change_provider(
     if view.providers.saving {
         return;
     }
-    view.providers.saving = true;
+    view.providers.begin_change();
     view.state.refusal_error = None;
     view.state.notice = Some("Saving…".into());
     view.sync_provider_disabled(cx);
@@ -93,7 +93,6 @@ pub(super) fn change_provider(
             })
             .await;
         let _ = this.update_in(cx, |this, window, cx| {
-            this.providers.saving = false;
             this.state.notice = None;
             let snapshot = match result {
                 Ok(status) => {
@@ -113,8 +112,9 @@ pub(super) fn change_provider(
                     partial
                 }
             };
-            if let Some(snapshot) = snapshot {
-                this.providers.apply_status(snapshot);
+            let saved = snapshot.is_some();
+            this.providers.finish_change(snapshot);
+            if saved {
                 if let Change::Save(id) = change {
                     this.providers.select(Some(id));
                 }

@@ -23,6 +23,7 @@ pub(crate) struct ProviderSettingsState {
     pub(crate) secret_clear: bool,
     pub(crate) connected: bool,
     pub(crate) saving: bool,
+    updated_while_saving: bool,
     pub(crate) error: Option<String>,
 }
 
@@ -48,13 +49,30 @@ impl Default for ProviderSettingsState {
             secret_clear: false,
             connected: false,
             saving: false,
+            updated_while_saving: false,
             error: None,
         }
     }
 }
 
 impl ProviderSettingsState {
+    pub(crate) fn begin_change(&mut self) {
+        self.saving = true;
+        self.updated_while_saving = false;
+    }
+
+    pub(crate) fn finish_change(&mut self, reply: Option<CapabilityStatus>) {
+        self.saving = false;
+        if self.connected
+            && !self.updated_while_saving
+            && let Some(snapshot) = reply
+        {
+            self.apply_status(snapshot);
+        }
+    }
+
     pub(crate) fn apply_status(&mut self, status: CapabilityStatus) {
+        self.updated_while_saving = self.saving;
         let dirty = self.draft_is_dirty();
         self.connected = true;
         self.error = status.settings_error.clone();

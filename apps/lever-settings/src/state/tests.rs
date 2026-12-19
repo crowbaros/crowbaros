@@ -3041,3 +3041,33 @@ fn project_limits_use_every_enclosing_folder_and_compare_access_in_the_selected_
     ));
     assert!(!permits_mode(&snapshot, &snapshot.instances[0], None, "unrestricted"));
 }
+
+#[test]
+fn a_delayed_provider_reply_cannot_replace_a_live_update_or_reconnect_the_form() {
+    let mut state = ProviderSettingsState::default();
+    let mut current = state.status.clone();
+    state.apply_status(current.clone());
+    state.begin_change();
+    let stale = current.clone();
+    current.settings_error = Some("Another edit changed the settings.".into());
+    state.apply_status(current.clone());
+    state.finish_change(Some(stale.clone()));
+    assert_eq!(state.status, current);
+    assert_eq!(state.error, current.settings_error);
+    assert!(!state.saving);
+
+    state.apply_status(stale.clone());
+    state.begin_change();
+    state.connected = false;
+    state.error = Some("Connection lost.".into());
+    state.finish_change(Some(stale.clone()));
+    assert!(!state.connected);
+    assert_eq!(state.error.as_deref(), Some("Connection lost."));
+    assert!(!state.saving);
+
+    state.apply_status(stale);
+    state.begin_change();
+    state.finish_change(Some(current.clone()));
+    assert_eq!(state.status, current);
+    assert!(!state.saving);
+}
