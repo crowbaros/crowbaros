@@ -261,7 +261,7 @@ pub(crate) fn generate_image(lever: &mut Connection, args: &GenerateImageArgs) -
         Ok(reply) => reply,
         Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
             let _ = lever.send(&ClientRequest::CancelCapability(CancelCapabilityRequest { request_id }));
-            eprintln!("crowbar-agent: cancelled image generation.");
+            eprintln!("crowbar-agent: requested cancellation. The image may already have been saved.");
             return Ok(Ended::Stopped);
         }
         Err(err) => return Err(err),

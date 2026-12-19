@@ -71,6 +71,8 @@ struct PromptFeedback {
 
 #[derive(Deserialize)]
 struct Candidate {
+    #[serde(default, rename = "finishReason", alias = "finish_reason")]
+    finish_reason: Option<String>,
     #[serde(default)]
     content: Option<CandidateContent>,
 }
@@ -83,6 +85,8 @@ struct CandidateContent {
 
 #[derive(Deserialize)]
 struct ResponsePart {
+    #[serde(default)]
+    thought: bool,
     #[serde(default, rename = "inlineData", alias = "inline_data")]
     inline_data: Option<ResponseInlineData>,
 }
@@ -169,9 +173,19 @@ pub(crate) fn generate(
     let parsed: GenerateContentResponse = serde_json::from_slice(&response)
         .map_err(|_| ImageGenError::provider("Google Gemini returned an invalid image response."))?;
 
+    if parsed.prompt_feedback.and_then(|f| f.block_reason).is_some() {
+        return Err(ImageGenError::provider("Google Gemini blocked the image request."));
+    }
     for candidate in &parsed.candidates {
+        if candidate
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "STOP")
+        {
+            continue;
+        }
         if let Some(content) = candidate.content.as_ref() {
-            for part in &content.parts {
+            for part in content.parts.iter().filter(|part| !part.thought) {
                 if let Some(inline) = part.inline_data.as_ref()
                     && let Some(data) = inline.data.as_deref()
                 {
@@ -196,10 +210,7 @@ pub(crate) fn generate(
         }
     }
 
-    if parsed.prompt_feedback.and_then(|f| f.block_reason).is_some() {
-        return Err(ImageGenError::provider("Google Gemini blocked the image request."));
-    }
     Err(ImageGenError::provider(
-        "Google Gemini response did not contain any inline image data.",
+        "Google Gemini did not return a completed image.",
     ))
 }

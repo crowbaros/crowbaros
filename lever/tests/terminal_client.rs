@@ -4366,11 +4366,9 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
 
     running.signal(libc::SIGINT);
     assert_eq!(running.ended(), 130);
-    assert!(
-        running.err.lock().unwrap().contains("cancelled image generation"),
-        "{}",
-        running.err.lock().unwrap()
-    );
+    let message = running.err.lock().unwrap().clone();
+    assert!(message.contains("requested cancellation"), "{message}");
+    assert!(message.contains("may already have been saved"), "{message}");
 
     let mut st = lock.lock().unwrap();
     st.1 = true;

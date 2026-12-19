@@ -387,6 +387,7 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
     let seen_t2i = Arc::new(Mutex::new(None));
     let seen_t2i_clone = Arc::clone(&seen_t2i);
     let out_b64_clone = out_b64.clone();
+    let preview = base64::engine::general_purpose::STANDARD.encode(encode_sample_image(8, 8, ImageFormat::Png));
     let (base_url, server) = spawn_single_fixture(move |req| {
         let json_body: Value = serde_json::from_slice(&req.body).unwrap();
         *seen_t2i_clone.lock().unwrap() = Some((req.path, req.headers, json_body));
@@ -396,6 +397,7 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
                 "candidates": [{
                     "content": {
                         "parts": [
+                            { "thought": true, "inlineData": { "mimeType": "image/png", "data": preview } },
                             { "text": "Here is your image." },
                             { "inlineData": { "mimeType": "image/jpeg", "data": out_b64_clone } }
                         ]
@@ -478,6 +480,40 @@ fn gemini_text_to_image_and_multi_image_edit_send_expected_payloads_and_header_a
     assert!(PathBuf::from(&edit_result.path).is_file());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gemini_never_publishes_a_thought_or_an_unsuccessful_generation() {
+    let dir = temp_dir("gemini-final");
+    let data = base64::engine::general_purpose::STANDARD.encode(encode_sample_image(8, 8, ImageFormat::Png));
+    for (finish, thought, blocked) in [
+        ("STOP", true, false),
+        ("SAFETY", false, false),
+        ("MAX_TOKENS", false, false),
+        ("STOP", false, true),
+    ] {
+        let mut body = json!({"candidates": [{
+            "finishReason": finish,
+            "content": {"parts": [{"thought": thought, "inlineData": {"data": data}}]}
+        }]});
+        if blocked {
+            body["promptFeedback"] = json!({"blockReason": "SAFETY"});
+        }
+        let (base_url, server) = spawn_single_fixture(move |_| FixtureResponse::json(200, &body));
+        let request = validate_request(&make_request("A lake")).unwrap();
+        let result = execute_direct_image_generation(
+            None,
+            &dir,
+            &gemini_spec(base_url, "gemini-2.5-flash-image", Some("test")),
+            &request,
+            HttpTimeouts::default(),
+            &CancelHandle::new(),
+        );
+        server.join().unwrap();
+        assert!(result.is_err(), "{finish} {thought} {blocked}");
+        assert!(dir.read_dir().unwrap().next().is_none());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
