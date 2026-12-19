@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(any(test, kani))]
+use super::BackendReadiness;
 use super::{
-    BackendReadiness, CapabilityAvailability, CapabilityBackend, CapabilityReason, CapabilityResolvedTarget,
-    CapabilityTarget, Route, RouteCandidate, RouteChoice, resolve_route,
+    CapabilityAvailability, CapabilityBackend, CapabilityReason, CapabilityResolvedTarget, CapabilityTarget, Route,
+    RouteCandidate, RouteChoice, resolve_route,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -109,6 +111,8 @@ pub enum ProjectCapabilityScope {
 pub struct ProjectCapabilityQuery {
     pub scope: ProjectCapabilityScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<CapabilityBackend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
@@ -119,8 +123,14 @@ pub struct ProjectCapabilityQuery {
 impl ProjectCapabilityQuery {
     /// Inspect the default for this folder without overriding the choice.
     pub fn folder(folder: String) -> Self {
+        Self::new(ProjectCapabilityScope::Folder(folder))
+    }
+
+    /// Inspect the default for a folder or thread without naming a target.
+    pub fn new(scope: ProjectCapabilityScope) -> Self {
         Self {
-            scope: ProjectCapabilityScope::Folder(folder),
+            scope,
+            backend: None,
             provider: None,
             instance: None,
             model: None,
@@ -145,7 +155,8 @@ pub struct ProjectCapabilityStatus {
 }
 
 /// Resolves the image backend and any Model pin or override. A successful
-/// Provider route with no Model uses that Provider's default.
+/// Provider route with no Model uses that Provider's default. The Harness
+/// adapter must verify any requested Model before reporting a ready route.
 pub fn resolve_image_route<'a>(
     configured: &'a CapabilityTarget,
     limit: Option<&'a ProjectCapabilityRule>,
@@ -165,7 +176,11 @@ pub fn resolve_image_route<'a>(
         Some(Rule::Harness { instance }) => (RouteChoice::Pinned(CapabilityBackend::Harness, instance.as_str()), None),
         _ => {
             let pinned_model = match configured {
-                CapabilityTarget::Provider { model, .. } if request.is_none() => model.as_deref(),
+                CapabilityTarget::Provider { provider, model, .. }
+                    if request.is_none_or(|target| target == (CapabilityBackend::Provider, provider.as_str())) =>
+                {
+                    model.as_deref()
+                }
                 _ => None,
             };
             (RouteChoice::of(configured), pinned_model)
@@ -194,10 +209,7 @@ pub fn resolve_image_route<'a>(
     };
     let route = resolve_route(choice, request, candidates);
     match route {
-        Route::Resolved(CapabilityBackend::Harness, id) if model.is_some() => (
-            Route::NotReady(CapabilityBackend::Harness, id, BackendReadiness::NotCapable),
-            None,
-        ),
+        Route::Resolved(CapabilityBackend::Harness, _) => (route, model),
         Route::Resolved(CapabilityBackend::Provider, _) => (route, model.or(pinned_model)),
         _ => (route, None),
     }
@@ -437,6 +449,37 @@ mod tests {
             resolve_image_route(&global, Some(&limit), None, None, &candidates[1..]),
             (Route::Missing(Provider, "a"), None)
         );
+    }
+
+    #[test]
+    fn explicit_profiles_keep_their_model_and_pass_harness_models_to_the_adapter_for_verification() {
+        let candidates = [(Provider, "a"), (Harness, "a"), (Provider, "b")].map(|(backend, id)| RouteCandidate {
+            backend,
+            id,
+            readiness: BackendReadiness::Ready,
+        });
+        let global = CapabilityTarget::Provider {
+            provider: "a".into(),
+            model: Some("ink".into()),
+        };
+        let allowed = Rule::Allow {
+            providers: ["a".into(), "b".into()].into(),
+            harnesses: ["a".into()].into(),
+        };
+        for limit in [None, Some(&allowed)] {
+            for (backend, id, requested, selected) in [
+                (Provider, "a", None, Some("ink")),
+                (Provider, "b", None, None),
+                (Provider, "a", Some("blue"), Some("blue")),
+                (Harness, "a", None, None),
+                (Harness, "a", Some("native"), Some("native")),
+            ] {
+                assert_eq!(
+                    resolve_image_route(&global, limit, Some((backend, id)), requested, &candidates),
+                    (Route::Resolved(backend, id), selected)
+                );
+            }
+        }
     }
 
     #[test]

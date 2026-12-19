@@ -704,7 +704,7 @@ impl Service {
             return StartFolder::Retry;
         };
         let expected = expected.flatten();
-        if expected.is_none() && meta.cwd == default_cwd() {
+        if expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
@@ -726,7 +726,10 @@ impl Service {
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             return StartFolder::Retry;
         };
-        if reserved.is_empty() && !matches!(expected, Some(QueuedFolder::Checked(_))) {
+        if reserved.is_empty()
+            && !self.has_project_capabilities()
+            && !matches!(expected, Some(QueuedFolder::Checked(_)))
+        {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
@@ -892,7 +895,7 @@ impl Service {
                             self.retry_delegate_drain(thread_id, person_retry);
                             return;
                         };
-                        if expected.is_none() && meta.cwd == default_cwd() {
+                        if expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities() {
                             None
                         } else if result.destination.is_some() {
                             let Some(instance) = self.resolve_thread_instance(&meta) else {
@@ -1579,12 +1582,20 @@ impl Service {
             self.wait_for_saved_catalog(client, request);
             return RequestOutcome::default();
         }
-        if let Some(cwd) = cwd.filter(|cwd| *cwd != default_cwd()) {
+        let check_session = self.has_project_capabilities()
+            && matches!(
+                request,
+                ClientRequest::Send { thread: None, .. } | ClientRequest::Resume { .. }
+            );
+        let cwd = cwd.or_else(|| {
+            (check_session && matches!(request, ClientRequest::Send { thread: None, .. })).then(default_cwd)
+        });
+        if let Some(cwd) = cwd.filter(|cwd| check_session || *cwd != default_cwd()) {
             let reserved = match self.recorded().reserved_project_folders() {
                 Ok(folders) => folders,
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
-            if !reserved.is_empty() {
+            if check_session || !reserved.is_empty() {
                 return self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {
@@ -2586,7 +2597,7 @@ impl Service {
         } else if let SendOrigin::Client(client) = origin
             && (!busy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
-            && (outside_home || first_queued.is_some())
+            && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
             let reserved = self
                 .recorded()
@@ -2598,7 +2609,10 @@ impl Service {
                 .transpose()
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
                 .flatten();
-            if !reserved.is_empty() || matches!(queued_folder, Some(QueuedFolder::Checked(_))) {
+            if !reserved.is_empty()
+                || self.has_project_capabilities()
+                || matches!(queued_folder, Some(QueuedFolder::Checked(_)))
+            {
                 return Err(self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {

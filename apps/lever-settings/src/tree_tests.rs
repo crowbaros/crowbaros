@@ -2828,6 +2828,14 @@ fn provider_limits_leave_the_harness_model_name_capacity_intact(cx: &mut TestApp
 #[gpui::test]
 fn provider_choices_keep_the_pinned_harness_visible_until_it_is_ready(cx: &mut TestAppContext) {
     let (view, window) = open("capabilities-harness", cx);
+    assert!(
+        assert_window_tree(window)
+            .find(
+                Role::Status,
+                "Image generation uses Harness · Antigravity / gemini-4-neon."
+            )
+            .is_some()
+    );
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             let mut status = v.providers.status.clone();
@@ -3177,7 +3185,7 @@ fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_par
     window.simulate_keystrokes("enter");
     assert_eq!(
         project_image_text(window, "Effective"),
-        "Effective · Harness · Antigravity"
+        "Effective · Harness · Antigravity / gemini-4-neon"
     );
     view.read_with(window, |v, _| {
         assert_eq!(

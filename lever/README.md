@@ -1964,12 +1964,13 @@ Then select it for image generation.
   filename order within each. It rejects more than 64 candidates and skips
   metadata and incomplete images until it finds a valid image.
   See the [live generation and edit check](../docs/development/lever-antigravity-images-2026-12-19.md).
-- **In-thread native deferral.** When a thread runs on an image-capable
-  harness instance that is itself the active `image_generation` backend, Lever
-  omits `generate_image` from that thread's MCP tool list and refuses
-  un-overridden or self-targeted calls so the harness uses its own native tool
-  without double-spawning. Explicit overrides targeting a different Provider or
-  Harness bypass deferral.
+- **In-thread native deferral.** Lever uses the thread's effective project
+  default when it lists MCP tools. If the target is the calling Harness,
+  Lever leaves `generate_image` out of the list. If another backend is
+  selected, the tool description names it for a native caller. A call
+  targeting the calling Harness, even explicitly, defers to its native tool
+  only after the project and Model checks pass. An allowed override can
+  select a different backend.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
@@ -2015,11 +2016,16 @@ folder or a thread in `scope`.
 ```
 
 With `"scope":{"thread":"t-book"}`, Lever checks the recorded working folder,
-its project and any copy's original folder. A preview can name a `provider`
-and optional `model`, a `model` alone or a Harness `instance`. The reply
-gives the checked `folder`, the `inherited` rules from other folders, their
-`effective` intersection with this folder's rule when any apply, and the
-route's `state` with a `resolved` target or a reason.
+its project and any copy's original folder. To preview an override, use the
+same `provider` ID, optional `backend` and optional `model` as generation.
+For an ID shared by a Provider and a Harness, specify `"backend":"provider"`
+or `"backend":"harness"` even when only one is allowed. A preview can also
+name a Harness with `instance` in place of `backend` and `provider`. A Model
+alone applies to the selected backend. A Harness accepts only its verified
+image Model. The reply gives the checked `folder` and the `inherited` rules
+from other folders. When any rules apply, `effective` gives their
+intersection with this folder's rule. The route's `state` comes with a
+`resolved` target or a reason.
 
 Global **Off** always wins. Every matching folder must allow the target and
 any pinned Model, including for explicit requests. A project pin selects
@@ -2028,8 +2034,19 @@ or resolves Automatic among the permitted targets. It never substitutes
 another target for a blocked or unavailable pin. Matching includes enclosing
 folders and every symbolic link traversed. Use the real path to keep a
 rule at that location if a link changes. If any configured folder cannot
-be checked, Lever refuses the preview. Restore the folder or remove its
-limit in **Lever Settings → Projects**.
+be checked, Lever refuses the preview and thread generation. Restore the
+folder or remove its limit in **Lever Settings → Projects**.
+
+Lever takes the working folder from the authenticated thread. MCP callers
+cannot supply a folder or a policy. When limits are set, Lever records the
+folder identity at session start. A session opened before the first limit
+may need a new turn to verify its folder. Lever checks the folders for tool
+discovery, on each call and again after **Allow once**. It checks once more
+before sending a request to a Provider or a prompt to a Harness, including
+after waiting for the keyring or Model selection. A changed session, access
+mode, project, backend or Model invalidates the approval. Stop and disconnect
+also cancel a pending check. These limits govern Lever's bridge. A Harness
+may have independent tools outside Lever's control.
 
 #### `generate-image` and `cancel-capability`
 
@@ -2037,9 +2054,9 @@ The person socket accepts `generate-image` without creating a thread. Read
 `capability-status` first and show the person the Provider, Model and any
 references. To hold that choice, send the Provider ID in `provider`, the
 Model ID in `model` and its non-secret status entry in `expected_provider`.
-Lever refuses a mismatch. A Model alone overrides only the Model on the
-selected Provider. Off refuses every override. A failed call never retries
-on another Provider.
+Lever refuses a mismatch. A Model alone keeps the selected backend. The
+person socket uses the global choice, with no thread folder. Off refuses
+every override. A failed call never retries on another Provider.
 
 - `prompt` takes up to 16 KiB of UTF-8 text. `reference_images` takes up to
   four absolute local paths to PNG, JPEG or WebP files, at most 16 MiB each

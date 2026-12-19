@@ -2027,6 +2027,7 @@ mod tests {
             ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into())),
             ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery {
                 scope: ProjectCapabilityScope::Thread("t-book".into()),
+                backend: Some(crowbar_protocol::lever::CapabilityBackend::Provider),
                 provider: some("images"),
                 model: some("paint"),
                 instance: None,

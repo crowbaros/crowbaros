@@ -130,8 +130,8 @@ Providers.
   mode. Lever ends the process and removes its temporary home.
 - **C09. In-thread native deferral rule.** When an Agent thread is already
   running on an image-capable Harness instance:
-  - If Lever's resolved default for `image_generation` **is that same Harness
-    instance**, omit or defer `generate_image` from that thread's `crowbar`
+  - If the project's effective default for `image_generation` **is that same
+    Harness instance**, omit or defer `generate_image` from that thread's `crowbar`
     MCP tool list so the harness uses its own native generator directly
     without spawning a second copy of itself (matching [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task)).
   - If Lever's resolved default is a **different** Provider or Harness
@@ -290,9 +290,15 @@ covers the card and its keyboard controls.
   [folder rules](../../lever/README.md#project-image-generation-limits)
   separately from global Providers and Capability choices. Intersect every
   applicable rule using the same folder checks as `project_delegation`.
-  An explicit override cannot widen the intersection or bypass global Off.
-  Keep a missing target pinned and unavailable. Show the inherited limits,
-  the local choice and the effective route together.
+  Use the authenticated thread's recorded working folder, including
+  enclosing folders, symbolic links and a managed copy's original folder.
+  Verify the folder identity for discovery, generation and approval, and
+  again before sending the prompt. A missing folder or stale check blocks
+  the call. An explicit override cannot widen the intersection or bypass
+  global Off. Resolve the backend kind and verify the Model before
+  deferring to a native Harness. Keep a missing target pinned and
+  unavailable. Show the inherited limits, the local choice and the
+  effective route together.
 
 ## Delivery standard
 

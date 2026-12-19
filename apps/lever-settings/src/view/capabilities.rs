@@ -20,6 +20,20 @@ pub(super) fn harness_label(image: &ImageGenerationStatusWire, instance: &str, n
     }
 }
 
+pub(super) fn resolved_harness_label(
+    image: &ImageGenerationStatusWire,
+    instance: &str,
+    name: &str,
+    model: Option<&str>,
+) -> String {
+    let mut label = harness_label(image, instance, name);
+    if let Some(model) = model {
+        label.push_str(" / ");
+        label.push_str(model);
+    }
+    label
+}
+
 pub(super) fn choices(
     view: &LeverSettingsView,
     configured: &CapabilityTarget,
@@ -103,8 +117,11 @@ pub(crate) fn render(
             Some(CapabilityResolvedTarget::Provider {
                 provider_name, model, ..
             }) => format!("Image generation uses {provider_name} · {model}."),
-            Some(CapabilityResolvedTarget::Harness { instance, name }) => {
-                format!("Image generation uses {}.", harness_label(image, instance, name))
+            Some(CapabilityResolvedTarget::Harness {
+                instance, name, model, ..
+            }) => {
+                let target = resolved_harness_label(image, instance, name, model.as_deref());
+                format!("Image generation uses {target}.")
             }
             None => "Image generation is ready.".into(),
         },

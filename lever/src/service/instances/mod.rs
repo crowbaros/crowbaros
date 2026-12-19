@@ -10,8 +10,8 @@ use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
-    LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
-    ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
+    ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult,
+    ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 

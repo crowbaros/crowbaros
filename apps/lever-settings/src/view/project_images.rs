@@ -102,16 +102,20 @@ fn summary(image: &ImageGenerationStatusWire, status: &ProjectCapabilityStatus) 
         Some(CapabilityResolvedTarget::Provider {
             provider_name, model, ..
         }) => format!("Provider · {provider_name} / {model}"),
-        Some(CapabilityResolvedTarget::Harness { instance, name }) => {
-            capabilities::harness_label(image, instance, name)
-        }
+        Some(CapabilityResolvedTarget::Harness {
+            instance, name, model, ..
+        }) => capabilities::resolved_harness_label(image, instance, name, model.as_deref()),
         None if status.state == CapabilityAvailability::Off => String::new(),
         None => status.reason.clone().unwrap_or_else(|| match status.state {
             CapabilityAvailability::Ambiguous => "More than one target is ready.".into(),
             _ => "No allowed target is ready.".into(),
         }),
     };
-    let effective = if target.is_empty() || target == effective {
+    let effective = if status.resolved.is_some()
+        && matches!(status.effective, Some(Rule::Harness { .. } | Rule::Provider { .. }))
+    {
+        format!("Effective · {target}")
+    } else if target.is_empty() {
         format!("Effective · {effective}")
     } else {
         format!("Effective · {effective}\n{target}")

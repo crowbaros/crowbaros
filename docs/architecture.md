@@ -1320,7 +1320,12 @@ proposed work from what Lever supports today.
 - **Explicit routing, no silent fallback.** Global Off and every applicable
   folder limit constrain requests, including overrides. Lever's project
   worker checks the thread's recorded folder, each symbolic link and any
-  copy's original folder. An unavailable folder or stale check stops routing.
+  copy's original folder. With folder limits, session startup records the
+  working folder identity even outside registered projects. Tool discovery,
+  generation and approval verify that identity and the settings revision.
+  The Provider worker repeats the check after keyring access. A Harness
+  waits for the project worker's last check after confirming its Model.
+  An unavailable folder or stale check stops routing.
   The intersection of the matching `project_capabilities` rules can pin a
   Provider and Model or Harness, narrow the eligible IDs or turn the slot
   off. Absent a project pin, the global default applies within those limits.
@@ -1351,14 +1356,14 @@ proposed work from what Lever supports today.
     product capability label and verified underlying model, and
     `generate-image` accepts an explicit `backend` (`provider` or `harness`) so
     colliding IDs fail closed instead of guessing.
-- **In-thread native deferral.** When a thread's calling Harness instance is
-  the resolved `image_generation` target, Lever omits/defers `generate_image`
-  from that thread's MCP tool list so the harness uses its native generator
-  without double-spawning. When Lever's selected target is a different
-  Provider or Harness, Lever exposes `generate_image` on the MCP bridge.
-  Lever waits for pending Provider key checks before it lists tools.
-  Each call checks the resolved destination after applying any override.
-  A call targeting the same Harness instance always defers to its native tool.
+- **In-thread native deferral.** Lever waits for pending Provider key
+  checks before listing tools. The thread's effective project default
+  controls MCP tool discovery. Lever hides `generate_image` when that
+  default is the calling Harness and names a different selected backend
+  for a native caller. Each call checks explicit overrides against the
+  same limits and verifies the Model. When the resolved destination is
+  the caller itself, Lever defers to that Harness's native tool, even for
+  an explicit override.
 - **One operation across sockets, gated by mode and Stop.** Agent threads call
   `generate_image` through `crowbar-lever mcp-bridge`; apps (including Theme
   Studio via `crowbar-actions`) and `crowbar-agent` call `generate-image`,

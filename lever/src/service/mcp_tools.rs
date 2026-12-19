@@ -20,7 +20,7 @@ use crate::log::Log;
 use crate::mcp::{self, McpServerSpec};
 use crate::project::ProjectTarget;
 use crate::sys;
-use crowbar_protocol::lever::{ErrorCode, Reply as WireReply};
+use crowbar_protocol::lever::{ErrorCode, ProjectCapabilityRule, Reply as WireReply};
 pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -44,6 +44,7 @@ struct ConfirmedAction {
 
 pub(super) struct McpTools {
     waiting_lists: HashMap<u64, String>,
+    image_checks: HashMap<u64, images::ImageCheck>,
     lookups: HashMap<u64, harnesses::Lookup>,
     launches: HashMap<u64, launch::PendingLaunch>,
     actions: HashMap<u64, actions::Action>,
@@ -70,6 +71,7 @@ impl McpTools {
             self_exe,
             tool_socket,
             waiting_lists: HashMap::new(),
+            image_checks: HashMap::new(),
             lookups: HashMap::new(),
             launches: HashMap::new(),
             actions: HashMap::new(),
@@ -84,6 +86,7 @@ impl McpTools {
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
         self.waiting_lists.remove(&peer);
+        self.image_checks.remove(&peer);
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
         self.project_actions.remove(&peer);
@@ -250,6 +253,22 @@ impl Service {
                 broadcasts: Vec::new(),
             };
         }
+        if let HarnessKey::Thread(thread) = &owner
+            && self.has_project_capabilities()
+        {
+            let check = images::ImageCheck::List {
+                thread: thread.clone(),
+                auth,
+            };
+            if matches!(self.recorded().read_only_thread(thread), Ok(None)) && self.start_image_check(peer_id, check) {
+                return RequestOutcome::default();
+            }
+            return self.mcp_tool_list(owner, Err(()));
+        }
+        self.mcp_tool_list(owner, Ok(None))
+    }
+
+    fn mcp_tool_list(&mut self, owner: HarnessKey, limit: Result<Option<ProjectCapabilityRule>, ()>) -> RequestOutcome {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if let HarnessKey::Thread(thread) = owner {
@@ -260,18 +279,16 @@ impl Service {
                 tools.push(mcp::update_project_tool());
                 tools.push(mcp::run_project_script_tool());
             }
-            if matches!(self.recorded().read_only_thread(&thread), Ok(None)) {
-                match self.image_tool_policy_for_thread(&thread) {
-                    crate::image_gen::deferral::ImageToolPolicy::Expose {
-                        steer_to_lever_backend,
-                        target_label,
-                    } => {
-                        let steer = steer_to_lever_backend.then_some(target_label.as_str());
-                        tools.push(mcp::generate_image_tool_definition(steer));
-                    }
-                    crate::image_gen::deferral::ImageToolPolicy::DeferToNative { .. }
-                    | crate::image_gen::deferral::ImageToolPolicy::Unavailable { .. } => {}
-                }
+            if let Ok(limit) = limit
+                && matches!(self.recorded().read_only_thread(&thread), Ok(None))
+                && self.settings_file_unchanged()
+                && let crate::image_gen::deferral::ImageToolPolicy::Expose {
+                    steer_to_lever_backend,
+                    target_label,
+                } = self.image_tool_policy_for_thread(&thread, limit.as_ref())
+            {
+                let steer = steer_to_lever_backend.then_some(target_label.as_str());
+                tools.push(mcp::generate_image_tool_definition(steer));
             }
         }
         RequestOutcome {

@@ -174,7 +174,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   folders, saved limits and **Another folder…** for entering a full path.
   **Inherited** names the enclosing limits Lever found, including through
   symbolic links. **Effective** shows what all the limits allow together
-  and whether a target is ready. Under **This folder**, pick a Provider and
+  and the ready target's Model. Lever applies these limits to Agent threads
+  and their explicit requests. A thread opened before its folder was
+  checked may need a new turn. Under **This folder**, pick a Provider and
   Model, a Harness or **Off**. **Choose allowed targets** starts with every
   switch off. Each switch saves immediately. **Inherit** clears just this
   folder's choice. Use it to remove a limit on a missing folder.

@@ -1,7 +1,7 @@
 use super::super::providers::settings_changed;
-use super::{ProjectCheck, ProjectResult, Service};
+use super::{CheckedCopy, Folder, ProjectCheck, ProjectResult, Service, destination_folders, resolve};
 use crate::log::Log;
-use crate::service::wire::{RequestOutcome, error_outcome};
+use crate::service::wire::{RequestOutcome, default_cwd, error_outcome};
 use crate::settings::{self, LeverSettings};
 use crowbar_protocol::lever::{
     CapabilityBackend, ErrorCode, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityRule,
@@ -9,11 +9,49 @@ use crowbar_protocol::lever::{
 };
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub(in crate::service) struct CapabilityFolders {
     revision: u64,
     pub(super) cwd: String,
     query: ProjectCapabilityQuery,
     paths: Vec<PathBuf>,
+}
+
+pub(in crate::service) struct ImageScope {
+    pub(in crate::service) limit: Option<ProjectCapabilityRule>,
+    folders: CapabilityFolders,
+    matched: Vec<bool>,
+    session: Vec<Folder>,
+    reserved: Vec<Folder>,
+    copy: Option<CheckedCopy>,
+    process: Option<PathBuf>,
+}
+
+impl ImageScope {
+    pub(in crate::service) fn prompt_check(&self, run: u64) -> ProjectCheck {
+        ProjectCheck::ImagePrompt {
+            run,
+            folders: Box::new(self.folders.clone()),
+            matched: self.matched.clone(),
+        }
+    }
+
+    pub(in crate::service) fn current_on_worker(&self) -> bool {
+        let paths = &self.folders.paths;
+        let cwd = &self.folders.cwd;
+        let Some(mut checked) = resolve(Some(cwd.into()), paths, false, self.process.clone()) else {
+            return false;
+        };
+        let current = destination_folders(
+            cwd,
+            &PathBuf::from(default_cwd()),
+            &self.reserved,
+            self.copy.as_ref(),
+            paths,
+            Some(&mut checked),
+        );
+        current.is_ok_and(|folders| folders == self.session) && checked.matches == self.matched
+    }
 }
 
 impl CapabilityFolders {
@@ -60,6 +98,10 @@ fn known_targets(settings: &LeverSettings, policy: &ProjectCapabilityPolicy) -> 
 }
 
 impl Service {
+    pub(in crate::service) fn has_project_capabilities(&self) -> bool {
+        !self.instances.settings().project_capabilities.is_empty()
+    }
+
     pub(in crate::service) fn handle_set_project_capabilities(
         &mut self,
         peer: u64,
@@ -115,7 +157,8 @@ impl Service {
         if query.provider.as_deref().is_some_and(|id| !is_valid_instance_id(id))
             || query.instance.as_deref().is_some_and(|id| !is_valid_instance_id(id))
             || query.model.as_deref().is_some_and(|id| !is_valid_model_id(id))
-            || (query.instance.is_some() && (query.provider.is_some() || query.model.is_some()))
+            || (query.instance.is_some() && query.provider.is_some())
+            || (query.backend.is_some() && query.provider.is_none())
         {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
@@ -153,6 +196,42 @@ impl Service {
         check: CapabilityFolders,
         result: &ProjectResult,
     ) -> Result<ProjectCapabilityStatus, RequestOutcome> {
+        let (matched, effective) = self.checked_capability_limit(&check, result)?;
+        Ok(self
+            .capabilities()
+            .project_image_status(check.cwd, &check.query, matched, effective))
+    }
+
+    pub(in crate::service) fn checked_image_scope(
+        &self,
+        folders: CapabilityFolders,
+        result: ProjectResult,
+    ) -> Result<ImageScope, RequestOutcome> {
+        let (matched, limit) = self.checked_capability_limit(&folders, &result)?;
+        let thread = folders.thread().ok_or_else(unavailable_folder)?;
+        let process = self
+            .thread_harness(thread)
+            .and_then(crate::harness::Harness::review_process_cwd);
+        let reserved = self
+            .recorded()
+            .reserved_project_folders()
+            .map_err(|_| unavailable_folder())?;
+        Ok(ImageScope {
+            limit,
+            matched: matched.to_vec(),
+            session: result.destination.and_then(Result::ok).ok_or_else(unavailable_folder)?,
+            copy: result.checked_copy,
+            reserved,
+            process,
+            folders,
+        })
+    }
+
+    pub(in crate::service) fn checked_capability_limit<'a>(
+        &self,
+        check: &CapabilityFolders,
+        result: &'a ProjectResult,
+    ) -> Result<(&'a [bool], Option<ProjectCapabilityRule>), RequestOutcome> {
         if !self.review_settings_current(check.revision) || self.instances.provider_keys.writing() {
             return Err(settings_changed());
         }
@@ -163,12 +242,20 @@ impl Service {
         if let Some(thread) = check.thread() {
             let folders = result.launch_folders().ok_or_else(unavailable_folder)?;
             self.checked_thread_folder(thread, &check.cwd, folders, result.checked_copy.as_ref())?;
-            if !self.session_matches_folders(thread, folders) {
+            let verify_session = !check.paths.is_empty() || self.session_catalog_folder(thread).is_some();
+            if self.recorded().working_cwd(thread).is_some_and(|cwd| cwd != check.cwd)
+                || (verify_session && !self.session_matches_folders(thread, folders))
+            {
                 return Err(unavailable_folder());
             }
         }
-        Ok(self
-            .capabilities()
-            .project_image_status(check.cwd, &check.query, matched))
+        let rules = self
+            .instances
+            .settings()
+            .project_capabilities
+            .iter()
+            .zip(matched)
+            .filter_map(|(policy, applies)| applies.then_some(&policy.image_generation));
+        Ok((matched, ProjectCapabilityRule::effective(rules)))
     }
 }

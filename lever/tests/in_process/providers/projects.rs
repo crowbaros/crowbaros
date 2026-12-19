@@ -203,7 +203,12 @@ fn an_allowlist_filters_automatic_and_keeps_disabled_harnesses_and_removed_provi
     let scope = json!({"folder":folder});
     let model = rig.preview(&scope, json!({"model":"ink"}));
     assert_eq!(model["reason_code"], "not-capable");
-    assert!(model["reason"].as_str().unwrap().contains("Provider"));
+    assert!(model["reason"].as_str().unwrap().contains("verified"));
+    let verified = rig.preview(
+        &scope,
+        json!({"instance":ANTIGRAVITY_INSTANCE_ID,"model":"gemini-4-neon"}),
+    );
+    assert_eq!(verified["resolved"]["model"], "gemini-4-neon");
     assert!(model.get("resolved").is_none());
     rig.ask(json!({"op":"add-provider","provider":local("desk","Desk")}));
     rig.ask(json!({"op":"add-provider","provider":local("other","Other")}));
@@ -332,6 +337,8 @@ fn the_person_socket_rejects_malformed_scopes_targets_and_limits_before_saving()
         json!({"op":"project-capability-status","scope":{"folder":"relative"}}),
         json!({"op":"project-capability-status","scope":{"thread":"t-book","folder":root}}),
         json!({"op":"project-capability-status","scope":{"folder":root},"provider":"cloud","instance":"one"}),
+        json!({"op":"project-capability-status","scope":{"folder":root},"backend":"provider"}),
+        json!({"op":"project-capability-status","scope":{"folder":root},"backend":"harness","instance":"one"}),
         json!({"op":"project-capability-status","scope":{"folder":root},"model":" bad"}),
         json!({"op":"project-capability-status","scope":{"folder":root},"provider":"bad id"}),
         json!({"op":"project-capability-status","scope":{"folder":root},"provder":"other"}),

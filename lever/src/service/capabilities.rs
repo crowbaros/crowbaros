@@ -114,6 +114,7 @@ impl Service {
             validated.backend,
             validated.provider.as_deref(),
             validated.model.as_deref(),
+            None,
         ) {
             Ok(target) => target,
             Err(err) => return error_outcome(err.kind.to_wire_code(), &err.message),
@@ -146,7 +147,7 @@ impl Service {
                 )
             }
             ResolvedImageTarget::Harness { instance, .. } => {
-                self.start_harness_image_generation(peer_id, None, *instance, validated, log)
+                self.start_harness_image_generation(peer_id, None, *instance, validated, None, log)
             }
         };
         match result {

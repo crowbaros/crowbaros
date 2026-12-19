@@ -160,14 +160,16 @@ pub(crate) fn execute_direct_image_generation(
     }
 
     let check_settings = || {
-        if (spec.settings_current)() {
-            Ok(())
-        } else {
-            Err(ImageGenError::new(
+        if !(spec.settings_current)() {
+            return Err(ImageGenError::new(
                 ImageGenErrorKind::Refused,
-                "Lever settings changed. Check the current Provider before trying again.",
-            ))
+                "Lever settings or project folders changed. Check the current Provider before trying again.",
+            ));
         }
+        if cancel.is_cancelled() {
+            return Err(ImageGenError::cancelled());
+        }
+        Ok(())
     };
     check_settings()?;
     let destination = storage::OutputDestination::prepare(store_dir, request.output_path.as_deref())?;

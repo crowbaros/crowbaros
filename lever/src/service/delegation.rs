@@ -1023,6 +1023,7 @@ impl Service {
             None => (cwd.map_or_else(default_cwd, str::to_owned), false),
         };
         let needs_check = has_copy
+            || self.has_project_capabilities()
             || !self.project_delegation().is_empty()
             || !self
                 .recorded()

@@ -377,6 +377,20 @@ impl Service {
                     },
                     Err(outcome) => outcome,
                 },
+                ProjectCheck::Image(check) => {
+                    let Some(peer) = peer_id else { continue };
+                    let scope = self.checked_image_scope(*check, result);
+                    self.finish_image_check(peer, scope, log)
+                }
+                ProjectCheck::ImagePrompt { run, folders, matched } => {
+                    let current = self
+                        .checked_capability_limit(&folders, &result)
+                        .is_ok_and(|(now, _)| now == matched);
+                    effects
+                        .replies
+                        .extend(self.finish_image_prompt_check(run, current, log));
+                    continue;
+                }
                 ProjectCheck::SaveCapabilities {
                     revision,
                     expected,

@@ -1,4 +1,5 @@
 mod inline;
+mod projects;
 
 use super::*;
 use crate::service_in_process as sessions;
@@ -24,10 +25,16 @@ struct Caller {
 
 impl Caller {
     fn new(mode: &str, url: &str) -> Self {
+        Self::in_folder(mode, url, |root| (root.to_owned(), json!([])))
+    }
+
+    fn in_folder(mode: &str, url: &str, folder: impl FnOnce(&std::path::Path) -> (PathBuf, Value)) -> Self {
         let dir = TempDir::new();
+        let (cwd, limits) = folder(&dir.0);
         let kind = if mode == "read-only" { "codex" } else { "acp" };
+        let version = if limits == json!([]) { 3 } else { 4 };
         let settings: LeverSettings = serde_json::from_value(json!({
-            "version":3, "capabilities":{"image_generation":{"mode":"provider","provider":"local"}},
+            "version":version, "project_capabilities":limits, "capabilities":{"image_generation":{"mode":"provider","provider":"local"}},
             "instances":[{"id":"fake","kind":kind,"name":"Fake","program":"fake-harness"}],
             "providers":[{"id":"local","kind":"openai-images","name":"Local pictures",
                 "api_key_secret":"IMAGE_KEY","base_url":url,"default_model":"gpt-image-1"}]
@@ -72,8 +79,11 @@ impl Caller {
             }
         }
         ask_capability_status(&mut svc, &mut log, 10);
-        let send = json!({"op":"send","text":"Draw a cat","cwd":dir.0,"mode":mode,"instance":"fake"});
-        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let send = json!({"op":"send","text":"Draw a cat","cwd":cwd,"mode":mode,"instance":"fake"});
+        let sent = svc
+            .handle_request(1, true, false, &send, &mut log)
+            .reply
+            .unwrap_or_else(|| wait_for_peer_reply(&mut svc, &mut log, 1));
         assert_eq!(sent["reply"], "sent", "{mode} {sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
         sessions::drive_init_and_session(&mut svc, &harness, &mut log, &thread, "main", mode);

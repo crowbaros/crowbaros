@@ -1,9 +1,8 @@
-use super::{Capabilities, describe_route};
+use super::{Capabilities, ImageSelection};
 use crate::log::{Event, Log};
 use crate::service::wire::RequestOutcome;
 use crowbar_protocol::lever::{
-    BackendReadiness, CapabilityBackend, CapabilityTarget, ProjectCapabilityPolicy, ProjectCapabilityQuery,
-    ProjectCapabilityRule, ProjectCapabilityStatus, Route, resolve_image_route,
+    CapabilityBackend, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityRule, ProjectCapabilityStatus,
 };
 use std::path::Path;
 
@@ -28,41 +27,23 @@ impl Capabilities<'_> {
         folder: String,
         query: &ProjectCapabilityQuery,
         matched: &[bool],
+        effective: Option<ProjectCapabilityRule>,
     ) -> ProjectCapabilityStatus {
-        let settings = self.instances.settings();
-        let configured = &settings.capabilities.image_generation;
-        let applicable = settings
+        let inherited = self
+            .instances
+            .settings()
             .project_capabilities
             .iter()
             .zip(matched)
-            .filter_map(|(rule, applies)| applies.then_some(rule));
-        let effective = ProjectCapabilityRule::effective(applicable.clone().map(|rule| &rule.image_generation));
-        let inherited = applicable
-            .filter(|rule| Path::new(&rule.folder) != Path::new(&folder))
-            .cloned()
+            .filter(|(rule, applies)| **applies && Path::new(&rule.folder) != Path::new(&folder))
+            .map(|(rule, _)| rule.clone())
             .collect();
-        let request = query
-            .provider
-            .as_deref()
-            .map(|id| (CapabilityBackend::Provider, id))
-            .or_else(|| query.instance.as_deref().map(|id| (CapabilityBackend::Harness, id)));
-        let (route, model) = resolve_image_route(
-            configured,
-            effective.as_ref(),
-            request,
-            query.model.as_deref(),
-            &self.image_candidates(),
-        );
-        let reason = match route {
-            Route::Off if !matches!(configured, CapabilityTarget::Off) => {
-                Some("The folder limits turn image generation off.".into())
-            }
-            Route::NoBackend if effective.is_some() => Some("No allowed Provider or harness is ready.".into()),
-            Route::NotReady(CapabilityBackend::Harness, _, BackendReadiness::NotCapable) if query.model.is_some() => {
-                Some("Choose a Provider to request an image Model.".into())
-            }
-            _ => describe_route(&route, settings),
+        let (backend, id) = match query.instance.as_deref() {
+            Some(id) => (Some(CapabilityBackend::Harness), Some(id)),
+            None => (query.backend, query.provider.as_deref()),
         };
+        let ImageSelection { route, model, reason } =
+            self.image_selection(effective.as_ref(), backend, id, query.model.as_deref());
         ProjectCapabilityStatus {
             folder,
             inherited,
