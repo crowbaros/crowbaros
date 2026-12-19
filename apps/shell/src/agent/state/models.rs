@@ -104,6 +104,7 @@ impl AgentState {
     pub(crate) fn draft_labels(
         &self,
         project: Option<&ProjectStart>,
+        in_current_folder: bool,
         inherited_instance: bool,
         instance: &mut Option<String>,
         model: &mut Option<String>,
@@ -113,13 +114,26 @@ impl AgentState {
         {
             *instance = Some(id.to_owned());
         }
-        if model.is_none() {
-            *model = match (project, instance.as_deref()) {
-                (Some(start), Some(id)) => self.defaults_for(start).model(id).map(|(model, _)| model.to_owned()),
-                (None, _) => self.last_model.clone(),
-                _ => None,
-            };
+        if model.is_some() {
+            return;
         }
+        let id = instance.as_deref();
+        let available = |model: &str| {
+            if in_current_folder && self.active_instance() == id {
+                self.inherited_model_available(model)
+            } else {
+                !self.model_hidden(id, model)
+            }
+        };
+        *model = match (project, id) {
+            (Some(start), Some(id)) => self
+                .defaults_for(start)
+                .model(id)
+                .filter(|(model, source)| *source == StartSource::Project || available(model))
+                .map(|(model, _)| model.to_owned()),
+            (None, _) => self.last_model.clone().filter(|model| available(model)),
+            _ => None,
+        };
     }
 
     pub(crate) fn project_sources(&self) -> Option<[(&'static str, &'static str); 4]> {
@@ -222,10 +236,8 @@ impl AgentState {
         let project = self.draft_project()?;
         let target = self.inherited_instance(Some(&project.start))?;
         let model = project.start.model.as_ref()?;
-        self.instances
-            .iter()
-            .find(|i| i.config.id == target && i.config.models.hidden.contains(model))
-            .map(|_| (target.to_owned(), model.clone()))
+        self.model_hidden(Some(target), model)
+            .then(|| (target.to_owned(), model.clone()))
     }
 
     pub(super) fn filter_project_offer(&mut self, offer: &mut Offer, hidden: Option<(String, String)>) {
@@ -247,12 +259,21 @@ impl AgentState {
             .then_some(model.as_str())
     }
 
+    fn model_hidden(&self, instance: Option<&str>, model: &str) -> bool {
+        self.instances
+            .iter()
+            .any(|i| Some(i.config.id.as_str()) == instance && i.config.models.hidden.iter().any(|id| id == model))
+    }
+
+    fn inherited_model_available(&self, model: &str) -> bool {
+        !self.model_hidden(self.active_instance(), model)
+            && (!self.offer_known || (!self.offer_unsupported && self.models.iter().any(|m| m.id == model)))
+    }
+
     fn project_model(&self) -> Option<(&str, StartSource)> {
         self.project_defaults()?
             .model(self.active_instance()?)
-            .filter(|(model, source)| {
-                *source == StartSource::Project || !self.offer_known || self.models.iter().any(|m| m.id == *model)
-            })
+            .filter(|(model, source)| *source == StartSource::Project || self.inherited_model_available(model))
     }
 
     /// The Model a new thread's first message asks for, if any.
@@ -263,7 +284,7 @@ impl AgentState {
             }
             self.last_model
                 .clone()
-                .filter(|model| self.models.is_empty() || self.models.iter().any(|m| &m.id == model))
+                .filter(|model| self.inherited_model_available(model))
         })
     }
 
@@ -280,11 +301,14 @@ impl AgentState {
         self.project_defaults()?
             .effort(self.active_instance()?, model.as_deref())
             .filter(|(effort, source)| {
-                *source == StartSource::Project
-                    || model
-                        .as_deref()
-                        .and_then(|id| self.efforts_for(id))
-                        .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
+                if *source == StartSource::Project {
+                    return true;
+                }
+                let Some(id) = model.as_deref() else {
+                    return !self.offer_known;
+                };
+                self.efforts_for(id)
+                    .is_none_or(|levels| levels.iter().any(|level| level.id == *effort))
             })
     }
 
@@ -561,6 +585,10 @@ impl AgentState {
     /// Whether Lever's Model/mode offer for `instance` is cached.
     pub(crate) fn has_instance_offer(&self, instance: &str) -> bool {
         self.instance_offers.contains_key(instance)
+    }
+
+    pub(crate) fn active_offer_loaded_before(&self) -> bool {
+        self.offer_instance.is_some() && self.offer_instance.as_deref() == self.active_instance()
     }
 
     pub(crate) fn offer_modes(&self, target: &str) -> Option<&[ModeInfo]> {

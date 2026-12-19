@@ -113,8 +113,10 @@ impl AgentController {
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         let mut unsent_threads = self.composer.unsent_threads.clone();
         for draft in &mut unsent_threads {
+            let folder = draft.project.as_ref().map(|p| p.primary.as_str());
             self.state.draft_labels(
                 draft.project.as_ref().map(|p| &p.start),
+                folder == self.state.cwd(),
                 draft.inherited_instance,
                 &mut draft.instance,
                 &mut draft.model,

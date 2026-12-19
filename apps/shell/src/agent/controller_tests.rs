@@ -10,6 +10,7 @@ mod forks;
 mod projects;
 mod requests;
 mod side;
+mod visibility;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
 use super::types::{

@@ -1497,8 +1497,11 @@ impl AgentState {
                     || self.no_harness != no_harness
                     || self.new_thread.settings != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
-                let mut catalog_invalidated = false;
-                let mut active_offer_invalidated = false;
+                let owner = self.offer_instance.as_ref().or(prev_active.as_ref());
+                let unavailable = owner.map_or(no_harness, |id| !enabled_ids.contains(id));
+                let mut active_offer_invalidated =
+                    unavailable && (self.offer_known || self.modes_loading || !self.models.is_empty());
+                let mut catalog_invalidated = active_offer_invalidated;
                 for next in &snapshot.instances {
                     if prev_active.as_deref() == Some(&next.config.id) && !next.config.prompt_suggestions {
                         self.thread_instance.suggestion = None;
@@ -1530,7 +1533,7 @@ impl AgentState {
                         self.efforts
                             .retain(|(inst, _), _| inst.as_deref() != Some(next.config.id.as_str()));
                         catalog_invalidated = true;
-                        if prev_active.as_deref() == Some(next.config.id.as_str()) {
+                        if owner == Some(&next.config.id) {
                             active_offer_invalidated = true;
                         }
                     }
@@ -1575,12 +1578,15 @@ impl AgentState {
                     self.last_effort = None;
                     changed = true;
                 }
-                self.reset_catalog_for_instance_switch(prev_active);
                 if active_offer_invalidated {
                     self.offer_known = false;
                     self.offer_unsupported = false;
+                    self.models.clear();
+                    self.default_model = None;
+                    self.modes_loading = false;
                     self.modes_error = None;
                 }
+                self.reset_catalog_for_instance_switch(prev_active);
                 if catalog_invalidated {
                     self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                     changed = true;
