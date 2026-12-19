@@ -14,7 +14,8 @@ a target to work around a refusal.
 
 If `targets` is empty, give the person the returned `message` and stop.
 When delegation cannot start, keep folder paths, internal IDs, access
-details and capacity counts out of the explanation.
+details and capacity counts out of the explanation. If all places are
+taken, explain that a task or follow-up needs to finish first.
 
 Use the `delegate` schema for the arguments. A self-contained brief is
 enough. Include a completion condition or stopping point when it matters.

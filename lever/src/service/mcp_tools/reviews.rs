@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_PROFILE, ReviewCapacity, ReviewTargetsQuery};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewCapacity, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -75,8 +75,8 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
     outcome.reply = outcome.reply.map(|reply| {
         if let Some(reason) = reply.refusal_message() {
             let message = match reply.refusal_code() {
-                Some(ErrorCode::NoInstance) => NO_ELIGIBLE_PROFILE,
-                Some(ErrorCode::StorageError) => "Lever could not read or save this task. Try again later.",
+                Some(ErrorCode::NoInstance) => NO_ELIGIBLE_HARNESS,
+                Some(ErrorCode::StorageError) => "Lever could not read or save this request. Try again later.",
                 _ => reason,
             };
             return mcp_result(false, message.into(), None);
@@ -97,10 +97,17 @@ impl Service {
         else {
             return review_reply(outcome);
         };
+        outcome.subscribe = None;
         if !targets.iter().any(|target| target.status == ReviewStatus::Available) {
-            outcome.reply = Some(tool_json(
-                &serde_json::json!({"targets": [], "message": NO_ELIGIBLE_PROFILE}),
-            ));
+            let message = if targets
+                .iter()
+                .any(|target| target.status == ReviewStatus::IncompatibleAccess)
+            {
+                "No harness can take this task with the current access. Confirm compatible access in the parent thread or ask there instead."
+            } else {
+                NO_ELIGIBLE_HARNESS
+            };
+            outcome.reply = Some(tool_json(&serde_json::json!({"targets": [], "message": message})));
             return outcome;
         }
         outcome.reply = Some(match self.review_capacity(thread) {

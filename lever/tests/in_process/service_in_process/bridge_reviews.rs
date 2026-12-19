@@ -228,9 +228,28 @@ fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check
         let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
         assert_eq!(
             choices,
-            json!({"targets":[],"message":"No eligible profile is available for delegation. Choose another profile or try again later."})
+            json!({"targets":[],"message":"No harness can take this task right now. Choose another harness, Model or effort, or try again later."})
         );
     }
+    assert_eq!(handle.spawns(), spawns);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn incompatible_access_explains_how_to_proceed_without_exposing_the_parent_mode() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+        .unwrap();
+    let spawns = handle.spawns();
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], true);
+    let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        choices,
+        json!({"targets":[],"message":"No harness can take this task with the current access. Confirm compatible access in the parent thread or ask there instead."})
+    );
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
 }

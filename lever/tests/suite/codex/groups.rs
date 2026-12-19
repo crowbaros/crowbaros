@@ -44,22 +44,23 @@ fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
     serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
 }
 
-const NO_PROFILE: &str = "No eligible profile is available for delegation. Choose another profile or try again later.";
+const NO_HARNESS: &str =
+    "No harness can take this task right now. Choose another harness, Model or effort, or try again later.";
 
 #[test]
-fn unavailable_delegation_keeps_profile_and_parent_details_out_of_tool_results() {
+fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results() {
     let dir = TempDir::new();
-    let mut spare = codex_instance("inactive-profile", "Inactive Profile", &dir.0.join("inactive"));
+    let mut spare = codex_instance("inactive-harness", "Inactive Harness", &dir.0.join("inactive"));
     spare["enabled"] = json!(false);
     let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![spare]);
     let mut missing = give("missing", &["Check"]);
-    missing["arguments"]["assignments"][0]["instance"] = json!("inactive-profile");
+    missing["arguments"]["assignments"][0]["instance"] = json!("inactive-harness");
     let n = send_calls(
         &dir.0,
         &mut peer,
         &parent,
         json!([
-            {"name":"review_targets","arguments":{"instance":"inactive-profile"}},
+            {"name":"review_targets","arguments":{"instance":"inactive-harness"}},
             {"name":"review_targets","arguments":{"instance":"/example/private/profile"}},
             missing
         ]),
@@ -68,9 +69,9 @@ fn unavailable_delegation_keeps_profile_and_parent_details_out_of_tool_results()
     assert_eq!(
         result["replies"],
         json!([
-            {"targets":[],"message": NO_PROFILE},
-            {"error": NO_PROFILE},
-            {"error": NO_PROFILE}
+            {"targets":[],"message": NO_HARNESS},
+            {"error": NO_HARNESS},
+            {"error": NO_HARNESS}
         ])
     );
     assert_eq!(
@@ -140,7 +141,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
             .iter()
             .any(|t| t["instance"] == "fixture" && t["status"] == "available")
     );
-    assert_eq!(unavailable, &json!({"targets":[],"message": NO_PROFILE}));
+    assert_eq!(unavailable, &json!({"targets":[],"message": NO_HARNESS}));
     assert!(one.get("capacity").is_none());
     for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &all), (full, 3, &all)] {
         assert!(legacy.get("capacity").is_none());
@@ -371,7 +372,18 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
         assert!(item["error"].is_string(), "{replies}");
     }
     let reasons = replies["replies"][0]["error"].as_str().unwrap();
-    assert_eq!(reasons, NO_PROFILE);
+    assert_eq!(reasons, NO_HARNESS);
+    for (field, value, reason) in [
+        ("instance", "unknown", "no such harness"),
+        ("effort", "unsupported", "effort is unavailable"),
+    ] {
+        let mut request = review(&parent, field, "Check");
+        request[field] = json!(value);
+        let refused = call(&mut peer, request);
+        assert_eq!(refused["code"], "refused", "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains(reason) && message.contains("Review 1 ("), "{message}");
+    }
     let valid = give("inspect", &["One", "Two", "Three"]);
     db.execute_batch(
         "CREATE TRIGGER prevent_second BEFORE INSERT ON tasks WHEN NEW.position=1
@@ -382,7 +394,7 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
     let blocked = tool_results(&mut peer, &parent, n);
     assert_eq!(
         blocked["replies"],
-        json!([{"error":"Lever could not read or save this task. Try again later."}])
+        json!([{"error":"Lever could not read or save this request. Try again later."}])
     );
     db.execute_batch("DROP TRIGGER prevent_second").unwrap();
     assert_eq!(

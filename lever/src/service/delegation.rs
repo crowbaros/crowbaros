@@ -30,8 +30,8 @@ pub(super) struct DelegateCheck<'a> {
     pub(super) result: Option<&'a ProjectResult>,
 }
 
-pub(super) const NO_ELIGIBLE_PROFILE: &str =
-    "No eligible profile is available for delegation. Choose another profile or try again later.";
+pub(super) const NO_ELIGIBLE_HARNESS: &str =
+    "No harness can take this task right now. Choose another harness, Model or effort, or try again later.";
 
 pub(super) enum ReviewRequester {
     Person,
@@ -679,7 +679,7 @@ impl Service {
         if count == 0 {
             return Err(match requester {
                 ReviewRequester::Person => refused(&refusals.join("\n")),
-                ReviewRequester::Agent => refused(NO_ELIGIBLE_PROFILE),
+                ReviewRequester::Agent => refused(NO_ELIGIBLE_HARNESS),
             });
         }
         self.review_capacity(&request.thread)?.require(count)?;
