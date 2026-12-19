@@ -191,7 +191,7 @@ impl Service {
         {
             return outcome;
         }
-        if capability_settings && writes_settings && !self.instances.backing_file_unchanged() {
+        if capability_settings && writes_settings && !self.settings_file_unchanged() {
             return error_outcome(
                 ErrorCode::Refused,
                 "Lever settings changed. Check the current settings before trying again.",
@@ -428,15 +428,21 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
-            ClientRequest::CapabilityStatus => self.handle_capability_status(),
-            ClientRequest::AddProvider { provider, api_key } => self.handle_add_provider(provider, api_key, log),
-            ClientRequest::UpdateProvider { provider } => self.handle_update_provider(provider, log),
-            ClientRequest::RemoveProvider { id } => self.handle_remove_provider(&id, log),
-            ClientRequest::SetProviderSecret { provider, value } => {
-                self.handle_set_provider_secret(&provider, value, log)
+            ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(),
+            ClientRequest::AddProvider { provider, api_key } => {
+                self.capabilities().handle_add_provider(provider, api_key, log)
             }
-            ClientRequest::RemoveProviderSecret { provider } => self.handle_remove_provider_secret(&provider, log),
-            ClientRequest::SetCapabilities { capabilities } => self.handle_set_capabilities(capabilities, log),
+            ClientRequest::UpdateProvider { provider } => self.capabilities().handle_update_provider(provider, log),
+            ClientRequest::RemoveProvider { id } => self.capabilities().handle_remove_provider(&id, log),
+            ClientRequest::SetProviderSecret { provider, value } => {
+                self.capabilities().handle_set_provider_secret(&provider, value, log)
+            }
+            ClientRequest::RemoveProviderSecret { provider } => {
+                self.capabilities().handle_remove_provider_secret(&provider, log)
+            }
+            ClientRequest::SetCapabilities { capabilities } => {
+                self.capabilities().handle_set_capabilities(capabilities, log)
+            }
             ClientRequest::MakeProject {
                 thread,
                 name,

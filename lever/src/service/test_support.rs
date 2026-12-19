@@ -382,11 +382,6 @@ impl Service {
         self.settings_reloaded(log).into()
     }
 
-    /// The settings Lever runs with now.
-    pub fn settings_snapshot(&self) -> &crate::settings::LeverSettings {
-        self.instances.settings()
-    }
-
     /// As [`Service::frames_on_probe_ready`].
     pub fn on_probe_ready(&mut self, log: &mut Log) -> Effects {
         self.probe_ready(log).into()

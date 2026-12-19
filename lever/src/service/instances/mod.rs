@@ -6,6 +6,8 @@ mod ops;
 mod projects;
 mod providers;
 
+use providers::Capabilities;
+
 pub(super) use projects::{
     ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
     LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope,
@@ -165,10 +167,6 @@ impl InstanceCoordinator {
         self.settings.error()
     }
 
-    pub(super) fn backing_file_unchanged(&self) -> bool {
-        self.settings.backing_file_unchanged()
-    }
-
     /// Where the settings file is, when the settings are kept in one.
     pub(super) fn settings_path(&self) -> Option<String> {
         self.settings.path_string()
@@ -320,6 +318,37 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 }
 
 impl Service {
+    pub(super) fn capabilities(&mut self) -> Capabilities<'_> {
+        let runnable = self
+            .instances
+            .settings()
+            .instances
+            .iter()
+            .filter(|inst| inst.enabled && factory::describe(inst.kind).native_image_generation)
+            .filter(|inst| {
+                matches!(
+                    self.instance_status(inst).state,
+                    InstanceState::Ready | InstanceState::SignedIn
+                )
+            })
+            .map(|inst| inst.id.clone())
+            .collect();
+        Capabilities::new(&mut self.instances, runnable)
+    }
+
+    pub(super) fn capability_broadcast_if_changed(&mut self) -> Option<Broadcast> {
+        self.capabilities().capability_broadcast_if_changed()
+    }
+
+    pub(super) fn settings_file_unchanged(&self) -> bool {
+        self.instances.settings.backing_file_unchanged()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn settings_snapshot(&self) -> &LeverSettings {
+        self.instances.settings()
+    }
+
     pub(super) fn take_renamed_instances(&mut self) -> HashSet<String> {
         std::mem::take(&mut self.instances.changed_names)
     }
@@ -394,7 +423,7 @@ impl Service {
         if let Some(sig) = self.instances.keyring_signal.as_ref() {
             sig.drain();
         }
-        self.forget_provider_keys();
+        self.instances.provider_keys.clear();
         let mut effects = self.refresh_keyring_instances(log);
         effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects
@@ -405,7 +434,7 @@ impl Service {
     pub(super) fn note_desktop_locked(&mut self, desktop_locked: bool) -> bool {
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
         if self.instances.last_desktop_locked != desktop_locked {
-            self.forget_provider_keys();
+            self.instances.provider_keys.clear();
         }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
@@ -715,7 +744,7 @@ impl Service {
             }
         }
         if prev.providers != next.providers {
-            self.forget_provider_keys();
+            self.instances.provider_keys.clear();
         }
         for old in &prev.instances {
             match next.instance(&old.id) {

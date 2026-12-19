@@ -1,5 +1,5 @@
-use super::super::Service;
 use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
+use super::InstanceCoordinator;
 use crate::factory;
 use crate::keyring::{KeyringError, SecretPresence};
 use crate::log::{Event, Log};
@@ -7,11 +7,10 @@ use crate::settings::{self, LeverSettings};
 use crowbar_protocol::lever::{
     BackendReadiness, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilitySettings,
     CapabilityStatus, CapabilityTarget, DEFAULT_PROVIDER_SECRET_NAME, ErrorCode, HarnessInstanceConfig,
-    ImageGenerationStatusWire, InstanceState, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus,
-    ProviderStatusWire, Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url,
-    resolve_route,
+    ImageGenerationStatusWire, MAX_PROVIDER_SECRET_BYTES, ProviderConfig, ProviderKeyStatus, ProviderStatusWire,
+    Reply as WireReply, Route, RouteCandidate, RouteChoice, SecretValue, check_base_url, resolve_route,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn keyring_refusal(err: KeyringError) -> RequestOutcome {
     match err {
@@ -124,10 +123,6 @@ fn normalize_capabilities(mut capabilities: CapabilitySettings) -> CapabilitySet
     capabilities
 }
 
-fn harness_runnable(state: InstanceState) -> bool {
-    matches!(state, InstanceState::Ready | InstanceState::SignedIn)
-}
-
 fn provider_readiness(provider: &ProviderConfig, key: ProviderKeyStatus) -> BackendReadiness {
     if !provider.enabled {
         return BackendReadiness::Disabled;
@@ -178,7 +173,16 @@ fn describe_route(route: &Route<&str>, settings: &LeverSettings) -> Option<Strin
     })
 }
 
-impl Service {
+pub(in super::super) struct Capabilities<'a> {
+    instances: &'a mut InstanceCoordinator,
+    runnable: HashSet<String>,
+}
+
+impl<'a> Capabilities<'a> {
+    pub(super) fn new(instances: &'a mut InstanceCoordinator, runnable: HashSet<String>) -> Self {
+        Self { instances, runnable }
+    }
+
     fn provider_key_status(&mut self, provider: &ProviderConfig) -> ProviderKeyStatus {
         let Some(name) = provider.api_key_secret.as_deref() else {
             return ProviderKeyStatus::NotRequired;
@@ -195,12 +199,6 @@ impl Service {
         status
     }
 
-    /// Forgets what Lever last read of the Providers' keyring entries, so
-    /// the next status reads them again.
-    pub(in super::super) fn forget_provider_keys(&mut self) {
-        self.instances.provider_keys.clear();
-    }
-
     fn image_capable(inst: &HarnessInstanceConfig) -> bool {
         factory::describe(inst.kind).native_image_generation
     }
@@ -210,7 +208,7 @@ impl Service {
             BackendReadiness::Disabled
         } else if !Self::image_capable(inst) {
             BackendReadiness::NotCapable
-        } else if harness_runnable(self.instance_status(inst).state) {
+        } else if self.runnable.contains(&inst.id) {
             BackendReadiness::Ready
         } else {
             BackendReadiness::NotRunnable
@@ -219,7 +217,7 @@ impl Service {
 
     /// The non-secret status of every Capability slot, with the Providers
     /// and image-capable harness instances that could serve it.
-    pub(in super::super) fn capability_status(&mut self) -> CapabilityStatus {
+    fn capability_status(&mut self) -> CapabilityStatus {
         let settings = self.instances.settings().clone();
         let mut keys = HashMap::new();
         let providers: Vec<ProviderStatusWire> = settings
@@ -335,7 +333,7 @@ impl Service {
     }
 
     pub(in super::super) fn handle_capability_status(&mut self) -> RequestOutcome {
-        self.forget_provider_keys();
+        self.instances.provider_keys.clear();
         let status = self.capability_status();
         self.instances.last_capabilities = Some(status.clone());
         RequestOutcome {
