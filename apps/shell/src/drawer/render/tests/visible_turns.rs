@@ -135,6 +135,48 @@ fn scrolling_a_long_thread_keeps_the_turn_when_earlier_pages_arrive(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_docked_answer_keeps_its_lines_as_it_streams_and_finishes(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    let lines = (1..=100).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "working":true,
+                "turns":[{"turn":1, "message":"Show the lines", "state":"working", "answer":"Line 1"}]
+            }))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(760.)));
+    win.run_until_parked();
+    for event in [
+        json!({"event":"text", "thread":"parent", "turn":1, "text":&lines["Line 1".len()..]}),
+        json!({"event":"done", "thread":"parent", "turn":1}),
+    ] {
+        win.update(|w, cx| {
+            let effects = model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+            view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+        });
+        win.run_until_parked();
+        next_frame(win);
+        view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let answer = frame.scope_segments("md-1")[0];
+            assert_eq!(answer.display_text, lines);
+            assert_eq!(answer.layout.line_layouts().len(), 100);
+            assert!(answer.bounds.size.height >= answer.layout.line_height() * 100.);
+            assert!(v.scroll.active.position(true).unwrap().1.at_bottom);
+        });
+    }
+    wheel(&view, win, 300.);
+    view.read_with(win, |v, _| {
+        assert!(!v.scroll.active.position(true).unwrap().1.at_bottom);
+    });
+}
+
+#[gpui::test]
 fn the_end_of_a_long_thread_follows_streamed_text_only_while_reading_the_end(cx: &mut TestAppContext) {
     use crate::agent::AgentEvent;
     let model = review_drawer(cx);

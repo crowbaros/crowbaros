@@ -779,7 +779,9 @@ historical behavior evidence, not a current Fedora workflow.
   no access to another thread.
 - An answer shows Markdown paragraphs, headings, lists, quotes, strong and
   emphasised words, links, inline code, fenced code in the mono face and
-  tables as rows of cells. The drawer reads it again as each piece arrives.
+  tables as rows of cells. The drawer keeps line breaks in paragraphs,
+  list items and quotes while wrapping long lines to fit. It reads the
+  answer again as each piece arrives.
   A web link shows the destination's host beside the title. Clicking copies
   the whole URL to the clipboard.
   A block of fenced code says the language its fence named and is coloured

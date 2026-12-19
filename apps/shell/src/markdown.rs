@@ -235,6 +235,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     (!label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.is_empty()
+                        && !destination.contains('\n')
                         && !target.trim().contains(' '))
                     .then_some((label, target, thread, mid + 2 + end + 1))
                 });
@@ -369,7 +370,7 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
 
     fn end_paragraph(paragraph: &mut Vec<&str>, out: &mut Vec<Block>) {
         if !paragraph.is_empty() {
-            out.push(Block::Paragraph(line(&paragraph.join(" "))));
+            out.push(Block::Paragraph(line(&paragraph.join("\n"))));
             paragraph.clear();
         }
     }
@@ -413,12 +414,13 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
             while let Some(next) = lines.peek() {
                 if next.trim().is_empty()
                     || !next.starts_with(' ')
+                    || next.len() - next.trim_start().len() < depth * 2
                     || list_item(next).is_some()
                     || fence(next).is_some()
                 {
                     break;
                 }
-                said.push(' ');
+                said.push('\n');
                 said.push_str(next.trim());
                 lines.next();
             }
@@ -435,7 +437,7 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
             end_paragraph(&mut paragraph, &mut out);
             let mut said = quoted.trim().to_string();
             while let Some(next) = lines.peek().and_then(|l| l.trim().strip_prefix('>')) {
-                said.push(' ');
+                said.push('\n');
                 said.push_str(next.trim());
                 lines.next();
             }
@@ -596,15 +598,41 @@ mod tests {
             kinds,
             [
                 "h1:Title",
-                "p:First line of one paragraph.",
+                "p:First line\nof one paragraph.",
                 "h2:Next",
-                "list:• one/• two more of two/  • inner/1. first/2. second",
-                "q:quoted again",
+                "list:• one/• two\nmore of two/  • inner/1. first/2. second",
+                "q:quoted\nagain",
                 "rule",
                 "table:3",
                 "p:last",
             ]
         );
+    }
+
+    #[test]
+    fn a_dedented_line_is_not_a_continuation_of_a_deep_list_item() {
+        for depth in 1..=32 {
+            let indent = "  ".repeat(depth);
+            let source = format!("{indent}- nested\n{indent}  continued\n back at the margin");
+            let parsed = blocks(&source);
+            let [Block::List(items), Block::Paragraph(end)] = &parsed[..] else {
+                panic!("expected a list and a paragraph at depth {depth}");
+            };
+            assert_eq!(items[0].line.text, "nested\ncontinued");
+            assert_eq!(end.text, "back at the margin");
+        }
+    }
+
+    #[test]
+    fn breaks_survive_inline_styles_and_incomplete_links_as_text_arrives() {
+        let text = "**Café**\r\n`東京`\r\n[unfinished](https://example.org/\r\nnext)";
+        let [Block::Paragraph(parsed)] = &blocks(text)[..] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(parsed.text, "Café\n東京\n[unfinished](https://example.org/\nnext)");
+        assert_eq!(&parsed.text[parsed.spans[0].range.clone()], "Café");
+        assert_eq!(&parsed.text[parsed.spans[1].range.clone()], "東京");
+        assert!(parsed.spans[0].look.strong && parsed.spans[1].look.code);
     }
 
     #[test]
@@ -702,7 +730,7 @@ mod tests {
         assert_eq!(blocks("#hashtag"), [Block::Paragraph(line("#hashtag"))]);
         assert_eq!(blocks("-not a list"), [Block::Paragraph(line("-not a list"))]);
         assert_eq!(blocks("1.5 is a number"), [Block::Paragraph(line("1.5 is a number"))]);
-        assert_eq!(blocks("a line\n---"), [Block::Paragraph(line("a line ---"))]);
+        assert_eq!(blocks("a line\n---"), [Block::Paragraph(line("a line\n---"))]);
         assert_eq!(blocks(""), []);
         assert_eq!(blocks("\n\n  \n"), []);
     }
