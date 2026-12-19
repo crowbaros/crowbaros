@@ -30,6 +30,23 @@ pub(super) struct DelegateCheck<'a> {
     pub(super) result: Option<&'a ProjectResult>,
 }
 
+pub(super) const NO_ELIGIBLE_HARNESS: &str =
+    "No harness can take this task right now. Check Lever Settings, choose another harness or try again later.";
+
+pub(super) enum ReviewRequester {
+    Person,
+    Agent,
+}
+
+impl ReviewRequester {
+    fn unavailable(&self, reason: &str) -> RequestOutcome {
+        match self {
+            Self::Person => refused(reason),
+            Self::Agent => refused(NO_ELIGIBLE_HARNESS),
+        }
+    }
+}
+
 pub(super) enum ReviewDelivery {
     Wait,
     Hold,
@@ -364,7 +381,10 @@ impl Service {
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
         let limits = self.review_limits(&source.thread, &parent, &source.cwd, false, folders, result.matches())?;
         let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
-        match self.review_choice(&source.instance, &source.model, &source.effort, directory, &limits)? {
+        match self
+            .review_choice(&source.instance, &source.model, &source.effort, directory, &limits)
+            .map_err(|status| refused(status.label()))?
+        {
             ReviewChoice::Available(name) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
             ReviewChoice::Unavailable(reason) => {
                 Err(refused(&format!("Side needs a verified read-only session. {reason}")))
@@ -549,9 +569,8 @@ impl Service {
         effort: &str,
         directory: CatalogDirectory<'_>,
         limits: &[&ProjectDelegation],
-    ) -> Result<ReviewChoice, RequestOutcome> {
-        self.review_permission(instance, Some(limits))
-            .map_err(|status| refused(status.label()))?;
+    ) -> Result<ReviewChoice, ReviewStatus> {
+        self.review_permission(instance, Some(limits))?;
         let Some(inst) = self.instance_config(instance) else {
             return Ok(ReviewChoice::Unavailable("There is no such harness."));
         };
@@ -633,6 +652,7 @@ impl Service {
     pub(super) fn plan_reviews(
         &self,
         request: &ReviewGroup,
+        requester: ReviewRequester,
         parent: &ThreadMeta,
         folders: &ReviewFolders,
         result: &ProjectResult,
@@ -643,7 +663,10 @@ impl Service {
         let mut plans = Vec::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
-            let plan = match self.review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)? {
+            let plan = match self
+                .review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)
+                .map_err(|status| requester.unavailable(status.label()))?
+            {
                 ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
                     self.research_continuation(request, child, folder, &choice.instance, name)?
                 }
@@ -668,7 +691,7 @@ impl Service {
         }
         let count = plans.len() - refusals.len();
         if count == 0 {
-            return Err(refused(&refusals.join("\n")));
+            return Err(requester.unavailable(&refusals.join("\n")));
         }
         self.review_capacity(&request.thread)?.require(count)?;
         Ok((plans, directory.folders.map(FolderFingerprint::checked)))
@@ -727,7 +750,10 @@ impl Service {
         {
             return Err(refused("The read-only session is no longer in the checked folder."));
         }
-        match self.review_choice(instance, &session.model, &session.effort, directory, &limits)? {
+        match self
+            .review_choice(instance, &session.model, &session.effort, directory, &limits)
+            .map_err(|status| refused(status.label()))?
+        {
             ReviewChoice::Available(_) => Ok(()),
             ReviewChoice::Unavailable(message) => Err(refused(message)),
         }

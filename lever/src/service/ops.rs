@@ -6,7 +6,7 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, ReviewDelivery};
+use super::delegation::{DelegateCheck, ReviewDelivery, ReviewRequester};
 use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -3837,6 +3837,7 @@ impl Service {
     pub(super) fn launch_review(
         &mut self,
         request: &ReviewGroup,
+        requester: ReviewRequester,
         folders: &ReviewFolders,
         result: &ProjectResult,
         log: &mut Log,
@@ -3851,7 +3852,7 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let (plans, catalog_folder) = match self.plan_reviews(request, &parent, folders, result, folder) {
+        let (plans, catalog_folder) = match self.plan_reviews(request, requester, &parent, folders, result, folder) {
             Ok(plans) => plans,
             Err(outcome) => return outcome,
         };

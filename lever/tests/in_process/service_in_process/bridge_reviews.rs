@@ -1,10 +1,7 @@
 use super::*;
 use serde_json::Value;
 
-fn caller(
-    dir: &TempDir,
-    kind: HarnessKind,
-) -> (
+type Caller = (
     Service,
     FakeHarnessHandle,
     Log,
@@ -12,9 +9,18 @@ fn caller(
     String,
     String,
     String,
-) {
+);
+
+fn caller(dir: &TempDir, kind: HarnessKind) -> Caller {
+    setup_caller(dir, kind, false)
+}
+
+fn setup_caller(dir: &TempDir, kind: HarnessKind, reviewer: bool) -> Caller {
     let (mut svc, handle, mut log, path) =
         build_with_config(dir, full_capabilities(), None, HarnessConfig { kind, ..fake_config() });
+    if reviewer {
+        super::composer_delegate::add_reviewer(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
+    }
     let sent = svc
         .handle_request(
             1,
@@ -204,10 +210,56 @@ fn task_result_checks_the_offset_and_stops_at_an_exact_page_boundary() {
 }
 
 #[test]
+fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let spawns = handle.spawns();
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    for restricted in [false, true] {
+        if restricted {
+            let rules = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
+            assert!(svc.handle_request(1, true, false, &rules, &mut log).reply.is_none());
+            assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "ok");
+        }
+        let outcome = svc.handle_request(2, false, true, &targets, &mut log);
+        assert_eq!(outcome.reply.is_none(), restricted);
+        let reply = outcome.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
+        assert_eq!(reply["ok"], true);
+        let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            choices,
+            json!({"targets":[],"message":"No harness can take this task right now. Check Lever Settings, choose another harness or try again later."})
+        );
+    }
+    assert_eq!(handle.spawns(), spawns);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn incompatible_access_explains_how_to_proceed_without_exposing_the_parent_mode() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+        .unwrap();
+    let spawns = handle.spawns();
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], true);
+    let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        choices,
+        json!({"targets":[],"message":"No harness can take this task with the current access. Use the parent thread or confirm compatible access there."})
+    );
+    assert_eq!(handle.spawns(), spawns);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
-    let rules = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
+    let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let rules =
+        json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":["review-codex"]}]});
     assert!(svc.handle_request(1, true, false, &rules, &mut log).reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "ok");
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
@@ -237,6 +289,7 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
     let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(choices["capacity"], json!({"limit":3,"active":2,"available":1}));
     assert_eq!(choices["targets"][0]["status"], "project-restricted");
+    assert_eq!(choices["targets"][1]["status"], "available");
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
 }
@@ -244,7 +297,7 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
 #[test]
 fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
     let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
     let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
@@ -292,7 +345,7 @@ fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
 #[test]
 fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
     let spawns = handle.spawns();
     let polls = svc.wait_poll_fds().len();

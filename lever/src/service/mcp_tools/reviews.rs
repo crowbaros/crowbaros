@@ -1,11 +1,11 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{ReviewCapacity, ReviewTargetsQuery};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewCapacity, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild, TaskState};
+use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -74,7 +74,12 @@ fn tool_json(value: &impl Serialize) -> ReplyFrame {
 pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutcome {
     outcome.reply = outcome.reply.map(|reply| {
         if let Some(reason) = reply.refusal_message() {
-            return mcp_result(false, reason.into(), None);
+            let message = match reply.refusal_code() {
+                Some(ErrorCode::NoInstance) => NO_ELIGIBLE_HARNESS,
+                Some(ErrorCode::StorageError) => "Lever could not read or save this request. Try again later.",
+                _ => reason,
+            };
+            return mcp_result(false, message.into(), None);
         }
         match reply.as_reply() {
             Some(value) => tool_json(value),
@@ -87,11 +92,24 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
 
 impl Service {
     pub(in super::super) fn review_targets_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
-        let Some(choices @ WireReply::ReviewTargets { thread, .. }) =
+        let Some(choices @ WireReply::ReviewTargets { thread, targets, .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
         else {
             return review_reply(outcome);
         };
+        outcome.subscribe = None;
+        if !targets.iter().any(|target| target.status == ReviewStatus::Available) {
+            let message = if targets
+                .iter()
+                .any(|target| target.status == ReviewStatus::IncompatibleAccess)
+            {
+                "No harness can take this task with the current access. Use the parent thread or confirm compatible access there."
+            } else {
+                NO_ELIGIBLE_HARNESS
+            };
+            outcome.reply = Some(tool_json(&serde_json::json!({"targets": [], "message": message})));
+            return outcome;
+        }
         outcome.reply = Some(match self.review_capacity(thread) {
             Ok(capacity) => tool_json(&DiscoveryReply { choices, capacity }),
             Err(_) => mcp_result(false, "Could not check this thread’s task capacity.".into(), None),

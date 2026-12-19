@@ -3,6 +3,7 @@
 //! Fulcrum's connection brings, and its stop. Each is above the parts of the
 //! service it sets going.
 
+use super::delegation::ReviewRequester;
 use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
@@ -303,12 +304,12 @@ impl Service {
                 } => {
                     if let Some(caller) = caller {
                         review_reply(if caller.valid(self, &request.thread) {
-                            self.launch_review(&request, &folders, &result, log)
+                            self.launch_review(&request, ReviewRequester::Agent, &folders, &result, log)
                         } else {
                             stale_review_caller()
                         })
                     } else {
-                        self.launch_review(&request, &folders, &result, log)
+                        self.launch_review(&request, ReviewRequester::Person, &folders, &result, log)
                     }
                 }
                 ProjectCheck::Steer {
