@@ -26,6 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = state_file()?;
     let notices = notice::start();
     let mut plan = read_plan(&state);
+    plan.restarted(now());
+    keep(&state, &plan);
     loop {
         if let Some(went) = notices.went() {
             told(&mut plan, went);

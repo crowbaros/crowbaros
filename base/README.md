@@ -750,7 +750,8 @@ that. A card is not sent again for releases the person was already told of,
 until the app is up to date or a newer release comes out. A card dropped
 unseen, for example while the screen is locked, is sent again 15 minutes after
 it went. Each further card in a row that goes unseen waits twice as long, up to
-6 hours, until the person sees one. The schedule and what the person was told
+6 hours, until the person sees one. A card not known to be seen when the
+service starts again counts as unseen. The schedule and what the person was told
 are kept in `$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`,
 default root `~/.local/state`).
 

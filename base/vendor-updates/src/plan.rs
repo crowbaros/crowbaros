@@ -45,6 +45,8 @@ pub(crate) struct Plan {
     unseen: Option<u64>,
     /// How many cards in a row went unseen since the person last saw one.
     unseens: u32,
+    /// Whether a card was sent and not yet known to be seen or unseen.
+    unconfirmed: bool,
 }
 
 /// What to do now.
@@ -136,12 +138,22 @@ impl Plan {
         for (name, release) in shown {
             self.announced.entry(name).or_default().insert(release);
         }
+        self.unconfirmed = true;
+    }
+
+    /// The service started again at `now`: a card sent before and not known
+    /// to be seen may have gone unseen, so it counts as unseen now.
+    pub(crate) fn restarted(&mut self, now: u64) {
+        if self.unconfirmed {
+            self.unseen(now);
+        }
     }
 
     /// The card went at `now` without the person seeing it, or could not be
     /// shown: they are told again after [`RESEND`], or longer if the cards
     /// before it went unseen too.
     pub(crate) fn unseen(&mut self, now: u64) {
+        self.unconfirmed = false;
         self.announced.clear();
         self.unseen = Some(now);
         self.unseens = self.unseens.saturating_add(1);
@@ -149,6 +161,7 @@ impl Plan {
 
     /// The person saw the last card, or there is no card left to show.
     pub(crate) fn seen(&mut self) {
+        self.unconfirmed = false;
         self.unseen = None;
         self.unseens = 0;
     }
@@ -666,6 +679,30 @@ mod tests {
         plan.unseen(70);
         assert_eq!(plan.next(70 + RESEND - 1), None);
         assert!(matches!(plan.next(70 + RESEND), Some(Act::Notify(_))));
+    }
+
+    #[test]
+    fn a_card_not_known_to_be_seen_when_the_service_restarts_is_told_again() {
+        let mut plan = Plan::default();
+        plan.checked(
+            0,
+            &VendorAppCheckResult {
+                results: vec![item("codex", VendorAppCheckStatus::Available, Some("v2"))],
+            },
+        );
+        let Some(Act::Notify(shown)) = plan.next(1) else {
+            panic!("no card")
+        };
+        plan.notified(shown.clone());
+        let mut kept: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+        kept.restarted(100);
+        assert_eq!(kept.next(100 + RESEND - 1), None);
+        assert_eq!(kept.next(100 + RESEND), Some(Act::Notify(shown.clone())));
+
+        plan.seen();
+        let mut kept: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+        kept.restarted(100);
+        assert_eq!(kept.next(100 + RESEND), None, "a card seen is not sent again");
     }
 
     #[test]
