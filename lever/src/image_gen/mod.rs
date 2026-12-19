@@ -69,7 +69,9 @@ impl ImageGenErrorKind {
             Self::NoInstance => "Choose a configured image generator in Lever Settings.",
             Self::Locked => "Unlock the desktop keyring to use this image generator.",
             Self::KeyringError => "Check the API key in Lever Settings.",
-            Self::Refused => "Check the selected image generator and its settings.",
+            Self::Refused => {
+                "Image generation was refused. Check whether the project, generator or key availability changed."
+            }
             Self::Unsupported => "This generator does not support the requested image options.",
             Self::Cancelled => "Image generation was stopped.",
             Self::ProviderError => "The Provider did not return a usable image. Check the service and Model.",
@@ -160,14 +162,16 @@ pub(crate) fn execute_direct_image_generation(
     }
 
     let check_settings = || {
-        if (spec.settings_current)() {
-            Ok(())
-        } else {
-            Err(ImageGenError::new(
+        if !(spec.settings_current)() {
+            return Err(ImageGenError::new(
                 ImageGenErrorKind::Refused,
-                "Lever settings changed. Check the current Provider before trying again.",
-            ))
+                "Lever settings or project folders changed. Check the current Provider before trying again.",
+            ));
         }
+        if cancel.is_cancelled() {
+            return Err(ImageGenError::cancelled());
+        }
+        Ok(())
     };
     check_settings()?;
     let destination = storage::OutputDestination::prepare(store_dir, request.output_path.as_deref())?;

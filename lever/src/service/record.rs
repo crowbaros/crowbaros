@@ -451,6 +451,10 @@ impl<'a> Recorded<'a> {
         self.turns.working_turn_number(thread_id)
     }
 
+    pub(super) fn working_cwd(&self, thread_id: &str) -> Option<&str> {
+        self.turns.working_turn(thread_id).map(|active| active.cwd.as_str())
+    }
+
     pub(super) fn working_mode(&self, thread_id: &str, turn: u64) -> Option<&str> {
         let active = self.turns.working_turn(thread_id)?;
         (active.turn == turn && !active.unsaved && active.stop_asked.is_none()).then_some(active.mode.as_str())

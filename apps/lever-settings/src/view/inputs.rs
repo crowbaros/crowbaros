@@ -128,6 +128,14 @@ impl LeverSettingsView {
         self.focus_pool.borrow_mut().handle(key.to_string(), cx)
     }
 
+    pub(super) fn focus_provider(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers.draft.is_some() {
+            window.focus(&self.provider_name_input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus_for("providers-add-openai-images", cx), cx);
+        }
+    }
+
     pub(super) fn focus_detail(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_for(&self.detail.tab_key(), cx), cx);
     }
@@ -204,7 +212,7 @@ impl LeverSettingsView {
         clear_entry(&self.wiz_new_env_secret_input, cx);
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 25] {
+    fn all_inputs(&self) -> [&Entity<TextInput>; 26] {
         [
             &self.name_input,
             &self.accent_input,
@@ -216,6 +224,7 @@ impl LeverSettingsView {
             &self.new_env_secret_input,
             &self.edit_secret_input,
             &self.project_folder_input,
+            &self.image_folder_input,
             &self.new_model_id_input,
             &self.new_model_name_input,
             &self.wiz_name_input,

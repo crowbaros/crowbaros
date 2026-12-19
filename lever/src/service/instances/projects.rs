@@ -1,7 +1,10 @@
 mod actions;
+mod capabilities;
 mod copies;
 
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
+use capabilities::CapabilityFolders;
+pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
@@ -13,7 +16,9 @@ use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
 };
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
-use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectCopy, ProjectDelegation};
+use crowbar_protocol::lever::{
+    ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
+};
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -305,6 +310,22 @@ pub(in super::super) enum ProjectCheck {
         cwd: String,
         rules: Vec<ProjectDelegation>,
     },
+    Capability(Box<CapabilityFolders>),
+    ThreadImage {
+        folders: Box<CapabilityFolders>,
+        turn: u64,
+    },
+    Image(Box<CapabilityFolders>),
+    ImagePrompt {
+        run: u64,
+        folders: Box<CapabilityFolders>,
+        matched: Vec<bool>,
+    },
+    SaveCapabilities {
+        revision: u64,
+        expected: Vec<ProjectCapabilityPolicy>,
+        projects: Vec<ProjectCapabilityPolicy>,
+    },
     Save {
         revision: u64,
         expected: Vec<ProjectDelegation>,
@@ -333,6 +354,10 @@ impl ProjectCheck {
             Self::DrainDelegate { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
             Self::Capture { thread, .. } => thread.as_deref(),
+            Self::Capability(check)
+            | Self::ThreadImage { folders: check, .. }
+            | Self::Image(check)
+            | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Review { thread, .. } => thread.as_deref(),
             Self::Assign { request, .. } => Some(&request.thread),
             Self::Prompt { child, .. } => Some(child),
@@ -369,6 +394,18 @@ impl ProjectCheck {
             Self::Review { cwd, rules, .. } => (
                 Some(PathBuf::from(cwd)),
                 rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
+            ),
+            Self::Capability(check)
+            | Self::ThreadImage { folders: check, .. }
+            | Self::Image(check)
+            | Self::ImagePrompt { folders: check, .. } => check.folders(),
+            Self::SaveCapabilities { expected, projects, .. } => (
+                None,
+                projects
+                    .iter()
+                    .filter(|new| !expected.contains(new))
+                    .map(|r| PathBuf::from(&r.folder))
+                    .collect(),
             ),
             Self::Save { expected, projects, .. } => (
                 None,
@@ -446,6 +483,29 @@ impl FolderCheck {
     }
 }
 
+fn destination_folders(
+    path: &str,
+    home: &Path,
+    reserved: &[Folder],
+    copy: Option<&CheckedCopy>,
+    rules: &[PathBuf],
+    resolved: Option<&mut FolderCheck>,
+) -> Result<Vec<Folder>, ProjectError> {
+    let checked = Folder::for_start(path, home, reserved)?;
+    if let Some((copy, exact_root)) = copy {
+        verify_copy_destination(
+            &checked,
+            home,
+            reserved,
+            copy,
+            *exact_root,
+            rules,
+            resolved.map(|check| check.matches.as_mut_slice()),
+        )?;
+    }
+    Ok(checked)
+}
+
 fn verify_copy_destination(
     folders: &[Folder],
     home: &Path,
@@ -515,8 +575,9 @@ fn resolve(
     if current != real {
         return None;
     }
-    let folder = if require_real {
-        let project = cwd.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
+    let folder = if require_real || process_cwd.is_some() {
+        let path = if require_real { cwd } else { real };
+        let project = path.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
         if let Some(process_cwd) = process_cwd {
             let running = process_cwd.metadata().ok()?;
             if running.dev() != project.dev() || running.ino() != project.ino() {
@@ -524,7 +585,7 @@ fn resolve(
             }
         }
         Some(ReviewFolder {
-            cwd: cwd.into_os_string().into_string().ok()?,
+            cwd: path.into_os_string().into_string().ok()?,
             identity: DirectoryIdentity::from(&project).0,
         })
     } else {
@@ -706,6 +767,49 @@ impl Service {
                     if request.thread == thread && request.turn == turn && request.key != key
             )
         })
+    }
+
+    pub(in super::super) fn checked_thread_folder(
+        &self,
+        thread: &str,
+        cwd: &str,
+        folders: &[Folder],
+        checked_copy: Option<&CheckedCopy>,
+    ) -> Result<crate::store::ThreadMeta, RequestOutcome> {
+        let meta = self
+            .recorded()
+            .meta(thread)
+            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+            .ok_or_else(|| error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread}.")))?;
+        let copy_matches = match self.recorded().copy_for_thread(thread) {
+            Ok(copy) => copy.as_ref() == checked_copy,
+            Err(error @ ProjectError::Storage(_)) => {
+                return Err(error_outcome(error.code(), error.message()));
+            }
+            Err(_) => false,
+        };
+        let copy_folder_ok =
+            match self
+                .recorded()
+                .checked_copy_folder_matches(&meta.cwd, folders, checked_copy.is_some())
+            {
+                Ok(matches) => matches,
+                Err(error @ ProjectError::Storage(_)) => {
+                    return Err(error_outcome(error.code(), error.message()));
+                }
+                Err(_) => false,
+            };
+        if meta.cwd != cwd
+            || !self.recorded().catalog_folder_matches(thread, folders)
+            || !copy_matches
+            || !copy_folder_ok
+        {
+            return Err(error_outcome(
+                ErrorCode::ProjectError,
+                "The working folder changed. Check its location and try again.",
+            ));
+        }
+        Ok(meta)
     }
 
     pub(in super::super) fn session_matches_folders(&self, thread: &str, folders: &[Folder]) -> bool {
@@ -894,6 +998,13 @@ impl Service {
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
+            ProjectCheck::Capability(_)
+            | ProjectCheck::ThreadImage { .. }
+            | ProjectCheck::Image(_)
+            | ProjectCheck::ImagePrompt { .. } => check
+                .destination_thread()
+                .and_then(|thread| self.thread_harness(thread))
+                .and_then(crate::harness::Harness::review_process_cwd),
             ProjectCheck::Steer { request, .. } => request
                 .thread
                 .as_deref()
@@ -964,7 +1075,20 @@ impl Service {
                     Ok(Some(crate::store::QueuedFolder::Checked(_)))
                 );
                 match self.recorded().reserved_project_folders() {
-                    Ok(roots) => (!roots.is_empty() || checked).then(|| (cwd.clone(), roots)),
+                    Ok(roots) => {
+                        (!roots.is_empty() || checked || self.has_project_capabilities()).then(|| (cwd.clone(), roots))
+                    }
+                    Err(_) => return failed(),
+                }
+            }
+            ProjectCheck::Capability(check)
+            | ProjectCheck::ThreadImage { folders: check, .. }
+            | ProjectCheck::Image(check)
+            | ProjectCheck::ImagePrompt { folders: check, .. }
+                if check.thread().is_some() =>
+            {
+                match self.recorded().reserved_project_folders() {
+                    Ok(roots) => Some((check.cwd.clone(), roots)),
                     Err(_) => return failed(),
                 }
             }
@@ -989,7 +1113,7 @@ impl Service {
                 folders: ReviewFolders { cwd, .. },
                 ..
             } => match self.recorded().reserved_project_folders() {
-                Ok(roots) => (!roots.is_empty()).then(|| (cwd.clone(), roots)),
+                Ok(roots) => (!roots.is_empty() || self.has_project_capabilities()).then(|| (cwd.clone(), roots)),
                 Err(_) => return failed(),
             },
             _ => None,
@@ -1106,19 +1230,14 @@ impl Service {
                         .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))
                         .map(Ok),
                     None => destination.map(|(path, reserved)| {
-                        let checked = Folder::for_start(&path, &home, &reserved)?;
-                        if let Some((copy, exact_root)) = destination_copy.as_ref() {
-                            verify_copy_destination(
-                                &checked,
-                                &home,
-                                &reserved,
-                                copy,
-                                *exact_root,
-                                &folders,
-                                resolved.as_mut().map(|check| check.matches.as_mut_slice()),
-                            )?;
-                        }
-                        Ok(checked)
+                        destination_folders(
+                            &path,
+                            &home,
+                            &reserved,
+                            destination_copy.as_ref(),
+                            &folders,
+                            resolved.as_mut(),
+                        )
                     }),
                 };
                 let scope = scope

@@ -1,13 +1,14 @@
 use super::Service;
 use super::action_worker::CapabilityJob;
-use super::instances::ResolvedImageTarget;
+use super::instances::{ProjectCheck, ResolvedImageTarget};
 use super::own_act::ImageAct;
 use super::wire::{RequestOutcome, error_outcome, ok_reply};
 use crate::image_gen::{self, DirectProviderSpec, HttpTimeouts, ImageGenError, ValidatedImageRequest};
 use crate::log::Log;
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityResolvedTarget, ErrorCode, GenerateImageRequest,
-    ImageGenerationStatusWire, Reply, ThreadImageStatus,
+    ImageGenerationStatusWire, ProjectCapabilityQuery, ProjectCapabilityRule, ProjectCapabilityScope, Reply,
+    ThreadImageStatus,
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -48,7 +49,7 @@ fn thread_destination(image: ImageGenerationStatusWire, turn: u64, revision: u64
 }
 
 impl Service {
-    pub(super) fn handle_thread_image_status(&mut self, thread: &str) -> RequestOutcome {
+    pub(super) fn handle_thread_image_status(&mut self, peer: u64, thread: &str) -> RequestOutcome {
         let Some(turn) = self
             .recorded()
             .working_turn_number(thread)
@@ -59,16 +60,36 @@ impl Service {
                 "Check image generation in a writable Agent turn.",
             );
         };
+        if self.has_project_capabilities() {
+            let query = ProjectCapabilityQuery::new(ProjectCapabilityScope::Thread(thread.to_owned()));
+            return match self.project_capability_folders(query) {
+                Ok(folders) => self.check_project_folders(
+                    peer,
+                    ProjectCheck::ThreadImage {
+                        folders: Box::new(folders),
+                        turn,
+                    },
+                ),
+                Err(_) => Self::thread_image_reply(ThreadImageStatus::Unavailable),
+            };
+        }
+        self.thread_image_offer(turn, None)
+    }
+
+    pub(super) fn thread_image_offer(&mut self, turn: u64, limit: Option<&ProjectCapabilityRule>) -> RequestOutcome {
         let status = if self.capabilities().provider_keys_busy() || !self.settings_file_unchanged() {
             ThreadImageStatus::Unavailable
         } else {
-            let status = self.capabilities().capability_status_snapshot();
-            if status.settings_error.is_some() {
-                ThreadImageStatus::Unavailable
-            } else {
-                thread_destination(status.image_generation, turn, self.project_revision())
-            }
+            self.capabilities()
+                .thread_image_snapshot(limit)
+                .map_or(ThreadImageStatus::Unavailable, |image| {
+                    thread_destination(image, turn, self.project_revision())
+                })
         };
+        Self::thread_image_reply(status)
+    }
+
+    pub(super) fn thread_image_reply(status: ThreadImageStatus) -> RequestOutcome {
         RequestOutcome {
             reply: Some(Reply::ThreadImageStatus(status).into()),
             ..RequestOutcome::default()
@@ -114,6 +135,7 @@ impl Service {
             validated.backend,
             validated.provider.as_deref(),
             validated.model.as_deref(),
+            None,
         ) {
             Ok(target) => target,
             Err(err) => return error_outcome(err.kind.to_wire_code(), &err.message),
@@ -146,7 +168,7 @@ impl Service {
                 )
             }
             ResolvedImageTarget::Harness { instance, .. } => {
-                self.start_harness_image_generation(peer_id, None, *instance, validated, log)
+                self.start_harness_image_generation(peer_id, None, *instance, validated, None, log)
             }
         };
         match result {

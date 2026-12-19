@@ -8,8 +8,10 @@ use std::sync::Arc;
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (backend, providers) = GalleryBackend::for_scene(scene);
-    let (view, window) =
-        cx.add_window_view(|w, cx| LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx));
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
     window.simulate_resize(size(px(800.), px(640.)));
     window.run_until_parked();
     (view, window)
@@ -2826,6 +2828,14 @@ fn provider_limits_leave_the_harness_model_name_capacity_intact(cx: &mut TestApp
 #[gpui::test]
 fn provider_choices_keep_the_pinned_harness_visible_until_it_is_ready(cx: &mut TestAppContext) {
     let (view, window) = open("capabilities-harness", cx);
+    assert!(
+        assert_window_tree(window)
+            .find(
+                Role::Status,
+                "Image generation uses Harness · Antigravity / gemini-4-neon."
+            )
+            .is_some()
+    );
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             let mut status = v.providers.status.clone();
@@ -2982,5 +2992,228 @@ fn restoring_a_saved_address_preserves_its_key_after_disabling_auth_elsewhere(cx
         assert_eq!(provider.base_url, saved);
         assert_eq!(provider.key_status, ProviderKeyStatus::Set);
         assert!(provider.api_key_secret.is_some());
+    });
+}
+
+fn project_image_text(window: &mut VisualTestContext, prefix: &str) -> String {
+    window.run_until_parked();
+    assert_window_tree(window)
+        .controls
+        .into_iter()
+        .find(|c| c.role == Role::Status && !c.hidden && c.name.starts_with(prefix))
+        .unwrap_or_else(|| panic!("No visible {prefix} status"))
+        .name
+}
+
+#[gpui::test]
+fn project_capability_gallery_shows_the_local_choice_and_every_effective_limit(cx: &mut TestAppContext) {
+    for (scene, inherited, effective, choice) in [
+        (
+            "project-capabilities",
+            "Only Provider · Studio, Harness · Antigravity",
+            "Only Provider · Studio\nProvider · Studio / illustrator",
+            "Choose allowed targets",
+        ),
+        ("project-capabilities-off", "Off", "Off", "Choose allowed targets"),
+        (
+            "project-capabilities-missing",
+            "Provider · absent (missing)",
+            "Provider · absent (missing)\nNo allowed target is ready.",
+            "Inherit",
+        ),
+    ] {
+        let (_, window) = open(scene, cx);
+        assert_eq!(
+            project_image_text(window, "Inherited"),
+            format!("Inherited from /projects/tide · {inherited}")
+        );
+        assert_eq!(
+            project_image_text(window, "Effective"),
+            format!("Effective · {effective}")
+        );
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.find(Role::ComboBox, "This folder").unwrap().value.as_deref(),
+            Some(choice)
+        );
+        assert_eq!(
+            tree.find(Role::ComboBox, "Folder").unwrap().value.as_deref(),
+            Some("/projects/tide/release")
+        );
+        if choice == "Choose allowed targets" {
+            for (target, blocked) in [("OpenAI Images", true), ("Studio", inherited == "Off")] {
+                let hint = if blocked {
+                    ". Blocked by an enclosing folder"
+                } else {
+                    ""
+                };
+                let label = format!("Allow Provider · {target}{hint}");
+                assert_eq!(
+                    tree.find(Role::Switch, &label).unwrap().toggled,
+                    Some(gpui::Toggled::True),
+                    "{scene} {label}"
+                );
+            }
+        }
+        let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+        for control in tree.controls.iter().filter(|control| !control.hidden) {
+            if let Some(bounds) = control.bounds {
+                assert!(
+                    bounds.x0 >= 0. && bounds.x1 <= width,
+                    "{scene} {} {bounds:?}",
+                    control.name
+                );
+            }
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn project_capability_limits_distinguish_harnesses_with_the_same_name(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-capabilities", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut changed = v.providers.status.clone();
+            let mut second = changed.image_generation.harnesses[0].clone();
+            second.instance = "studio-agy".into();
+            changed.image_generation.harnesses.push(second);
+            v.apply_provider_update(changed, cx);
+            cx.notify();
+        });
+    });
+    assert!(project_image_text(window, "Inherited").contains("Harness · Antigravity · antigravity"));
+    for id in ["antigravity", "studio-agy"] {
+        let name = format!("Allow Harness · Antigravity · {id}");
+        assert!(assert_window_tree(window).find(Role::Switch, &name).is_some());
+    }
+    window.simulate_keystrokes("tab enter");
+    tab_to(window, "Harness · Antigravity · antigravity");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Harness · Antigravity · studio-agy");
+}
+
+#[gpui::test]
+fn project_capability_watch_refreshes_limits_and_explains_unavailable_controls(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ProjectCapabilityRule;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-capabilities", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let before = v.providers.status.project_capabilities.clone();
+            let mut changed = before.clone();
+            changed[0].image_generation = ProjectCapabilityRule::Off {};
+            let update = v.backend.set_project_capabilities(before, changed).unwrap();
+            v.apply_provider_update(update, cx);
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        project_image_text(window, "Inherited"),
+        "Inherited from /projects/tide · Off"
+    );
+    assert_eq!(project_image_text(window, "Effective"), "Effective · Off");
+    window.simulate_keystrokes("escape");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.projects.replace(Ok(Vec::new()));
+            cx.notify();
+        });
+    });
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Folder");
+    assert_eq!(
+        project_image_text(window, "Inherited"),
+        "Inherited · No enclosing folder limits"
+    );
+    assert_eq!(project_image_text(window, "Effective"), "Effective · Off");
+    let error = "Unlock the keyring to finish removing a Provider key.";
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut changed = v.providers.status.clone();
+            changed.settings_error = Some(error.into());
+            v.apply_provider_update(changed, cx);
+            cx.notify();
+        });
+    });
+    assert_eq!(project_image_text(window, "Unlock"), error);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ComboBox, "This folder")
+            .unwrap()
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_parent(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-capabilities", cx);
+    assert_eq!(focus_name(window), "Folder");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "This folder");
+    window.simulate_keystrokes("enter tab");
+    assert_eq!(focus_name(window), "Inherit");
+    let tree = assert_window_tree(window);
+    let trigger = tree.find(Role::ComboBox, "This folder").unwrap().bounds.unwrap();
+    let option = tree.find(Role::ListBoxOption, "Inherit").unwrap().bounds.unwrap();
+    assert!(option.width() > trigger.width(), "{option:?} {trigger:?}");
+    assert!(option.x0 >= 0. && option.x1 <= trigger.x1);
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "This folder");
+    tab_to(window, "Allow Provider · Studio");
+    window.simulate_keystrokes("space");
+    assert_eq!(project_image_text(window, "Effective"), "Effective · Off");
+    assert_eq!(focus_name(window), "Allow Provider · Studio");
+    window.simulate_keystrokes("space");
+    assert!(project_image_text(window, "Effective").contains("Provider · Studio / illustrator"));
+    window.simulate_keystrokes("shift-tab");
+    assert_eq!(
+        focus_name(window),
+        "Allow Provider · OpenAI Images. Blocked by an enclosing folder"
+    );
+    tab_to(window, "This folder");
+    window.simulate_keystrokes("enter");
+    tab_to(window, "Provider · Studio / pencil");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "This folder");
+    assert_eq!(
+        project_image_text(window, "Effective"),
+        "Effective · Provider · Studio / pencil"
+    );
+    window.simulate_keystrokes("enter tab tab enter");
+    assert_eq!(project_image_text(window, "Effective"), "Effective · Off");
+    window.simulate_keystrokes("enter tab enter");
+    assert!(project_image_text(window, "Effective").contains("Harness · Antigravity"));
+    view.read_with(window, |v, _| {
+        let policies = &v.providers.status.project_capabilities;
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0].folder, "/projects/tide");
+    });
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Manage image generation");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Folder");
+    window.simulate_keystrokes("enter");
+    tab_to(window, "Another folder…");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Image folder path");
+    window.simulate_input("/projects/tide/release/art");
+    window.simulate_keystrokes("tab enter");
+    assert_eq!(focus_name(window), "Folder");
+    assert!(project_image_text(window, "Inherited").contains("/projects/tide"));
+    window.simulate_keystrokes("tab enter");
+    tab_to(window, "Harness · Antigravity");
+    window.simulate_keystrokes("enter");
+    assert_eq!(
+        project_image_text(window, "Effective"),
+        "Effective · Harness · Antigravity / gemini-4-neon"
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(
+            v.providers.status.project_capabilities[1].folder,
+            "/projects/tide/release/art"
+        );
     });
 }

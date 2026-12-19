@@ -1,3 +1,5 @@
+mod projects;
+
 use crate::common;
 
 use common::TempDir;
@@ -108,14 +110,15 @@ impl Rig {
 
     fn finish(&mut self, mut broadcasts: Vec<Broadcast>) -> (Value, Vec<Broadcast>) {
         for _ in 0..400 {
-            let effects = self.svc.on_probe_ready(&mut self.log);
-            broadcasts.extend(effects.broadcasts);
-            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
-                return (reply.message, broadcasts);
+            for effects in [self.svc.on_probe_ready(&mut self.log), self.svc.on_wake(&mut self.log)] {
+                broadcasts.extend(effects.broadcasts);
+                if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
+                    return (reply.message, broadcasts);
+                }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("no reply after the keyring wake")
+        panic!("no reply after the worker wake")
     }
 
     fn keyring_changed(&mut self) -> Vec<Broadcast> {

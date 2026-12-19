@@ -1,3 +1,5 @@
+mod projects;
+
 use crate::common::TempDir;
 use crate::common::fake_harness::{FakeHarnessHandle, RecordedCall};
 use crowbar_lever::harness::{HarnessCapabilities, HarnessEvent, ModelCatalog, TurnOutcome};
@@ -301,7 +303,7 @@ impl Rig {
                     "cwd": self.dir.0.to_string_lossy(),
                 }),
             )
-            .expect("send returns immediate reply");
+            .unwrap_or_else(|| self.wait_for_peer_reply(1));
         assert_eq!(reply["reply"], "sent", "{reply}");
         let thread = reply["thread"].as_str().unwrap().to_string();
 
@@ -415,15 +417,18 @@ impl Rig {
 
         assert!(self.harness.mcp_servers_for(run_name).is_empty());
 
-        self.harness
-            .calls()
-            .into_iter()
-            .rev()
-            .find_map(|call| match call {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if let Some(text) = self.harness.calls().into_iter().rev().find_map(|call| match call {
                 RecordedCall::SendPrompt { thread_id, text, .. } if thread_id == run_name => Some(text),
                 _ => None,
-            })
-            .expect("ephemeral image prompt sent")
+            }) {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "no ephemeral image prompt");
+            assert!(self.wake_replies().is_empty());
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn generated(&self, run: &str) {

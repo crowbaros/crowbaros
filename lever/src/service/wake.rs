@@ -370,6 +370,36 @@ impl Service {
                         check()
                     }
                 }
+                ProjectCheck::Capability(check) => match self.checked_project_capability(*check, &result) {
+                    Ok(status) => wire::RequestOutcome {
+                        reply: Some(crowbar_protocol::lever::Reply::ProjectCapabilityStatus(status).into()),
+                        ..Default::default()
+                    },
+                    Err(outcome) => outcome,
+                },
+                ProjectCheck::ThreadImage { folders, turn } => self.checked_thread_image_offer(&folders, turn, &result),
+                ProjectCheck::Image(check) => {
+                    let Some(peer) = peer_id else { continue };
+                    let scope = self.checked_image_scope(*check, result);
+                    self.finish_image_check(peer, scope, log)
+                }
+                ProjectCheck::ImagePrompt { run, folders, matched } => {
+                    let current = self
+                        .checked_capability_limit(&folders, &result)
+                        .is_ok_and(|(now, _)| now == matched);
+                    effects
+                        .replies
+                        .extend(self.finish_image_prompt_check(run, current, log));
+                    continue;
+                }
+                ProjectCheck::SaveCapabilities {
+                    revision,
+                    expected,
+                    projects,
+                } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.save_project_capabilities(peer, revision, expected, projects, resolved.is_some(), log)
+                }
                 ProjectCheck::Save {
                     revision,
                     expected,

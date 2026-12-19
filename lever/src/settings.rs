@@ -15,8 +15,9 @@ use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_pri
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
     CapabilitySettings, CapabilityTarget, DelegationSettings, HarnessInstanceConfig, HarnessKind, MAX_PROVIDER_MODELS,
-    MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME,
-    STARTING_MODES, SecretValue, TitleModel, check_base_url, expand_tilde, is_valid_model_id, is_valid_secret_name,
+    MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectCapabilityPolicy, ProjectCapabilityRule,
+    ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel, check_base_url,
+    expand_tilde, is_valid_model_id, is_valid_secret_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -27,9 +28,10 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 3;
+pub const SETTINGS_VERSION: u32 = 4;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
+const CAPABILITY_SETTINGS_VERSION: u32 = 3;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -172,6 +174,8 @@ pub struct LeverSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_delegation: Vec<ProjectDelegation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_capabilities: Vec<ProjectCapabilityPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<ProviderConfig>,
     #[serde(default, skip_serializing_if = "CapabilitySettings::is_default")]
     pub capabilities: CapabilitySettings,
@@ -186,6 +190,7 @@ impl Default for LeverSettings {
             titles: TitleModel::default(),
             delegation: DelegationSettings::default(),
             project_delegation: Vec::new(),
+            project_capabilities: Vec::new(),
             providers: Vec::new(),
             capabilities: CapabilitySettings::default(),
         }
@@ -194,8 +199,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.providers.is_empty() || !self.capabilities.is_default() {
+        if !self.project_capabilities.is_empty() {
             SETTINGS_VERSION
+        } else if !self.providers.is_empty() || !self.capabilities.is_default() {
+            CAPABILITY_SETTINGS_VERSION
         } else if !self.project_delegation.is_empty() {
             PROJECT_SETTINGS_VERSION
         } else {
@@ -400,25 +407,59 @@ pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), S
     Ok(())
 }
 
-pub(crate) fn validate_projects(projects: &[ProjectDelegation]) -> Result<(), String> {
-    if projects.len() > 32 {
-        return Err("Choose up to 32 project folders for delegation.".into());
+pub(crate) fn validate_project_folder(folder: &str) -> Result<(), String> {
+    let path = Path::new(folder);
+    if !path.is_absolute()
+        || has_control(folder)
+        || folder.len() >= 4096
+        || path.components().any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("Choose an absolute project folder without '..'.".into());
     }
-    let mut folders = HashSet::new();
+    Ok(())
+}
+
+fn validate_project_folders<'a>(folders: impl ExactSizeIterator<Item = &'a str>, setting: &str) -> Result<(), String> {
+    if folders.len() > 32 {
+        return Err(format!("Choose up to 32 project folders for {setting}."));
+    }
+    let mut seen = HashSet::new();
+    for folder in folders {
+        validate_project_folder(folder)?;
+        if !seen.insert(Path::new(folder)) {
+            return Err(format!("Set {setting} once per project folder."));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_projects(projects: &[ProjectDelegation]) -> Result<(), String> {
+    validate_project_folders(projects.iter().map(|p| p.folder.as_str()), "delegation")?;
+    if projects
+        .iter()
+        .flat_map(|p| &p.allowed)
+        .any(|id| !is_valid_instance_id(id))
+    {
+        return Err("Use a valid harness instance ID for the project.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_project_capabilities(projects: &[ProjectCapabilityPolicy]) -> Result<(), String> {
+    validate_project_folders(projects.iter().map(|p| p.folder.as_str()), "capabilities")?;
     for project in projects {
-        let path = Path::new(&project.folder);
-        if !path.is_absolute()
-            || has_control(&project.folder)
-            || project.folder.len() >= 4096
-            || path.components().any(|part| part == std::path::Component::ParentDir)
-        {
-            return Err("Choose an absolute project folder without '..'.".into());
-        }
-        if !folders.insert(path) {
-            return Err("Set delegation once per project folder.".into());
-        }
-        if project.allowed.iter().any(|id| !is_valid_instance_id(id)) {
-            return Err("Use a valid harness instance ID for the project.".into());
+        let valid = match &project.image_generation {
+            ProjectCapabilityRule::Off {} => true,
+            ProjectCapabilityRule::Allow { providers, harnesses } => {
+                providers.len() <= MAX_PROVIDERS && providers.iter().chain(harnesses).all(|id| is_valid_instance_id(id))
+            }
+            ProjectCapabilityRule::Provider { provider, model } => {
+                is_valid_instance_id(provider) && model.as_deref().is_none_or(is_valid_model_id)
+            }
+            ProjectCapabilityRule::Harness { instance } => is_valid_instance_id(instance),
+        };
+        if !valid {
+            return Err("Choose valid Provider, Model and harness IDs for the project.".into());
         }
     }
     Ok(())
@@ -539,12 +580,15 @@ pub fn validate_capabilities(
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     if !matches!(
         settings.version,
-        BASIC_SETTINGS_VERSION | PROJECT_SETTINGS_VERSION | SETTINGS_VERSION
+        BASIC_SETTINGS_VERSION | PROJECT_SETTINGS_VERSION | CAPABILITY_SETTINGS_VERSION | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
     }
     if settings.version != settings.file_version() {
-        return Err("Use settings version 3 with Providers or Capability choices, version 2 with project delegation limits, and version 1 with neither.".into());
+        return Err(format!(
+            "Use settings version {} for these choices.",
+            settings.file_version()
+        ));
     }
     let mut ids = HashSet::new();
     let mut builtins = HashSet::new();
@@ -574,6 +618,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     validate_titles(&settings.titles)?;
     validate_delegation(&settings.delegation)?;
     validate_projects(&settings.project_delegation)?;
+    validate_project_capabilities(&settings.project_capabilities)?;
     if settings
         .project_delegation
         .iter()
@@ -845,6 +890,9 @@ impl SettingsManager {
     fn activate(&mut self, next: LeverSettings) {
         if self.settings.instances != next.instances
             || self.settings.project_delegation != next.project_delegation
+            || self.settings.project_capabilities != next.project_capabilities
+            || self.settings.capabilities != next.capabilities
+            || self.settings.providers != next.providers
             || self.settings.delegation != next.delegation
         {
             self.project_revision = self.project_revision.wrapping_add(1);
@@ -1376,8 +1424,124 @@ mod tests {
             let mut next = before;
             next.providers.push(a_provider("openai", "OpenAI"));
             mgr.save(next).unwrap();
-            assert_eq!(mgr.settings().version, SETTINGS_VERSION);
+            assert_eq!(mgr.settings().version, CAPABILITY_SETTINGS_VERSION);
             assert_eq!(SettingsManager::from_file(path.clone()).settings(), mgr.settings());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn adding_and_removing_a_project_capability_round_trips_each_earlier_file_version() {
+        let dir = temp_dir("project-capability-versions");
+        let path = dir.join("lever.json");
+        for delegation in [false, true] {
+            for providers in [false, true] {
+                let mut original = if providers {
+                    with_capabilities()
+                } else {
+                    LeverSettings::default()
+                };
+                if delegation {
+                    original.project_delegation.push(ProjectDelegation {
+                        folder: "/work".into(),
+                        allowed: Default::default(),
+                    });
+                }
+                let mut manager = SettingsManager::from_file(path.clone());
+                manager.save(original).unwrap();
+                let saved = manager.settings().clone();
+                assert_eq!(
+                    saved.version,
+                    if providers {
+                        3
+                    } else if delegation {
+                        2
+                    } else {
+                        1
+                    }
+                );
+                let mut next = saved.clone();
+                next.project_capabilities.push(ProjectCapabilityPolicy {
+                    folder: "/work".into(),
+                    image_generation: ProjectCapabilityRule::Provider {
+                        provider: "missing".into(),
+                        model: Some("ink".into()),
+                    },
+                });
+                manager.save(next).unwrap();
+                let loaded = SettingsManager::from_file(path.clone());
+                assert_eq!(loaded.settings().version, 4);
+                assert_eq!(loaded.settings(), manager.settings());
+                let mut cleared = loaded.settings().clone();
+                cleared.project_capabilities.clear();
+                manager.save(cleared).unwrap();
+                assert_eq!(SettingsManager::from_file(path.clone()).settings(), &saved);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_limits_do_not_replace_the_last_good_project_capabilities() {
+        use serde_json::json;
+        let dir = temp_dir("project-capability-invalid");
+        let path = dir.join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut valid = with_capabilities();
+        valid.project_capabilities.push(ProjectCapabilityPolicy {
+            folder: "/work".into(),
+            image_generation: ProjectCapabilityRule::Off {},
+        });
+        manager.save(valid).unwrap();
+        let saved = manager.settings().clone();
+        let good = serde_json::to_value(&saved).unwrap();
+        let mut invalid = Vec::new();
+        for version in [1, 2, 3, 5] {
+            let mut bad = good.clone();
+            bad["version"] = json!(version);
+            invalid.push(bad);
+        }
+        for folder in ["relative", "/work/../other", "/a\nb", &format!("/{}", "x".repeat(4095))] {
+            let mut bad = good.clone();
+            bad["project_capabilities"][0]["folder"] = json!(folder);
+            invalid.push(bad);
+        }
+        for rule in [
+            json!({"mode":"allow","providers":["bad id"]}),
+            json!({"mode":"allow","harnesses":[""]}),
+            json!({"mode":"provider","provider":"local","model":" bad"}),
+            json!({"mode":"provider","provider":"?"}),
+            json!({"mode":"harness","instance":" bad"}),
+            json!({"mode":"allow","harneses":["one"]}),
+            json!({"mode":"off","api_key":"example"}),
+            json!({"mode":"auto"}),
+        ] {
+            let mut bad = good.clone();
+            bad["project_capabilities"][0]["image_generation"] = rule;
+            invalid.push(bad);
+        }
+        for records in [
+            json!([]),
+            json!([{"folder":"/work"}]),
+            json!([{"folder":"/work","image_generation":{"mode":"off"},"unknown":false}]),
+            json!([good["project_capabilities"][0],{"folder":"/work/.","image_generation":{"mode":"off"}}]),
+            json!(
+                (0..33)
+                    .map(|index| json!({"folder":format!("/work/{index}"),"image_generation":{"mode":"off"}}))
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            let mut bad = good.clone();
+            bad["project_capabilities"] = records;
+            invalid.push(bad);
+        }
+        for bad in invalid {
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(matches!(manager.reload_now(), ReloadOutcome::Error(_)), "{bad}");
+            assert_eq!(manager.settings(), &saved);
+            assert!(manager.error().is_some());
+            write_settings_file(&path, &saved).unwrap();
+            assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

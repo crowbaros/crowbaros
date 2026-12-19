@@ -14,6 +14,7 @@ pub(super) enum Change {
     Save(String),
     Remove,
     Choose(gpui::FocusHandle),
+    Project,
 }
 
 type ResultSnapshot = Result<CapabilityStatus, BackendError>;
@@ -105,7 +106,7 @@ pub(super) fn change_provider(
                     this.state.notice = match &change {
                         Change::Save(_) => Some("Saved Provider settings.".into()),
                         Change::Remove => Some("Removed the Provider and its API key.".into()),
-                        Change::Choose(_) => None,
+                        Change::Choose(_) | Change::Project => None,
                     };
                     Some(status)
                 }
@@ -121,6 +122,7 @@ pub(super) fn change_provider(
             let saved = snapshot.is_some();
             this.providers.finish_change(snapshot);
             if saved {
+                this.refresh_project_images(cx);
                 if let Change::Save(id) = &change {
                     this.providers.select(Some(id.clone()));
                 }

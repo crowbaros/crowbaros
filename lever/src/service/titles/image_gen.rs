@@ -1,4 +1,4 @@
-use super::super::instances::ResolvedImageTarget;
+use super::super::instances::{ImageScope, ResolvedImageTarget};
 use super::super::own_act::{ImageAct, ImageRecord};
 use super::super::wire::{PeerReply, error_reply, mcp_result};
 use super::super::{HarnessKey, HarnessPollFd, Service};
@@ -14,7 +14,9 @@ use crate::image_gen::storage::{OutputDestination, publish_verified_image};
 use crate::image_gen::validate::{ValidatedImageRequest, load_reference_images};
 use crate::image_gen::{CancelHandle, ImageCompletion, ImageGenError, ImageGenErrorKind, image_preview};
 use crate::log::{Event, Log};
-use crowbar_protocol::lever::{CapabilityBackend, GeneratedImageResult, HarnessInstanceConfig, Reply as WireReply};
+use crowbar_protocol::lever::{
+    CapabilityBackend, GeneratedImageResult, HarnessInstanceConfig, ProjectCapabilityRule, Reply as WireReply,
+};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -32,6 +34,7 @@ enum Phase {
     Starting,
     Session,
     Model,
+    Checking,
     Generating,
     Deleting,
     Finalizing,
@@ -56,6 +59,8 @@ enum ImageWorkerEvent {
 
 struct HarnessImageRun {
     peer_id: u64,
+    revision: u64,
+    scope: Option<ImageScope>,
     act: Option<ImageAct>,
     request_id: String,
     instance: HarnessInstanceConfig,
@@ -361,10 +366,14 @@ impl Service {
         (instance_id, tool)
     }
 
-    pub(in crate::service) fn image_tool_policy_for_thread(&mut self, thread_id: &str) -> ImageToolPolicy {
+    pub(in crate::service) fn image_tool_policy_for_thread(
+        &mut self,
+        thread_id: &str,
+        limit: Option<&ProjectCapabilityRule>,
+    ) -> ImageToolPolicy {
         let (instance, tool) = self.thread_image_backend(thread_id);
-        let status = self.capabilities().capability_status_snapshot();
-        evaluate_in_thread_policy(&instance, tool, &status.image_generation)
+        let status = self.capabilities().image_status(limit);
+        evaluate_in_thread_policy(&instance, tool, &status)
     }
 
     pub(in crate::service) fn native_image_refusal(&self, thread_id: &str, target: &str) -> Option<String> {
@@ -384,6 +393,7 @@ impl Service {
         act: Option<ImageAct>,
         inst: HarnessInstanceConfig,
         validated: ValidatedImageRequest,
+        scope: Option<ImageScope>,
         log: &mut Log,
     ) -> Result<String, ImageGenError> {
         if !self.titles.image_gen.has_capacity() {
@@ -484,6 +494,8 @@ impl Service {
 
         let run = HarnessImageRun {
             peer_id,
+            revision: self.project_revision(),
+            scope,
             act,
             request_id: request_id.clone(),
             instance: inst,
@@ -515,35 +527,59 @@ impl Service {
         Ok(request_id)
     }
 
-    fn image_destination_current(&mut self, id: u64) -> bool {
-        let Some(run) = self.titles.image_gen.runs.get(&id) else {
-            return false;
-        };
-        if run.outcome.is_some() || run.cancel.is_cancelled() || !self.settings_file_unchanged() {
-            return false;
+    fn pending_image_refusal(&mut self, id: u64) -> Option<ImageGenError> {
+        let run = self.titles.image_gen.runs.get(&id)?;
+        if run.outcome.is_some()
+            || !matches!(
+                run.phase,
+                Phase::Preparing | Phase::Starting | Phase::Session | Phase::Model | Phase::Checking
+            )
+        {
+            return None;
         }
-        let backend = run.requested_backend;
-        let provider = run.requested_provider.clone();
-        let target = self
-            .capabilities()
-            .resolve_image_target(backend, provider.as_deref(), None);
-        matches!(target, Ok(ResolvedImageTarget::Harness {instance, model, ..})
-            if self.titles.image_gen.runs.get(&id).is_some_and(|run|
-                *instance == run.instance && model == run.target_model))
+        if let Some(act) = &run.act
+            && (!self.review_settings_current(run.revision) || self.image_mode(&act.thread, act.turn).is_none())
+        {
+            return Some(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "The turn or image generation settings changed. Try again.",
+            ));
+        }
+        if !run.cancel.is_cancelled() && self.settings_file_unchanged() {
+            let backend = run.requested_backend;
+            let provider = run.requested_provider.clone();
+            let limit = run.scope.as_ref().and_then(|scope| scope.limit.clone());
+            let target = self
+                .capabilities()
+                .resolve_image_target(backend, provider.as_deref(), None, limit.as_ref());
+            if let Ok(ResolvedImageTarget::Harness { instance, model, .. }) = target
+                && self
+                    .titles
+                    .image_gen
+                    .runs
+                    .get(&id)
+                    .is_some_and(|run| *instance == run.instance && model == run.target_model)
+            {
+                return None;
+            }
+        }
+        Some(ImageGenError::new(
+            ImageGenErrorKind::Refused,
+            "The image destination changed. Request image generation again.",
+        ))
     }
 
     fn spawn_prepared_image_run(&mut self, id: u64, prepared: PreparedStaging, log: &mut Log) -> Option<PeerReply> {
-        let destination_current = self.image_destination_current(id);
+        let refusal = self.pending_image_refusal(id);
         let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
             self.titles.image_gen.discard_staging(Some(prepared.staging));
             return None;
         };
         run.expire(Instant::now());
-        if !destination_current && run.outcome.is_none() {
-            run.outcome = Some(Err(ImageGenError::new(
-                ImageGenErrorKind::Refused,
-                "The image destination changed. Request image generation again.",
-            )));
+        if run.outcome.is_none()
+            && let Some(err) = refusal
+        {
+            run.outcome = Some(Err(err));
         }
         if !matches!(run.phase, Phase::Preparing) || run.cancel.is_cancelled() || run.outcome.is_some() {
             self.titles.image_gen.discard_staging(Some(prepared.staging));
@@ -632,6 +668,34 @@ impl Service {
         harness.send_prompt(&run.name, 1, &session, None, PromptAttachments::default(), &run.prompt);
     }
 
+    pub(in crate::service) fn finish_image_prompt_check(
+        &mut self,
+        id: u64,
+        current: bool,
+        log: &mut Log,
+    ) -> Option<PeerReply> {
+        let refusal = self.pending_image_refusal(id);
+        let run = self.titles.image_gen.runs.get_mut(&id)?;
+        if !matches!(run.phase, Phase::Checking) || run.outcome.is_some() || run.cancel.is_cancelled() {
+            return None;
+        }
+        run.expire(Instant::now());
+        if run.outcome.is_some() {
+            return self.settle_image_gen_run(id, Some(log));
+        }
+        if let Some(err) = refusal {
+            run.outcome = Some(Err(err));
+        } else if !current {
+            run.outcome = Some(Err(ImageGenError::new(
+                ImageGenErrorKind::Refused,
+                "The project folder or its image generation limits changed. Try again.",
+            )));
+        } else {
+            Self::send_image_gen_prompt(run);
+        }
+        self.settle_image_gen_run(id, Some(log))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::service) fn image_gen_run_ids(&self) -> Vec<u64> {
         self.titles.image_gen.runs.keys().copied().collect()
@@ -665,6 +729,7 @@ impl Service {
     }
 
     pub(in crate::service) fn on_image_gen_readable(&mut self, id: u64, log: &mut Log) -> Vec<PeerReply> {
+        let refusal = self.pending_image_refusal(id);
         let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
             return Vec::new();
         };
@@ -675,14 +740,11 @@ impl Service {
         else {
             return Vec::new();
         };
-        let selecting = events
-            .iter()
-            .any(|event| matches!(event, HarnessEvent::ModelSet { .. }));
-        let destination_current = !selecting || self.image_destination_current(id);
-        let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
-            return Vec::new();
-        };
+        if let Some(err) = refusal {
+            run.outcome = Some(Err(err));
+        }
         let mut sessions_to_ignore = Vec::new();
+        let mut check = None;
         for event in events {
             run.expire(Instant::now());
             match event {
@@ -737,24 +799,20 @@ impl Service {
                     turn,
                     model,
                     catalog,
-                } if matches!(run.phase, Phase::Model) => {
-                    if run.outcome.is_none() {
-                        if !destination_current {
-                            run.outcome = Some(Err(ImageGenError::new(
-                                ImageGenErrorKind::Refused,
-                                "The image destination changed. Request image generation again.",
-                            )));
-                        } else if thread_id == run.name
-                            && turn.is_none()
-                            && model == run.target_model
-                            && catalog.and_then(|c| c.default_model).as_ref() == Some(&model)
-                        {
-                            Self::send_image_gen_prompt(run);
-                        } else {
-                            run.outcome = Some(Err(ImageGenError::provider(
-                                "The Harness did not confirm the requested Model.",
-                            )));
-                        }
+                } if matches!(run.phase, Phase::Model) && run.outcome.is_none() => {
+                    if thread_id != run.name
+                        || turn.is_some()
+                        || model != run.target_model
+                        || catalog.and_then(|c| c.default_model).as_ref() != Some(&model)
+                    {
+                        run.outcome = Some(Err(ImageGenError::provider(
+                            "The Harness did not confirm the requested Model.",
+                        )));
+                    } else if let Some(scope) = run.scope.as_ref() {
+                        run.phase = Phase::Checking;
+                        check = Some((run.peer_id, scope.prompt_check(id)));
+                    } else {
+                        Self::send_image_gen_prompt(run);
                     }
                 }
                 HarnessEvent::TextChunk { thread_id, text }
@@ -883,11 +941,17 @@ impl Service {
             }
         }
         let instance_id = run.instance.id.clone();
+        let check = check.filter(|_| run.outcome.is_none());
         for session in sessions_to_ignore {
             self.ignore_session(&instance_id, &session, "image-generation", log);
         }
         for session in own_sessions {
             self.ignore_session(&instance_id, &session, "image-generation", log);
+        }
+        if let Some((peer, check)) = check
+            && self.check_project_folders(peer, check).reply.is_some()
+        {
+            return self.finish_image_prompt_check(id, false, log).into_iter().collect();
         }
         self.settle_image_gen_run(id, Some(log)).into_iter().collect()
     }
@@ -1106,15 +1170,6 @@ impl Service {
             true,
             None,
         );
-    }
-
-    pub(in crate::service) fn cancel_image_gen_for_thread(
-        &mut self,
-        thread_id: &str,
-        turn: Option<u64>,
-        log: &mut Log,
-    ) {
-        self.cancel_image_gen_for_thread_with_reason(thread_id, turn, "Image generation was stopped.", log);
     }
 
     pub(in crate::service) fn cancel_image_gen_for_thread_with_reason(

@@ -97,6 +97,9 @@ Providers.
 ## Routing and execution
 
 - **C07. Explicit default, unambiguous auto-default, never silent fallback.**
+  For a thread, apply the folder limits in C23 to every candidate, including
+  explicit requests. A project pin takes precedence over a global default
+  within those limits. Global **Off** still wins.
   Resolve `capabilities.image_generation` in order:
   1. If the person set the slot to **Off**, refuse generation and explain how
      to enable it in Lever Settings.
@@ -127,8 +130,8 @@ Providers.
   mode. Lever ends the process and removes its temporary home.
 - **C09. In-thread native deferral rule.** When an Agent thread is already
   running on an image-capable Harness instance:
-  - If Lever's resolved default for `image_generation` **is that same Harness
-    instance**, omit or defer `generate_image` from that thread's `crowbar`
+  - If the project's effective default for `image_generation` **is that same
+    Harness instance**, omit or defer `generate_image` from that thread's `crowbar`
     MCP tool list so the harness uses its own native generator directly
     without spawning a second copy of itself (matching [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task)).
   - If Lever's resolved default is a **different** Provider or Harness
@@ -282,11 +285,20 @@ covers the card and its keyboard controls.
   and pick the **Image generation** default (**Automatic**, a specific
   Harness, a specific Provider + Model, or **Off**) with live sync over
   Lever's `watch` stream.
-- **C23. Global in v1, project limits in Stage 5.** Keep Provider and
-  Capability configuration global in v1 while structuring `lever.json` so
-  per-project capability limits and overrides (for example pinning a
-  local-only server or disabling cloud Providers in a sensitive folder,
-  matching `project_delegation`) plug in cleanly in Stage 5.
+- **C23. Project limits in Stage 5.** A person can restrict image generation
+  under **Lever Settings → Projects**. Version 4 of `lever.json` stores
+  [folder rules](../../lever/README.md#project-image-generation-limits)
+  separately from global Providers and Capability choices. Intersect every
+  applicable rule using the same folder checks as `project_delegation`.
+  Use the authenticated thread's recorded working folder, including
+  enclosing folders, symbolic links and a managed copy's original folder.
+  Verify the folder identity for discovery, generation and approval, and
+  again before sending the prompt. A missing folder or stale check blocks
+  the call. An explicit override cannot widen the intersection or bypass
+  global Off. Resolve the backend kind and verify the Model before
+  deferring to a native Harness. Keep a missing target pinned and
+  unavailable. Show the inherited limits, the local choice and the
+  effective route together.
 
 ## Delivery standard
 

@@ -967,10 +967,13 @@ impl Service {
 
     fn has_harness_image_work_for_thread(&self, thread_id: &str) -> bool {
         self.titles.has_image_work_for_thread(thread_id)
+            || self.mcp.checking_images().any(|(_, tid, _)| tid == thread_id)
     }
 
     fn active_harness_image_thread_ids(&self) -> Vec<String> {
-        self.titles.active_image_thread_ids()
+        let mut threads = self.titles.active_image_thread_ids();
+        threads.extend(self.mcp.checking_images().map(|(_, tid, _)| tid.to_owned()));
+        threads
     }
 
     /// Whether anything of a thread, or of an instance's probe, still needs
@@ -982,7 +985,7 @@ impl Service {
                     || self.captures.has_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
                     || self.pending_actions.has_work_for_thread(tid)
-                    || self.titles.has_image_work_for_thread(tid)
+                    || self.has_harness_image_work_for_thread(tid)
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
@@ -1087,6 +1090,7 @@ impl Service {
     /// and tells each tool that waits on one why.
     fn cancel_turn_work(&mut self, thread_id: &str, turn: u64, capture_why: &str, action_why: &str) {
         self.captures.cancel_for_turn(thread_id, Some(turn), capture_why);
+        self.cancel_image_checks(Some(thread_id), Some(turn), None, action_why);
         let cancelled_images = self.titles.cancel_turn_images(thread_id, turn, action_why);
         self.reply_later_all(cancelled_images);
         let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);
@@ -1386,6 +1390,10 @@ impl Service {
             || self.root_asks.has_work_for_turn(tid, active.turn)
             || self.pending_actions.has_work_for_turn(tid, active.turn)
             || self.titles.has_image_work_for_turn(tid, active.turn)
+            || self
+                .mcp
+                .checking_images()
+                .any(|(_, id, turn)| id == tid && turn == active.turn)
         {
             return None;
         }
@@ -1424,6 +1432,10 @@ impl Service {
                     && !self.waits.has_work_for_turn(tid, t.turn)
                     && !self.pending_actions.has_work_for_turn(tid, t.turn)
                     && !self.titles.has_image_work_for_turn(tid, t.turn)
+                    && !self
+                        .mcp
+                        .checking_images()
+                        .any(|(_, id, turn)| id == *tid && turn == t.turn)
                     && !self
                         .turns
                         .working_subagents()

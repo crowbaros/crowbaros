@@ -1050,6 +1050,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 "notified"
                     | "add-provider"
                     | "set-capabilities"
+                    | "set-project-capabilities"
+                    | "project-capability-status"
                     | "resolve-draft"
                     | "fork-thread"
                     | "choose-fork-copy"

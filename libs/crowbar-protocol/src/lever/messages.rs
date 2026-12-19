@@ -2,7 +2,7 @@
 
 use super::capabilities::{
     CancelCapabilityRequest, CapabilitySettings, CapabilityStatus, GenerateImageRequest, GeneratedImageResult,
-    ProviderConfig, ThreadImageStatus,
+    ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus, ProviderConfig, ThreadImageStatus,
 };
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
@@ -494,6 +494,11 @@ pub enum ClientRequest {
     ThreadImageStatus {
         thread: String,
     },
+    ProjectCapabilityStatus(ProjectCapabilityQuery),
+    SetProjectCapabilities {
+        expected: Vec<ProjectCapabilityPolicy>,
+        projects: Vec<ProjectCapabilityPolicy>,
+    },
     AddProvider {
         provider: ProviderConfig,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -774,6 +779,7 @@ pub enum Reply {
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),
+    ProjectCapabilityStatus(ProjectCapabilityStatus),
     Transcript {
         thread: String,
         markdown: String,

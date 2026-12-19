@@ -12,6 +12,8 @@ fn only_the_verified_person_can_read_or_change_capability_settings() {
     let provider = json!({"id":"images","name":"Images","kind":"openai-images"});
     for request in [
         json!({"op":"capability-status"}),
+        json!({"op":"project-capability-status","scope":{"folder":"/work"}}),
+        json!({"op":"set-project-capabilities","expected":[],"projects":[]}),
         json!({"op":"add-provider"}),
         json!({"op":"set-capabilities","capabilities":true}),
         json!({"op":"add-provider","provider":provider}),

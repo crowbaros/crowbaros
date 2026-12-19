@@ -166,7 +166,15 @@ fn main() -> std::process::ExitCode {
                 },
                 |window, cx| {
                     let entity = cx.new(|cx| {
-                        LeverSettingsView::new(initial_state, providers, backend, live_rx, project, window, cx)
+                        #[cfg(feature = "gallery")]
+                        let is_gallery = live_rx.is_none();
+                        let view =
+                            LeverSettingsView::new(initial_state, providers, backend, live_rx, project, window, cx);
+                        #[cfg(feature = "gallery")]
+                        if is_gallery {
+                            return gallery_view(view, window, cx);
+                        }
+                        view
                     });
                     let weak = entity.downgrade();
                     window.on_window_should_close(cx, move |_window, cx| {
@@ -186,6 +194,19 @@ fn main() -> std::process::ExitCode {
             cx.activate(true);
         });
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(feature = "gallery")]
+fn gallery_view(
+    mut view: LeverSettingsView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<LeverSettingsView>,
+) -> LeverSettingsView {
+    if view.state.page == PageId::Projects {
+        view.projects.replace(Ok(vec![gallery::sample_project()]));
+        view.open_project_images(window, cx);
+    }
+    view
 }
 
 fn bind_settings_keys(cx: &mut App) {
