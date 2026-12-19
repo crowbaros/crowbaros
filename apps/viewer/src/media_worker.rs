@@ -27,6 +27,7 @@ pub(crate) struct Info {
 #[derive(Debug, Deserialize)]
 struct Format {
     format_name: String,
+    start_time: Option<String>,
     duration: Option<String>,
 }
 
@@ -172,9 +173,18 @@ impl Source {
             .map_err(|e| format!("Choose a regular media file up to 256 GiB. {e}"))?;
         let mut command = Command::new("ffprobe");
         input(&mut command, &file)?;
-        command.args(["-of","json","-show_entries",
-            "format=format_name,duration:stream=index,codec_name,codec_type,width,height:stream_disposition=attached_pic,default:stream_side_data=rotation:chapter=start_time,end_time:chapter_tags=title",
-            "-i",INPUT]);
+        command.args([
+            "-of",
+            "json",
+            "-show_entries",
+            concat!(
+                "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height:",
+                "stream_disposition=attached_pic,default:stream_side_data=rotation:",
+                "chapter=start_time,end_time:chapter_tags=title"
+            ),
+            "-i",
+            INPUT,
+        ]);
         let info = Info::parse(&run_command(command, &file, 2 << 20, cancelled)?)?;
         Ok(Self { file, info })
     }
@@ -202,6 +212,50 @@ impl Source {
     fn extract(&self, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
         milliseconds(at).ok_or("Invalid frame time.")?;
+        let png = self.png_at(video, at, preview, cancelled)?;
+        if !png.is_empty() {
+            return Ok(png);
+        }
+        let start = self
+            .info
+            .format
+            .start_time
+            .as_ref()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or_default();
+        let mut probe = Command::new("ffprobe");
+        input(&mut probe, &self.file)?;
+        probe.args([
+            "-select_streams",
+            &video.index.to_string(),
+            "-read_intervals",
+            &format!("{:.6}%", start + at),
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            "-i",
+            INPUT,
+        ]);
+        let timestamps = worker::run(probe, 256 << 10, cancelled)?;
+        let missing = "No video frame at this position.";
+        let last = std::str::from_utf8(&timestamps)
+            .map_err(|_| missing)?
+            .lines()
+            .filter_map(|value| value.parse::<f64>().ok())
+            .map(|pts| pts - start)
+            .filter(|pts| *pts >= 0. && *pts <= at)
+            .max_by(f64::total_cmp)
+            .ok_or(missing)?;
+        let png = self.png_at(video, last, preview, cancelled)?;
+        if png.is_empty() {
+            return Err(missing.into());
+        }
+        Ok(png)
+    }
+
+    fn png_at(&self, video: &Stream, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let mut command = Command::new("ffmpeg");
         input(&mut command, &self.file)?;
         command.args([
@@ -223,6 +277,7 @@ impl Source {
             command.args(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
         }
         command.args(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+<<<<<<< HEAD
         let png = run_command(
             command,
             &self.file,
@@ -233,6 +288,9 @@ impl Source {
             return Err("No video frame at this position.".into());
         }
         Ok(png)
+=======
+        worker::run(command, if preview { 128 << 10 } else { MAX_FRAME }, cancelled)
+>>>>>>> a58c03d (fix(apps): capture the last displayed video frame through end of playback)
     }
 }
 

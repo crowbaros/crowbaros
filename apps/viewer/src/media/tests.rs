@@ -39,7 +39,10 @@ pub(crate) fn fixture(root: &Path, ext: &str) -> PathBuf {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=red:s=96x64:r=10:d=1[r];color=blue:s=96x64:r=10:d=2[b];[r][b]concat=n=2:v=1:a=0",
+                concat!(
+                    "color=red:s=96x64:r=10:d=1[r];color=blue:s=96x64:r=10:d=1.9[b];",
+                    "color=lime:s=96x64:r=10:d=0.1[g];[r][b][g]concat=n=3:v=1:a=0"
+                ),
                 "-i",
             ])
             .arg(chapters)
@@ -112,6 +115,20 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
             let strip = player.frames.preview().unwrap().recv_blocking().unwrap().unwrap();
             assert!(strip.len() >= 3);
             assert!(strip[0].1[(0, 0)][0] > 200 && strip[2].1[(0, 0)][2] > 200);
+            player.send(Control::Seek(2750)).unwrap();
+            until(&rx, |u| u.state.position.unwrap() >= 2.7);
+            player.send(Control::Pause(false)).unwrap();
+            let last = until(&rx, |u| u.state.ended);
+            assert!(captured(last.state.position.unwrap())[(0, 0)][1] > 200);
+            assert!(captured(2.999)[(0, 0)][1] > 200);
+            player.send(Control::Pause(true)).unwrap();
+            player.send(Control::Seek(0)).unwrap();
+            let replay = until(&rx, |u| {
+                !u.state.ended
+                    && u.state.position.unwrap() < 0.2
+                    && u.image.as_ref().unwrap().as_bytes(0).unwrap()[2] > 200
+            });
+            assert!(captured(replay.state.position.unwrap())[(0, 0)][0] > 200);
             let _pending = player.frames.preview().unwrap();
         }
         drop(player);
