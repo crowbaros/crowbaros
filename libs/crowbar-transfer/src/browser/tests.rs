@@ -69,12 +69,16 @@ impl Endpoint {
         stream
     }
 
-    fn request(&self, method: &str, target: &str, headers: &str, body: &[u8]) -> Response {
+    fn send(&self, method: &str, target: &str, headers: &str, body: &[u8]) -> TcpStream {
+        let mut request = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").into_bytes();
+        request.extend_from_slice(body);
         let mut stream = self.connect();
-        write!(stream, "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").unwrap();
-        stream.write_all(body).unwrap();
-        stream.shutdown(Shutdown::Write).unwrap();
-        Response::read(stream)
+        stream.write_all(&request).unwrap();
+        stream
+    }
+
+    fn request(&self, method: &str, target: &str, headers: &str, body: &[u8]) -> Response {
+        Response::read(self.send(method, target, headers, body))
     }
 
     fn target(&self, suffix: &str) -> String {
@@ -90,17 +94,17 @@ impl Endpoint {
     }
 
     fn file(&self, name: &str, data: &[u8]) -> Response {
-        let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
-        self.post(
-            "/upload",
-            &format!("Content-Length: {}\r\nX-Crowbar-Filename: {name}\r\n", data.len()),
-            data,
-        )
+        self.post("/upload", &file_headers(name, data.len()), data)
     }
 
     fn text(&self, data: &[u8]) -> Response {
         self.post("/text", &format!("Content-Length: {}\r\n", data.len()), data)
     }
+}
+
+fn file_headers(name: &str, length: usize) -> String {
+    let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+    format!("Content-Length: {length}\r\nX-Crowbar-Filename: {name}\r\n")
 }
 
 fn loopback(destination: impl Into<PathBuf>) -> BrowserDropConfig {
@@ -428,7 +432,10 @@ fn invalid_names_and_ambiguous_or_oversized_bodies_never_enter_the_inbox() {
         "a\nb",
         "a\0b",
     ] {
-        assert_eq!(endpoint.file(name, b"x").status, 400);
+        let headers = file_headers(name, 1);
+        for body in [b"x".as_slice(), b""] {
+            assert_eq!(endpoint.post("/upload", &headers, body).status, 400);
+        }
     }
     for (headers, status) in [
         ("", 411),
@@ -468,13 +475,14 @@ fn truncated_files_and_text_and_invalid_utf8_report_failure_with_the_original_id
     let dir = tempfile::tempdir().unwrap();
     let (callbacks, reader) = events();
     let (_server, endpoint) = start(loopback(dir.path()), callbacks);
+    let length = 4;
+    let headers = file_headers("file", length);
     for (route, data) in [("/upload", b"cut".as_slice()), ("/text", b"cut"), ("/text", b"bad\xff")] {
-        assert_eq!(
-            endpoint
-                .post(route, "Content-Length: 4\r\nX-Crowbar-Filename: file\r\n", data)
-                .status,
-            400
-        );
+        let stream = endpoint.send("POST", &endpoint.target(route), &headers, data);
+        if data.len() < length {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+        assert_eq!(Response::read(stream).status, 400);
         let Event::Progress(started) = reader.recv_timeout(WAIT).unwrap() else {
             panic!("Expected progress")
         };
@@ -673,8 +681,8 @@ fn ipv6_urls_use_socket_address_brackets_and_wildcard_listeners_are_rejected() {
 #[test]
 fn continue_is_only_sent_after_the_token_name_and_length_are_accepted() {
     let (_server, endpoint, dir) = fixture();
-    let mut stream = endpoint.connect();
-    write!(stream, "POST {} HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4\r\nX-Crowbar-Filename: data\r\n\r\n", endpoint.target("/upload")).unwrap();
+    let headers = format!("Expect: 100-continue\r\n{}", file_headers("data", 4));
+    let mut stream = endpoint.send("POST", &endpoint.target("/upload"), &headers, &[]);
     let mut interim = [0u8; 25];
     stream.read_exact(&mut interim).unwrap();
     assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
