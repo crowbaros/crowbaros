@@ -2381,7 +2381,9 @@ mod tests {
         win.run_until_parked();
         win.update(|_, cx| {
             let viewer = view.read(cx);
-            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            let QuoteRequest::Submit {
+                text, images, metadata, ..
+            } = viewer.quote(cx).unwrap();
             assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Viewer"));
             assert_eq!(metadata.page, Some(2));
             assert_eq!(metadata.file_path.as_deref(), file.path().to_str());

@@ -123,6 +123,7 @@ impl OfferedImage {
 /// One validated, image-normalized quote submission received on the shell's quote intake socket.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedQuote {
+    pub(crate) destination: Option<crowbar_protocol::quote::QuoteDestination>,
     pub(crate) text: Option<String>,
     pub(crate) images: Vec<PreparedQuoteImage>,
     pub(crate) metadata: QuoteMetadata,
@@ -138,7 +139,12 @@ impl PreparedQuote {
             kind: QuoteErrorKind::Invalid,
             message,
         })?;
-        let QuoteRequest::Submit { text, images, metadata } = request;
+        let QuoteRequest::Submit {
+            text,
+            images,
+            metadata,
+            destination,
+        } = request;
         let mut prepared = Vec::with_capacity(images.len());
         for (idx, raw) in images.iter().enumerate() {
             if Instant::now() >= deadline {
@@ -157,6 +163,7 @@ impl PreparedQuote {
         Ok(Self {
             text,
             images: prepared,
+            destination,
             metadata,
         })
     }
@@ -561,6 +568,7 @@ mod tests {
         let counter = calls.clone();
         let client = std::thread::spawn(move || {
             let request = QuoteRequest::Submit {
+                destination: None,
                 text: Some("/work/photo.png".into()),
                 images: Vec::new(),
                 metadata: QuoteMetadata {
@@ -662,6 +670,7 @@ mod tests {
             assert_eq!(image.label.as_deref(), Some("Visible image"));
         });
         let request = QuoteRequest::Submit {
+            destination: None,
             text: Some("/work/photo.png".into()),
             images: Vec::new(),
             metadata: QuoteMetadata::default(),
@@ -694,6 +703,7 @@ mod tests {
         submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: Some("quoted text".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
@@ -724,6 +734,7 @@ mod tests {
         let err = submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: Some("hello".into()),
                 images: vec![],
                 metadata: QuoteMetadata::default(),
@@ -751,6 +762,7 @@ mod tests {
         let err = submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: None,
                 images: vec![QuoteImage {
                     mime_type: "image/png".into(),
@@ -784,6 +796,7 @@ mod tests {
             let err = submit_to(
                 &path,
                 &QuoteRequest::Submit {
+                    destination: None,
                     text: Some(format!("slow {idx}")),
                     images: vec![],
                     metadata: QuoteMetadata::default(),
@@ -803,6 +816,7 @@ mod tests {
         let err = submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: Some("overflow".into()),
                 images: vec![],
                 metadata: QuoteMetadata::default(),
@@ -833,6 +847,7 @@ mod tests {
         submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: Some("after drain".into()),
                 images: vec![],
                 metadata: QuoteMetadata::default(),
@@ -919,6 +934,7 @@ mod tests {
         submit_to(
             &path,
             &QuoteRequest::Submit {
+                destination: None,
                 text: Some("still works".into()),
                 images: vec![],
                 metadata: QuoteMetadata::default(),

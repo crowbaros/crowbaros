@@ -253,3 +253,11 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+An optional top-level `destination` object with a `thread` ID asks the shell
+to preselect an existing thread in Quote. IDs contain 1–256 UTF-8 bytes
+without spaces, other whitespace or control characters. The shell resolves
+the hint against the current picker choices and attachment permissions.
+If unavailable, the popover asks the person to check the destination.
+The hint stays out of source metadata and grants no permission to stage,
+send or attach an image.

@@ -1423,7 +1423,9 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
     assert!(ctrl.apply_initial_open(init.run()).0);
     let entry = ctrl.pane().entries[1].clone();
     ctrl.open_context_menu_for(0, 1, entry);
-    let QuoteRequest::Submit { text, images, metadata } = ctrl.quote().unwrap();
+    let QuoteRequest::Submit {
+        text, images, metadata, ..
+    } = ctrl.quote().unwrap();
     assert_eq!(text.as_deref(), second.to_str());
     assert_eq!(metadata.file_path, text);
     assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Files"));

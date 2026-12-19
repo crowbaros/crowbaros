@@ -233,6 +233,7 @@ impl TransferModel {
             .filter(|value| !value.is_empty())
             .ok_or("This transfer has nothing to ask the Agent about.")?;
         let request = quote::QuoteRequest::Submit {
+            destination: None,
             text: Some(text.to_owned()),
             images: Vec::new(),
             metadata: quote::QuoteMetadata {

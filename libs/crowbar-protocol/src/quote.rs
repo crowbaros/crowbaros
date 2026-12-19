@@ -174,12 +174,33 @@ pub struct QuoteMetadata {
     pub workspace: Option<u32>,
 }
 
+/// An initial choice for the popover, subject to the shell's current destination list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteDestination {
+    pub thread: String,
+}
+
+impl QuoteDestination {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.thread.is_empty()
+            || self.thread.len() > 256
+            || self.thread.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("Choose a thread ID of up to 256 bytes without spaces or control characters.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Request sent by a client to the shell's quote intake socket.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuoteRequest {
     /// Submit text and/or images with optional provenance metadata to open the floating Quote popover.
     Submit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<QuoteDestination>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -276,7 +297,15 @@ fn validate_image(image: &QuoteImage, number: usize) -> Result<(), String> {
 /// Validates a [`QuoteRequest`] against protocol bounds before sending or
 /// forwarding it into the shell's UI loop.
 pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
-    let QuoteRequest::Submit { text, images, metadata } = request;
+    let QuoteRequest::Submit {
+        text,
+        images,
+        metadata,
+        destination,
+    } = request;
+    if let Some(hint) = destination {
+        hint.validate()?;
+    }
     let has_text = text.as_deref().is_some_and(|t| !t.trim().is_empty());
     if !has_text && images.is_empty() {
         return Err("Quote must include non-empty text or at least one image".to_string());
@@ -414,6 +443,16 @@ mod tests {
     }
 
     #[test]
+    fn destination_is_bounded_and_separate_from_provenance() {
+        for id in ["", "a b", "a\nb", &"x".repeat(257), "thread-123"] {
+            let value = json!({"op":"submit","text":"pick","metadata":{},"destination":{"thread":id}});
+            let request: QuoteRequest = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(validate_request(&request).is_ok(), id == "thread-123");
+            assert_eq!(serde_json::to_value(&request).unwrap(), value);
+        }
+    }
+
+    #[test]
     fn visual_provenance_round_trips_without_changing_plain_quotes() {
         let plain = json!({"op":"submit","text":"notes","metadata":{}});
         let mut request = serde_json::from_value::<QuoteRequest>(plain.clone()).unwrap();
@@ -479,6 +518,7 @@ mod tests {
     #[test]
     fn wire_messages_round_trip_and_reject_unknown_fields() {
         let req = QuoteRequest::Submit {
+            destination: None,
             text: Some("hello world".into()),
             images: vec![QuoteImage {
                 mime_type: "image/png".into(),
@@ -533,6 +573,7 @@ mod tests {
     fn validation_enforces_content_image_and_range_bounds() {
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("   ".into()),
                 images: vec![],
                 metadata: QuoteMetadata::default(),
@@ -541,6 +582,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("x".repeat(MAX_TEXT_BYTES + 1)),
                 images: vec![],
                 metadata: QuoteMetadata::default(),
@@ -554,6 +596,7 @@ mod tests {
         };
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: None,
                 images: vec![one_img.clone(); MAX_IMAGES + 1],
                 metadata: QuoteMetadata::default(),
@@ -562,6 +605,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: None,
                 images: vec![QuoteImage {
                     mime_type: "image/gif".into(),
@@ -574,6 +618,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("ok".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
@@ -587,6 +632,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("ok".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
@@ -599,6 +645,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("ok".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
@@ -610,6 +657,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: Some("ok".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
@@ -621,6 +669,7 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                destination: None,
                 text: None,
                 images: vec![one_img],
                 metadata: QuoteMetadata {
@@ -656,6 +705,7 @@ mod tests {
             });
             let mut called = false;
             let request = QuoteRequest::Submit {
+                destination: None,
                 text: Some("/work/photo.png".into()),
                 images: Vec::new(),
                 metadata: QuoteMetadata::default(),
@@ -691,6 +741,7 @@ mod tests {
         });
 
         let sent = QuoteRequest::Submit {
+            destination: None,
             text: Some("quoted line".into()),
             images: vec![],
             metadata: QuoteMetadata {

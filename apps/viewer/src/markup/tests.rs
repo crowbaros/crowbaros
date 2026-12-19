@@ -112,7 +112,9 @@ fn selection_uses_the_original_page_coordinates_and_only_the_flattened_pixels() 
     });
     picture.crop = m.selection().unwrap();
     request = visual_quote(request, picture).unwrap();
-    let QuoteRequest::Submit { text, images, metadata } = request;
+    let QuoteRequest::Submit {
+        text, images, metadata, ..
+    } = request;
     assert_eq!(text.as_deref(), Some("/work/report.pdf"));
     assert_eq!(metadata.page, Some(8));
     assert_eq!(

@@ -163,6 +163,7 @@ fn decode_input_value(value: Value) -> Result<QuoteRequest, ActionError> {
         let body: SubmitBody = serde_json::from_value(value)
             .map_err(|e| ActionError::invalid_input(format!("Invalid quote JSON input: {e}")))?;
         Ok(QuoteRequest::Submit {
+            destination: None,
             text: body.text,
             images: body.images,
             metadata: body.metadata,
@@ -373,7 +374,12 @@ pub(crate) fn parse_args<R: Read>(
         images.push(load_image_file(path)?);
     }
 
-    let request = QuoteRequest::Submit { text, images, metadata };
+    let request = QuoteRequest::Submit {
+        text,
+        images,
+        metadata,
+        destination: None,
+    };
     validate_request(&request).map_err(ActionError::invalid_input)?;
     Ok(QuoteInvocation::Submit {
         socket,
@@ -529,7 +535,9 @@ mod tests {
         let QuoteInvocation::Submit { request, .. } = inv else {
             panic!("expected submit");
         };
-        let QuoteRequest::Submit { text, images, metadata } = *request;
+        let QuoteRequest::Submit {
+            text, images, metadata, ..
+        } = *request;
         assert_eq!(text.as_deref(), Some("excerpt text"));
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime_type, "image/png");

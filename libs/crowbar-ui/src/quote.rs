@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
-pub use crowbar_protocol::quote::{QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
+pub use crowbar_protocol::quote::{QuoteDestination, QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,6 +13,7 @@ fn full_path(path: &Path) -> Result<&str, String> {
 
 fn request(text: String, metadata: QuoteMetadata) -> Result<QuoteRequest, String> {
     let request = QuoteRequest::Submit {
+        destination: None,
         text: Some(text),
         images: Vec::new(),
         metadata,
@@ -232,7 +233,9 @@ mod tests {
     #[test]
     fn paths_quote_names_only_and_never_turn_a_single_name_into_several() {
         let path = Path::new("/work/Book & notes");
-        let QuoteRequest::Submit { text, images, metadata } = paths("Files", [path]).unwrap();
+        let QuoteRequest::Submit {
+            text, images, metadata, ..
+        } = paths("Files", [path]).unwrap();
         assert_eq!(text.as_deref(), Some("/work/Book & notes"));
         assert_eq!(metadata.file_path, text);
         assert!(images.is_empty());
@@ -257,8 +260,9 @@ mod tests {
         let text = Rope::from(format!("{before}{selected}Private").as_str());
         let span = before.len()..before.len() + selected.len();
         for (app, page) in [("Editor", None), ("Viewer", Some(6))] {
-            let QuoteRequest::Submit { text, images, metadata } =
-                document(app, path, Some((&text, span.clone())), page).unwrap();
+            let QuoteRequest::Submit {
+                text, images, metadata, ..
+            } = document(app, path, Some((&text, span.clone())), page).unwrap();
             assert_eq!(text.as_deref(), Some(selected));
             assert!(images.is_empty());
             assert_eq!(metadata.file_path.as_deref(), Some("/work/Notes"));
