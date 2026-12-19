@@ -467,7 +467,7 @@ fn a_saved_parent_without_a_verified_mode_needs_confirmation_before_side() {
     assert_eq!(refused["code"], "refused", "{refused}");
     assert_eq!(
         refused["message"],
-        "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+        "The parent has no verified access mode. Choose and confirm one in the parent thread, then try Side again."
     );
     assert_eq!(refused["request"], format!("{:032x}", 1));
     assert!(!dir.0.join("review-opened").exists());
@@ -485,7 +485,7 @@ fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
     assert_eq!(refused["code"], "refused", "{refused}");
     assert_eq!(
         refused["message"],
-        "This thread allows sandbox requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+        "The parent thread allows sandbox requests. Side runs read-only without them. Ask in the parent to keep its current access."
     );
     assert_eq!(refused["request"], format!("{:032x}", 1));
     assert_eq!(

@@ -173,14 +173,17 @@ fn unsent_side_questions_are_drafts_in_the_parent_and_the_switcher(cx: &mut Test
             assert_eq!(m.agent.current_draft(), "When?");
             m.agent.render_snapshot().active_unsent.unwrap()
         });
-        click_drawer_control(&view, win, "side-back");
-        model.update(win, |m, cx| {
-            let mut source = parent();
-            source["reply"] = json!("resumed");
-            m.agent.handle_event(parse_agent_event(&source).unwrap());
-            cx.notify();
-        });
-        win.run_until_parked();
+        let return_to_parent = |win: &mut VisualTestContext| {
+            click_drawer_control(&view, win, "side-back");
+            model.update(win, |m, cx| {
+                let mut source = parent();
+                source["reply"] = json!("resumed");
+                m.agent.handle_event(parse_agent_event(&source).unwrap());
+                cx.notify();
+            });
+            win.run_until_parked();
+        };
+        return_to_parent(win);
         let label = if saved {
             "2 Side threads · 1 draft"
         } else {
@@ -199,6 +202,8 @@ fn unsent_side_questions_are_drafts_in_the_parent_and_the_switcher(cx: &mut Test
             );
             assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Switch Side (1)")));
         }
+        win.simulate_input("Where?");
+        win.run_until_parked();
         click_drawer_control(&view, win, "side-threads:0");
         let expanded = if saved { "Hide Side list" } else { "Hide Side drafts" };
         assert!(
@@ -214,6 +219,19 @@ fn unsent_side_questions_are_drafts_in_the_parent_and_the_switcher(cx: &mut Test
             assert!(!m.agent.state().sending());
             assert_eq!(m.agent.draft_for("parent"), Some("Keep my draft"));
         });
+        return_to_parent(win);
+        let plural = if saved {
+            "2 Side threads · 2 drafts"
+        } else {
+            "2 Side drafts"
+        };
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(plural) && n.is_expanded() == Some(false))
+        );
     }
 }
 

@@ -65,10 +65,10 @@ impl ReviewAccessProblem {
                 "Ask in the parent thread to keep its current access. This harness can verify Side only when the parent has Full access."
             }
             Self::SandboxRequests => {
-                "This thread allows sandbox requests. Side runs read-only without requests. Ask in the parent thread to keep its current access."
+                "The parent thread allows sandbox requests. Side runs read-only without them. Ask in the parent to keep its current access."
             }
             Self::UnknownMode => {
-                "The parent has no verified access mode. Confirm access in the parent thread and try Side again."
+                "The parent has no verified access mode. Choose and confirm one in the parent thread, then try Side again."
             }
             Self::UnconfirmedFolder => {
                 "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again."
