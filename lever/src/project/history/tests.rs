@@ -98,6 +98,112 @@ fn a_turn_keeps_the_net_edits_and_no_binary_contents() {
 }
 
 #[test]
+fn watcher_startup_and_cleanup_do_not_count_as_project_edits() {
+    let p = Project::new();
+    let scratch = format!("claude-{}", crate::sys::current_uid());
+    let empty = p.capture();
+    for (id, contents) in [("0123456789ab", "0"), ("fedcba987654", "1"), ("123456789012", "")] {
+        p.write(&format!("{scratch}/fswatch-probe-{id}/probe"), contents);
+    }
+    let started = compare(empty, p.capture());
+    assert!(!started.incomplete && started.files.is_empty());
+    let before = p.capture();
+    fs::remove_dir_all(p.root.join(scratch)).unwrap();
+    let finished = compare(before, p.capture());
+    assert!(!finished.incomplete && finished.files.is_empty());
+}
+
+#[test]
+fn files_alongside_a_watcher_probe_and_similar_names_still_have_diffs() {
+    let p = Project::new();
+    let uid = crate::sys::current_uid();
+    let scratch = format!("tmp/claude-{uid}");
+    let probe = format!("{scratch}/fswatch-probe-abcdef012345");
+    let mut files = vec![
+        format!("{probe}/notes"),
+        format!("{scratch}/fswatch-probe-ABCDEF012345/probe"),
+        format!("{scratch}/src/fswatch-probe-abcdef012345/probe"),
+        format!("{scratch}/fswatch-probe-9876543210ab/probe/nested"),
+        format!("tmp/claude-{}/fswatch-probe-abcdef012345/probe", uid.wrapping_add(1)),
+        format!("{scratch}/fswatch-probe-123/probe"),
+        format!("{scratch}/fswatch-probe-abcdef01234g/probe"),
+        format!("{scratch}/fswatch-probe-abcdef0123456/probe"),
+        "src/fswatch-probe-abcdef012345/probe".into(),
+        "fswatch-probe-notes.txt".into(),
+    ];
+    files.sort();
+    p.write(&format!("{probe}/probe"), "1");
+    let before = p.capture();
+    fs::remove_file(p.root.join(&probe).join("probe")).unwrap();
+    for path in &files {
+        p.write(path, "1");
+    }
+    let result = compare(before, p.capture());
+    assert!(!result.incomplete);
+    let changed = result.files.iter().map(|(file, _)| &file.path).collect::<Vec<_>>();
+    assert_eq!(changed, files.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn another_accounts_probe_in_the_same_directory_is_not_ours() {
+    let uid = crate::sys::current_uid();
+    let path = PathBuf::from(format!("claude-{uid}/fswatch-probe-abcdef012345/probe"));
+    assert!(watcher_probe(&path, uid.wrapping_add(1), b"1").is_none());
+}
+
+#[test]
+fn real_content_at_a_watcher_probe_path_still_counts_as_an_edit() {
+    let p = Project::new();
+    let path = format!("claude-{}/fswatch-probe-111111111111/probe", crate::sys::current_uid());
+    for contents in ["x", "10", "the user's work", "1\n", "0\n"] {
+        p.write(&path, "1");
+        let before = p.capture();
+        p.write(&path, contents);
+        let changed = compare(before, p.capture());
+        let before = p.capture();
+        p.write(&path, "1");
+        let restored = compare(before, p.capture());
+        for result in [changed, restored] {
+            assert!(!result.incomplete);
+            assert_eq!(result.files.len(), 1);
+            assert_eq!(result.files[0].0.path, path);
+            assert_eq!(result.files[0].0.kind, ChangeKind::Modified);
+            assert!(result.files[0].1.as_ref().unwrap().contains(contents));
+        }
+    }
+}
+
+#[test]
+fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
+    let p = Project::new();
+    let path = format!("claude-{}/fswatch-probe-111111111111/probe", crate::sys::current_uid());
+    let mut before = Snapshot::default();
+    for state in ["", "0", "1"] {
+        p.write(&path, state);
+        let mut scan = Scan {
+            scope: &p.scope,
+            registered: &[],
+            base: &p.root,
+            snapshot: Snapshot::default(),
+            ignores: Ignores::default(),
+            entries: 0,
+            paths: 0,
+            read: 0,
+            hashed: 0,
+            hash_time: Duration::ZERO,
+            text: MAX_TEXT,
+            deadline: Instant::now() + CAPTURE_TIME,
+        };
+        scan.folder(&p.root, &p.scope.folders[0]).unwrap();
+        assert_eq!(scan.read, state.len());
+        assert_eq!(scan.text, MAX_TEXT);
+        let result = compare(before, scan.snapshot);
+        assert!(!result.incomplete && result.files.is_empty());
+        before = p.capture();
+    }
+}
+
+#[test]
 fn a_dirty_worktree_is_its_own_baseline_and_the_index_and_branch_are_untouched() {
     let p = Project::new();
     let repo = Repository::init(&p.root).unwrap();

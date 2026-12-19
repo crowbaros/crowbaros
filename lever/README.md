@@ -4605,9 +4605,13 @@ Lever confirms the same project still owns the thread before saving the
 comparison. A match that needs a choice leaves the result unavailable.
 
 Lever skips links, Git metadata, generated files and sensitive names
-such as `.env` and `*.key`. It recognizes its own state folder and other
-nested projects by both path and directory identity, so renaming one
-keeps it out of the comparison.
+such as `.env` and `*.key`. The comparison also skips Claude Code's temporary
+`claude-<uid>/fswatch-probe-<12 lowercase hex digits>/probe` file for the current
+account when each snapshot finds it missing, empty or holding just `0` or `1`.
+Changes to or from other content and edits to neighboring files still count.
+Lever recognizes its own state folder and
+other nested projects by both path and directory identity, so renaming
+one keeps it out of the comparison.
 The comparison allows up to 32 project folders and 256 excluded folders,
 including Lever's state. To recognize another project's folder moved
 into the project, Lever checks the identities of up to 4,096 registered
