@@ -647,12 +647,14 @@ fn the_message_box_keeps_its_settings_dimmed_while_lever_is_out_of_reach() {
 
 #[test]
 fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
-    use super::{picker_list_room, picker_lists_room, stepped_row};
-    assert_eq!(picker_lists_room(480.), 120.);
-    assert!(picker_lists_room(760.) > picker_lists_room(480.));
-    assert_eq!(picker_lists_room(4000.), 420.);
-    assert_eq!(picker_list_room(picker_lists_room(480.)), 84.);
-    assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
+    use super::{picker_panel_height, stepped_row};
+    for height in 480..=2160 {
+        let height = height as f32;
+        let panel = picker_panel_height(height);
+        assert!((292. ..=644.).contains(&panel));
+        assert!(panel <= height - 188.);
+        assert!(panel >= picker_panel_height(height - 1.));
+    }
 
     assert_eq!(stepped_row(0, 5, false), 1);
     assert_eq!(stepped_row(4, 5, false), 0);
@@ -1563,6 +1565,153 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
         });
     });
     (view, win)
+}
+
+#[test]
+fn a_harness_stays_under_the_pointer_when_its_neighbors_models_arrive() {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, Toggled, px, size};
+    use serde_json::json;
+
+    let platform = gpui_platform::current_platform(true);
+    let cx =
+        &mut gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    cx.update(crate::ui::bind_keys);
+    for (width, height, kind) in [
+        (427., 960., "codex"),
+        (360., 480., "codex"),
+        (420., 800., "codex"),
+        (800., 760., "codex"),
+        (427., 760., "opencode"),
+        (360., 480., "opencode"),
+        (800., 760., "opencode"),
+    ] {
+        let hosted = kind == "opencode";
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            let ctrl = &mut m.agent;
+            ctrl.handle_event(AgentEvent::Instances(
+                serde_json::from_value(json!({"instances":[
+                    {"id":"work","name":"First","kind":kind,"program":kind,"free_hosted_models":hosted,"enabled":true,"state":"signed-in"},
+                    {"id":"second","name":"Second","kind":"codex","program":"codex","enabled":true,"state":"signed-in"}
+                ], "new_thread":{"instance":"work", "model":"default","mode":"unrestricted"}}))
+                .unwrap(),
+            ));
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        click_drawer_control(&view, win, "picker");
+        let control = |win: &mut gpui::VisualTestContext, name: &str| {
+            view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == name)
+                    .unwrap()
+                    .1
+            })
+        };
+        let provider_heading = |win: &mut gpui::VisualTestContext| {
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Heading && node.label() == Some("Provider"))
+        };
+        assert!(!provider_heading(win));
+        let target = control(win, "picker-harness:second");
+        assert!(target.top() >= px(0.) && target.bottom() <= px(height));
+        win.simulate_mouse_move(target.center(), None, Default::default());
+        win.run_until_parked();
+        let remembered = view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            assert_eq!(state.active_instance(), Some("work"));
+            assert!(state.pending_model().is_none());
+            assert!(state.offer_models("work").is_none());
+            state.last_model().map(str::to_owned)
+        });
+        let mut models = std::iter::once(json!({"id":"default","name":"Default","default":true}))
+            .chain((1..=10).map(|i| json!({"id":format!("example-{i}"), "name":format!("Example {i}")})))
+            .collect::<Vec<_>>();
+        if hosted {
+            for (i, model) in models.iter_mut().enumerate() {
+                let provider = if i == 10 { "local" } else { "zen" };
+                model["provider"] = json!(provider);
+                model["provider_name"] = json!(provider);
+            }
+        }
+        win.update(|w, cx| {
+            let effects = view.read(cx).model.clone().update(cx, |m, _| {
+                let mut effects = m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"models","instance":"work","supported":true,"models":models,
+                        "default":"default","free_hosted_models":hosted,
+                        "modes":[
+                            {"id":"read-only","name":"Read only"},
+                            {"id":"workspace-write","name":"Workspace write"},
+                            {"id":"unrestricted","name":"Full access"}
+                        ]
+                    }))
+                    .unwrap(),
+                );
+                effects.extend(
+                    m.agent.handle_event(
+                        parse_agent_event(&json!({
+                            "reply":"efforts","instance":"work","model":"default",
+                            "efforts":[{"id":"high","name":"High"},{"id":"medium","name":"Medium"}]
+                        }))
+                        .unwrap(),
+                    ),
+                );
+                effects
+            });
+            view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+            w.refresh();
+        });
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        assert_eq!(control(win, "picker-harness:second"), target, "{width} × {height}");
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().models().len(), 11);
+        });
+        assert_eq!(provider_heading(win), hosted);
+        let settings = control(win, "picker-settings");
+        let picker = control(win, "picker");
+        let lists = win.debug_bounds("picker-lists").unwrap();
+        let panel = win.debug_bounds("picker-panel").unwrap();
+        assert!(target.top() >= lists.top() && target.bottom() <= lists.bottom());
+        if hosted {
+            assert!(control(win, "toggle-free-models").bottom() <= panel.bottom());
+        }
+        assert!(
+            settings.bottom() <= panel.bottom() && panel.bottom() <= picker.top() - px(40.),
+            "{width} × {height} {kind} {settings:?} {picker:?}"
+        );
+        if height >= 960. {
+            let last = control(win, "picker-model:example-10");
+            assert!(last.bottom() <= lists.bottom() - px(8.), "{last:?} {lists:?}");
+        }
+        win.simulate_click(target.center(), Default::default());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| node.role() == Role::Button
+            && node.label() == Some("Second")
+            && node.toggled() == Some(Toggled::True)));
+        view.read_with(win, |v, cx| {
+            assert!(v.picker_open);
+            assert_eq!(v.picker_harness.id.as_deref(), Some("second"));
+            let state = v.model.read(cx).agent.state();
+            assert_eq!(state.active_instance(), Some("work"));
+            assert_eq!(state.last_model(), remembered.as_deref());
+            assert!(state.pending_model().is_none());
+            assert!(state.turns().is_empty());
+        });
+    }
 }
 
 #[gpui::test]
