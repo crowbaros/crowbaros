@@ -308,7 +308,16 @@ fn actual_worker_returns_verified_metadata_preview_and_safe_attribution() {
 
 #[test]
 fn stopping_disconnecting_changing_access_or_losing_a_harness_discards_late_provider_output() {
-    for stop in ["stop", "stop-all", "disconnect", "mode", "access", "exit"] {
+    for stop in [
+        "stop",
+        "stop-all",
+        "disconnect",
+        "mode",
+        "access",
+        "exit",
+        "done",
+        "failed",
+    ] {
         let (url, gate, server) = slow_fixture_server(sample_png(32, 32));
         let mut caller = Caller::new("full-access", &url);
         let path = caller.dir.0.join("late.png");
@@ -331,6 +340,20 @@ fn stopping_disconnecting_changing_access_or_losing_a_harness_discards_late_prov
             );
             let event = |name: &str| effects.broadcasts.iter().position(|b| b.message["event"] == name);
             assert!(event("act").unwrap() < event("interrupted").unwrap());
+        } else if matches!(stop, "done" | "failed") {
+            use crowbar_lever::harness::TurnOutcome;
+            caller.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: caller.thread.clone(),
+                turn: 1,
+                outcome: if stop == "done" {
+                    TurnOutcome::Done
+                } else {
+                    TurnOutcome::Failed("The turn failed.".into())
+                },
+            });
+            let effects = caller.svc.on_harness_readable(&mut caller.log);
+            let event = |name: &str| effects.broadcasts.iter().position(|b| b.message["event"] == name);
+            assert!(event("act").unwrap() < event(stop).unwrap());
         } else if stop == "disconnect" {
             caller.svc.on_peer_gone(PEER);
         } else if matches!(stop, "mode" | "access") {
