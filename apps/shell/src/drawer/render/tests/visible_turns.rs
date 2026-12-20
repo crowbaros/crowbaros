@@ -368,6 +368,123 @@ fn growing_a_draft_keeps_the_latest_reply_or_the_passage_being_read(cx: &mut Tes
 }
 
 #[gpui::test]
+fn reviewing_and_stopping_a_command_keeps_the_live_end_or_the_passage_in_view(cx: &mut TestAppContext) {
+    use super::{click_drawer_control, projects::deliver};
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (count, following) in [(1, true), (8, true), (8, false), (60, true), (60, false)] {
+        for (height, action) in [
+            (320., "answer:ask:no"),
+            (320., "stop-all"),
+            (320., "stop"),
+            (448., "stop"),
+            (760., "stop"),
+        ] {
+            let model = review_drawer(cx);
+            let mut history = turns(1..=count - 1);
+            history.push(json!({"turn":count,"state":"working","message":"Test a command","mode":"ask-first"}));
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"resumed","thread":"parent","working":true,"turns":history
+                    }))
+                    .unwrap(),
+                );
+            });
+            let (view, win) =
+                cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+            win.simulate_resize(size(px(340.), px(height)));
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            win.run_until_parked();
+            if !following {
+                wheel(&view, win, 815.);
+            }
+            let place = |win: &mut gpui::VisualTestContext| {
+                view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1)
+            };
+            let before = place(win);
+            assert_eq!(before.at_bottom, following);
+            let check = |win: &mut gpui::VisualTestContext, stage: &str| {
+                next_frame(win);
+                let after = place(win);
+                assert_eq!(
+                    after.at_bottom, following,
+                    "{stage} at {height}, {count} turns: {before:?} -> {after:?}"
+                );
+                if !following {
+                    assert_eq!(
+                        (after.turn, after.distance),
+                        (before.turn, before.distance),
+                        "{stage} at {height}, {count} turns"
+                    );
+                }
+            };
+            win.simulate_input("/");
+            win.run_until_parked();
+            deliver(
+                &view,
+                win,
+                json!({"event":"act","thread":"parent","turn":count,"act":"shell","kind":"command",
+                "title":"printf HARBOR","detail":"printf HARBOR","state":"working","at":0,"order":1}),
+            );
+            deliver(
+                &view,
+                win,
+                json!({"event":"request","thread":"parent","turn":count,"request":"ask","act":"shell",
+                "kind":"command","title":"Run a command","state":"waiting","detail":"printf HARBOR",
+                "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Refuse"}]}),
+            );
+            win.simulate_keystrokes("escape");
+            check(win, "escape");
+            win.simulate_input("m");
+            win.run_until_parked();
+            click_drawer_control(&view, win, "menu-review-request");
+            check(win, "review");
+            if action == "stop-all" {
+                win.update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.dispatch_intent(crate::agent::AgentIntent::StopAllFromMark, w, cx)
+                    });
+                });
+                win.run_until_parked();
+            } else {
+                click_drawer_control(&view, win, action);
+            }
+            check(win, action);
+            if action.starts_with("stop") {
+                assert!(model.read_with(win, |m, _| m.agent.stopping_threads().contains("parent")));
+                deliver(
+                    &view,
+                    win,
+                    json!({"event":"request","thread":"parent","turn":count,
+                    "request":"ask","kind":"command","state":"withdrawn"}),
+                );
+                deliver(&view, win, json!({"event":"stopped","thread":"parent","turn":count}));
+                check(win, "stopped");
+            } else {
+                model.read_with(win, |m, _| {
+                    let turn = m.agent.state().turns().last().unwrap();
+                    assert_eq!(turn.requests[0].sending.as_deref(), Some("no"));
+                });
+                deliver(
+                    &view,
+                    win,
+                    json!({"event":"request","thread":"parent","turn":count,
+                    "request":"ask","act":"shell","kind":"command","state":"answered","answer":"no"}),
+                );
+                check(win, "declined");
+            }
+            assert_eq!(
+                super::projects::control_bounds(&view, win, "newest").is_none(),
+                following
+            );
+            assert!(model.read_with(win, |m, _| m.agent.current_draft() == "/m"));
+        }
+    }
+}
+
+#[gpui::test]
 fn the_keyboard_can_follow_a_live_or_finished_reply_without_sending_the_draft(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);

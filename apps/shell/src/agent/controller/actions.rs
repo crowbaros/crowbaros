@@ -1498,10 +1498,17 @@ impl AgentController {
         self.state.thread() == Some(thread) && self.state.task_parent().is_some() && !self.state.list_view()
     }
 
+    pub(super) fn sync_stopping(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !self.state.list_view() && self.state.stopping(self.stopping_threads()) {
+            effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+        }
+        self.sync_pending_question(effects);
+    }
+
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
         self.in_hand.stop(&self.state, &thread, turn);
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn }));
-        self.sync_pending_question(effects);
+        self.sync_stopping(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         effects.push(AgentEffect::NotifyMarkOverlay);
