@@ -878,7 +878,7 @@ impl AgentSurface {
                 .font_weight(FontWeight::MEDIUM)
                 .text_ellipsis();
             let title = if available {
-                title.child(clipped_title(status.to_owned().into(), label.clone().into(), p))
+                title.child(style::clipped_text(status.to_owned().into(), label.clone().into(), p))
             } else {
                 title.child(status.to_owned())
             };

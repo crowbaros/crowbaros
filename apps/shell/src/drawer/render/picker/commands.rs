@@ -4,6 +4,20 @@ use std::{cell::Cell, sync::Arc};
 
 const ROW_HEIGHT: f32 = 30.;
 
+fn clipped(value: &str, p: Palette) -> InteractiveText {
+    let text = SharedString::from(value.to_owned());
+    style::clipped_text(text.clone(), text, p)
+}
+
+fn count(menu: &Menu) -> String {
+    let noun = match menu.kind {
+        MenuKind::Commands if menu.title.is_none() => "commands",
+        MenuKind::Models => "models",
+        _ => "choices",
+    };
+    format!("{} {noun}", menu.items.len())
+}
+
 fn scroll_column(rows: impl IntoElement, scroll: ScrollHandle, p: Palette) -> Div {
     div()
         .relative()
@@ -48,7 +62,8 @@ impl Choices {
                     Toggled::False
                 })
             })
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(if modes && !summarize { 8. } else { 14. }))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -78,32 +93,43 @@ impl Choices {
                     .when(!commands, |d| d.text_size(p.interface.px(style::UI)))
                     .when(modes && !summarize, |d| d.w(p.interface.px(88.)))
                     .when(summarize, |d| d.flex_1().min_w_0())
-                    .when(!modes, |d| d.flex_shrink_1().truncate())
                     .text_color(rgb(p.text))
-                    .child(item.label.clone()),
+                    .when_else(
+                        modes,
+                        |d| d.child(item.label.clone()),
+                        |d| {
+                            d.flex_shrink_1()
+                                .truncate()
+                                .when(!detail.is_empty(), |d| d.max_w(relative(0.65)))
+                                .child(clipped(&item.label, p))
+                        },
+                    ),
             )
             .when(!summarize, |row| {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(rgb(p.muted))
-                        .when(modes, |d| {
-                            d.text_size(p.interface.px(style::SMALL))
-                                .line_height(p.interface.px(17.))
-                        })
-                        .when(!modes, |d| d.text_size(px(style::SMALL)).text_ellipsis())
-                        .child(detail.clone()),
-                )
+                row.child(div().flex_1().min_w_0().text_color(rgb(p.muted)).when_else(
+                    modes,
+                    |d| {
+                        d.text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.px(17.))
+                            .child(detail.clone())
+                    },
+                    |d| {
+                        d.text_size(p.interface.px(style::SMALL))
+                            .truncate()
+                            .child(clipped(detail, p))
+                    },
+                ))
             })
-            .when_some(item.tag.clone(), |r, tag| {
+            .when_some(item.tag.as_deref(), |r, tag| {
                 r.child(
                     div()
                         .flex_none()
-                        .text_size(px(style::META))
+                        .max_w(relative(0.27))
+                        .truncate()
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .child(tag),
+                        .child(clipped(tag, p)),
                 )
             })
             .when(item.current, |r| {
@@ -225,8 +251,9 @@ impl AgentSurface {
                         .aria_label(provider.name.clone())
                         .aria_toggled(if on { Toggled::True } else { Toggled::False })
                         .w_full()
-                        .h(px(30.))
-                        .px(px(8.))
+                        .h(px(ROW_HEIGHT))
+                        .pl(px(8.))
+                        .pr(px(14.))
                         .flex()
                         .items_center()
                         .rounded(px(6.))
@@ -240,7 +267,7 @@ impl AgentSurface {
                         .when(!on, |r| {
                             r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
                         })
-                        .child(div().w_full().text_ellipsis().child(provider.name.clone()))
+                        .child(div().w_full().truncate().child(clipped(&provider.name, p)))
                         .child(self.visible_control(id))
                         .when(on && reveal, |r| r.child(reveal_picker_row(&[&providers])))
                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -252,10 +279,10 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let keys = match (menu.kind, menu.rail.is_empty()) {
-            (MenuKind::Commands, _) => "↑↓ move   Enter pick   Esc close",
-            (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
-            _ => "↑↓ move   Enter pick   Esc close",
+        let keys = if menu.rail.is_empty() {
+            "↑↓ move  Enter pick  Esc close"
+        } else {
+            "↑↓ move  ←→ provider  Enter pick  Esc close"
         };
         div()
             .w_full()
@@ -341,10 +368,14 @@ impl AgentSurface {
                         .gap(px(4.))
                         .child(div().min_w_0().truncate().child(keys))
                         .when(menu.items.len() > LIST_ROWS, |d| {
+                            let count = count(menu);
                             d.child(
                                 div()
+                                    .id("command-count")
+                                    .role(Role::Label)
+                                    .aria_label(count.clone())
                                     .flex_none()
-                                    .child(format!("{} of {}", highlight + 1, menu.items.len())),
+                                    .child(count),
                             )
                         }),
                 )

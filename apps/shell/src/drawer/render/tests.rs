@@ -2188,6 +2188,36 @@ fn keyboard_picker_holding_a_key_only_toggles_current_settings_once(cx: &mut gpu
 }
 
 #[gpui::test]
+fn a_clipped_command_description_is_readable_on_hover(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_input("/");
+    for width in [360., 700.] {
+        win.simulate_resize(size(px(width), px(760.)));
+        win.run_until_parked();
+        let row = projects::control_bounds(&view, win, "command:mode").unwrap();
+        let position = point(row.left() + px(128.), row.center().y);
+        win.simulate_mouse_move(position, None, Default::default());
+        projects::show_tip(win);
+        assert_eq!(
+            win.debug_bounds("Tip: Pick how much the Agent asks before it acts")
+                .is_some(),
+            width < 400.,
+            "{width}"
+        );
+        win.simulate_mouse_move(point(px(4.), px(7.)), None, Default::default());
+    }
+    let row = projects::control_bounds(&view, win, "command:mode").unwrap();
+    win.simulate_click(point(row.left() + px(128.), row.center().y), Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "/mode ");
+    });
+}
+
+#[gpui::test]
 fn the_whole_command_list_is_reachable_with_the_wheel_and_arrow_keys(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     cx.update(crate::composer::bind);
@@ -2198,38 +2228,36 @@ fn the_whole_command_list_is_reachable_with_the_wheel_and_arrow_keys(cx: &mut gp
     win.run_until_parked();
     let menu = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap());
     assert!(menu.items.len() > super::LIST_ROWS);
-    let control = |win: &gpui::VisualTestContext, key: &str| {
-        view.read_with(win, |v, _| {
-            v.frame
-                .borrow()
-                .controls
-                .iter()
-                .find(|(id, _, _)| id == key)
-                .map(|(_, b, _)| *b)
-        })
-    };
     let first = &menu.items[0].id;
     let last = &menu.items.last().unwrap().id;
-    let position = control(win, first).unwrap().center();
-    assert!(control(win, last).is_none());
+    let position = projects::control_bounds(&view, win, first).unwrap().center();
+    assert!(projects::control_bounds(&view, win, last).is_none());
     visible_turns::wheel_at(win, position, -1000.);
-    assert!(control(win, last).is_some(), "wheel could not reveal {last}");
-    assert!(control(win, first).is_none());
+    assert!(
+        projects::control_bounds(&view, win, last).is_some(),
+        "wheel could not reveal {last}"
+    );
+    assert!(projects::control_bounds(&view, win, first).is_none());
+    assert!(projects::has(
+        win,
+        gpui::Role::Label,
+        &format!("{} commands", menu.items.len())
+    ));
     win.simulate_keystrokes("down");
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    assert!(control(win, &menu.items[1].id).is_some());
+    assert!(projects::control_bounds(&view, win, &menu.items[1].id).is_some());
     win.simulate_keystrokes("up up");
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    assert!(control(win, last).is_some());
+    assert!(projects::control_bounds(&view, win, last).is_some());
     win.simulate_keystrokes("down");
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    assert!(control(win, first).is_some());
+    assert!(projects::control_bounds(&view, win, first).is_some());
     for key in ["enter", "tab"] {
         visible_turns::wheel_at(win, position, -1000.);
-        assert!(control(win, first).is_none());
+        assert!(projects::control_bounds(&view, win, first).is_none());
         win.simulate_keystrokes(key);
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
@@ -2240,7 +2268,10 @@ fn the_whole_command_list_is_reachable_with_the_wheel_and_arrow_keys(cx: &mut gp
                 "{key} took a hidden choice"
             );
         });
-        assert!(control(win, first).is_some(), "{key} did not reveal {first}");
+        assert!(
+            projects::control_bounds(&view, win, first).is_some(),
+            "{key} did not reveal {first}"
+        );
     }
     win.simulate_keystrokes("enter");
     view.read_with(win, |v, cx| {
