@@ -77,23 +77,33 @@ impl PageId {
         }
     }
 
-    pub(crate) fn from_arg(raw: &str) -> Option<Self> {
-        let cleaned = raw
-            .trim()
-            .strip_prefix("crowbar-lever-settings://")
-            .unwrap_or(raw.trim())
-            .trim_matches('/')
-            .to_ascii_lowercase();
-        match cleaned.as_str() {
-            "harnesses" | "harness" => Some(Self::Harnesses),
-            "threads" | "thread" => Some(Self::Threads),
-            "projects" => Some(Self::Projects),
-            page if crowbar_protocol::lever::project_settings_id(page).is_some() => Some(Self::Projects),
-            "general" => Some(Self::General),
-            "providers" | "provider" => Some(Self::Providers),
-            "capabilities" | "capability" => Some(Self::Capabilities),
-            _ => None,
+    pub(crate) const fn to_protocol(self) -> crowbar_protocol::settings::LeverSettingsPage {
+        use crowbar_protocol::settings::LeverSettingsPage;
+        match self {
+            Self::Harnesses => LeverSettingsPage::Harnesses,
+            Self::Threads => LeverSettingsPage::Threads,
+            Self::Projects => LeverSettingsPage::Projects,
+            Self::General => LeverSettingsPage::General,
+            Self::Providers => LeverSettingsPage::Providers,
+            Self::Capabilities => LeverSettingsPage::Capabilities,
         }
+    }
+
+    pub(crate) const fn from_protocol(page: crowbar_protocol::settings::LeverSettingsPage) -> Self {
+        use crowbar_protocol::settings::LeverSettingsPage;
+        match page {
+            LeverSettingsPage::Harnesses => Self::Harnesses,
+            LeverSettingsPage::Threads => Self::Threads,
+            LeverSettingsPage::Projects => Self::Projects,
+            LeverSettingsPage::General => Self::General,
+            LeverSettingsPage::Providers => Self::Providers,
+            LeverSettingsPage::Capabilities => Self::Capabilities,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_arg(raw: &str) -> Option<Self> {
+        crowbar_protocol::settings::parse_lever_settings_arg(raw).map(|target| Self::from_protocol(target.page))
     }
 }
 

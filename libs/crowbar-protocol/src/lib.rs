@@ -16,6 +16,8 @@
 //!   and `crowbar quote`.
 //! - [`service_report`]: the file Base publishes `sv status` of its services
 //!   to, and what its readers hold in common.
+//! - [`settings`]: shared typed Settings page registry, deep-link URI parsers,
+//!   and per-user single-instance navigation control socket contract.
 //! - [`settings_bridge`]: the requests for display, input and power settings
 //!   and the read-only frame capabilities query, held to Fulcrum's contract files.
 //!
@@ -32,6 +34,7 @@ pub mod notifications;
 pub mod picker;
 pub mod quote;
 pub mod service_report;
+pub mod settings;
 pub mod settings_bridge;
 pub mod transfer;
 pub mod viewer;

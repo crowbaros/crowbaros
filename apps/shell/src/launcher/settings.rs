@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+
+use crowbar_protocol::settings::{ALL_SETTINGS_PAGES, SettingsPageEntry};
+use crowbar_ui::Icon;
+
+pub(super) fn pages() -> &'static [SettingsPageEntry] {
+    &ALL_SETTINGS_PAGES
+}
+
+pub(super) fn icon(name: &str) -> Icon {
+    match name {
+        "palette" => Icon::Palette,
+        "display" => Icon::Display,
+        "wifi" => Icon::Wifi,
+        "volume" => Icon::Volume,
+        "bluetooth" => Icon::Bluetooth,
+        "keyboard" => Icon::Keyboard,
+        "power" => Icon::Power,
+        "apps" => Icon::Apps,
+        "info" => Icon::Info,
+        "drive" => Icon::Drive,
+        "terminal" => Icon::Terminal,
+        "list" => Icon::List,
+        "folder" => Icon::Folder,
+        "panel-right" => Icon::PanelRight,
+        "lock" => Icon::Lock,
+        "image" => Icon::Image,
+        _ => Icon::Settings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::{
+        items::{Domain, ItemKind, LauncherItem},
+        search::{Query, ranked},
+    };
+
+    fn settings_items() -> Vec<LauncherItem> {
+        pages()
+            .iter()
+            .map(|entry| {
+                LauncherItem::new(
+                    entry.uri.to_owned(),
+                    entry.title.to_owned(),
+                    entry.subtitle(),
+                    &entry.aliases_text(),
+                    ItemKind::Setting(entry),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_settings_registry_entry_maps_to_its_exact_icon_and_setting_domain() {
+        let items = settings_items();
+        assert_eq!(items.len(), ALL_SETTINGS_PAGES.len());
+        for (item, entry) in items.iter().zip(&ALL_SETTINGS_PAGES) {
+            assert_eq!(item.kind.domain(), Domain::Setting);
+            assert_eq!(item.kind.label(), "Setting");
+            assert_eq!(item.kind.icon().name(), entry.icon);
+            assert_eq!(item.title, entry.title);
+            assert_eq!(item.subtitle, format!("{} · {}", entry.breadcrumb, entry.summary));
+        }
+    }
+
+    #[test]
+    fn settings_queries_and_colon_prefix_surface_expected_pages() {
+        let mut items = settings_items();
+        items.push(LauncherItem::new(
+            "crowbaros:screenshot".into(),
+            "Screenshot".into(),
+            "Capture and edit a region, window, or display".into(),
+            "print screen capture",
+            ItemKind::Screenshot,
+        ));
+
+        let scoped = ranked(&items, &Query::parse(":"), &Default::default(), 0);
+        assert_eq!(scoped.len(), ALL_SETTINGS_PAGES.len());
+        assert!(
+            scoped
+                .iter()
+                .all(|hit| items[hit.index].kind.domain() == Domain::Setting)
+        );
+
+        for (query, expected_uri) in [
+            ("display", "crowbar-studio-settings://displays"),
+            ("resolution", "crowbar-studio-settings://displays"),
+            ("refresh rate", "crowbar-studio-settings://displays"),
+            ("wifi", "crowbar-studio-settings://network"),
+            ("bluetooth", "crowbar-studio-settings://bluetooth"),
+            ("wallpaper", "crowbar-studio-settings://appearance"),
+            ("snapshots", "crowbar-studio-settings://storage"),
+            ("harnesses", "crowbar-lever-settings://harnesses"),
+            ("providers", "crowbar-lever-settings://providers"),
+            ("api key", "crowbar-lever-settings://providers"),
+            ("image generation", "crowbar-lever-settings://capabilities"),
+            (":sound", "crowbar-studio-settings://sound"),
+            (":threads", "crowbar-lever-settings://threads"),
+        ] {
+            let hits = ranked(&items, &Query::parse(query), &Default::default(), 0);
+            assert!(!hits.is_empty(), "expected hits for {query:?}");
+            assert_eq!(
+                items[hits[0].index].id, expected_uri,
+                "query {query:?} returned {} instead of {expected_uri}",
+                items[hits[0].index].id
+            );
+        }
+    }
+}

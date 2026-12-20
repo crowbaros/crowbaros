@@ -192,8 +192,9 @@ def run_portal(session, built):
 
 def run_launcher_entries(session, built):
     unlock_desktop(session)
-    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher'),
-                   'The shell, Fulcrum and launcher service match the build')
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher',
+                                    'crowbaros-studio-settings', 'crowbaros-lever-settings'),
+                   'The shell, Fulcrum, launcher service and both Settings apps match the build')
     launcher_entries.launcher_entries(session)
 
 

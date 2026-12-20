@@ -146,6 +146,42 @@ impl PageId {
             Self::Storage => "Storage",
         }
     }
+
+    pub(crate) const fn to_protocol(self) -> crowbar_protocol::settings::StudioSettingsPage {
+        use crowbar_protocol::settings::StudioSettingsPage;
+        match self {
+            Self::Appearance => StudioSettingsPage::Appearance,
+            Self::Displays => StudioSettingsPage::Displays,
+            Self::Network => StudioSettingsPage::Network,
+            Self::Sound => StudioSettingsPage::Sound,
+            Self::Bluetooth => StudioSettingsPage::Bluetooth,
+            Self::Input => StudioSettingsPage::Input,
+            Self::Power => StudioSettingsPage::Power,
+            Self::DefaultApps => StudioSettingsPage::DefaultApps,
+            Self::About => StudioSettingsPage::About,
+            Self::Storage => StudioSettingsPage::Storage,
+        }
+    }
+
+    pub(crate) const fn from_protocol(page: crowbar_protocol::settings::StudioSettingsPage) -> Self {
+        use crowbar_protocol::settings::StudioSettingsPage;
+        match page {
+            StudioSettingsPage::Appearance => Self::Appearance,
+            StudioSettingsPage::Displays => Self::Displays,
+            StudioSettingsPage::Network => Self::Network,
+            StudioSettingsPage::Sound => Self::Sound,
+            StudioSettingsPage::Bluetooth => Self::Bluetooth,
+            StudioSettingsPage::Input => Self::Input,
+            StudioSettingsPage::Power => Self::Power,
+            StudioSettingsPage::DefaultApps => Self::DefaultApps,
+            StudioSettingsPage::About => Self::About,
+            StudioSettingsPage::Storage => Self::Storage,
+        }
+    }
+
+    pub(crate) fn from_arg(raw: &str) -> Option<Self> {
+        crowbar_protocol::settings::parse_studio_settings_arg(raw).map(Self::from_protocol)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,5 +335,33 @@ impl Pages {
 
     pub(crate) fn any_save_busy(&self) -> bool {
         PageId::ALL.iter().any(|&id| self.active(id).blocks_close())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageId;
+    use crowbar_protocol::settings::{
+        STUDIO_SETTINGS_PAGES, StudioSettingsPage, parse_studio_settings_arg, parse_studio_settings_uri,
+    };
+
+    #[test]
+    fn page_ids_have_one_to_one_parity_with_shared_settings_registry() {
+        assert_eq!(PageId::ALL.len(), STUDIO_SETTINGS_PAGES.len());
+        assert_eq!(PageId::ALL.len(), StudioSettingsPage::ALL.len());
+        for ((page, proto), entry) in PageId::ALL
+            .iter()
+            .zip(&StudioSettingsPage::ALL)
+            .zip(&STUDIO_SETTINGS_PAGES)
+        {
+            assert_eq!(page.to_protocol(), *proto);
+            assert_eq!(PageId::from_protocol(*proto), *page);
+            assert_eq!(page.label(), entry.title);
+            assert_eq!(page.icon().name(), entry.icon);
+            assert_eq!(PageId::from_arg(entry.uri), Some(*page));
+            assert_eq!(PageId::from_arg(entry.slug), Some(*page));
+            assert_eq!(parse_studio_settings_uri(entry.uri), Some(*proto));
+            assert_eq!(parse_studio_settings_arg(entry.slug), Some(*proto));
+        }
     }
 }

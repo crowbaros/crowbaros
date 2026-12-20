@@ -3,6 +3,7 @@
 mod home;
 mod items;
 mod search;
+mod settings;
 mod view;
 
 use crate::launcher_client::usage::{self, Choice, History};
@@ -303,6 +304,17 @@ impl Launcher {
                 self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                 self.close(window, cx);
                 let _ = tx.send(crate::events::Event::Screenshot);
+            }
+            ItemKind::Setting(entry) => {
+                let compositor = m.compositor.clone();
+                let launcher_client = m.launcher_client.clone();
+                let tx = m.tx.carrying();
+                let entry = *entry;
+                let choice = choice();
+                self.busy = true;
+                self.error = None;
+                launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
+                cx.notify();
             }
             ItemKind::WaitingThread(id) => {
                 if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {

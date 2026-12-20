@@ -8,6 +8,7 @@ use crowbar_protocol::lever::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProviderDestination {
     Page(super::PageId),
+    Project(String),
     Existing(String),
     New(ProviderKind),
     Discard,

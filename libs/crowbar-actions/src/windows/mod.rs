@@ -331,6 +331,27 @@ pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<W
     })
 }
 
+/// Focuses the first open window matching `app_id` (preferring a person
+/// workspace over an Agent workspace), returning `Ok(None)` when none matches.
+pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<WindowFocused>, ActionError> {
+    let listed = list(port)?;
+    let Some(target) = listed
+        .windows
+        .iter()
+        .find(|w| w.app_id.eq_ignore_ascii_case(app_id) && w.workspace != AGENT_WORKSPACE)
+        .or_else(|| listed.windows.iter().find(|w| w.app_id.eq_ignore_ascii_case(app_id)))
+    else {
+        return Ok(None);
+    };
+    focus_window(
+        port,
+        &WindowsFocusArgs {
+            window: target.id.clone(),
+        },
+    )
+    .map(Some)
+}
+
 /// `windows close`: asks a window to close, as its own close would, and
 /// says whether it closed. The app may ask the person first, or refuse.
 pub fn close_window(port: &dyn WindowsPort, args: &WindowsCloseArgs) -> Result<WindowCloseAnswer, ActionError> {

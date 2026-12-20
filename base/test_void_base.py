@@ -5209,6 +5209,8 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertIn('Name=Lever Settings', text)
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop', script)
+        studio_desktop = rootfs.HERE.parent / 'apps/studio-settings/packaging/com.crowbaros.StudioSettings.desktop'
+        self.assertIn('Exec=crowbaros-studio-settings %u', studio_desktop.read_text())
 
     def test_boot_check_runs_crowbar_describe_as_the_person(self):
         command, ok, as_person = self.checks[self.NAME]

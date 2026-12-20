@@ -17,7 +17,7 @@ async-channel = { workspace = true }
 gpui = { workspace = true }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "fs"] }
 serde_json = { workspace = true }
 crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme" }
@@ -30,6 +30,7 @@ gpui-component = { workspace = true, optional = true }
 crowbar-spelling = { path = "../crowbar-spelling", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
+tempfile = { workspace = true }
 
 [[example]]
 name = "frame_icons"

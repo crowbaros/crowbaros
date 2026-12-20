@@ -3192,4 +3192,391 @@ pub(crate) mod tests {
         assert!(storage.find(Role::Button, "Create snapshot…").is_some());
         assert!(storage.find(Role::Button, "Restore snapshot pre-upgrade").is_some());
     }
+
+    #[gpui::test]
+    fn deep_link_opens_requested_page_and_single_instance_navigation_switches_cleanly(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, PageId::Displays, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Displays);
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Tab, "Displays")
+                .is_some_and(|n| n.selected == Some(true))
+        );
+
+        let reply = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some("crowbar-studio-settings://sound".into()),
+                        trial_invitation: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            reply,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            }
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Sound);
+
+        let bad = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some("crowbar-studio-settings://nonexistent".into()),
+                        trial_invitation: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        assert!(matches!(bad, ControlReply::Error { .. }), "{bad:?}");
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Sound);
+    }
+
+    #[gpui::test]
+    fn external_navigation_never_discards_unsaved_appearance_edits_or_pending_trial_invitation(
+        cx: &mut TestAppContext,
+    ) {
+        use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+
+        click_control(cx, Role::Switch, "High contrast");
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+
+        let blocked = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some("crowbar-studio-settings://sound".into()),
+                        trial_invitation: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            blocked,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft,
+            }
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Status, "Save or undo your Appearance changes first.")
+                .is_some()
+        );
+        assert_eq!(
+            tree.find(Role::Button, "Save changes").unwrap().id,
+            capture_window_tree(cx).unwrap().focus
+        );
+
+        keypress(cx, "tab");
+        cx.run_until_parked();
+        super::compact::visible(cx, Role::Status, "Save or undo your Appearance changes first.");
+        super::compact::resize(cx, 213., 133.);
+        super::compact::visible(cx, Role::Status, "Save or undo first");
+        let blocked_trial = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some("crowbar-studio-settings://appearance".into()),
+                        trial_invitation: Some("c".repeat(32)),
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            blocked_trial,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft,
+            }
+        );
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+    }
+
+    #[gpui::test]
+    fn an_edit_while_a_forwarded_preview_is_opening_is_kept_and_explained(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    w,
+                    cx,
+                );
+                let draft = &mut settings.pages.appearance.state.draft;
+                draft.reduced_motion = !draft.reduced_motion;
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page = &view.read(cx).pages.appearance;
+            assert!(page.has_unsaved_edits());
+            assert_eq!(
+                page.error().as_deref(),
+                Some("Save or undo your edits before opening a preview.")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_forwarded_preview_during_reload_is_either_opened_or_reported(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |settings, cx| {
+                assert!(settings.pages.appearance.refresh(cx));
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    w,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.error()).as_deref(),
+            Some("Could not open that preview. Choose the theme again.")
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_forwarded_preview_is_visible_after_leaving_appearance_history(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        keypress(cx, "ctrl-h");
+        cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                assert!(settings.pages.appearance.browsing_history());
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!settings.pages.appearance.browsing_history());
+                assert!(settings.page_focus(window).is_focused(window));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.error()).as_deref(),
+            Some("Could not open that preview. Choose the theme again.")
+        );
+    }
+
+    enum PreviewStart {
+        ReloadFromSound,
+        History,
+        OpenHistoryBeforeReply,
+    }
+
+    #[gpui::test]
+    fn running_clean_studio_settings_accepts_forwarded_trial_invitation_and_preserves_connected_trial(
+        cx: &mut TestAppContext,
+    ) {
+        forwarded_preview(cx, PreviewStart::ReloadFromSound);
+    }
+
+    #[gpui::test]
+    fn a_forwarded_preview_replaces_history_with_save_and_undo(cx: &mut TestAppContext) {
+        forwarded_preview(cx, PreviewStart::History);
+    }
+
+    #[gpui::test]
+    fn a_late_forwarded_preview_cannot_stage_a_hidden_draft_under_history(cx: &mut TestAppContext) {
+        forwarded_preview(cx, PreviewStart::OpenHistoryBeforeReply);
+    }
+
+    fn forwarded_preview(cx: &mut TestAppContext, start: PreviewStart) {
+        use crowbar_actions::appearance;
+        use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let picture = "harbor-west.png";
+        let digest = appearance::preview_background(&paths, &harbor, picture).unwrap().digest;
+        let design = appearance::catalog_fingerprint(&harbor).unwrap();
+        let baseline = paths.theme_store().display_appearance().unwrap();
+        let revision = baseline.revision();
+        let sock = dir.path().join("launcher");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let paths = paths.with_launcher_socket(sock);
+
+        let peer = std::thread::spawn(move || {
+            let (mut owner, _) = listener.accept().unwrap();
+            owner.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let mut line = String::new();
+            BufReader::new(&owner).read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["command"]["action"], "accept");
+            assert_eq!(request["command"]["base_revision"], revision);
+            writeln!(
+                owner,
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "trial": {
+                        "trial_id": "b".repeat(32),
+                        "theme_id": "harbor",
+                        "background": picture,
+                        "sequence": 5,
+                        "base_revision": revision,
+                        "keeps_photo": false,
+                        "expires_in_seconds": 90
+                    },
+                    "digest": digest,
+                    "design": design
+                })
+            )
+            .unwrap();
+            owner
+        });
+
+        cx.executor().allow_parking();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let initial_page = match start {
+            PreviewStart::ReloadFromSound => PageId::Sound,
+            PreviewStart::History | PreviewStart::OpenHistoryBeforeReply => PageId::Appearance,
+        };
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, initial_page, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), initial_page);
+        if matches!(start, PreviewStart::History) {
+            keypress(cx, "ctrl-h");
+            assert!(cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+        }
+        let reply = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                if matches!(start, PreviewStart::ReloadFromSound) {
+                    assert!(settings.pages.appearance.refresh(cx));
+                }
+                let reply = settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    window,
+                    cx,
+                );
+                if matches!(start, PreviewStart::OpenHistoryBeforeReply) {
+                    settings.pages.appearance.toggle_history(window, cx);
+                }
+                reply
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            reply,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            }
+        );
+        let _owner = peer.join().unwrap();
+        cx.run_until_parked();
+        if matches!(start, PreviewStart::OpenHistoryBeforeReply) {
+            assert!(cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+            assert!(!cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+            return;
+        }
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
+        assert!(!cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.can_primary()));
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.footer_status()),
+            "Previewing on your desktop. Undo returns to Nullkeel Dark."
+        );
+
+        let blocked = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some("crowbar-studio-settings://displays".into()),
+                        trial_invitation: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            blocked,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft,
+            }
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.footer_status()),
+            "Previewing on your desktop. Undo returns to Nullkeel Dark."
+        );
+
+        keypress(cx, "ctrl-z");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+        drop(_owner);
+    }
 }

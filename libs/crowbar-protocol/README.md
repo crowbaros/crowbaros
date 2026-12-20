@@ -165,6 +165,14 @@ links none of what is here (`xtask` checks it,
   `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
   Past the state word each reader reads a line by its own rules.
 
+- **`settings`** lists every Studio Settings and Lever Settings page in
+  `ALL_SETTINGS_PAGES`. The launcher searches those entries and the apps
+  parse the same page names and URIs. A second invocation sends a
+  `ControlRequest` to the open window and gets a `ControlReply` with
+  the navigation outcome.
+  [The shared UI library](../crowbar-ui/README.md#settings-navigation)
+  verifies both peers with `SO_PEERCRED` and uses `crowbar_ipc::line` for framing.
+
 - **`settings_bridge`**: The shell accepts display, input and power requests
   (`outputs`, `configure_output`, `trial_output`, `confirm_output`,
   `revert_output`, `input_config`, `configure_input`, `power_config`,

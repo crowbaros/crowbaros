@@ -298,8 +298,12 @@ historical behavior evidence, not a current Fedora workflow.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
 - Start with `>` for commands or `@` for projects and waiting threads.
-  The launcher reserves `:` for settings pages and `#` for windows and
-  workspaces. A filter with no matching entries shows no results.
+  Use `:` for Settings pages. For example, `:resolution` finds Displays
+  in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
+  Enter focuses the app's existing window or opens one directly on that
+  page. Finish unsaved edits in that window before changing pages.
+  The launcher reserves `#` for windows and workspaces. A filter with no
+  matching entries shows no results.
 - Up and Down, Ctrl+P and Ctrl+N, or Shift+Tab and Tab move through
   results. The wheel scrolls and Page Up and Page Down move by the
   number of visible rows. Enter opens the selection or switches to an
