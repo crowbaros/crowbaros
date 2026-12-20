@@ -167,32 +167,24 @@ impl PlaybackState {
             return Ok(());
         };
         crowbar_fs::ensure_dir(parent, 0o700)?;
-        let directory = fs::File::open(parent)?;
-        for attempt in 0..=20 {
-            match directory.try_lock() {
-                Err(fs::TryLockError::WouldBlock) if attempt < 20 => thread::sleep(std::time::Duration::from_millis(5)),
-                result => {
-                    result?;
-                    break;
-                }
+        with_state_lock(fs::File::open(parent)?, || {
+            self.file = read_state(&self.state_path);
+            preferences.sanitize();
+            self.file.preferences = preferences;
+            if duration_ms > RESUME_THRESHOLD_MS && position_ms > 0 && position_ms < duration_ms.saturating_sub(1000) {
+                self.file.positions.insert(
+                    self.key.clone(),
+                    ResumeEntry {
+                        position_ms,
+                        touched_ms: now_ms(),
+                    },
+                );
+                trim(&mut self.file.positions);
+            } else {
+                self.file.positions.remove(&self.key);
             }
-        }
-        self.file = read_state(&self.state_path);
-        preferences.sanitize();
-        self.file.preferences = preferences;
-        if duration_ms > RESUME_THRESHOLD_MS && position_ms > 0 && position_ms < duration_ms.saturating_sub(1000) {
-            self.file.positions.insert(
-                self.key.clone(),
-                ResumeEntry {
-                    position_ms,
-                    touched_ms: now_ms(),
-                },
-            );
-            trim(&mut self.file.positions);
-        } else {
-            self.file.positions.remove(&self.key);
-        }
-        crowbar_fs::write_private_atomic(&self.state_path, &serde_json::to_vec(&self.file)?)
+            crowbar_fs::write_private_atomic(&self.state_path, &serde_json::to_vec(&self.file)?)
+        })
     }
 
     #[cfg(test)]
@@ -201,11 +193,25 @@ impl PlaybackState {
     }
 }
 
+fn with_state_lock(directory: fs::File, update: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    for attempt in 0..=20 {
+        match directory.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if attempt < 20 => thread::sleep(std::time::Duration::from_millis(5)),
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
+    update().and(directory.unlock())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis().try_into().unwrap_or(u64::MAX))
 }
+
 fn trim(entries: &mut BTreeMap<String, ResumeEntry>) {
     while entries.len() > MAX_ENTRIES {
         if let Some(key) = entries
@@ -219,6 +225,7 @@ fn trim(entries: &mut BTreeMap<String, ResumeEntry>) {
         }
     }
 }
+
 #[derive(Clone)]
 pub(crate) struct SubtitleFile {
     pub(crate) demuxer: &'static str,
@@ -342,6 +349,27 @@ pub(crate) fn choose_language<'a>(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn state_writes_release_the_lock_even_if_another_process_inherits_the_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for fail in [false, true] {
+            let directory = fs::File::open(root.path()).unwrap();
+            let inherited = directory.try_clone().unwrap();
+            let next = fs::File::open(root.path()).unwrap();
+            let result = with_state_lock(directory, || {
+                assert!(matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)));
+                if fail {
+                    Err(io::Error::other("write failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.is_err(), fail);
+            next.try_lock().unwrap();
+            drop(inherited);
+        }
+    }
 
     #[test]
     fn resume_is_hashed_bounded_and_cleared_at_end() {
