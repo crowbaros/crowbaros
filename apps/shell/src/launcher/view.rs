@@ -133,12 +133,19 @@ fn item_details(
     item: &super::LauncherItem,
     title: &str,
     spans: &[std::ops::Range<usize>],
-    m: &crate::model::Model,
+    launcher: &Launcher,
+    cx: &App,
     ink: u32,
     p: Palette,
-    compact: bool,
 ) -> Div {
+    let compact = launcher.layout.compact;
     let size = if compact { 16. } else { 20. };
+    let m = launcher.model.read(cx);
+    let theme = launcher.themes.index(item).map(|i| &launcher.themes.browser.themes[i]);
+    let subtitle = launcher
+        .themes
+        .description(item)
+        .unwrap_or_else(|| item.subtitle.clone());
     let app = match &item.kind {
         super::ItemKind::Window { app: Some(id), .. } | super::ItemKind::DesktopAction { app: id, .. } => {
             m.apps.iter().find(|app| app.id == *id)
@@ -151,7 +158,9 @@ fn item_details(
             .and_then(|a| m.icons.get(&a.icon_name)),
         _ => None,
     };
-    let icon = if let Some((_, image)) = action_icon {
+    let icon = if let Some(theme) = theme {
+        super::themes::swatch(theme, p.line, size).into_any_element()
+    } else if let Some((_, image)) = action_icon {
         img(image.clone()).size(px(size)).into_any_element()
     } else {
         match app {
@@ -196,14 +205,14 @@ fn item_details(
                         .text_ellipsis()
                         .child(title),
                 )
-                .when(!compact && !item.subtitle.is_empty(), |d| {
+                .when(!compact && !subtitle.is_empty(), |d| {
                     d.child(
                         div()
                             .text_size(p.interface.px(12.))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
-                            .child(item.subtitle.clone()),
+                            .child(subtitle),
                     )
                 }),
         )
@@ -325,7 +334,29 @@ impl Launcher {
             .pl(px(if layout.compact { 12. } else { 18. }))
             .pr(px(if layout.compact { 6. } else { 12. }))
             .h(px(layout.header))
-            .child(p.icon(Icon::Search, p.muted, if layout.compact { 16. } else { 18. }))
+            .when(self.themes.parent.is_none(), |d| {
+                d.child(p.icon(Icon::Search, p.muted, if layout.compact { 16. } else { 18. }))
+            })
+            .when(self.themes.parent.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("launcher-back-themes")
+                        .role(Role::Button)
+                        .aria_label("Back from Themes")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(28.))
+                        .px(px(4.))
+                        .rounded(px(6.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .child(p.icon(Icon::ChevronLeft, p.muted, 16.))
+                        .child("Themes")
+                        .on_click(cx.listener(|this, _, w, cx| this.back_from_themes(w, cx))),
+                )
+            })
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(hint(button, label.into(), p))
     }
@@ -364,6 +395,9 @@ impl Launcher {
                 (false, true) => item.kind.label().to_owned(),
                 (false, false) => item.subtitle.clone(),
             })
+            .when_some(self.themes.description(item), |d, description| {
+                d.aria_description(description)
+            })
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
@@ -395,7 +429,7 @@ impl Launcher {
             })
             .when(!confirming, |row| {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
-                row.child(item_details(item, &name, spans, m, ink, p, compact))
+                row.child(item_details(item, &name, spans, self, cx, ink, p))
             })
             .when(
                 (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
@@ -646,16 +680,16 @@ impl Launcher {
                 .child(shortcut("Enter", "confirm", p.ui))
                 .child(shortcut("Esc", "cancel", p.ui));
         }
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_deref().or_else(|| self.themes.status(cx)) {
             return bar.child(
                 div()
                     .id("launch-error")
                     .min_w_0()
                     .role(Role::Alert)
-                    .aria_label(error.clone())
+                    .aria_label(error.to_owned())
                     .text_color(rgb(p.text))
                     .text_ellipsis()
-                    .child(error.clone()),
+                    .child(error.to_owned()),
             );
         }
         if self.busy {
@@ -712,6 +746,13 @@ impl Launcher {
                 .child(count),
         );
         let label = match self.selected_item().map(|item| &item.kind) {
+            Some(super::ItemKind::Theme(_) | super::ItemKind::Tone(_)) => {
+                if self.themes.browser.displayed(cx).is_some() {
+                    "keep"
+                } else {
+                    "done"
+                }
+            }
             Some(
                 super::ItemKind::Window { .. } | super::ItemKind::Workspace(_) | super::ItemKind::AgentWorkspace(_),
             ) => "switch",
@@ -727,16 +768,30 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
-                .when(width >= 440., |d| d.child(shortcut("Tab", "actions", p.ui)))
+                .when(
+                    width >= 440.
+                        && !self
+                            .selected_item()
+                            .is_some_and(|item| matches!(item.kind, super::ItemKind::Themes)),
+                    |d| d.child(shortcut("Tab", "actions", p.ui)),
+                )
                 .child(shortcut("Enter", label, p.ui))
-                .when(width >= 355., |d| d.child(shortcut("Esc", "close", p.ui))),
+                .when(width >= 355., |d| {
+                    let exit = if self.themes.parent.is_some() { "back" } else { "close" };
+                    d.child(shortcut("Esc", exit, p.ui))
+                }),
         )
     }
 }
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = if self.menu.is_none() && self.query.trim().is_empty() && !self.matches.is_empty() {
+        self.sync_themes(w, cx);
+        let sections = if self.menu.is_none()
+            && self.themes.parent.is_none()
+            && self.query.trim().is_empty()
+            && !self.matches.is_empty()
+        {
             1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
         } else {
             0
@@ -745,7 +800,7 @@ impl Render for Launcher {
         let p = self.model.read(cx).palette();
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
-            if layout.placeholder() != self.layout.placeholder() {
+            if self.themes.parent.is_none() && layout.placeholder() != self.layout.placeholder() {
                 input.set_placeholder(layout.placeholder(), cx);
             }
         });
@@ -758,7 +813,12 @@ impl Render for Launcher {
             offset: self.offset(),
             layout,
         };
-        let calculation = crowbar_calc::launcher_result(&self.query);
+        let calculation = self
+            .themes
+            .parent
+            .is_none()
+            .then(|| crowbar_calc::launcher_result(&self.query))
+            .flatten();
         let math = calculation.as_ref().map(Result::is_ok);
         let wrap_error = math == Some(false) && layout.width < 340. && !self.input.read(cx).is_composing();
         let mut body = div()
@@ -861,9 +921,21 @@ impl Render for Launcher {
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
             .key_context("Launcher")
+            .capture_action(cx.listener(|this, _: &crowbar_ui::text_input::Backspace, w, cx| {
+                if this.themes.parent.is_some() && this.input.read(cx).text().is_empty() && this.can_choose(cx) {
+                    cx.stop_propagation();
+                    this.back_from_themes(w, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.dismiss(w, cx)))
+            .on_action(cx.listener(|this, _: &Close, w, cx| {
+                if this.menu.is_none() && this.themes.parent.is_some() {
+                    this.back_from_themes(w, cx);
+                } else {
+                    this.dismiss(w, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
             .when(self.menu.is_some(), |d| {

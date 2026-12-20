@@ -524,7 +524,11 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     let rapid = current
         .popover::<appearance::switcher::ThemeSwitcher>()
         .and_then(|w| w.read(cx).ok())
-        .is_some_and(|view| view.rapid_preview(&saved));
+        .is_some_and(|view| view.rapid_preview(&saved))
+        || current
+            .popover::<launcher::Launcher>()
+            .and_then(|w| w.read(cx).ok())
+            .is_some_and(|view| view.rapid_preview(&saved));
     let card_font = current.notify_window.map(|_| current.palette().interface);
     model.update(cx, |m, cx| {
         chrome::transition(m, &saved, image.as_ref(), rapid, cx);

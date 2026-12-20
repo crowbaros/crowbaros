@@ -315,6 +315,41 @@ def _controls(session):
         compact_notifications.configure(session, dict(name=output['name'], scale=start))
 
 
+def _themes(session):
+    def visible_since(offset):
+        changes = [line.split('SHELL theme=', 1)[1].strip() for line in session.shell_log()[offset:].splitlines()
+                   if 'SHELL theme=' in line]
+        return changes[-1] if changes else None
+
+    saved = session.published_theme()
+    _open_launcher(session)
+    session.type('theme')
+    session.capture('launcher-entries-themes-search')
+    session.key('ret')
+    session.capture('launcher-entries-themes-active')
+    offset = len(session.shell_log())
+    session.key('down')
+    session.wait('a different design reaches the desktop',
+                 lambda: (active := visible_since(offset)) and active != saved['theme_id'])
+    session.capture('launcher-entries-themes-preview')
+    session.check('the arrow preview leaves the saved desktop alone', session.published_theme() == saved)
+    offset = len(session.shell_log())
+    session.key('esc')
+    session.wait('Escape restores the saved design', lambda: visible_since(offset) == saved['theme_id'])
+    session.capture('launcher-entries-themes-back')
+    session.check('canceling the trial leaves the saved revision in place', session.published_theme() == saved)
+    session.key('esc')
+    _open_launcher(session)
+    offset = len(session.shell_log())
+    session.type('nullkeel dark')
+    session.wait('a named design previews in the main results', lambda: visible_since(offset) == 'nullkeel-dark')
+    session.capture('launcher-entries-themes-direct')
+    session.key('ret')
+    session.wait('Enter keeps the named design', lambda: session.published_theme()['theme_id'] == 'nullkeel-dark')
+    session.check('the kept design has a new saved revision', session.published_theme()['revision'] > saved['revision'])
+    session.capture('launcher-entries-themes-kept')
+
+
 def _compact(session):
     display = compact_notifications.output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
@@ -370,6 +405,7 @@ def launcher_entries(session):
             _confirmation(session)
             _tools(session)
             _controls(session)
+            _themes(session)
             _compact(session)
         finally:
             _remove_entry(session)

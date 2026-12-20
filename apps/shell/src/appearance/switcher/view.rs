@@ -151,7 +151,7 @@ impl ThemeSwitcher {
             && preview.choice.index == index
             && (name.is_none() || preview.owner.info().background.as_deref() == name)
         {
-            return self.model.read(cx).wallpaper.as_ref().map(|p| p.image.clone());
+            return self.browser.model.read(cx).wallpaper.as_ref().map(|p| p.image.clone());
         }
         if self.browser.active == Some(index) && (name.is_none() || self.browser.saved_picture.as_deref() == name) {
             return self.pictures.saved.clone();
@@ -161,7 +161,7 @@ impl ThemeSwitcher {
 
     fn prepare_tiles(&mut self, layout: &Layout, w: &mut Window, cx: &mut Context<Self>) {
         let mut keys = Vec::new();
-        let model = self.model.read(cx);
+        let model = self.browser.model.read(cx);
         if model.trial_sequence.is_none() {
             self.pictures.saved = model.wallpaper.as_ref().map(|p| p.image.clone());
         }
@@ -185,12 +185,13 @@ impl ThemeSwitcher {
             }
         }
         self.pictures.retain(keys, w);
-        self.pictures.load(self.model.read(cx).launcher_client.clone(), cx);
+        self.pictures
+            .load(self.browser.model.read(cx).launcher_client.clone(), cx);
     }
 
     fn link(&self, el: Stateful<Div>, control: Control, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = cx.entity().downgrade();
-        bind_activate(el, enabled && !self.busy, move |w, cx| {
+        bind_activate(el, enabled && !self.browser.busy, move |w, cx| {
             let _ = view.update(cx, |this, cx| this.activate(control.clone(), w, cx));
         })
     }
@@ -203,26 +204,34 @@ impl ThemeSwitcher {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let palette = self.model.read(cx).palette().ui;
+        let palette = self.browser.model.read(cx).palette().ui;
         let variant = if control == Control::Keep {
             ButtonVariant::Primary
         } else {
             ButtonVariant::Ghost
         };
-        let handle = (enabled && !self.busy).then(|| self.controls.handle(control.clone(), cx));
+        let handle = (enabled && !self.browser.busy).then(|| self.controls.handle(control.clone(), cx));
         let focused = handle.as_ref().is_some_and(|handle| handle.is_focused(w));
         self.focus_visible |= focused;
         let id = SharedString::from(format!("switcher-{control:?}"));
-        let el = button(id, handle.as_ref(), title, palette, w, variant, enabled && !self.busy)
-            .h(px(32.))
-            .px(px(9.))
-            .text_size(palette.interface.px(13.))
-            .whitespace_nowrap()
-            .when(
-                !matches!(control, Control::Keep | Control::Themes | Control::Wallpapers),
-                |el| quiet_action(el, palette),
-            )
-            .when(focused, |el| focus_ring(el, palette));
+        let el = button(
+            id,
+            handle.as_ref(),
+            title,
+            palette,
+            w,
+            variant,
+            enabled && !self.browser.busy,
+        )
+        .h(px(32.))
+        .px(px(9.))
+        .text_size(palette.interface.px(13.))
+        .whitespace_nowrap()
+        .when(
+            !matches!(control, Control::Keep | Control::Themes | Control::Wallpapers),
+            |el| quiet_action(el, palette),
+        )
+        .when(focused, |el| focus_ring(el, palette));
         self.link(el, control, enabled, cx)
     }
 
@@ -246,7 +255,7 @@ impl ThemeSwitcher {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         let focus = self.controls.handle(control.clone(), cx);
         let focused = focus.is_focused(w);
         self.focus_visible |= focused;
@@ -254,7 +263,7 @@ impl ThemeSwitcher {
             .id(SharedString::from(format!("switcher-{control:?}")))
             .role(Role::RadioButton)
             .aria_label(title)
-            .aria_disabled(self.busy)
+            .aria_disabled(self.browser.busy)
             .aria_toggled(if selected { Toggled::True } else { Toggled::False })
             .track_focus(&focus)
             .cursor_pointer()
@@ -272,7 +281,7 @@ impl ThemeSwitcher {
     }
 
     fn enter_previews_theme(&self, index: usize, w: &Window, cx: &App) -> bool {
-        !self.busy
+        !self.browser.busy
             && !self.menu_open
             && self.browser.index() == Some(index)
             && (self.input.focus_handle(cx).is_focused(w)
@@ -283,7 +292,7 @@ impl ThemeSwitcher {
     }
 
     fn preview_colors(&self, index: usize, cx: &App) -> crowbar_theme::accessibility::DisplayColors {
-        let mut prefs = self.model.read(cx).preferences.clone();
+        let mut prefs = self.browser.model.read(cx).preferences.clone();
         prefs.studio &= !self.browser.defaults;
         let theme = &self.browser.themes[index];
         prefs.display_colors(
@@ -294,7 +303,7 @@ impl ThemeSwitcher {
     }
 
     fn theme_card(&mut self, index: usize, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let m = self.model.read(cx);
+        let m = self.browser.model.read(cx);
         let theme = &self.browser.themes[index];
         let hint = self.browser.hint(index);
         let pinned = self.browser.pin.is_some() && !self.browser.defaults;
@@ -330,6 +339,7 @@ impl ThemeSwitcher {
         } else if Some(index) == self.browser.active {
             "Saved"
         } else if self
+            .browser
             .pending
             .as_ref()
             .is_some_and(|pending| pending.choice.index == index)
@@ -417,7 +427,7 @@ impl ThemeSwitcher {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let m = self.model.read(cx);
+        let m = self.browser.model.read(cx);
         let selected = if let Some(live) = self.displayed(cx) {
             live.choice.index == index && live.owner.info().background.as_ref() == Some(&name)
         } else {
@@ -456,7 +466,9 @@ impl ThemeSwitcher {
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             );
-        } else if key.is_none() && self.loading.is_none() || key.as_ref().is_some_and(|k| self.pictures.failed(k)) {
+        } else if key.is_none() && self.browser.loading.is_none()
+            || key.as_ref().is_some_and(|k| self.pictures.failed(k))
+        {
             picture = picture.child("Unavailable");
         } else {
             picture = picture.child("Loading…");
@@ -512,7 +524,7 @@ impl ThemeSwitcher {
         }
         if layout.results == 0 {
             let empty = self.empty_message();
-            let p = self.model.read(cx).palette();
+            let p = self.browser.model.read(cx).palette();
             if layout.compact {
                 return content.when(!self.browser.themes.is_empty(), |row| {
                     row.child(self.small_action(Control::ShowAll, "Show all themes", true, w, cx))
@@ -589,7 +601,7 @@ impl ThemeSwitcher {
     }
 
     fn status(&self, layout: &Layout, note_by_keep: bool, w: &Window, cx: &App) -> Stateful<Div> {
-        let p = self.model.read(cx).palette().ui;
+        let p = self.browser.model.read(cx).palette().ui;
         let line = || {
             div()
                 .id("theme-status")
@@ -601,13 +613,13 @@ impl ThemeSwitcher {
                 .text_color(rgb(p.muted))
         };
         let message = |text: String| line().aria_label(text.clone()).child(text);
-        if let Some((_, warning)) = &self.warning {
+        if let Some((_, warning)) = &self.browser.warning {
             return message(warning.clone());
         }
-        if let Some(text) = &self.message {
+        if let Some(text) = &self.browser.message {
             return message(text.clone());
         }
-        if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
+        if self.browser.pending.is_some() || self.browser.live.is_some() && self.displayed(cx).is_none() {
             return message("Loading preview…".into());
         }
         if self.browser.index().is_none() && !self.browser.themes.is_empty() {
@@ -643,11 +655,11 @@ impl ThemeSwitcher {
         if self.browser.defaults {
             return message("Showing original designs. Your desktop keeps its locks.".into());
         }
-        if self.model.read(cx).preferences.studio {
+        if self.browser.model.read(cx).preferences.studio {
             return message("Studio Mode keeps the desktop neutral.".into());
         }
         if let Some(live) = self.displayed(cx) {
-            if self.busy || self.menu_open || !self.cursor_focused(w) || layout.width < 798. {
+            if self.browser.busy || self.menu_open || !self.cursor_focused(w) || layout.width < 798. {
                 return message(REOPEN.into());
             }
             let mut keys = Vec::new();
@@ -718,7 +730,7 @@ impl ThemeSwitcher {
     }
 
     fn heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         let tab = |view: &mut Self, control, text, selected, cx: &mut Context<Self>| {
             let enabled = control != Control::Wallpapers || !view.backgrounds().is_empty();
             view.action(control, text, enabled, w, cx)
@@ -791,14 +803,14 @@ impl ThemeSwitcher {
     }
 
     fn footer(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         let ready = self.displayed(cx).is_some();
-        let customize = ready || self.live.is_none() && self.pending.is_none();
+        let customize = ready || self.browser.live.is_none() && self.browser.pending.is_none();
         let title = if let Some(live) = self.displayed(cx) {
             let index = live.choice.index;
             let mut title = format!("Previewing {}", self.browser.themes[index].name);
             if self.browser.pin.is_none()
-                && !self.model.read(cx).preferences.studio
+                && !self.browser.model.read(cx).preferences.studio
                 && let Some(name) = &live.owner.info().background
                 && !self.browser.hint(index).is_some_and(|hint| hint.personal_theme)
             {
@@ -814,10 +826,10 @@ impl ThemeSwitcher {
         };
         let note_by_keep = ready
             && layout.width >= 984.
-            && !self.busy
+            && !self.browser.busy
             && !self.menu_open
             && self.cursor_focused(w)
-            && !self.model.read(cx).preferences.studio
+            && !self.browser.model.read(cx).preferences.studio
             && !self.browser.defaults;
         let status = self.status(layout, note_by_keep, w, cx);
         let mut heading = row().gap_4().flex_wrap().child(
@@ -868,7 +880,7 @@ impl ThemeSwitcher {
             .when(layout.width >= 560., gpui::Styled::flex_1)
             .child(heading)
             .child(status);
-        let dismiss = if self.live.is_some() || self.pending.is_some() {
+        let dismiss = if self.browser.live.is_some() || self.browser.pending.is_some() {
             "Cancel"
         } else {
             "Close"
@@ -905,7 +917,7 @@ impl Render for ThemeSwitcher {
         self.focus_visible = self.input.focus_handle(cx).is_focused(w);
         let layout = Layout::new(self, w);
         self.prepare_tiles(&layout, w, cx);
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         self.input.update(cx, |input, _| input.set_palette(p.ui));
         let panel = div()
             .id("theme-panel")

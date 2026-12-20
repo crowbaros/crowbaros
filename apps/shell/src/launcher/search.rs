@@ -104,6 +104,12 @@ fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<
     if text.is_empty() {
         return Some(0);
     }
+    if matches!(item.kind, super::ItemKind::Themes) && matches!(text, "theme" | "themes" | "palette" | "color scheme") {
+        if item.folded.starts_with(text) {
+            spans.push(0..text.len());
+        }
+        return Some(EXACT);
+    }
     if item.folded.starts_with(text) {
         spans.push(0..text.len());
         return Some(if item.folded == text { EXACT } else { PREFIX });

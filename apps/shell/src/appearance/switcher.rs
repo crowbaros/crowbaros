@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-mod browse;
 mod input;
 #[cfg(test)]
 mod interaction_tests;
@@ -10,27 +9,19 @@ mod pictures;
 mod tests;
 mod view;
 
-use self::{
-    browse::{Browser, Choice, Filter},
-    pictures::Pictures,
+use self::pictures::Pictures;
+use super::{
+    browse::{self, Browser, Choice, Filter},
+    preview::{Live, Operation, Start, ThemeView},
 };
 use crate::{
-    launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP, switcher::PendingPreview},
+    launcher_client::LauncherClient,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    theme_catalog::{Preview, Recovery},
     ui::layer,
 };
-use crowbar_actions::{
-    ActionError, ErrorKind,
-    appearance::{ConnectedTrial, ThemePreviewArgs},
-};
-use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
+use crowbar_protocol::launcher::ThemeHint;
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SwitcherControl {
@@ -55,128 +46,24 @@ enum SwitcherControl {
     CreateTheme,
 }
 
-struct Pending {
-    choice: Choice,
-    rapid: bool,
-    preview: Preview,
-    connection: PendingPreview,
-    work: Option<Task<()>>,
-}
-
-struct Live {
-    choice: Choice,
-    preview: Arc<Preview>,
-    rapid: bool,
-    owner: Arc<ConnectedTrial>,
-    visibility: Visibility,
-}
-
-enum Visibility {
-    Waiting { _timeout: Task<()> },
-    Shown,
-}
-
-impl Live {
-    fn matches(&self, choice: &Choice) -> bool {
-        if !self.preview.current() {
-            return false;
-        }
-        self.choice == *choice
-            || self.choice.index == choice.index
-                && choice.background.is_some()
-                && choice.background == self.owner.info().background
-    }
-
-    fn waiting(pending: Pending, owner: ConnectedTrial, w: &mut Window, cx: &mut Context<ThemeSwitcher>) -> Self {
-        pending.connection.finish();
-        let sequence = owner.info().sequence;
-        let wait = Duration::from_secs(owner.info().expires_in_seconds.min(10));
-        let timeout = cx.spawn_in(w, async move |view, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = view.update_in(cx, |this, w, cx| {
-                let displayed = this.installed(cx).is_some();
-                if let Some(live) = &mut this.live
-                    && live.owner.info().sequence == sequence
-                    && matches!(live.visibility, Visibility::Waiting { .. })
-                {
-                    if displayed {
-                        live.visibility = Visibility::Shown;
-                    } else {
-                        this.end_preview(w, cx);
-                    }
-                    cx.notify();
-                }
-            });
-        });
-        Self {
-            choice: pending.choice,
-            preview: Arc::new(pending.preview),
-            rapid: pending.rapid,
-            owner: Arc::new(owner),
-            visibility: Visibility::Waiting { _timeout: timeout },
-        }
-    }
-}
-
-enum Operation {
-    Favorite(ThemeHint, bool),
-    Follow { id: String, revision: u64, picture: String },
-    Customize(Option<Arc<ConnectedTrial>>),
-    Create,
-    Keep(Arc<ConnectedTrial>),
-}
-
-impl Operation {
-    fn execute(&self, client: &LauncherClient) -> anyhow::Result<Option<ThemeApplied>> {
-        match self {
-            Self::Favorite(hint, favorite) => client.favorite_theme(hint, *favorite)?,
-            Self::Follow { id, revision, picture } => {
-                return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
-            }
-            Self::Customize(owner) => client.customize(owner.as_ref().map(|trial| trial.info().trial_id.clone()))?,
-            Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP)?,
-            Self::Keep(owner) => return client.keep_preview(owner).map(Some),
-        }
-        Ok(None)
-    }
-
-    fn failure(&self) -> &'static str {
-        match self {
-            Self::Favorite(..) => "Could not update favorites. Try again.",
-            Self::Follow { .. } => "Could not restore the theme wallpaper. Check the picture and try again.",
-            Self::Customize(..) => "Could not open this choice in Appearance. Try again.",
-            Self::Create => "Could not open Theme Studio. Try again.",
-            Self::Keep(..) => "Could not confirm the save. Check the current theme and try again.",
-        }
-    }
-}
-
 pub(crate) struct ThemeSwitcher {
-    model: Entity<Model>,
     browser: Browser,
     input: Entity<TextInput>,
     controls: FocusPool<SwitcherControl>,
     focus_visible: bool,
     pictures: Pictures,
-    pending: Option<Pending>,
-    last_move: Option<Instant>,
-    live: Option<Live>,
-    loading: Option<Task<()>>,
-    busy: bool,
     initial_focus: bool,
     menu_open: bool,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     wheel_delta: f32,
-    warning: Option<(u64, String)>,
-    message: Option<String>,
     _input_events: Subscription,
 }
 
 impl Popover for ThemeSwitcher {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.cancel(cx);
         self.dismiss(w, cx);
-        self.restore_desktop(cx);
     }
 }
 
@@ -186,46 +73,28 @@ fn compact(w: &Window) -> bool {
 }
 
 impl ThemeSwitcher {
-    fn restore_desktop(&self, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| {
-            if m.cancellable_preview {
-                cx.emit(crate::model::motion::ReturnToSaved);
-            }
-        });
-    }
-
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.pending = None;
-        self.loading = None;
-        self.live = None;
+        self.browser.loading = None;
         self.pictures.clear(w);
-        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        clear_active_popover_if(&self.browser.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();
     }
 
     pub(crate) fn rapid_preview(&self, saved: &crate::theme::Appearance) -> bool {
-        let Some(sequence) = saved.trial_sequence else {
-            return false;
-        };
-        if !saved.requires_receipt || self.browser.revision != saved.revision {
-            return false;
-        }
-        self.live
-            .as_ref()
-            .is_some_and(|live| live.rapid && live.preview.matches(sequence))
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.rapid && pending.preview.matches(sequence))
+        self.browser.rapid_preview(saved)
+    }
+
+    fn displayed(&self, cx: &App) -> Option<&Live> {
+        self.browser.displayed(cx)
     }
 
     fn backgrounds(&self) -> &[String] {
         let Some(index) = self.browser.index() else { return &[] };
         if self.browser.pin.is_some()
             || (self.browser.active != Some(index)
-                && !self.live.as_ref().is_some_and(|v| v.choice.index == index)
-                && !self.pending.as_ref().is_some_and(|v| v.choice.index == index))
+                && !self.browser.live.as_ref().is_some_and(|v| v.choice.index == index)
+                && !self.browser.pending.as_ref().is_some_and(|v| v.choice.index == index))
         {
             return &[];
         }
@@ -235,9 +104,9 @@ impl ThemeSwitcher {
     fn can_follow(&self) -> bool {
         self.browser.pin.is_some()
             && self.browser.index().is_some()
-            && self.live.is_none()
-            && self.pending.is_none()
-            && !self.busy
+            && self.browser.live.is_none()
+            && self.browser.pending.is_none()
+            && !self.browser.busy
     }
 
     fn favorite_target(&self, w: &Window) -> Option<&ThemeHint> {
@@ -292,329 +161,84 @@ impl ThemeSwitcher {
     }
 
     fn filter(&mut self, filter: Filter, w: &mut Window, cx: &mut Context<Self>) {
-        self.browser.filter(
-            filter,
-            self.input.read(cx).text().into(),
-            self.live.as_ref().map(|live| &live.choice),
-        );
+        self.browser.filter(filter, self.input.read(cx).text().into());
         self.focus_cursor(w, cx);
         cx.notify();
     }
 
-    fn load_guide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let client = self.model.read(cx).launcher_client.clone();
-        self.loading = None;
-        if self.browser.themes.is_empty() || !client.is_configured() {
-            return;
-        }
-        let task = cx.background_executor().spawn(async move { client.browse_themes() });
-        self.loading = Some(cx.spawn_in(w, async move |view, cx| {
-            let result = task.await;
-            let _ = view.update_in(cx, |this, w, cx| {
-                this.loading = None;
-                if !result.is_ok_and(|guide| this.browser.install(guide)) {
-                    this.message = Some("Some designs are unavailable. Reopen Themes to refresh them.".into());
-                }
-                if this.browser.cursor.is_none() {
-                    this.browser.reselect(this.live.as_ref().map(|live| &live.choice));
-                    if this.browser.query.is_empty() && this.browser.cursor.is_some() {
-                        this.focus_cursor(w, cx);
-                    }
-                }
-                this.schedule_preview(w, cx);
-                cx.notify();
-            });
-        }));
-    }
-
     fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let model = self.model.read(cx);
-        let displayed = self.installed(cx).is_some();
-        if !self.busy && self.browser.changed(model) {
+        let model = self.browser.model.read(cx);
+        if !self.browser.busy && self.browser.changed(model) {
             let focused = self.cursor_focused(w)
                 || self
                     .controls
                     .get(&SwitcherControl::Follow)
                     .is_some_and(|handle| handle.is_focused(w));
-            self.pending = None;
-            self.live = None;
-            self.last_move = None;
-            self.browser = Browser::new(model, self.browser.wallpapers);
+            self.browser.refresh(cx);
             if self.browser.pin.is_some() {
                 self.browser.wallpapers = false;
             }
             self.pictures.clear(w);
             self.input.update(cx, TextInput::clear);
-            if self
-                .warning
-                .as_ref()
-                .is_none_or(|(revision, _)| *revision != self.browser.revision)
-            {
-                self.warning = None;
-                self.message = Some("The desktop changed. Review the current choice.".into());
-            }
-            self.restore_desktop(cx);
-            self.load_guide(w, cx);
+            self.browser.load_guide(w, cx);
             if focused {
                 self.focus_cursor(w, cx);
             }
-        } else if let Some(live) = &mut self.live {
-            if displayed {
-                live.visibility = Visibility::Shown;
-            } else if self.pending.is_none()
-                && !self.busy
-                && (!live.preview.current()
-                    || !matches!(live.visibility, Visibility::Waiting { .. })
-                    || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
-            {
-                self.end_preview(w, cx);
+        } else if self.browser.sync_preview(cx) {
+            self.preview_ended(w, cx);
+        }
+    }
+
+    fn try_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.busy {
+            return;
+        }
+        self.browser.cursor = Some(choice.clone());
+        self.focus_cursor(w, cx);
+        cx.notify();
+        self.browser.preview(choice, w, cx);
+    }
+}
+
+impl ThemeView for ThemeSwitcher {
+    fn browser(&mut self) -> &mut Browser {
+        &mut self.browser
+    }
+
+    fn prepare_preview(&self, cx: &App) -> Option<Start> {
+        self.browser
+            .prepare_preview(cx, |key| self.pictures.get(key).map(|tile| tile.digest))
+    }
+
+    fn guide_loaded(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.cursor.is_none() {
+            self.browser.reselect();
+            if self.browser.query.is_empty() && self.browser.cursor.is_some() {
+                self.focus_cursor(w, cx);
             }
         }
     }
 
-    fn end_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn preview_ended(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let focused = self.cursor_focused(w);
-        self.live = None;
-        self.restore_desktop(cx);
-        if self.pending.is_some() || self.busy {
+        if self.browser.pending.is_some() || self.browser.busy {
             return;
         }
-        self.browser.reselect(None);
+        self.browser.reselect();
         if self.backgrounds().is_empty() {
             self.browser.wallpapers = false;
         }
         if focused {
             self.focus_cursor(w, cx);
         }
-        self.message = Some("Preview ended. Choose a theme to try it again.".into());
     }
 
-    fn displayed(&self, cx: &App) -> Option<&Live> {
-        if self.pending.is_some() {
-            return None;
+    fn finished(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Operation::Favorite(..) => self.filter(self.browser.filter, w, cx),
+            Operation::Keep(_) | Operation::Customize(Some(_)) => self.dismiss(w, cx),
+            _ => self.close(w, cx),
         }
-        self.installed(cx)
-    }
-
-    fn installed(&self, cx: &App) -> Option<&Live> {
-        let live = self.live.as_ref()?;
-        let receipt = live.owner.info();
-        let m = self.model.read(cx);
-        let catalog = m.themes.as_ref()?;
-        let pixels = m
-            .wallpaper_info
-            .as_ref()
-            .is_none_or(|info| m.wallpaper.as_ref().is_some_and(|w| &w.info == info));
-        (live.preview.current()
-            && m.trial_sequence == Some(receipt.sequence)
-            && m.appearance_revision == receipt.base_revision
-            && catalog.active_in_catalog
-            && catalog.active.theme_id == receipt.theme_id
-            && catalog.active.background == receipt.background
-            && (receipt.keeps_photo || m.preferences.studio || pixels))
-            .then_some(live)
-    }
-
-    fn try_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.browser.cursor = Some(choice.clone());
-        self.focus_cursor(w, cx);
-        cx.notify();
-        if self.pending.as_ref().is_some_and(|pending| pending.choice == choice) {
-            return;
-        }
-        let in_flight = self.pending.take().is_some_and(|pending| pending.connection.cancel());
-        if in_flight {
-            self.restore_desktop(cx);
-        }
-        self.message = None;
-        self.warning = None;
-        let now = cx.background_executor().now();
-        let rapid = self
-            .last_move
-            .replace(now)
-            .is_some_and(|last| now.duration_since(last) < crate::model::motion::FADE);
-        if rapid {
-            if let Some(live) = &mut self.live {
-                live.rapid = true;
-            }
-            self.model.update(cx, |m, cx| {
-                if m.motion.fading.is_some() {
-                    cx.emit(crate::model::motion::InterruptFade);
-                }
-            });
-        }
-        if !in_flight && self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
-            return;
-        }
-        if self.browser.is_saved(&choice) && self.browser.active.is_some() {
-            self.live = None;
-            self.restore_desktop(cx);
-            return;
-        }
-        self.pending = Some(Pending {
-            choice,
-            rapid,
-            preview: cx.default_global::<Recovery>().preview(),
-            connection: PendingPreview::default(),
-            work: None,
-        });
-        self.schedule_preview(w, cx);
-    }
-
-    fn schedule_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = &mut self.pending else { return };
-        if self.loading.is_some() || pending.work.is_some() {
-            return;
-        }
-        pending.work = Some(cx.spawn_in(w, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(45)).await;
-            let Ok(start) = this.update(cx, |this, cx| this.prepare_preview(cx)) else {
-                return;
-            };
-            let Some(start) = start else {
-                let _ = this.update(cx, |this, cx| {
-                    let reconnected = this.pending.take().is_some_and(|pending| !pending.preview.current());
-                    this.message = Some(if reconnected {
-                        "The desktop reconnected. Choose a theme to preview it.".into()
-                    } else {
-                        "This design is unavailable. Reopen Themes and try again.".into()
-                    });
-                    cx.notify();
-                });
-                return;
-            };
-            let result = cx.background_executor().spawn(async move { start() }).await;
-            let _ = this.update_in(cx, |this, w, cx| {
-                let Some(pending) = this.pending.take() else { return };
-                match result {
-                    Ok(owner) if pending.preview.current() => {
-                        this.live = Some(Live::waiting(pending, owner, w, cx));
-                        this.message = None;
-                    }
-                    _ if !pending.preview.current() => {
-                        this.restore_desktop(cx);
-                        this.message = Some("The desktop reconnected. Choose a theme to preview it.".into());
-                    }
-                    Err(error)
-                        if error
-                            .downcast_ref::<ActionError>()
-                            .is_some_and(|e| e.kind == ErrorKind::Conflict) =>
-                    {
-                        let model = this.model.read(cx);
-                        this.message = Some(if model.trial_sequence.is_some() && !model.cancellable_preview {
-                            "Finish the other desktop preview, then try again.".into()
-                        } else {
-                            "Reopen Themes to review the latest choices.".into()
-                        });
-                    }
-                    _ => {
-                        this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn prepare_preview(
-        &self,
-        cx: &App,
-    ) -> Option<impl FnOnce() -> anyhow::Result<ConnectedTrial> + Send + 'static + use<>> {
-        let pending = self.pending.as_ref().filter(|p| p.preview.current())?;
-        let choice = &pending.choice;
-        let hint = self.browser.hint(choice.index)?;
-        let args = ThemePreviewArgs {
-            draft: None,
-            id: hint.id.clone(),
-            background: choice.background.clone(),
-        };
-        let digest = if self.browser.pin.is_some() {
-            None
-        } else {
-            args.background
-                .as_deref()
-                .or(hint.background.as_deref())
-                .and_then(|name| self.browser.key(choice.index, name))
-                .and_then(|key| self.pictures.get(&key))
-                .map(|tile| tile.digest)
-        };
-        let review = TrialReview {
-            base_revision: self.browser.revision,
-            design: hint.design,
-            digest,
-            wallpaper_only: self.browser.active == Some(choice.index) && args.background.is_some(),
-        };
-        let client = self.model.read(cx).launcher_client.clone();
-        let start = pending.connection.start(client, args, review);
-        let recorder = pending.preview.recorder();
-        Some(move || {
-            let owner = start(&|| recorder.active())?;
-            recorder.record(owner.info().sequence);
-            Ok(owner)
-        })
-    }
-
-    fn operate(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let handoff = match action {
-            Operation::Keep(_) | Operation::Customize(Some(_)) => self.live.as_ref().map(|live| live.preview.clone()),
-            _ => None,
-        };
-        self.busy = true;
-        self.warning = None;
-        self.message = None;
-        cx.notify();
-        let model = self.model.clone();
-        let client = model.read(cx).launcher_client.clone();
-        let work = cx.background_executor().spawn(async move {
-            let result = action.execute(&client);
-            (action, result)
-        });
-        cx.spawn_in(w, async move |view, cx| {
-            let (action, result) = work.await;
-            if let Some(preview) = handoff {
-                model.update(cx, |m, cx| {
-                    if m.cancellable_preview && m.trial_sequence.is_some_and(|seq| preview.matches(seq)) {
-                        if result.is_ok() {
-                            m.cancellable_preview = false;
-                        } else {
-                            drop(preview);
-                            cx.emit(crate::model::motion::ReturnToSaved);
-                        }
-                    }
-                });
-            }
-            let _ = view.update_in(cx, |this, w, cx| {
-                this.busy = false;
-                match (action, result) {
-                    (action, Err(_)) => this.message = Some(action.failure().into()),
-                    (Operation::Favorite(hint, favorite), Ok(_)) => {
-                        this.browser.mark(&hint, favorite);
-                        this.filter(this.browser.filter, w, cx);
-                    }
-                    (
-                        _,
-                        Ok(Some(ThemeApplied {
-                            revision,
-                            notice: Some(message),
-                            ..
-                        })),
-                    ) => {
-                        this.live = None;
-                        this.warning = Some((revision, message));
-                    }
-                    (Operation::Keep(_) | Operation::Customize(Some(_)), Ok(_)) => return this.dismiss(w, cx),
-                    (_, Ok(_)) => return this.close(w, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 
@@ -655,38 +279,26 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
             cx.new(|cx| {
                 let subscription = cx.subscribe(&input, |this: &mut ThemeSwitcher, input, event, cx| {
                     if event == &TextInputEvent::Changed {
-                        this.browser.filter(
-                            this.browser.filter,
-                            input.read(cx).text().into(),
-                            this.live.as_ref().map(|live| &live.choice),
-                        );
+                        this.browser.filter(this.browser.filter, input.read(cx).text().into());
                         cx.notify();
                     }
                 });
-                let browser = Browser::new(shared.read(cx), wallpapers);
+                let browser = Browser::new(shared, wallpapers, cx);
                 let mut this = ThemeSwitcher {
-                    model: shared,
                     browser,
                     input,
                     controls: FocusPool::new(),
                     focus_visible: false,
                     pictures: Pictures::default(),
-                    pending: None,
-                    last_move: None,
-                    live: None,
-                    loading: None,
-                    busy: false,
                     initial_focus: true,
                     menu_open: false,
                     menu_focus: cx.focus_handle(),
                     menu_scroll: ScrollHandle::new(),
                     wheel_delta: 0.,
-                    warning: None,
-                    message: None,
                     _input_events: subscription,
                 };
                 this.focus_cursor(w, cx);
-                this.load_guide(w, cx);
+                this.browser.load_guide(w, cx);
                 this
             })
         },

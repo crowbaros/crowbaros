@@ -391,6 +391,12 @@ that takes no other program's word for who is asking.
   before applying a scale. A second choice in the launcher is required
   for restart and shut down before sending a power request to Base.
   Fulcrum and the root helper keep their existing authority.
+- **The launcher and Quick Themes share one preview lifecycle.**
+  Both browse the installed catalog in memory. The highlighted design
+  gets a debounced connected trial from Base. Keeping or customizing a
+  preview requires the current receipt for the design on the desktop.
+  Leaving a preview releases its connection. Reconnecting invalidates
+  old receipts and a different owner's preview stays in place.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root

@@ -8,7 +8,7 @@ use crate::{
     model::{Popover, close_window, pin_app, unpin_app},
 };
 use crowbar_protocol::launcher::{FolderApp, FolderLaunch};
-use gpui::{App, Context, Focusable, KeyDownEvent, Window};
+use gpui::{App, Context, KeyDownEvent, Window};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Action {
@@ -20,6 +20,7 @@ pub(super) enum Action {
     Remove,
     Full,
     Focus,
+    Theme(super::themes::Command),
     Close,
     Move(i32),
     Folder(Option<FolderLaunch>),
@@ -41,6 +42,7 @@ impl Action {
             Self::Remove => "Remove from Dock",
             Self::Full => "Dock is full",
             Self::Focus => "Focus window",
+            Self::Theme(command) => command.label(),
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
             Self::Folder(_) => "Open folder in Files",
@@ -58,7 +60,7 @@ impl Action {
         }
     }
 
-    fn list(item: &LauncherItem, m: &Model) -> Vec<Self> {
+    fn list(item: &LauncherItem, m: &Model, themes: &super::themes::Themes) -> Vec<Self> {
         match &item.kind {
             ItemKind::App(app) => {
                 let primary = if m.recent_window(app).is_some() {
@@ -91,6 +93,8 @@ impl Action {
             ItemKind::Setting(page) => vec![Self::Primary("Open page"), Self::CopyUri(page.uri)],
             ItemKind::WaitingThread(_) => vec![Self::Primary("Open thread in Agent")],
             ItemKind::Command(command) => vec![Self::Primary(command.title())],
+            ItemKind::Themes => vec![Self::Primary("Browse themes")],
+            ItemKind::Theme(_) | ItemKind::Tone(_) => themes.commands(item).into_iter().map(Self::Theme).collect(),
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
         }
     }
@@ -107,8 +111,8 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    fn new(item: &LauncherItem, model: &Model) -> Self {
-        let actions = Action::list(item, model);
+    fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes) -> Self {
+        let actions = Action::list(item, model, themes);
         Self {
             id: item.id.clone(),
             kind: item.kind.clone(),
@@ -178,6 +182,21 @@ impl Sheet {
         (self.selected / rows * rows).min(self.matches.len().saturating_sub(rows))
     }
 
+    pub(super) fn refresh_theme(&mut self, item: &LauncherItem, themes: &super::themes::Themes) {
+        if self.id != item.id || themes.index(item).is_none() {
+            return;
+        }
+        let actions = themes.commands(item).map(Action::Theme);
+        if self.actions != actions {
+            self.actions = actions.into();
+            let selected = self.matches.get(self.selected).copied();
+            self.filter();
+            if let Some(index) = selected.and_then(|i| self.matches.iter().position(|&n| n == i)) {
+                self.selected = index;
+            }
+        }
+    }
+
     fn filter(&mut self) {
         let query = self.filter.to_lowercase();
         self.matches = self
@@ -204,6 +223,7 @@ impl Sheet {
         }
         let m = launcher.model.read(cx);
         match action {
+            Action::Theme(command) => launcher.themes.enabled(item, *command, cx),
             Action::Full | Action::Folder(None) => false,
             Action::Scale { output, .. } => m.quick_status.display_scale.scale_of(output).is_some(),
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
@@ -265,6 +285,15 @@ impl Launcher {
             return;
         }
         match (key.key.as_str(), mods.shift) {
+            ("tab", false)
+                if !event.is_held
+                    && self.can_choose(cx)
+                    && self
+                        .selected_item()
+                        .is_some_and(|item| matches!(item.kind, ItemKind::Themes)) =>
+            {
+                self.enter_themes(w, cx);
+            }
             ("tab" | "menu", false) | ("f10", true) if !event.is_held => self.show_menu(w, cx),
             ("pagedown", false) => self.page(true, cx),
             ("pageup", false) => self.page(false, cx),
@@ -273,16 +302,6 @@ impl Launcher {
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    pub(super) fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu.take().is_none() {
-            return false;
-        }
-        self.results_revision += 1;
-        w.focus(&self.input.focus_handle(cx), cx);
-        cx.notify();
-        true
     }
 
     pub(super) fn step_menu(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -393,6 +412,7 @@ impl Launcher {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri.to_owned()));
                 self.close(w, cx);
             }
+            Action::Theme(command) => self.theme_action(command, w, cx),
             Action::Keep => pin_app(&self.model, &id, cx),
             Action::Remove => unpin_app(&self.model, &id, cx),
             Action::New => self.launch_new(cx),

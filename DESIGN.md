@@ -227,6 +227,13 @@ For a Settings result, show the page name, its icon and a muted
 **Setting** label. The second line gives the app and page as a
 breadcrumb, then a few terms the person can search for.
 
+Use palette swatches for installed themes, a quiet **Theme** label
+and separate **Active** and **Favorite** cues. Enter or Tab on
+**Themes →** filters the list to installed themes. Arrow keys preview
+the highlighted design on the desktop. Offer **Keep** only when that
+design is visible. Escape or Backspace with an empty filter returns
+to the parent search and restores the saved desktop.
+
 Align each icon with the title and its muted description. Highlight
 matching title characters in the theme's signal color. Keep the
 selection visible with a tinted row and use a quiet, right-aligned
