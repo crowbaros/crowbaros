@@ -234,6 +234,16 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn retry_modeset(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter().find(|o| o.number == number)
+            && output.modeset_retry.is_some_and(|timer| !self.timer_is_set(timer))
+            && output.trial.is_none()
+            && self.backend.as_ref().is_some_and(|backend| !backend.mode_ready(number))
+        {
+            self.queue_redraw(number);
+        }
+    }
+
     pub(crate) fn recover_failed_modeset(
         &mut self,
         number: u64,

@@ -282,16 +282,6 @@ impl State {
         }
     }
 
-    pub(crate) fn retry_modeset(&mut self, number: u64) {
-        if let Some(output) = self.outputs.iter().find(|o| o.number == number)
-            && output.modeset_retry.is_some_and(|timer| !self.timer_is_set(timer))
-            && output.trial.is_none()
-            && self.backend.as_ref().is_some_and(|backend| !backend.mode_ready(number))
-        {
-            self.queue_redraw(number);
-        }
-    }
-
     pub(crate) fn output_mode_shown(&mut self, number: u64) {
         self.clear_modeset_retry(number);
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
