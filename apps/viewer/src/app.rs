@@ -369,8 +369,10 @@ impl Viewer {
                         };
                         s.report(message, cx);
                         if s.document.is_none() && !s.grid.visible {
-                            s.collection = collection;
-                            s.collection.current = None;
+                            if !fresh || !s.has_collection() {
+                                s.collection = collection;
+                                s.collection.current = None;
+                            }
                             s.show_grid();
                         } else if !reload && !fresh && !s.grid.visible {
                             s.show_grid();

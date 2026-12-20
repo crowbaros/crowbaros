@@ -211,6 +211,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_open_preserves_the_folder_that_owns_undo(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a.png", "b.png", "c.png"].map(|name| dir.path().join(name));
+        for path in &paths {
+            image::RgbaImage::new(4, 4).save(path).unwrap();
+        }
+        let original = fs::read(&paths[2]).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let broken = elsewhere.path().join("broken.png");
+        fs::write(&broken, b"corrupt").unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        win.run_until_parked();
+        win.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(dir.path().join("Trash"))));
+        win.simulate_keystrokes("end delete");
+        win.run_until_parked();
+        assert!(!paths[2].exists());
+        win.simulate_keystrokes("escape ctrl-o");
+        win.simulate_path_prompt_response(|_| Some(vec![broken]));
+        win.run_until_parked();
+        win.update(|_, cx| assert!(viewer.read(cx).status.contains("Could not open")));
+        win.simulate_keystrokes("ctrl-z");
+        win.run_until_parked();
+        assert_eq!(fs::read(&paths[2]).unwrap(), original);
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert_eq!(s.collection.folder.as_deref(), Some(dir.path()));
+            assert_eq!(s.collection.paths.as_slice(), paths);
+            assert_eq!(s.collection.selected, 2);
+            assert!(!s.trash.can_undo());
+        });
+    }
+
+    #[gpui::test]
     fn last_item_can_be_restored_and_failed_undo_remains_available(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("one.png");
