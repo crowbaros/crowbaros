@@ -16,9 +16,13 @@ use crate::{
     quick_settings,
     quick_timer::{Phase, QuickTimer},
     theme::Palette,
-    ui::icon,
+    ui::{bar_strip, icon},
     yolo,
 };
+
+const CONTROL: f32 = 20.;
+const CLOCK_EMS: f32 = 3.4;
+const TIMER_EMS: f32 = 3.2;
 
 /// Whether a numbered workspace has visible windows, only minimized windows, or none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,14 +150,14 @@ impl Workspace {
             .flex_none()
             .relative()
             .w(px(CHIP))
-            .h(px(19.))
+            .h(p.grow(19.))
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(5.))
             .cursor_pointer()
             .text_size(p.interface.px(11.))
-            .line_height(px(14.))
+            .line_height(p.interface.px(14.))
             .text_color(rgb(ink))
             .when(selected, |d| d.bg(rgb(p.accent)).font_weight(p.interface.emphasis()))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
@@ -207,7 +211,7 @@ impl Workspaces {
                 .aria_selected(chip.visiting)
                 .relative()
                 .w(px(THREAD))
-                .h(px(19.))
+                .h(p.grow(19.))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -301,19 +305,19 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
         .flex()
         .items_center()
         .justify_center()
-        .h(px(if fit.timer == 0. { 11. } else { 19. }))
+        .h(p.grow(if fit.timer == 0. { 11. } else { 19. }))
         .gap(px(4.))
         .font(face.font())
-        .text_size(if fit.timer == 0. {
-            px(10.)
-        } else if compact {
-            face.px(10.)
-        } else {
-            face.px(11.5)
-        })
-        .when(compact, |d| {
-            d.w(px(if fit.timer == 0. { fit.clock } else { fit.timer }))
-        })
+        .when_else(
+            compact,
+            |d| {
+                let slot = if fit.timer == 0. { fit.clock } else { fit.timer };
+                let symbol = if paused && fit.timer > 0. { 10. } else { 0. };
+                d.w(px(slot))
+                    .text_size(face.px(10.).min(px((slot - symbol) / TIMER_EMS)))
+            },
+            |d| d.text_size(face.px(11.5)),
+        )
         .when(!compact, |d| d.px(px(5.)))
         .rounded(px(5.))
         .cursor_pointer()
@@ -338,7 +342,14 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
     Some(button)
 }
 
-fn button(id: &'static str, name: &'static str, width: f32, surface: u32, opened: Option<bool>) -> Stateful<Div> {
+fn button(
+    id: &'static str,
+    name: &'static str,
+    width: f32,
+    surface: u32,
+    opened: Option<bool>,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -348,7 +359,7 @@ fn button(id: &'static str, name: &'static str, width: f32, surface: u32, opened
         })
         .flex_none()
         .w(px(width))
-        .h(px(20.))
+        .h(p.grow(CONTROL))
         .flex()
         .items_center()
         .justify_center()
@@ -375,6 +386,7 @@ fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
         fit.agent,
         if staged { p.accent } else { p.surface },
         Some(open),
+        p,
     )
     .gap(px(4.))
     .when(waiting, |d| d.bg(rgb(p.surface)))
@@ -395,15 +407,27 @@ fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
     })
 }
 
-fn status(item: Stateful<Div>, width: f32, compact: bool) -> Stateful<Div> {
+fn status(item: Stateful<Div>, width: f32, compact: bool, p: Palette) -> Stateful<Div> {
     item.flex_none()
         .w(px(width))
         .justify_center()
         .whitespace_nowrap()
-        .when(compact, |d| d.px(px(1.)).gap(px(2.)).text_size(px(10.)))
+        .when(compact, |d| d.px(px(1.)).gap(px(2.)).text_size(p.interface.px(10.)))
 }
 
 impl Bar {
+    fn reserve(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let strip = px(bar_strip(self.model.read(cx).palette().text_size()));
+        let viewport = window.viewport_size();
+        if (viewport.height - strip).abs() < px(1.) {
+            return;
+        }
+        cx.defer_in(window, move |_, window, _| {
+            window.resize(size(viewport.width, strip));
+            window.set_exclusive_zone(strip);
+        });
+    }
+
     pub(crate) fn shield_center(m: &Model, width: Pixels) -> Pixels {
         let fit = Workspaces::read(m).layout(m, f32::from(width));
         px(fit.pad + fit.left - SHIELD / 2.)
@@ -433,16 +457,16 @@ impl Bar {
             .when_some(after, |d, timer| d.child(timer.mr_auto()))
             .when_some(sign, |d, sign| {
                 d.child(
-                    status(render_root_sign(sign, p, track()), fit.root, fit.compact_status)
+                    status(render_root_sign(sign, p, track()), fit.root, fit.compact_status, p)
                         .role(Role::Status)
                         .aria_label("Root allowance"),
                 )
             })
             .when_some(pill, |d, pill| {
-                d.child(status(pill, fit.mark, fit.compact_status))
+                d.child(status(pill, fit.mark, fit.compact_status, p))
                     .when(state.mark_shows_stop(), |d| {
                         d.child(
-                            status(render_mark_stop(p, track()), fit.stop, fit.compact_status)
+                            status(render_mark_stop(p, track()), fit.stop, fit.compact_status, p)
                                 .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
                         )
                     })
@@ -456,21 +480,21 @@ impl Bar {
             })
             .when(matches!(fit.group, Group::None | Group::Workspaces), |d| {
                 d.child(
-                    button("theme-switcher", "Quick Themes", APP, p.surface, Some(themes))
+                    button("theme-switcher", "Quick Themes", APP, p.surface, Some(themes), p)
                         .child(p.icon(Icon::Palette, p.muted, 15.))
                         .on_click(
                             cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
                         ),
                 )
                 .child(
-                    button("lock", "Lock", TOOL, p.surface, None)
+                    button("lock", "Lock", TOOL, p.surface, None, p)
                         .child(p.icon(Icon::Lock, p.muted, 13.5))
                         .on_click(move |_, _, _| lock.lock(true)),
                 )
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
-                    button("quick-settings", "Quick Settings", TOOL, p.surface, Some(quick))
+                    button("quick-settings", "Quick Settings", TOOL, p.surface, Some(quick), p)
                         .child(p.icon(Icon::Settings, if quick { p.accent } else { p.muted }, 13.5))
                         .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
                 )
@@ -480,6 +504,7 @@ impl Bar {
 
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reserve(window, cx);
         let m = self.model.read(cx);
         let width = f32::from(window.viewport_size().width);
         let p = m.palette();
@@ -507,8 +532,9 @@ impl Render for Bar {
             (None, timer, None)
         };
         let stacked = below.is_some();
-        let height = f32::from(style.bar_height);
-        let half = px((height / 2.).min(11.));
+        let designed = f32::from(style.bar_height);
+        let height = p.grow(designed);
+        let half = p.grow((designed / 2.).min(11.));
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
@@ -535,7 +561,7 @@ impl Render for Bar {
                 label.push_str(", Agent using a window");
             }
             let open = m.popover::<menu::Menu>().is_some();
-            button("workspace-menu-button", "Workspaces", fit.menu, p.accent, Some(open))
+            button("workspace-menu-button", "Workspaces", fit.menu, p.accent, Some(open), p)
                 .aria_label(format!("Workspaces, {label}"))
                 .relative()
                 .gap(px(2.))
@@ -549,7 +575,7 @@ impl Render for Bar {
                         d.child(
                             div()
                                 .relative()
-                                .h(px(20.))
+                                .h(p.grow(CONTROL))
                                 .flex()
                                 .items_center()
                                 .child(div().pb(px(2.)).child(active.to_string()))
@@ -579,17 +605,17 @@ impl Render for Bar {
         div()
             .debug_selector(|| "Desktop bar surface".to_string())
             .w_full()
-            .h(px(height))
+            .h(height)
             .flex()
             .items_center()
             .px(px(fit.pad))
             .gap(px(fit.gap))
             .font(p.interface.font())
             .text_size(p.interface.px(11.5))
-            .line_height(px(15.))
+            .line_height(p.interface.px(15.))
             .text_color(rgb(p.text))
             .bg(p.surface_fill(style))
-            .when(height > 20. && (!stacked || height > 22.), |d| {
+            .when(designed > 20. && (!stacked || designed > 22.), |d| {
                 d.border_b(px(f32::from(style.frame_border))).border_color(rgb(
                     if p.contrast == crowbar_theme::accessibility::ContrastMode::High {
                         p.line
@@ -607,7 +633,7 @@ impl Render for Bar {
                     .gap(px(fit.space))
                     .when(fit.group != Group::All, |d| {
                         d.child(
-                            button("applications", "Applications", APP, p.surface, Some(launcher))
+                            button("applications", "Applications", APP, p.surface, Some(launcher), p)
                                 .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
                                 .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
                         )
@@ -634,14 +660,18 @@ impl Render for Bar {
                     .flex_col()
                     .items_center()
                     .child(
-                        button("clock", "Calendar", fit.clock, p.surface, Some(calendar))
+                        button("clock", "Calendar", fit.clock, p.surface, Some(calendar), p)
                             .aria_label(format!("Calendar, {}", m.clock))
                             .font_weight(p.interface.emphasis())
                             .whitespace_nowrap()
                             .when(fit.clock <= 42., |d| {
-                                d.text_size(p.interface.px(11.5).min(px(fit.clock / 3.4)))
+                                d.text_size(p.interface.px(11.5).min(px(fit.clock / CLOCK_EMS)))
                             })
-                            .when(stacked, |d| d.h(half).line_height(half).text_size(px(10.)))
+                            .when(stacked, |d| {
+                                d.h(half)
+                                    .line_height(half)
+                                    .text_size(p.interface.px(10.).min(px(fit.clock / CLOCK_EMS)))
+                            })
                             .child(time)
                             .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
                     )

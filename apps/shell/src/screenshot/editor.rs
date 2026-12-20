@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub(super) use crowbar_markup::{COLORS, TOOLS, Tool, Viewport, color_for_key, times};
 use crowbar_markup::{Canvas, Font, Point};
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::TextInput;
 use gpui::Entity;
 
@@ -16,8 +17,8 @@ pub(super) struct LabelInput {
 
 pub(super) type Editor = crowbar_markup::Editor<LabelInput>;
 
-pub(super) fn canvas(window: Point) -> Canvas {
-    let layout = EditorLayout::new(window);
+pub(super) fn canvas(window: Point, text: TextSize) -> Canvas {
+    let layout = EditorLayout::new(window, text);
     Canvas {
         center: layout.center(window),
         area: layout.area(window),
@@ -28,30 +29,35 @@ pub(super) fn canvas(window: Point) -> Canvas {
 pub(super) struct EditorLayout {
     pub single: bool,
     pub row: f32,
+    pub icon: f32,
     pub inset: f32,
     pub padding: f32,
 }
 
 impl EditorLayout {
-    pub(super) fn new(window: Point) -> Self {
-        if window.x < 360. || window.y < 250. {
+    pub(super) fn new(window: Point, text: TextSize) -> Self {
+        let grow = |designed| text.grow(designed);
+        if window.x < grow(360.) || window.y < grow(250.) {
             Self {
                 single: true,
-                row: 24.,
+                row: grow(24.),
+                icon: 24.,
                 inset: 4.,
                 padding: 3.,
             }
-        } else if window.x < 760. || window.y < 500. {
+        } else if window.x < grow(760.) || window.y < grow(500.) {
             Self {
                 single: false,
-                row: 28.,
+                row: grow(28.),
+                icon: 28.,
                 inset: 6.,
                 padding: 4.,
             }
         } else {
             Self {
                 single: false,
-                row: 30.,
+                row: grow(30.),
+                icon: 30.,
                 inset: 12.,
                 padding: 5.,
             }

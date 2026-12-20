@@ -5,8 +5,9 @@ use crate::{
     agent_workspaces, appearance, drawer, launcher,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     quick_settings,
-    ui::{BAR_HEIGHT, Close, icon, layer},
+    ui::{Close, bar_strip, icon, layer},
 };
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::{FocusPool, Icon, compact::signal, is_activate_key};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
@@ -95,17 +96,17 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(rows: &[Row], viewport: Pixels) -> Self {
+    fn new(rows: &[Row], viewport: Pixels, text: TextSize) -> Self {
         let count = rows
             .iter()
             .take_while(|row| matches!(row.action, Action::Workspace(_)))
             .count();
         let desired = if count == rows.len() {
-            count as f32 * 32. + 10.
+            (count as f32 * 32. + 10.).min(298.)
         } else {
-            236.
+            text.grow(236.)
         };
-        let width = (viewport - px(12.)).clamp(px(1.), px(desired.min(298.)));
+        let width = (viewport - px(12.)).clamp(px(1.), px(desired));
         let capacity = (f32::from(width - px(10.)) / 32.).floor().max(1.) as usize;
         let groups = count.div_ceil(capacity).max(1);
         let columns = count.div_ceil(groups).max(1);
@@ -200,8 +201,9 @@ impl Menu {
             "tab" | "right" => w.focus_next(cx),
             "left" => w.focus_prev(cx),
             "up" | "down" => {
-                let rows = rows(self.model.read(cx), w.viewport_size().width);
-                let grid = Grid::new(&rows, w.viewport_size().width);
+                let model = self.model.read(cx);
+                let rows = rows(model, w.viewport_size().width);
+                let grid = Grid::new(&rows, w.viewport_size().width, model.palette().text_size());
                 let down = key.key == "down";
                 let next = rows
                     .iter()
@@ -259,10 +261,11 @@ fn shortcut(
         })
         .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))));
     if labeled {
-        item.px(px(5.))
-            .whitespace_nowrap()
+        item.h(p.grow(26.))
+            .px(px(5.))
+            .min_w_0()
             .text_size(p.interface.px(11.5))
-            .child(title)
+            .child(div().min_w_0().truncate().child(title))
     } else {
         crate::ui::hint(item.w(px(30.)), title, p)
     }
@@ -271,12 +274,12 @@ fn shortcut(
 impl Render for Menu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
-        let top = px(BAR_HEIGHT + 4.);
         let m = self.model.read(cx);
         let p = m.palette();
+        let top = px(bar_strip(p.text_size()) + 4.);
         let accent = signal(p.ui);
         let rows = rows(m, size.width);
-        let grid = Grid::new(&rows, size.width);
+        let grid = Grid::new(&rows, size.width, p.text_size());
         let labeled = !rows.iter().any(|row| row.action == Action::Apps);
         let mut tools = Vec::new();
         let mut numbers = Vec::new();
@@ -316,7 +319,7 @@ impl Render for Menu {
                 super::Workspace::from_model(self.model.read(cx), *id)
                     .chip(p, Role::MenuItemRadio)
                     .w(px(30.))
-                    .h(px(28.))
+                    .h(p.grow(28.))
                     .text_size(p.interface.px(12.5))
                     .when(focused, |d| {
                         d.border_1()
@@ -336,7 +339,7 @@ impl Render for Menu {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(px(29.))
+                    .h(p.grow(29.))
                     .px(px(7.))
                     .gap(px(6.))
                     .rounded(px(6.))
@@ -409,7 +412,15 @@ impl Render for Menu {
             }
         }
         if !tools.is_empty() {
-            list = list.child(div().flex_none().flex().justify_center().gap(px(4.)).children(tools));
+            list = list.child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .flex()
+                    .justify_center()
+                    .gap(px(4.))
+                    .children(tools),
+            );
         }
         div()
             .id("workspace-backdrop")
@@ -422,7 +433,7 @@ impl Render for Menu {
             .items_start()
             .font(p.interface.font())
             .text_size(p.interface.px(12.5))
-            .line_height(px(17.))
+            .line_height(p.interface.px(17.))
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_any_mouse_down(cx.listener(|this, _, w, cx| this.close(w, cx)))

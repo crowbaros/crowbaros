@@ -19,6 +19,14 @@ use crate::{
     ui::hint,
 };
 
+const READOUT_LINE: f32 = 19.;
+const TOOL_ROW: f32 = 28.;
+const NARROWEST: f32 = 213.;
+
+fn cramped(size: Pt, p: Palette) -> bool {
+    size.x < f32::from(p.grow(NARROWEST))
+}
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
 }
@@ -69,7 +77,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .debug_selector(|| label.to_string())
         .role(Role::Button)
         .aria_label(label)
-        .h(px(32.))
+        .h(p.grow(32.))
         .px(px(9.))
         .flex_none()
         .flex()
@@ -191,20 +199,22 @@ impl Overlay {
             },
         );
         let pointer = view.screen(picker.pointer);
-        let label_x = (pointer.x + 16.).min(width - 202.).max(8.);
+        let label_x = (pointer.x + 16.).min(width - f32::from(p.grow(202.))).max(8.);
         let pointer_y = pointer.y;
+        let taller = f32::from(p.grow(READOUT_LINE)) - READOUT_LINE;
+        let tools = 2. * (f32::from(p.grow(TOOL_ROW)) - TOOL_ROW);
         let label_y = if picker.dragging() && matches!(selected, Some(Selection::Region { .. })) {
-            if b + 44. <= height && (pointer_y >= t.midpoint(b) || t < 44.) {
+            if b + 44. + taller <= height && (pointer_y >= t.midpoint(b) || t < 44. + taller) {
                 b + 8.
-            } else if t >= 44. {
-                t - 40.
+            } else if t >= 44. + taller {
+                t - 40. - taller
             } else if pointer_y < height * 0.5 {
-                (height - 36.).max(4.)
+                (height - 36. - taller).max(4.)
             } else {
                 4.
             }
-        } else if pointer_y > height - 60. {
-            pointer_y - 44.
+        } else if pointer_y > height - 60. - taller {
+            pointer_y - 44. - taller
         } else {
             pointer_y + 18.
         };
@@ -244,8 +254,8 @@ impl Overlay {
                 self.sheet.is_none()
                     && (picker.dragging()
                         || (matches!(selected, Some(Selection::Window { .. }))
-                            && label_y > if picker.tools_at_top { 86. } else { 4. }
-                            && label_y < height - if picker.tools_at_top { 40. } else { 122. })),
+                            && label_y > if picker.tools_at_top { 86. + tools } else { 4. }
+                            && label_y < height - taller - if picker.tools_at_top { 40. } else { 122. + tools })),
                 |d| {
                     d.child(
                         div()
@@ -263,6 +273,7 @@ impl Overlay {
                             .border_color(rgb(p.line))
                             .font(p.mono.font())
                             .text_size(p.mono.px(12.))
+                            .line_height(p.mono.px(READOUT_LINE))
                             .child(label),
                     )
                 },
@@ -270,7 +281,7 @@ impl Overlay {
     }
 
     fn editor(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let viewport = editor.viewport(canvas(size));
+        let viewport = editor.viewport(canvas(size, p.text_size()));
         let image_size = viewport.size();
         let origin = viewport.origin;
         let cursor = match editor.tool {

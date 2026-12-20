@@ -3,7 +3,7 @@
 use super::{Beside, Card, Place};
 use crate::{
     notifications::MAX_CARDS,
-    ui::{BAR_HEIGHT, LayerArea},
+    ui::{LayerArea, bar_strip},
 };
 use crowbar_ui::Typeface;
 use gpui::{App, Font, Pixels, Size, TextRun, WindowTextSystem, px};
@@ -106,7 +106,7 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 impl Layout {
     pub(super) fn fit(cards: &[Card], display: Size<Pixels>, face: Typeface, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let area = LayerArea::new(display);
+        let area = LayerArea::new(display).below_bar(face.text_size);
         let width = area.width_inside(EDGE, WIDTH);
         let pad_x = if width < WIDTH { 8. } else { PAD_X };
         let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
@@ -199,7 +199,7 @@ impl Layout {
         (!self.rows.is_empty()).then(|| Place {
             width: self.width,
             height: self.height(),
-            top: BAR_HEIGHT + self.edge,
+            top: bar_strip(self.face.text_size) + self.edge,
             right: right(agent),
         })
     }

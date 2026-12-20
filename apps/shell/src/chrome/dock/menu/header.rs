@@ -76,9 +76,11 @@ impl DockMenu {
             .flex()
             .items_center()
             .flex_none()
-            .text_size(px(12.))
+            .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted))
-            .when(layout.compact, |d| d.pl(px(6.)).pr(px(2.)).gap(px(3.)).h(px(HEADING)))
+            .when(layout.compact, |d| {
+                d.pl(px(6.)).pr(px(2.)).gap(px(3.)).h(p.grow(HEADING))
+            })
             .when(!layout.compact, |d| d.px(px(9.)).py(px(4.)).gap(px(8.)))
             .child(
                 div()
@@ -92,7 +94,7 @@ impl DockMenu {
             header
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(p.interface.px(11.5))
                         .flex_none()
                         .child(format!("{range}/{}", layout.split)),
                 )
@@ -100,7 +102,12 @@ impl DockMenu {
                 .child(self.arrow(true, layout.last(), p, cx))
         } else {
             header.when_some(context, |d, detail| {
-                d.child(div().flex_none().text_size(px(11.5)).child(detail.to_owned()))
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(p.interface.px(11.5))
+                        .child(detail.to_owned()),
+                )
             })
         })
     }

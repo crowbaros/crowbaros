@@ -5,7 +5,10 @@ use crate::{
     dock::{MAX_SHELF_ICONS, ShelfEntry, shelf_slot_count},
     ui::DOCK_WIDTH,
 };
-use crowbar_theme::style::{StyleSettings, SurfaceStyle};
+use crowbar_theme::{
+    style::{StyleSettings, SurfaceStyle},
+    typography::TextSize,
+};
 
 const SLOT_WIDTH: f32 = 36.;
 pub(super) const DOCK_INSET: f32 = 6.;
@@ -27,16 +30,22 @@ pub(crate) struct DockFit {
 
 impl DockFit {
     pub(crate) fn new(apps: usize, minimized: usize, display_width: Option<f32>) -> Self {
-        Self::styled(apps, minimized, display_width, StyleSettings::default().resolve(true))
+        Self::styled(
+            apps,
+            minimized,
+            display_width,
+            StyleSettings::default().resolve(true),
+            TextSize::DEFAULT,
+        )
     }
 
-    fn styled(apps: usize, minimized: usize, display_width: Option<f32>, style: SurfaceStyle) -> Self {
+    fn styled(apps: usize, minimized: usize, display_width: Option<f32>, style: SurfaceStyle, text: TextSize) -> Self {
         let shelf = shelf_slot_count(minimized);
         let gap = f32::from(style.gap);
         let count_width = minimized
             .saturating_sub(MAX_SHELF_ICONS)
             .checked_ilog10()
-            .map_or(0., |digits| MIN_SLOT_WIDTH + 8. * digits as f32);
+            .map_or(0., |digits| text.grow(MIN_SLOT_WIDTH + 8. * digits as f32));
         let mut fit = Self {
             apps,
             shelf,
@@ -81,6 +90,7 @@ impl DockFit {
             shelf.len(),
             display_width,
             model.visuals().resolve(true),
+            model.palette().text_size(),
         );
         fit.first = model.dock_first.min(fit.last());
         if let Some(target) = reveal

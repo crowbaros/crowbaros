@@ -486,7 +486,7 @@ fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx
             let Screen::Edit(e) = &view.read(cx).screen else {
                 panic!("not editing")
             };
-            let viewport = e.viewport(canvas(super::super::input::window_size(w)));
+            let viewport = e.viewport(canvas(super::super::input::window_size(w), Default::default()));
             assert!(viewport.contains(super::Pt::from_xy(position.x.into(), position.y.into())));
             assert!(
                 e.picture().layers.is_empty() && e.label.is_none() && !e.dragging(),
@@ -602,48 +602,59 @@ fn the_capture_and_crop_edges_survive_matching_picture_colors(cx: &mut TestAppCo
 
 #[test]
 fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
-    use crowbar_theme::typography::{Font, Size, Weight};
+    use crowbar_theme::typography::{Font, TextSize, Weight};
     use gpui::{Role, TestDispatcher, TextRun};
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     app.update(crowbar_ui::load_fonts);
     let model = test_model(LauncherClient::default(), &mut app);
-    let face = model.update(&mut app, |m, _| {
-        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-        catalog.active.typography.locked.interface = Some(Font {
-            weight: Weight::Bold,
-            size: Size::Large,
-            ..Default::default()
-        });
-        m.themes = Some(catalog);
-        m.palette().interface
-    });
-    let mut win = show(&model, &mut app);
-    assert_eq!((face.weight, face.size), (Weight::Bold, Size::Large));
-    for width in [213., 209.] {
-        resize(&mut win, width, 133.);
-        for _ in 0..4 {
-            let tree = crowbar_ui::assert_window_tree(&mut win);
-            let guide = tree
-                .controls
-                .iter()
-                .find(|c| c.role == Role::Status && c.name.contains("Save + copy"))
-                .unwrap();
-            let area = guide.bounds.unwrap();
-            win.update(|w, _| {
-                let run = TextRun {
-                    font: face.font(),
-                    len: guide.name.len(),
-                    ..Default::default()
-                };
-                let line = w
-                    .text_system()
-                    .shape_line(guide.name.clone().into(), px(12.), &[run], None);
-                let needed = f64::from(f32::from(line.width()) * w.scale_factor());
-                assert!(area.width() >= needed, "{} needs {needed}, has {area:?}", guide.name);
+    let text_size = |pixels, app: &mut TestAppContext| {
+        model.update(app, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.typography.locked.interface = Some(Font {
+                weight: Weight::Bold,
+                ..Default::default()
             });
-            win.simulate_keystrokes("tab");
-            win.run_until_parked();
+            catalog.active.text_size = TextSize::new(pixels).unwrap();
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+            m.palette().interface
+        })
+    };
+    text_size(13, &mut app);
+    let mut win = show(&model, &mut app);
+    for pixels in [11, 13, 20] {
+        let face = text_size(pixels, &mut app);
+        assert_eq!((face.weight, face.text_size.px()), (Weight::Bold, pixels));
+        for width in [213., 209.] {
+            resize(&mut win, width, 133.);
+            for _ in 0..4 {
+                let tree = crowbar_ui::assert_window_tree(&mut win);
+                let guide = tree
+                    .controls
+                    .iter()
+                    .find(|c| c.role == Role::Status && c.name.contains("Save + copy"))
+                    .unwrap();
+                let area = guide.bounds.unwrap();
+                win.update(|w, _| {
+                    let run = TextRun {
+                        font: face.font(),
+                        len: guide.name.len(),
+                        ..Default::default()
+                    };
+                    let line = w
+                        .text_system()
+                        .shape_line(guide.name.clone().into(), face.px(12.), &[run], None);
+                    let needed = f64::from(f32::from(line.width()) * w.scale_factor());
+                    assert!(
+                        area.width() >= needed,
+                        "{pixels}: {} needs {needed}, has {area:?}",
+                        guide.name
+                    );
+                });
+                win.simulate_keystrokes("tab");
+                win.run_until_parked();
+            }
         }
     }
     win.simulate_keystrokes("escape");
@@ -687,5 +698,73 @@ fn asking_from_the_picker_or_editor_previews_only_the_selection_and_waits_for_co
         quote.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
         assert!(cx.read_from_clipboard().is_none());
+    }
+}
+
+#[test]
+fn the_picker_tools_grow_and_keep_their_labels_at_every_text_size() {
+    use crate::ui::text_sizes;
+    use gpui::{Font, TestDispatcher};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    let mut win = show(&model, &mut cx);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut win);
+            let text = p.text_size();
+            resize(&mut win, width, height);
+            let boxes = [
+                "Capture mode",
+                "Edit before saving",
+                "Ask Agent",
+                "Shortcuts",
+                "Cancel",
+                "Region aspect ratio",
+            ]
+            .map(|name| inside(&mut win, name));
+            for (i, a) in boxes.iter().enumerate() {
+                for b in &boxes[i + 1..] {
+                    assert!(!a.intersects(b), "{pixels} at {width} × {height}: {a:?} {b:?}");
+                }
+            }
+            assert!(boxes[..5].windows(2).all(|pair| pair[0].right() <= pair[1].left()));
+            assert!(boxes[5].top() >= boxes[4].bottom());
+            let small = width < text.grow(380.) || height < text.grow(260.);
+            let row = p.grow(if small { 24. } else { 28. });
+            let size = p.interface.px(if small { 12. } else { 13. });
+            assert!(boxes.iter().all(|b| b.size.height == row), "{pixels}: {boxes:?}");
+            assert!(row >= text_sizes::line(size), "{pixels}: {row:?}");
+            if width >= text.grow(213.) {
+                let emphasis = Font {
+                    weight: p.interface.emphasis(),
+                    ..p.interface.font()
+                };
+                let ask = text_sizes::shaped(
+                    &mut win,
+                    if small { "Ask" } else { "Ask Agent" },
+                    emphasis.clone(),
+                    size,
+                );
+                assert!(
+                    f64::from(f32::from(boxes[2].size.width)) * scale >= ask,
+                    "{pixels}: {:?}",
+                    boxes[2]
+                );
+                let mode =
+                    text_sizes::shaped(&mut win, "Smart", emphasis, size) / scale + if small { 20. } else { 32. };
+                assert!(
+                    f64::from(f32::from(boxes[0].size.width)) >= mode,
+                    "{pixels} at {width} × {height}: Smart needs {mode} in {:?}",
+                    boxes[0]
+                );
+            }
+            rows.push(f64::from(f32::from(row)));
+        }
+        assert!(text_sizes::grows(&rows), "{rows:?}");
     }
 }

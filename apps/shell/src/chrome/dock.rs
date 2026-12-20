@@ -21,7 +21,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_HEIGHT, DOCK_LAYER_HEIGHT, layer_display_size},
+    ui::{DOCK_HEIGHT, DOCK_LABEL_LINE, dock_layer_height, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,8 +259,11 @@ impl Render for Dock {
         } else if self.drawn {
             cx.on_next_frame(window, |dock, window, _| dock.update_input_region(window));
         }
+        let height = dock_layer_height(p.text_size());
         let changed = (width - self.width).abs() > 0.5;
-        let needs_resize = changed || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
+        let layer = window.bounds().size;
+        let needs_resize =
+            changed || (width - f32::from(layer.width)).abs() >= 1. || (height - f32::from(layer.height)).abs() >= 1.;
         let tip = self.hovered.as_ref().and_then(|hover| {
             if m.active_popover.is_some() || cx.has_active_drag() || changed {
                 return None;
@@ -285,7 +288,7 @@ impl Render for Dock {
         } else if needs_resize {
             self.width = width;
             cx.defer_in(window, move |_, window, _| {
-                window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
+                window.resize(size(px(width), px(height)));
             });
         }
         match pulse_redraw_in(pulses.values().copied()) {
@@ -552,7 +555,8 @@ impl Render for Dock {
                         .child(
                             div()
                                 .id("dock-tip")
-                                .max_w((viewport.width - px(8.)).min(px(288.)))
+                                .debug_selector(|| "Dock label".into())
+                                .max_w((viewport.width - px(8.)).min(p.grow(288.)))
                                 .px(px(9.))
                                 .py(px(3.))
                                 .rounded(px(7.))
@@ -560,7 +564,7 @@ impl Render for Dock {
                                 .border_1()
                                 .border_color(rgb(p.line))
                                 .text_size(p.interface.px(12.))
-                                .line_height(px(16.))
+                                .line_height(p.interface.px(DOCK_LABEL_LINE))
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))

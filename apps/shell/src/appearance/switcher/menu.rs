@@ -4,6 +4,8 @@ use super::{Filter, SwitcherControl as Control, ThemeSwitcher};
 use crowbar_ui::{UiPalette, bind_activate, compact::signal};
 use gpui::{prelude::*, *};
 
+const ROW: f32 = 36.;
+
 pub(super) struct Item {
     pub(super) control: Control,
     title: &'static str,
@@ -76,8 +78,8 @@ pub(super) fn render(
 ) -> (Div, bool) {
     let height = f32::from(w.viewport_size().height);
     let compact = super::compact(w);
-    let grouped = compact && height < 240.;
-    let short = height < 164.;
+    let grouped = compact && height < f32::from(p.grow(240.));
+    let short = height < f32::from(p.grow(164.));
     let mut has_focus = view.menu_focus.is_focused(w);
     let menu = div()
         .id("theme-actions")
@@ -85,7 +87,7 @@ pub(super) fn render(
         .aria_label("Theme options")
         .occlude()
         .track_focus(&view.menu_focus)
-        .w(px(width.min(if grouped { 308. } else { 260. })))
+        .w(px(width.min(p.grow(if grouped { 308. } else { 260. }).into())))
         .max_h(px((height - 12.).max(36.)))
         .p(px(if short { 3. } else { 8. }))
         .border_1()
@@ -116,7 +118,9 @@ pub(super) fn render(
                 (Control::Filter(_), Control::Filter(_)) | (Control::Customize, Control::CreateTheme)
             )
     });
+    let mut lines = 0.;
     for (i, items) in rows.enumerate() {
+        lines += 1.;
         let mut row = div().flex().flex_none().when(i == 3 && !compact, |el| el.mt(px(6.)));
         for item in items {
             let control = item.control.clone();
@@ -161,8 +165,8 @@ pub(super) fn render(
                     _ => title,
                 };
                 option
-                    .h(px(if short { 23. } else { 28. }))
-                    .text_size(px(if short { 11.5 } else { 12.5 }))
+                    .h(p.grow(if short { 23. } else { 28. }))
+                    .text_size(p.interface.px(if short { 11.5 } else { 12.5 }))
                     .justify_center()
                     .when(matches!(control, Control::Filter(_)), |el| {
                         el.aria_toggled(selected.into())
@@ -177,14 +181,19 @@ pub(super) fn render(
                 option
                     .gap(px(8.))
                     .px(px(8.))
-                    .h(px(if compact { 27. } else { 36. }))
-                    .text_size(px(13.))
+                    .h(p.grow(if compact { 27. } else { ROW }))
+                    .text_size(p.interface.px(13.))
                     .child(div().w(px(14.)).flex().items_center().when(selected, |mark| {
                         mark.child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when(width >= 260., |el| {
-                        el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))
+                    .when(width >= f32::from(p.grow(260.)), |el| {
+                        el.child(
+                            div()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(item.shortcut),
+                        )
                     })
             };
             let weak = cx.weak_entity();
@@ -201,7 +210,11 @@ pub(super) fn render(
         .flex()
         .items_end()
         .justify_center()
-        .pb(px(if compact { 6. } else { (height - 256.).clamp(8., 292.) }))
+        .pb(px(if compact {
+            6.
+        } else {
+            (height - 256. - lines * (f32::from(p.grow(ROW)) - ROW)).clamp(8., 292.)
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, w, cx| {

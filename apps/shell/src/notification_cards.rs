@@ -62,7 +62,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(label.flex_none().max_w(px(74.)))
+            .child(label.flex_none().max_w(p.grow(74.)))
             .child(
                 div()
                     .debug_selector(|| format!("notification-text-{}", card.id))

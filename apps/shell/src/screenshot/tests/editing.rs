@@ -64,7 +64,7 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
             let Screen::Edit(editor) = &v.read(cx).screen else {
                 panic!("not editing")
             };
-            let view = editor.viewport(canvas(Pt::from_xy(width, height)));
+            let view = editor.viewport(canvas(Pt::from_xy(width, height), Default::default()));
             (view, editor.crop_handles(view))
         });
         assert!(view.size().y >= min_h, "{:?} on {width} × {height}", view.size());
@@ -496,7 +496,7 @@ fn holding_an_arrow_in_the_picker_does_not_pan_the_new_picture(cx: &mut TestAppC
             let Screen::Edit(e) = &v.screen else {
                 panic!("not editing")
             };
-            e.viewport(canvas(Pt::from_xy(800., 600.))).origin
+            e.viewport(canvas(Pt::from_xy(800., 600.), Default::default())).origin
         })
     };
     let at = origin(cx);
@@ -573,7 +573,7 @@ fn keyboard_zoom_keeps_the_middle_of_the_canvas_still(cx: &mut TestAppContext) {
                 let Screen::Edit(e) = &v.screen else {
                     panic!("not editing")
                 };
-                e.viewport(canvas(Pt::from_xy(width, height)))
+                e.viewport(canvas(Pt::from_xy(width, height), Default::default()))
                     .screen(Pt::from_xy(600., 450.))
             })
         };
@@ -711,4 +711,81 @@ fn a_compact_tool_hint_fits_the_desktop() {
             .1;
         assert!(tip.origin.x.0 >= 0. && tip.right().0 <= 213. * scale, "{tip:?}");
     });
+}
+
+#[test]
+fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
+    use crate::{screenshot::editor::EditorLayout, ui::text_sizes};
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut win = open(&mut cx);
+    let model = win.update(|w, cx| w.root::<Overlay>().unwrap().unwrap().read(cx).model.clone());
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut win);
+            let text = p.text_size();
+            fit(&mut win, width, height);
+            let layout = EditorLayout::new(Pt::from_xy(width, height), text);
+            let mut buttons = vec!["Drawing tools", "Color and size", "Undo", "Redo"];
+            if layout.single {
+                buttons.push("Finish");
+            } else {
+                buttons.extend([
+                    "Fit to screen",
+                    "Shortcuts",
+                    "Cancel",
+                    "Ask Agent",
+                    "Save",
+                    "Copy",
+                    "Copy and save",
+                ]);
+            }
+            separate(&mut win, &buttons);
+            for name in &buttons {
+                assert_eq!(bounds(&mut win, name).size.height, px(layout.row), "{pixels}: {name}");
+            }
+            let size = p.interface.px(if layout.single { 12. } else { 13. });
+            assert!(px(layout.row) >= text_sizes::line(size), "{pixels}: {}", layout.row);
+            let view = win.update(|w, cx| {
+                let v = w.root::<Overlay>().unwrap().unwrap();
+                let Screen::Edit(editor) = &v.read(cx).screen else {
+                    panic!("not editing")
+                };
+                editor.viewport(canvas(Pt::from_xy(width, height), text))
+            });
+            let (top, bottom) = (px(view.origin.y), px(view.origin.y + view.size().y));
+            let last = bounds(&mut win, buttons[buttons.len() - 1]);
+            assert!(
+                bottom <= last.top(),
+                "{pixels} at {width} × {height}: {view:?} under {last:?}",
+                view = view.size()
+            );
+            if !layout.single {
+                assert!(
+                    top >= bounds(&mut win, "Drawing tools").bottom(),
+                    "{pixels} at {width} × {height}"
+                );
+            }
+            if width >= text.grow(213.) {
+                let emphasis = Font {
+                    weight: p.interface.emphasis(),
+                    ..p.interface.font()
+                };
+                let label = if layout.single { "Finish" } else { "Cancel" };
+                let needed = text_sizes::shaped(&mut win, label, emphasis, size);
+                let has = f64::from(f32::from(bounds(&mut win, label).size.width)) * scale;
+                assert!(
+                    has >= needed,
+                    "{pixels} at {width} × {height}: {label} needs {needed}, has {has}"
+                );
+            }
+            rows.push(f64::from(layout.row));
+        }
+        assert!(text_sizes::grows(&rows), "{rows:?}");
+    }
 }
