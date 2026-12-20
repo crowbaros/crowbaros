@@ -594,7 +594,9 @@ screen to the left, right, above or below the named screen.
 change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
 On the scale control, **Left** and **Right** step down and up. **Home** sets
 100% and **End** sets 300%. The logical size shows how much space the
-desktop has at that scale.
+desktop has at that scale. If the desktop shrinks too far for the window,
+Settings maximizes to keep the controls in reach. On the smallest
+displays, use **Full screen** or **F11** to see the page.
 
 **Resolution** lists each size once, largest first. Where the shapes
 differ, short aspect ratios help you choose. Changing size selects its

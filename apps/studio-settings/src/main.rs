@@ -64,6 +64,7 @@ actions!(
 pub(crate) struct Settings {
     root: FocusHandle,
     navigation: Navigation,
+    display_size: Option<gpui::Size<gpui::Pixels>>,
     window_controls_focus: WindowControlFocus,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     reload_focus: FocusHandle,
@@ -83,6 +84,8 @@ pub(crate) struct Settings {
 impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
+        cx.observe_window_bounds(window, Self::fit_display).detach();
+        cx.observe_window_display(window, Self::fit_display).detach();
         let handle = window.window_handle();
         cx.observe_keystrokes(move |this, event, w, _| {
             if event.action.is_some() && w.window_handle() == handle {
@@ -148,6 +151,7 @@ impl Settings {
         Self {
             root: cx.focus_handle(),
             navigation: Navigation::new(cx),
+            display_size: display_size(window, cx),
             window_controls_focus: WindowControlFocus::new(cx),
             sidebar_focus: std::array::from_fn(|_| tab_focus(cx)),
             reload_focus: tab_focus(cx),
@@ -340,6 +344,17 @@ impl Settings {
 }
 
 impl Settings {
+    fn fit_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(size) = display_size(window, cx) else { return };
+        let previous = self.display_size.replace(size);
+        if self.page == PageId::Displays {
+            self.navigation.reveal |= !self.navigation.browsing;
+            if previous.is_some_and(|old| maximize_on_shrink(window.window_bounds(), old, size)) {
+                window.zoom_window();
+            }
+        }
+    }
+
     fn window_frame(
         &self,
         layout: Layout,
@@ -531,6 +546,11 @@ impl Render for Settings {
             return frame.child(self.confirm_compact(p, window, cx));
         }
         if layout == Layout::SingleRow {
+            if self.page == PageId::Displays
+                && let Some(prompt) = self.pages.displays.single_row_confirmation(p, window, cx)
+            {
+                return frame.child(prompt);
+            }
             return frame.child(self.frame_top(p, window, cx));
         }
         if self.navigation.panel == Some(Panel::Error)
@@ -944,6 +964,25 @@ fn bind_settings_keys(cx: &mut App) {
     ]);
 }
 
+fn display_size(window: &Window, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
+    let display = window.display(cx)?;
+    Some(display.physical_size().map_or_else(
+        || display.visible_bounds().size,
+        |size| size.to_pixels(window.scale_factor()),
+    ))
+}
+
+fn fits_display(window: gpui::Size<gpui::Pixels>, display: gpui::Size<gpui::Pixels>) -> bool {
+    display.width >= window.width + px(96.) && display.height >= window.height + px(128.)
+}
+
+fn maximize_on_shrink(window: WindowBounds, before: gpui::Size<gpui::Pixels>, after: gpui::Size<gpui::Pixels>) -> bool {
+    let WindowBounds::Windowed(bounds) = window else {
+        return false;
+    };
+    (after.width < before.width || after.height < before.height) && !fits_display(bounds.size, after)
+}
+
 fn opening_bounds(
     bounds: Bounds<gpui::Pixels>,
     primary: Option<gpui::Size<gpui::Pixels>>,
@@ -954,9 +993,7 @@ fn opening_bounds(
         _ => None,
     });
     match screen {
-        Some(size) if size.width < bounds.size.width + px(96.) || size.height < bounds.size.height + px(128.) => {
-            WindowBounds::Maximized(bounds)
-        }
+        Some(size) if !fits_display(bounds.size, size) => WindowBounds::Maximized(bounds),
         _ => WindowBounds::Windowed(bounds),
     }
 }

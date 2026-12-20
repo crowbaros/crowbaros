@@ -884,6 +884,77 @@ impl DisplaysPage {
         .detach();
     }
 
+    fn mode_actions(&self, enabled: bool, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(device_button(
+                PageAction {
+                    id: "display-mode-keep".into(),
+                    focus: &self.keep_focus,
+                    label: "Keep".into(),
+                    p,
+                    primary: true,
+                    enabled,
+                },
+                window,
+                cx,
+                |this, _, cx| this.pages.displays.keep_mode(cx),
+            ))
+            .child(device_button(
+                PageAction {
+                    id: "display-mode-revert".into(),
+                    focus: &self.revert_focus,
+                    label: "Revert".into(),
+                    p,
+                    primary: false,
+                    enabled,
+                },
+                window,
+                cx,
+                |this, _, cx| this.pages.displays.revert_mode(cx),
+            ))
+    }
+
+    pub(crate) fn single_row_confirmation(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Option<Div> {
+        let seconds = self.state.mode_confirm.as_ref()?.seconds_left;
+        if std::mem::take(&mut self.focus_revert_pending)
+            || !(self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window))
+        {
+            self.focus_revert(window, cx);
+        }
+        let (label, status) = if seconds > 0 {
+            (format!("{seconds}s"), format!("Reverting in {seconds}s"))
+        } else {
+            ("Failed".into(), "Revert failed".into())
+        };
+        Some(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .px(px(5.))
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .id("display-mode-confirm")
+                        .role(Role::Status)
+                        .aria_label(status)
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
+                        .flex_1()
+                        .child(label),
+                )
+                .child(self.mode_actions(!self.state.async_state.is_in_flight(), p, window, cx)),
+        )
+    }
+
     fn mode_confirm_card(
         &self,
         confirm: &PendingModeConfirm,
@@ -925,38 +996,7 @@ impl DisplaysPage {
                     .font_weight(p.interface.emphasis())
                     .child(message),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(device_button(
-                        PageAction {
-                            id: "display-mode-keep".into(),
-                            focus: &self.keep_focus,
-                            label: "Keep".into(),
-                            p,
-                            primary: true,
-                            enabled,
-                        },
-                        window,
-                        cx,
-                        |this, _, cx| this.pages.displays.keep_mode(cx),
-                    ))
-                    .child(device_button(
-                        PageAction {
-                            id: "display-mode-revert".into(),
-                            focus: &self.revert_focus,
-                            label: "Revert".into(),
-                            p,
-                            primary: false,
-                            enabled,
-                        },
-                        window,
-                        cx,
-                        |this, _, cx| this.pages.displays.revert_mode(cx),
-                    )),
-            );
+            .child(self.mode_actions(enabled, p, window, cx));
         reveal_group(
             card,
             self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window),

@@ -257,6 +257,39 @@ fn resolution_chooses_the_fastest_exact_mode_and_refresh_lists_only_the_selected
 }
 
 #[gpui::test]
+fn mode_confirmation_keeps_revert_in_reach_when_the_desktop_shrinks_to_one_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let monitors = backends.fulcrum.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    for keep in [false, true] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Button, "Resolution: 1920×1080");
+        click_control(cx, Role::RadioButton, "Resolution: 2560×1440");
+        resize(cx, 209., 27.);
+        focused(cx, Role::Button, "Revert");
+        visible(cx, Role::Button, "Keep");
+        visible(cx, Role::Status, "Reverting in 15s");
+        if keep {
+            keypress(cx, "shift-tab");
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            focused(cx, Role::Button, "Keep");
+            visible(cx, Role::Status, "Reverting in 14s");
+        }
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Full screen");
+        assert_eq!(
+            monitors.fetch_outputs().unwrap()[0].width,
+            if keep { 2560 } else { 1920 }
+        );
+    }
+}
+
+#[gpui::test]
 fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);

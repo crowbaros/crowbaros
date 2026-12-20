@@ -631,6 +631,25 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn only_a_floating_window_that_no_longer_fits_maximizes_on_display_shrink() {
+        let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(980.), px(720.)));
+        let floating = gpui::WindowBounds::Windowed(bounds);
+        let wide = size(px(1280.), px(960.));
+        let small = size(px(427.), px(320.));
+        assert!(crate::maximize_on_shrink(floating, wide, small));
+        assert!(crate::maximize_on_shrink(floating, wide, size(px(1280.), px(720.))));
+        assert!(!crate::maximize_on_shrink(floating, wide, size(px(1219.), px(914.))));
+        assert!(!crate::maximize_on_shrink(floating, small, small));
+        assert!(!crate::maximize_on_shrink(floating, small, wide));
+        for window in [
+            gpui::WindowBounds::Fullscreen(bounds),
+            gpui::WindowBounds::Maximized(bounds),
+        ] {
+            assert!(!crate::maximize_on_shrink(window, wide, small));
+        }
+    }
+
     #[gpui::test]
     fn the_gallery_and_all_switches_fit_above_save_on_a_short_display(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
