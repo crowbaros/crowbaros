@@ -509,8 +509,10 @@ impl Launcher {
                 d.child(hint(more, tip.into(), p))
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if page.can_select(this, cx) && this.selected != i {
-                    this.confirming = None;
+                if page.can_select(this, cx) && (this.selected != i || !this.navigated) {
+                    if this.selected != i {
+                        this.confirming = None;
+                    }
                     this.navigated = true;
                     this.selected = i;
                     cx.notify();

@@ -101,6 +101,54 @@ fn launcher_browses_themes_debounces_arrows_and_keeps_only_a_visible_receipt(cx:
 }
 
 #[gpui::test]
+fn typing_never_starts_a_desktop_preview_until_a_theme_is_chosen(cx: &mut TestAppContext) {
+    for (browse, query) in [
+        (false, "nullkeel light"),
+        (false, "switch to light"),
+        (false, "nord"),
+        (true, "light"),
+        (true, "nord"),
+    ] {
+        let mut ui = open(Reply::Ready, cx);
+        if browse {
+            search(&mut ui, "themes");
+            ui.keys("enter");
+        }
+        for character in query.chars() {
+            search(&mut ui, &character.to_string());
+            ui.window.executor().advance_clock(std::time::Duration::from_secs(1));
+            ui.window.run_until_parked();
+        }
+        assert!(ui.trials().is_empty(), "{query}");
+        let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(tree.find(Role::Status, "Enter preview").is_some(), "{query}");
+        ui.keys(if browse { "escape escape" } else { "escape" });
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()), "{query}");
+    }
+
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "themes");
+    ui.keys("enter");
+    search(&mut ui, "light");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    let at = tree
+        .find(Role::ListBoxOption, "Nullkeel Light")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    ui.window.simulate_mouse_move(at, None, Default::default());
+    ui.window.run_until_parked();
+    ui.window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.window.run_until_parked();
+    show_light(&mut ui, cx);
+    ui.keys("escape");
+    assert_reverted(&ui, cx);
+}
+
+#[gpui::test]
 fn launcher_tab_scopes_search_and_empty_backspace_releases_the_trial(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Ready, cx);
     search(&mut ui, "palette");
@@ -239,6 +287,8 @@ fn launcher_dismissal_cancels_both_the_debounce_and_an_unanswered_trial(cx: &mut
     cx.update(|cx| launcher::toggle(ui.model.clone(), cx));
     cx.run_until_parked();
     search(&mut ui, "nullkeel light");
+    ui.window.simulate_keystrokes("enter");
+    ui.window.run_until_parked();
     let start = ui.window.update(|w, cx| {
         w.root::<launcher::Launcher>()
             .unwrap()
