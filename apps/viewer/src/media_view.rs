@@ -1722,13 +1722,33 @@ pub(crate) mod tests {
         check(win, "enter", |media| {
             media.title.ends_with("wav") && !media.latest.state.paused
         });
-        check(win, "alt-right", |media| media.title.ends_with("wav"));
+        win.simulate_keystrokes("alt-right");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            win.run_until_parked();
+            if win.update(|_, cx| !viewer.read(cx).busy) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         win.update(|_, cx| {
             let s = viewer.read(cx);
             assert!(s.grid.visible && s.status.contains("Could not open this file"));
+            assert!(s.document.is_none() && s.path.is_none());
         });
-        check(win, "escape alt-left", |media| media.title.ends_with("mp4"));
-        check(win, "space", |media| media.latest.state.paused);
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap() != "unix:path=/nonexistent" {
+            let bus = zbus::blocking::Connection::session().unwrap();
+            let observer = zbus::blocking::fdo::DBusProxy::new(&bus).unwrap();
+            let name = "org.mpris.MediaPlayer2.crowbaros_viewer";
+            while observer.name_has_owner(name.try_into().unwrap()).unwrap() {
+                assert!(Instant::now() < deadline, "the closed track still owns MPRIS");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        check(win, "home enter", |media| {
+            media.title.ends_with("mp4") && media.latest.state.paused
+        });
         check(win, "end", |media| {
             media.title == "movie.mkv" && media.latest.state.subtitle == Some(2)
         });
