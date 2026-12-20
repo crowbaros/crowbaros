@@ -348,12 +348,15 @@ impl Original {
             let selection = native
                 .or_else(|| project(picture.crop, picture.source.dimensions(), self.dimensions()))
                 .ok_or(LIMIT)?;
-            if !matches!(&self.source.reader, Reader::Page { .. }) {
-                let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
-                return self.region(selection, target, cancelled).map(Arc::new);
-            }
-            if selection == super::full(self.dimensions()) {
-                return picture.render().map_err(|e| e.to_string());
+            let whole = selection == super::full(self.dimensions());
+            match &self.source.reader {
+                Reader::Page { .. } if whole => return picture.render().map_err(|e| e.to_string()),
+                Reader::Page { .. } => {}
+                Reader::Picture { .. } if !whole => {}
+                _ => {
+                    let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
+                    return self.region(selection, target, cancelled).map(Arc::new);
+                }
             }
         }
         self.source.check(cancelled)?;

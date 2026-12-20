@@ -259,7 +259,7 @@ mod tests {
         let held = Raster::photo(&source, 0, 1).unwrap();
         let winner = Photo::Winner(&held).normalized(&Arc::default()).unwrap();
         assert_eq!(winner.dimensions(), (info.width, info.height));
-        assert!(winner.as_raw() == &pixels);
+        assert!(winner.as_raw() == pixels);
         assert!(Photo::Winner(&held).normalized(&Arc::new(true.into())).is_err());
     }
 

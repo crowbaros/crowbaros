@@ -683,6 +683,38 @@ fn quote_flattens_a_marked_native_crop_before_resizing_it() {
 }
 
 #[test]
+fn an_unmarked_crop_uses_the_same_transparent_pixel_reduction_as_shared_quote() {
+    let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    let source = RgbaImage::from_fn(4096, 16, |x, y| match (x + y) % 3 {
+        0 => image::Rgba([255, 0, 0, 0]),
+        1 => image::Rgba([0, 255, 0, 135]),
+        _ => image::Rgba([0, 0, 255, 255]),
+    });
+    source.save(file.path()).unwrap();
+    file.as_file().set_len(9 << 20).unwrap();
+    let image = image_document::load_image(file.path()).unwrap();
+    for turns in 0..4 {
+        let mut output = Raster::photo(&image, 0, turns).unwrap().output().unwrap();
+        let preview = output.picture.source.dimensions();
+        let crop = PixelRect {
+            x: 1,
+            y: 1,
+            width: preview.0 - 2,
+            height: preview.1 - 2,
+        };
+        output.picture.crop = crop;
+        let mut oriented = source.clone();
+        for _ in 0..turns {
+            oriented = image::imageops::rotate90(&oriented);
+        }
+        let rect = large_image::project(crop, preview, oriented.dimensions()).unwrap();
+        let exact = image::imageops::crop_imm(&oriented, rect.x, rect.y, rect.width, rect.height).to_image();
+        let actual = output.attachment("Crop", &Arc::default()).unwrap();
+        assert!(actual == quote::png(&exact, "Crop").unwrap(), "rotation {turns}");
+    }
+}
+
+#[test]
 fn redactions_crossing_streamed_bands_match_the_native_copy_and_the_quote() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("poster.png");
