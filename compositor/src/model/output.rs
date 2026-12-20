@@ -64,7 +64,7 @@ pub struct Output {
     pub(crate) scale_explicit: bool,
     pub(crate) mode_unconfirmed: bool,
     pub(crate) trial: Option<ModeTrial>,
-    pub(crate) modeset_retry: Option<TimerId>,
+    pub(crate) frame_retry: Option<TimerId>,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,
     pub global: u32,

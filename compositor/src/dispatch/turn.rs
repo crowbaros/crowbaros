@@ -90,7 +90,7 @@ impl State {
                 TimerKey::YoloDeadline => self.yolo_deadline_timer(),
                 TimerKey::LayoutSave => self.layout_save_timer_expired(),
                 TimerKey::OutputTrial(number) => self.output_trial_expired(number),
-                TimerKey::RetryModeset(number) => self.retry_modeset(number),
+                TimerKey::RetryFrame(number) => self.retry_frame(number),
             }
         }
         self.pointer_follows_scene();

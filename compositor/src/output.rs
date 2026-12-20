@@ -63,7 +63,7 @@ impl State {
             scale_explicit: false,
             mode_unconfirmed: false,
             trial: None,
-            modeset_retry: None,
+            frame_retry: None,
             scale: 1,
             global,
             redraw: crate::model::redraw::Redraw::Idle,
@@ -108,7 +108,7 @@ impl State {
             self.cancel_timer(timer);
         }
         let output = self.outputs.remove(index);
-        if let Some(retry) = output.modeset_retry {
+        if let Some(retry) = output.frame_retry {
             self.cancel_timer(retry);
         }
         self.clear_output_redraw(number);
@@ -196,7 +196,7 @@ impl State {
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
     pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32), requested_scale: Option<u32>) {
-        self.clear_modeset_retry(number);
+        self.clear_frame_retry(number);
         let scale = requested_scale.or_else(|| {
             self.outputs
                 .iter()
@@ -271,19 +271,39 @@ impl State {
         }
     }
 
-    fn clear_modeset_retry(&mut self, number: u64) {
+    pub(crate) fn schedule_frame_retry(&mut self, number: u64) {
+        if let Some(index) = self
+            .outputs
+            .iter()
+            .position(|output| output.number == number && output.frame_retry.is_none())
+        {
+            let at = Instant::now() + Duration::from_millis(100);
+            self.outputs[index].frame_retry = Some(self.set_timer(at, TimerKey::RetryFrame(number)));
+        }
+    }
+
+    pub(crate) fn retry_frame(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter().find(|output| output.number == number)
+            && output.frame_retry.is_some_and(|timer| !self.timer_is_set(timer))
+            && output.trial.as_ref().is_none_or(|trial| !trial.reverting())
+        {
+            self.queue_redraw(number);
+        }
+    }
+
+    fn clear_frame_retry(&mut self, number: u64) {
         if let Some(retry) = self
             .outputs
             .iter_mut()
             .find(|output| output.number == number)
-            .and_then(|output| output.modeset_retry.take())
+            .and_then(|output| output.frame_retry.take())
         {
             self.cancel_timer(retry);
         }
     }
 
     pub(crate) fn output_mode_shown(&mut self, number: u64) {
-        self.clear_modeset_retry(number);
+        self.clear_frame_retry(number);
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(trial) = &output.trial
             && trial.reverting()

@@ -234,16 +234,6 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn retry_modeset(&mut self, number: u64) {
-        if let Some(output) = self.outputs.iter().find(|o| o.number == number)
-            && output.modeset_retry.is_some_and(|timer| !self.timer_is_set(timer))
-            && output.trial.is_none()
-            && self.backend.as_ref().is_some_and(|backend| !backend.mode_ready(number))
-        {
-            self.queue_redraw(number);
-        }
-    }
-
     pub(crate) fn recover_failed_modeset(
         &mut self,
         number: u64,
@@ -251,10 +241,9 @@ impl State {
         attempt: Option<TimerId>,
         fallbacks: &[(i32, i32, i32)],
     ) {
-        let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
+        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
             return;
         };
-        let output = &self.outputs[index];
         if output.mode() != failed
             || output.trial.as_ref().map(|trial| trial.timer) != attempt
             || self.backend.as_ref().is_none_or(|backend| backend.mode_ready(number))
@@ -272,10 +261,7 @@ impl State {
             return;
         }
         if fallbacks.is_empty() {
-            if output.modeset_retry.is_none() {
-                let at = Instant::now() + Duration::from_millis(100);
-                self.outputs[index].modeset_retry = Some(self.set_timer(at, TimerKey::RetryModeset(number)));
-            }
+            self.schedule_frame_retry(number);
             return;
         }
         self.preserve_saved_mode(number);

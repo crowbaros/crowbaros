@@ -498,6 +498,39 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_fence_commit_redraws_once_even_without_new_damage() {
+        let mut state = State::new().unwrap();
+        let number = state.add_output("TEST-1", (800, 600), 60_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].redraw, Redraw::Waiting { again: false });
+        state.frame_cancelled(number);
+        state.schedule_frame_retry(number);
+        let timer = state.outputs()[0].frame_retry.unwrap();
+        assert!(state.timer_is_set(timer));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.cancel_timer(timer);
+        state.retry_frame(number);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+        state.frame_cancelled(number);
+        state.schedule_frame_retry(number);
+        assert_eq!(state.outputs()[0].frame_retry, Some(timer));
+        assert!(!state.timer_is_set(timer));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.queue_redraw(number);
+        state.run_due_draws();
+        state.output_mode_shown(number);
+        state.frame_shown(number);
+        assert!(state.outputs()[0].frame_retry.is_none());
+        state.schedule_frame_retry(number);
+        let next = state.outputs()[0].frame_retry.unwrap();
+        assert!(state.timer_is_set(next));
+        state.remove_output(number);
+        assert!(!state.timer_is_set(next));
+    }
+
+    #[test]
     fn frame_cancelled_and_mode_change_promote_scheduled_redraw_to_queued() {
         let mut state = State::new().unwrap();
         let output = state.add_output("TEST-1", (800, 600), 10_000);

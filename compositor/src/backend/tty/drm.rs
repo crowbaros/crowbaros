@@ -706,7 +706,7 @@ enum CommitRecovery {
     WaitForSession,
     RecoverMode,
     DrawCursor,
-    WaitForRedraw,
+    RetryFrame,
 }
 
 fn commit_recovery(
@@ -724,7 +724,7 @@ fn commit_recovery(
         *cursor = CursorState::Disabling;
         CommitRecovery::DrawCursor
     } else {
-        CommitRecovery::WaitForRedraw
+        CommitRecovery::RetryFrame
     }
 }
 
@@ -750,7 +750,12 @@ impl Monitor {
         let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| !trial.reverting());
         let cursor = self.cursor.as_mut().map(|cursor| &mut cursor.state);
         match commit_recovery(error.kind(), self.needs_modeset, can_switch, cursor) {
-            CommitRecovery::WaitForSession | CommitRecovery::WaitForRedraw => {}
+            CommitRecovery::WaitForSession => {}
+            CommitRecovery::RetryFrame => {
+                state
+                    .remote()
+                    .send(Box::new(move |state| state.schedule_frame_retry(output)));
+            }
             CommitRecovery::RecoverMode => {
                 let attempt = trial.map(|trial| trial.timer);
                 let failed = mode_triple(&self.mode);
@@ -836,7 +841,7 @@ mod tests {
                         assert_eq!(action, CommitRecovery::DrawCursor);
                         assert!(matches!(state, CursorState::Disabling));
                     } else {
-                        assert_eq!(action, CommitRecovery::WaitForRedraw);
+                        assert_eq!(action, CommitRecovery::RetryFrame);
                     }
                 }
             }
@@ -865,7 +870,7 @@ mod tests {
             );
             assert_eq!(
                 commit_recovery(refused, false, false, Some(&mut cursor)),
-                CommitRecovery::WaitForRedraw
+                CommitRecovery::RetryFrame
             );
             assert!(matches!(cursor, CursorState::Disabling));
             cursor.committed(None);

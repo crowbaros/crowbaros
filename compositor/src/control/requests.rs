@@ -1167,28 +1167,28 @@ mod tests {
         let current = state.outputs()[0].mode();
         state.turn(Some(Duration::ZERO)).unwrap();
         state.recover_failed_modeset(number, current, None, &[]);
-        let retry = state.outputs()[0].modeset_retry.unwrap();
+        let retry = state.outputs()[0].frame_retry.unwrap();
         assert!(state.timer_is_set(retry));
-        state.retry_modeset(number);
+        state.retry_frame(number);
         assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
         state.recover_failed_modeset(number, current, None, &[]);
-        assert_eq!(state.outputs()[0].modeset_retry, Some(retry));
+        assert_eq!(state.outputs()[0].frame_retry, Some(retry));
         state.cancel_timer(retry);
-        state.retry_modeset(number);
+        state.retry_frame(number);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
         state.turn(Some(Duration::ZERO)).unwrap();
         state.recover_failed_modeset(number, current, None, &[]);
-        assert_eq!(state.outputs()[0].modeset_retry, Some(retry));
+        assert_eq!(state.outputs()[0].frame_retry, Some(retry));
         assert!(!state.timer_is_set(retry));
         assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
         state.output_mode_shown(number);
-        assert!(state.outputs()[0].modeset_retry.is_none());
+        assert!(state.outputs()[0].frame_retry.is_none());
         state.recover_failed_modeset(number, current, None, &[]);
-        let next = state.outputs()[0].modeset_retry.unwrap();
+        let next = state.outputs()[0].frame_retry.unwrap();
         assert!(state.timer_is_set(next));
         state.set_output_mode(number, (1920, 1080, 59_951), None);
         assert!(!state.timer_is_set(next));
-        assert!(state.outputs()[0].modeset_retry.is_none());
+        assert!(state.outputs()[0].frame_retry.is_none());
     }
 
     #[test]
