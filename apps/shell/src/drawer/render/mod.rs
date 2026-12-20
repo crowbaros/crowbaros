@@ -426,8 +426,8 @@ impl Render for AgentSurface {
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
             focus.show_choices(visible, window);
         }
-        let compact_decision = chrome::short_display(window) && decision.is_some_and(|ask| !ask.collapsed);
-        let bottom_padding = if compact_decision {
+        let compact_thread = in_thread && chrome::short_display(window);
+        let bottom_padding = if compact_thread {
             4.
         } else if self.picker_open {
             8.
@@ -959,7 +959,7 @@ impl Render for AgentSurface {
                     .when(fade_top, |area| {
                         area.child(
                             top_fade(p)
-                                .when(compact_decision, |fade| fade.h(px(4.)))
+                                .when(compact_thread, |fade| fade.h(px(4.)))
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
                     })

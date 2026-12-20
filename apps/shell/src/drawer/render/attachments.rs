@@ -7,7 +7,7 @@ use super::{
 };
 use crowbar_protocol::lever::TurnDelegate;
 
-fn has_material(controller: &AgentRenderSnapshot) -> bool {
+pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
     !controller.staged_images.is_empty()
         || !controller.staged_documents.is_empty()
         || controller.staged_delegate.is_some()

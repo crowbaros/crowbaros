@@ -1623,10 +1623,11 @@ historical behavior evidence, not a current Fedora workflow.
   thread. Waiting requests take precedence over working threads; working
   takes precedence when another thread finishes. Stop also withdraws requests
   that remain after a turn ends, before the thread can be deleted.
-- Streamed answers follow the bottom only while the person is already near it.
-  Scrolled up, the thread holds its place and shows **Newest**, which goes
-  back to its newest line. What an act gave shows its first lines, and all
-  of it when asked. On-demand `desktop_context` MCP calls show as readable
+- At the end of a thread, the drawer follows the answer as it arrives and
+  keeps following when the draft grows or a quote or file joins it. Scroll
+  up to keep reading the same passage. **Jump to live reply** or **Jump
+  to latest** returns to the end. What an act gave shows its first lines,
+  and all of it when asked. On-demand `desktop_context` MCP calls show as readable
   acts in the work list. A turn
   with more than eight acts shows its newest six, and the earlier ones when
   asked. An act on a file keeps the file's name where its path is too long for

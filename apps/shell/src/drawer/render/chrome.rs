@@ -2361,6 +2361,9 @@ impl AgentSurface {
         let short = available < px(560.);
         let ask = self.docked_ask(controller);
         let tight = available < px(448.) && ask.is_some_and(|a| !a.collapsed);
+        let compact = tight || short_display(window);
+        let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
+            || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = tight && stacked && !review && !state.in_side();
         let inline_settings = inline_actions && controller.pending_question.is_none();
@@ -2391,7 +2394,7 @@ impl AgentSurface {
             .w_full()
             .pl(px(12.))
             .pr(px(8.))
-            .pb(px(if tight { 4. } else { 8. }))
+            .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
@@ -2430,7 +2433,7 @@ impl AgentSurface {
         } else if stacked && !inline_settings {
             toolbar
                 .flex_col()
-                .gap(px(if tight {
+                .gap(px(if compact {
                     2.
                 } else if short {
                     6.
@@ -2481,8 +2484,8 @@ impl AgentSurface {
                 gpui::Styled::flex_none,
             )
             .w_full()
-            .pt(px(if tight { 2. } else { 4. }))
-            .pb(px(if tight { 4. } else { 12. }));
+            .pt(px(if compact { 2. } else { 4. }))
+            .pb(px(if compact { 4. } else { 12. }));
         area.child(
             div()
                 .min_h_0()
@@ -2692,7 +2695,7 @@ impl AgentSurface {
                                         .pt(px(10.))
                                         .pb(px(6.))
                                         .min_h(px(40.))
-                                        .when(short && ask.is_some_and(|a| !a.collapsed), |d| {
+                                        .when(limit_input, |d| {
                                             d.flex()
                                                 .flex_col()
                                                 .py(px(5.))

@@ -7,6 +7,16 @@ use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestConte
 use serde_json::json;
 
 fn drawer<'a>(cx: &'a mut TestAppContext, answer: &str) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+    drawer_with_turn(
+        cx,
+        json!({"turn":1,"message":"How is the work going?","state":"done","answer":answer}),
+    )
+}
+
+fn drawer_with_turn(
+    cx: &mut TestAppContext,
+    turn: serde_json::Value,
+) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = review_drawer(cx);
@@ -17,9 +27,7 @@ fn drawer<'a>(cx: &'a mut TestAppContext, answer: &str) -> (Entity<AgentSurface>
                 {"thread":"t-abc","title":"Check the tables","working":true},
                 {"thread":"t-123","title":"Hidden title","archived":true}
             ]}),
-            json!({"reply":"resumed","thread":"parent","turns":[
-                {"turn":1,"message":"How is the work going?","state":"done","answer":answer}
-            ]}),
+            json!({"reply":"resumed","thread":"parent","turns":[turn]}),
         ] {
             m.agent.handle_event(parse_agent_event(&event).unwrap());
         }
@@ -688,7 +696,13 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
 }
 
 fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<AgentSurface>, &mut VisualTestContext) {
-    let (view, win) = drawer(cx, "See [Schedule](crowbar-thread://t-abc).");
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1,"message":"Where are the dates?","state":"done","started":1,"ended":2,
+            "answer":"See [Schedule](crowbar-thread://t-abc)."
+        }),
+    );
     win.simulate_resize(size(px(width), px(height)));
     win.run_until_parked();
     let bounds = view.read_with(win, |v, _| {
@@ -708,6 +722,50 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
     (view, win)
+}
+
+#[gpui::test]
+fn staging_a_passage_keeps_the_last_line_of_the_reply_in_view(cx: &mut TestAppContext) {
+    let (view, win) = selected_link(cx, 342., 320.);
+    let latest = |win: &mut VisualTestContext| {
+        let draft = win.debug_bounds("composer-surround").unwrap();
+        let fade = win.debug_bounds("drawer-top-fade");
+        view.read_with(win, |v, _| {
+            let area = v.scroll.active.bounds();
+            let frame = v.quotes.last_frame.borrow();
+            let line = frame.scope_segments("md-1")[0];
+            assert!(line.display_text.contains("Check the tables"));
+            let rows = crate::drawer::selection::selection_rects(&line.layout, 0..line.display_text.len());
+            let last = rows.last().unwrap();
+            assert!(
+                last.top() >= area.top() && last.bottom() <= area.bottom(),
+                "{last:?} outside {area:?}"
+            );
+            assert!(last.bottom() <= draft.top());
+            if let Some(fade) = fade {
+                assert!(last.top() >= fade.bottom(), "{last:?} under {fade:?}");
+            }
+            assert!(v.near_bottom());
+        });
+    };
+    latest(win);
+    for key in ["tab", "tab", "tab", "enter"] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+    }
+    win.simulate_input("Check the dates on each of the exhibition labels before Friday.");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes.len(), 1);
+    });
+    latest(win);
+    win.simulate_input(" again");
+    win.run_until_parked();
+    latest(win);
+    win.simulate_input("\nCheck the rooms too.");
+    win.run_until_parked();
+    latest(win);
 }
 
 #[gpui::test]
