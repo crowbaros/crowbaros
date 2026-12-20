@@ -199,7 +199,7 @@ impl Info {
     pub(crate) fn render_size(&self) -> Option<(u32, u32)> {
         let (w, h) = self.video()?.oriented_size()?;
         let edge = w.max(h);
-        let scale = |n: u32| (n * 1920 / edge.max(1920)).max(1);
+        let scale = |n: u32| (u64::from(n) * 1920 / u64::from(edge.max(1920))).max(1) as u32;
         Some((scale(w), scale(h)))
     }
 
@@ -212,8 +212,10 @@ impl Info {
             return Err("No playable audio or video.".into());
         }
         for stream in &info.streams {
-            if stream.codec_type == "video" {
-                image_document::check_dimensions(stream.width.unwrap_or_default(), stream.height.unwrap_or_default())?;
+            if stream.codec_type == "video"
+                && (stream.width.unwrap_or_default() == 0 || stream.height.unwrap_or_default() == 0)
+            {
+                return Err("The video has no dimensions.".into());
             }
         }
         info.chapters.retain(|c| {
@@ -476,6 +478,23 @@ mod tests {
         assert_eq!(info.default_audio(), 1);
         assert!(info.bitmap_subtitles());
         assert_eq!(info.text_subtitles().map(|(id, _)| id).collect::<Vec<_>>(), [2]);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn large_video_metadata_keeps_native_dimensions_and_bounds_the_render(
+            width in 16_385u32..=u32::MAX, height in 1u32..=u32::MAX,
+        ) {
+            let data = serde_json::json!({
+                "streams": [{"index": 0, "codec_type": "video", "width": width, "height": height}],
+                "format": {"format_name": "matroska", "duration": "10"}
+            });
+            let info = Info::parse(data.to_string().as_bytes()).unwrap();
+            assert_eq!(info.video().unwrap().oriented_size(), Some((width, height)));
+            let (w, h) = info.render_size().unwrap();
+            assert_eq!(w.max(h), 1920);
+            assert!(w.min(h) > 0);
+        }
     }
 
     #[test]
