@@ -1627,7 +1627,7 @@ fn launcher_prompts_send_plain_text_with_the_default_choices_and_never_dispatch_
         assert!(has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send {
             thread: None, project: None, text, model, shares, ..
         } if text == query && model.as_deref() == Some("acme/small") && shares.is_empty())));
-        assert!(!ctrl.can_start_launcher_prompt());
+        assert!(!ctrl.can_open_from_launcher());
         let next = act(
             &mut ctrl,
             ThreadAction::LauncherPrompt {

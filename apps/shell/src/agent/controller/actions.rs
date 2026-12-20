@@ -406,7 +406,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::LauncherPrompt { text, .. } => {
-                if text.trim().is_empty() || !self.can_start_launcher_prompt() {
+                if text.trim().is_empty() || !self.can_open_from_launcher() {
                     return false;
                 }
                 self.new_draft(None, Some(text), effects);

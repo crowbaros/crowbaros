@@ -455,7 +455,7 @@ impl Launcher {
 
     pub(super) fn open_agent_action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        if !m.agent.can_start_launcher_prompt() {
+        if !m.agent.can_open_from_launcher() {
             self.error = Some("Finish the current action in the Agent’s surface first.".into());
             cx.notify();
             return;

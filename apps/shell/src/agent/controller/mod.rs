@@ -262,7 +262,7 @@ impl AgentController {
             && !matches!(self.project.panel, ProjectPanel::Clone(_))
     }
 
-    pub(crate) fn can_start_launcher_prompt(&self) -> bool {
+    pub(crate) fn can_open_from_launcher(&self) -> bool {
         self.can_open_desktop_target()
             && self.composer.pending_key().is_none()
             && !self.confirm_delete()

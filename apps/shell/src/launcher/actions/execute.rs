@@ -90,7 +90,7 @@ impl Launcher {
             ItemKind::Ask => self.ask_agent(true, window, cx),
             ItemKind::ProjectAction(_) => self.show_menu(window, cx),
             ItemKind::Thread { id, .. } => {
-                if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
+                if !m.agent.can_open_from_launcher() || !m.agent.state().connected() {
                     self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;
@@ -105,7 +105,7 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
+                if !m.agent.can_open_project_panel() || !m.agent.can_open_from_launcher() {
                     self.error = Some("Projects are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;

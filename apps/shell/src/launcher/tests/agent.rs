@@ -167,30 +167,56 @@ fn the_ask_shortcut_needs_text_after_the_scope(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn asking_while_a_project_form_is_open_leaves_the_query_in_place(cx: &mut TestAppContext) {
+fn launcher_handoffs_preserve_an_unfinished_project_form_and_the_query(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
         m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"threads","threads":[{"thread":"a","title":"Design review"}]}),
+            serde_json::json!({"event":"projects","projects":[{"id":"notes","name":"Notes","primary":"/work/Notes"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
         m.agent
             .handle_intent(AgentIntent::Action(agent::ThreadAction::AddProject));
-        assert!(m.agent.project_form_open());
+        m.agent
+            .handle_intent(AgentIntent::Action(agent::ThreadAction::PickProjectPlace(
+                "~/Projects".into(),
+            )));
+        m.agent
+            .handle_intent(AgentIntent::ProjectNameChanged("Manuscript".into()));
+        assert_eq!(m.agent.project().name, "Manuscript");
     });
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
-    win.simulate_input("why is my fan loud");
-    win.simulate_keystrokes("ctrl-enter");
-    win.run_until_parked();
-    let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(
-        tree.find(Role::Alert, "Finish the current action in the Agent’s surface first.")
-            .is_some()
-    );
-    handle
-        .read_with(cx, |v, _| assert_eq!(v.query, "why is my fan loud"))
-        .unwrap();
-    model.read_with(cx, |m, _| {
-        assert!(m.agent.project_form_open());
-        assert!(!m.agent.state().sending());
-    });
+    let blocked = "Finish the current action in the Agent’s surface first.";
+    for (query, keys, message) in [
+        ("why is my fan loud", "ctrl-enter", blocked),
+        ("@Notes", "tab down enter", blocked),
+        (
+            "@Design review",
+            "enter",
+            "Threads are unavailable. Check the Agent’s surface.",
+        ),
+        (
+            "@Notes",
+            "enter",
+            "Projects are unavailable. Check the Agent’s surface.",
+        ),
+    ] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input(query);
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.project().name, "Manuscript", "{query} {keys}");
+            assert!(m.popover::<Launcher>().is_some());
+            assert!(!m.agent.state().sending());
+        });
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Alert, message).is_some(), "{query} {keys}");
+        handle.read_with(cx, |v, _| assert_eq!(v.query, query)).unwrap();
+    }
 }
 
 #[gpui::test]
