@@ -619,6 +619,10 @@ If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
 the status and includes the result of the last display operation.
 
+| Scale at 300% | Refresh rates for one size | Confirming a resolution |
+| --- | --- | --- |
+| ![Scale stepper and presets at 300% with a 640×480 logical desktop](docs/assets/display-scales.webp) | ![Refresh rate choices distinguish 60, 59.991 and 59.94 Hz](docs/assets/displays-refresh.webp) | ![Revert has keyboard focus during the countdown](docs/assets/displays-revert.webp) |
+
 ## Network
 
 Network shows connected Ethernet adapters first. If none is connected
