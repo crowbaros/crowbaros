@@ -231,6 +231,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         workspace: Workspace { id: 2 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: String::new(),
         thread: None,
@@ -247,6 +248,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     workspace: Workspace { id: 1 },
                     attention: false,
                     fullscreen: false,
+                    placement: Default::default(),
                     minimized: false,
                     output: String::new(),
                     thread: None,
@@ -998,6 +1000,7 @@ fn pinned_desk() -> Snapshot {
         address: "0x1".into(),
         class: "org.example.Editor".into(),
         title: "notes.md".into(),
+        placement: PlacementTarget::Focused,
         workspace: Workspace { id: 1 },
         output: "DP-1".into(),
         ..Client::default()

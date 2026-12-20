@@ -13,6 +13,7 @@ pub(crate) mod network;
 pub(crate) mod power;
 pub(crate) mod sound;
 pub(crate) mod storage;
+pub(crate) mod windows;
 
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
@@ -45,6 +46,7 @@ pub(crate) struct Backends {
     pub(crate) trial_invitation: Option<String>,
     pub(crate) start_app: AppStarter,
     pub(crate) fulcrum: Arc<dyn FulcrumControl>,
+    pub(crate) windows: crowbar_actions::windows::SocketWindows,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
     pub(crate) network: Arc<dyn NetworkBackend>,
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
@@ -64,6 +66,7 @@ impl Backends {
             trial_invitation: std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok(),
             start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
+            windows: crowbar_actions::windows::SocketWindows::from_env(),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
@@ -80,6 +83,7 @@ impl Backends {
 pub(crate) enum PageId {
     Appearance,
     Displays,
+    Windows,
     Network,
     Sound,
     Bluetooth,
@@ -91,9 +95,10 @@ pub(crate) enum PageId {
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Displays,
+        Self::Windows,
         Self::Network,
         Self::Sound,
         Self::Bluetooth,
@@ -108,14 +113,15 @@ impl PageId {
         match self {
             Self::Appearance => 0,
             Self::Displays => 1,
-            Self::Network => 2,
-            Self::Sound => 3,
-            Self::Bluetooth => 4,
-            Self::Input => 5,
-            Self::Power => 6,
-            Self::DefaultApps => 7,
-            Self::About => 8,
-            Self::Storage => 9,
+            Self::Windows => 2,
+            Self::Network => 3,
+            Self::Sound => 4,
+            Self::Bluetooth => 5,
+            Self::Input => 6,
+            Self::Power => 7,
+            Self::DefaultApps => 8,
+            Self::About => 9,
+            Self::Storage => 10,
         }
     }
 
@@ -124,6 +130,7 @@ impl PageId {
         match self {
             Self::Appearance => Icon::Palette,
             Self::Displays => Icon::Display,
+            Self::Windows => Icon::Columns,
             Self::Network => Icon::Wifi,
             Self::Sound => Icon::Volume,
             Self::Bluetooth => Icon::Bluetooth,
@@ -139,6 +146,7 @@ impl PageId {
         match self {
             Self::Appearance => "Appearance",
             Self::Displays => "Displays",
+            Self::Windows => "Windows",
             Self::Network => "Network",
             Self::Sound => "Sound",
             Self::Bluetooth => "Bluetooth",
@@ -155,6 +163,7 @@ impl PageId {
         match self {
             Self::Appearance => StudioSettingsPage::Appearance,
             Self::Displays => StudioSettingsPage::Displays,
+            Self::Windows => StudioSettingsPage::Windows,
             Self::Network => StudioSettingsPage::Network,
             Self::Sound => StudioSettingsPage::Sound,
             Self::Bluetooth => StudioSettingsPage::Bluetooth,
@@ -171,6 +180,7 @@ impl PageId {
         match page {
             StudioSettingsPage::Appearance => Self::Appearance,
             StudioSettingsPage::Displays => Self::Displays,
+            StudioSettingsPage::Windows => Self::Windows,
             StudioSettingsPage::Network => Self::Network,
             StudioSettingsPage::Sound => Self::Sound,
             StudioSettingsPage::Bluetooth => Self::Bluetooth,
@@ -262,6 +272,7 @@ pub(crate) struct Pages {
     pub(crate) bluetooth: bluetooth::BluetoothPage,
     pub(crate) input: input::InputPage,
     pub(crate) power: power::PowerPage,
+    pub(crate) windows: windows::WindowsPage,
     pub(crate) default_apps: default_apps::DefaultAppsPage,
     pub(crate) storage: storage::StoragePage,
     pub(crate) about: about::AboutPage,
@@ -276,6 +287,7 @@ impl Pages {
     ) -> Self {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+        let windows_paths = crowbar_actions::windows::placement::WindowsPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
             appearance: appearance::AppearancePage::new(
                 paths,
@@ -285,6 +297,7 @@ impl Pages {
                 cx,
             ),
             displays: displays::DisplaysPage::new(backends.fulcrum, window, cx),
+            windows: windows::WindowsPage::new(windows_paths, Arc::clone(&backends.settings_bridge), backends.windows),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
@@ -306,6 +319,7 @@ impl Pages {
         match page {
             PageId::Appearance => &self.appearance,
             PageId::Displays => &self.displays,
+            PageId::Windows => &self.windows,
             PageId::Network => &self.network,
             PageId::Sound => &self.sound,
             PageId::Bluetooth => &self.bluetooth,
@@ -321,6 +335,7 @@ impl Pages {
         match page {
             PageId::Appearance => &mut self.appearance,
             PageId::Displays => &mut self.displays,
+            PageId::Windows => &mut self.windows,
             PageId::Network => &mut self.network,
             PageId::Sound => &mut self.sound,
             PageId::Bluetooth => &mut self.bluetooth,

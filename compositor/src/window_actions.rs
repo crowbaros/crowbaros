@@ -52,7 +52,9 @@ use crate::{
     log,
     model::{
         ids::{ClientId, InhibitorId, SurfaceId, parse_window_id, window_id},
+        modes::Mode,
         window_actions::PendingClose,
+        window_placement::{Placement, outer_frame},
         workspaces::WORKSPACES,
         xdg::XdgRole,
     },
@@ -66,6 +68,7 @@ pub(crate) const WINDOWS_VERSION: u32 = crowbar_windows_v1::VERSION;
 const CLOSE_ANSWER_VERSION: u32 = 3;
 const MINIMIZE_VERSION: u32 = 4;
 const OWNED_VERSION: u32 = 6;
+const GEOMETRY_VERSION: u32 = 7;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -252,7 +255,7 @@ impl State {
 
     /// Whether a window may be reached by an action: an app's window,
     /// mapped, and none of the shell's.
-    fn reachable_window(&self, surface: SurfaceId) -> bool {
+    pub(crate) fn reachable_window(&self, surface: SurfaceId) -> bool {
         self.window_stack().iter().any(|window| window.surface == surface)
             && !self.is_agent_window(surface)
             && self
@@ -560,8 +563,48 @@ impl State {
             }
             if version >= MINIMIZE_VERSION {
                 events.push(crowbar_windows_list_v1::Event::WindowMinimized {
-                    id: win_id,
+                    id: win_id.clone(),
                     minimized: u32::from(window.minimized),
+                });
+            }
+            if version >= GEOMETRY_VERSION
+                && (1..=WORKSPACES).contains(&window.workspace)
+                && let Some(output) = self.display_of_window(window.surface)
+            {
+                use crowbar_windows_list_v1::placement_state as state;
+                let area = self.usable_area(output);
+                let content = window.fitted.unwrap_or_else(|| self.window_rect(window));
+                let mut outer = if window.mode == Mode::Fullscreen {
+                    content
+                } else {
+                    outer_frame(content, self.bar_height(window.surface))
+                };
+                outer.x = outer.x.saturating_sub(area.x);
+                outer.y = outer.y.saturating_sub(area.y);
+                let basis = Placement::capture(outer, area);
+                let state = if window.minimized {
+                    state::MINIMIZED
+                } else {
+                    match window.mode {
+                        Mode::Floating => state::FLOATING,
+                        Mode::Left | Mode::Right => state::SNAPPED,
+                        Mode::Maximized => state::MAXIMIZED,
+                        Mode::Fullscreen => state::FULLSCREEN,
+                    }
+                };
+                events.push(crowbar_windows_list_v1::Event::WindowGeometry {
+                    id: win_id,
+                    state,
+                    x: outer.x,
+                    y: outer.y,
+                    width: outer.width,
+                    height: outer.height,
+                    usable_width: area.width,
+                    usable_height: area.height,
+                    x_bp: u32::from(basis.x_bp),
+                    y_bp: u32::from(basis.y_bp),
+                    width_bp: u32::from(basis.width_bp),
+                    height_bp: u32::from(basis.height_bp),
                 });
             }
         }

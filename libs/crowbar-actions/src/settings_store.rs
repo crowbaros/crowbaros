@@ -137,6 +137,12 @@ pub(crate) fn commit_staged_json<T: Serialize, R>(
         .map_err(|e| write_error(spec, config_dir, e))?;
     let res = (|| -> Result<R, ActionError> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|e| ActionError::internal(e.to_string()))?;
+        if bytes.len() as u64 >= spec.max_bytes {
+            return Err(ActionError::invalid_input(format!(
+                "{} exceed the file size limit.",
+                spec.title
+            )));
+        }
         file.write_all(&bytes)
             .and_then(|()| file.write_all(b"\n"))
             .and_then(|()| file.sync_all())

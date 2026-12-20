@@ -53,11 +53,19 @@ pub enum Op {
     ConfigurePower,
     /// Asks which frame and cursor choices Fulcrum supports.
     FrameCapabilities,
+    /// Asks for the saved window opening placement rules.
+    WindowPlacementConfig,
+    /// Sets or clears the global opening placement rule.
+    ConfigureWindowDefault,
+    /// Sets one app's opening placement rule.
+    ConfigureWindowApp,
+    /// Clears one or all opening placement rules.
+    ClearWindowPlacement,
 }
 
 impl Op {
     /// Every op the settings bridge carries.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::Outputs,
         Self::ConfigureOutput,
         Self::TrialOutput,
@@ -68,6 +76,10 @@ impl Op {
         Self::PowerConfig,
         Self::ConfigurePower,
         Self::FrameCapabilities,
+        Self::WindowPlacementConfig,
+        Self::ConfigureWindowDefault,
+        Self::ConfigureWindowApp,
+        Self::ClearWindowPlacement,
     ];
 
     /// The op's name on the wire, the value of its `op` key.
@@ -83,6 +95,10 @@ impl Op {
             Self::PowerConfig => "power_config",
             Self::ConfigurePower => "configure_power",
             Self::FrameCapabilities => "frame_capabilities",
+            Self::WindowPlacementConfig => "window_placement_config",
+            Self::ConfigureWindowDefault => "configure_window_default",
+            Self::ConfigureWindowApp => "configure_window_app",
+            Self::ClearWindowPlacement => "clear_window_placement",
         }
     }
 
@@ -95,12 +111,19 @@ impl Op {
     /// order they are written. A query takes none.
     pub const fn fields(self) -> &'static [Field] {
         match self {
-            Self::Outputs | Self::InputConfig | Self::PowerConfig | Self::FrameCapabilities => &[],
+            Self::Outputs
+            | Self::InputConfig
+            | Self::PowerConfig
+            | Self::FrameCapabilities
+            | Self::WindowPlacementConfig => &[],
             Self::ConfigureOutput => &ConfigureOutput::FIELDS,
             Self::TrialOutput => &TrialOutput::FIELDS,
             Self::ConfirmOutput | Self::RevertOutput => &OutputTrial::FIELDS,
             Self::ConfigureInput => &INPUT_SETTINGS,
             Self::ConfigurePower => &POWER_SETTINGS,
+            Self::ConfigureWindowDefault => &ConfigureWindowDefault::FIELDS,
+            Self::ConfigureWindowApp => &ConfigureWindowApp::FIELDS,
+            Self::ClearWindowPlacement => &ClearWindowPlacement::FIELDS,
         }
     }
 }
@@ -122,6 +145,10 @@ impl Field {
     pub fn holds(self, sent: Option<&Value>) -> bool {
         match (self.kind, sent) {
             (FieldKind::OutputName, sent) => sent.and_then(Value::as_str).is_some_and(|name| !name.is_empty()),
+            (FieldKind::RequiredAppId, sent) => sent.and_then(Value::as_str).is_some_and(valid_app_id),
+            (FieldKind::RequiredPlacementMode, sent) => sent
+                .and_then(Value::as_str)
+                .is_some_and(|mode| matches!(mode, "custom" | "app_default")),
             (FieldKind::RequiredWholeNumber, sent) => sent.and_then(Value::as_i64).is_some(),
             (_, None) => true,
             (FieldKind::LayoutName, Some(sent)) => sent
@@ -129,6 +156,8 @@ impl Field {
                 .is_some_and(|name| !name.is_empty() && name.len() <= MAX_LAYOUT_NAME_BYTES),
             (FieldKind::WholeNumber, Some(sent)) => sent.as_i64().is_some(),
             (FieldKind::NonNegativeInteger, Some(sent)) => sent.as_u64().is_some(),
+            (FieldKind::AppId, Some(sent)) => sent.as_str().is_some_and(valid_app_id),
+            (FieldKind::BasisPoints, Some(sent)) => sent.as_u64().is_some_and(|value| value <= 10_000),
             (FieldKind::Boolean, Some(sent)) => sent.as_bool().is_some(),
         }
     }
@@ -155,8 +184,24 @@ pub enum FieldKind {
     RequiredWholeNumber,
     /// A whole number, zero or more.
     NonNegativeInteger,
+    /// A required printable application identifier.
+    RequiredAppId,
+    /// An optional printable application identifier.
+    AppId,
+    /// A required opening placement mode.
+    RequiredPlacementMode,
+    /// An integer basis point in the inclusive range 0..=10,000.
+    BasisPoints,
     /// `true` or `false`.
     Boolean,
+}
+
+pub fn valid_app_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
 }
 
 /// The longest keyboard layout name a request may carry, in bytes.
@@ -193,6 +238,10 @@ pub enum Request {
     PowerConfig,
     ConfigurePower(ConfigurePower),
     FrameCapabilities,
+    WindowPlacementConfig,
+    ConfigureWindowDefault(ConfigureWindowDefault),
+    ConfigureWindowApp(ConfigureWindowApp),
+    ClearWindowPlacement(ClearWindowPlacement),
 }
 
 /// What a `configure_output` request carries: the display it is about and
@@ -291,6 +340,82 @@ pub struct ConfigurePower {
     pub suspend_after_secs: Option<u64>,
 }
 
+/// A global opening placement update. `clear` removes the global rule.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigureWindowDefault {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_size: Option<bool>,
+}
+
+impl ConfigureWindowDefault {
+    pub const FIELDS: [Field; 6] = [
+        Field::new("clear", FieldKind::Boolean),
+        Field::new("x_bp", FieldKind::BasisPoints),
+        Field::new("y_bp", FieldKind::BasisPoints),
+        Field::new("width_bp", FieldKind::BasisPoints),
+        Field::new("height_bp", FieldKind::BasisPoints),
+        Field::new("apply_size", FieldKind::Boolean),
+    ];
+}
+
+/// An app-specific opening placement update.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigureWindowApp {
+    pub app_id: String,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_bp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_size: Option<bool>,
+}
+
+impl ConfigureWindowApp {
+    pub const FIELDS: [Field; 7] = [
+        Field::new("app_id", FieldKind::RequiredAppId),
+        Field::new("mode", FieldKind::RequiredPlacementMode),
+        Field::new("x_bp", FieldKind::BasisPoints),
+        Field::new("y_bp", FieldKind::BasisPoints),
+        Field::new("width_bp", FieldKind::BasisPoints),
+        Field::new("height_bp", FieldKind::BasisPoints),
+        Field::new("apply_size", FieldKind::Boolean),
+    ];
+}
+
+/// Clears one app rule, the global rule, or every rule when `all` is true.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClearWindowPlacement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+}
+
+impl ClearWindowPlacement {
+    pub const FIELDS: [Field; 2] = [
+        Field::new("app_id", FieldKind::AppId),
+        Field::new("all", FieldKind::Boolean),
+    ];
+}
+
 /// Why [`Request::read`] refused a request, checked in this order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -334,11 +459,13 @@ impl Request {
         let text = |name: &str| sent.get(name).and_then(Value::as_str).map(str::to_owned);
         let whole = |name: &str| sent.get(name).and_then(Value::as_i64);
         let count = |name: &str| sent.get(name).and_then(Value::as_u64);
+        let basis = |name: &str| sent.get(name).and_then(Value::as_u64).map(|value| value as u16);
         Ok(match op {
             Op::Outputs => Self::Outputs,
             Op::InputConfig => Self::InputConfig,
             Op::PowerConfig => Self::PowerConfig,
             Op::FrameCapabilities => Self::FrameCapabilities,
+            Op::WindowPlacementConfig => Self::WindowPlacementConfig,
             Op::ConfigureOutput => Self::ConfigureOutput(ConfigureOutput {
                 name: text("name").unwrap_or_default(),
                 width: whole("width"),
@@ -376,6 +503,27 @@ impl Request {
                 lock_after_secs: count("lock_after_secs"),
                 suspend_after_secs: count("suspend_after_secs"),
             }),
+            Op::ConfigureWindowDefault => Self::ConfigureWindowDefault(ConfigureWindowDefault {
+                clear: sent.get("clear").and_then(Value::as_bool),
+                x_bp: basis("x_bp"),
+                y_bp: basis("y_bp"),
+                width_bp: basis("width_bp"),
+                height_bp: basis("height_bp"),
+                apply_size: sent.get("apply_size").and_then(Value::as_bool),
+            }),
+            Op::ConfigureWindowApp => Self::ConfigureWindowApp(ConfigureWindowApp {
+                app_id: text("app_id").unwrap_or_default(),
+                mode: text("mode").unwrap_or_default(),
+                x_bp: basis("x_bp"),
+                y_bp: basis("y_bp"),
+                width_bp: basis("width_bp"),
+                height_bp: basis("height_bp"),
+                apply_size: sent.get("apply_size").and_then(Value::as_bool),
+            }),
+            Op::ClearWindowPlacement => Self::ClearWindowPlacement(ClearWindowPlacement {
+                app_id: text("app_id"),
+                all: sent.get("all").and_then(Value::as_bool),
+            }),
         })
     }
 }
@@ -395,6 +543,7 @@ pub enum Reply {
     InputConfig(InputConfig),
     PowerConfig(PowerConfig),
     FrameCapabilities(FrameCapabilities),
+    WindowPlacementConfig(serde_json::Value),
 }
 
 /// Features Fulcrum advertises for this frame protocol version.
@@ -424,11 +573,12 @@ pub enum ReplyKind {
     InputConfig,
     PowerConfig,
     FrameCapabilities,
+    WindowPlacementConfig,
 }
 
 impl ReplyKind {
     /// Every kind of reply the settings bridge carries.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Ok,
         Self::Error,
         Self::Outputs,
@@ -436,6 +586,7 @@ impl ReplyKind {
         Self::InputConfig,
         Self::PowerConfig,
         Self::FrameCapabilities,
+        Self::WindowPlacementConfig,
     ];
 
     /// The kind's name on the wire.
@@ -448,6 +599,7 @@ impl ReplyKind {
             Self::InputConfig => "input_config",
             Self::PowerConfig => "power_config",
             Self::FrameCapabilities => "frame_capabilities",
+            Self::WindowPlacementConfig => "window_placement_config",
         }
     }
 
@@ -567,7 +719,7 @@ mod tests {
         answered_with: ReplyKind,
     }
 
-    const CONTRACT: [Exchange; 10] = [
+    const CONTRACT: [Exchange; 14] = [
         Exchange {
             op: Op::Outputs,
             request: contract!("outputs.request"),
@@ -627,6 +779,30 @@ mod tests {
             request: include_str!("../../../compositor/tests/fixtures/shell-control/frame_capabilities.request.json"),
             reply: include_str!("../../../compositor/tests/fixtures/shell-control/frame_capabilities.reply.json"),
             answered_with: ReplyKind::FrameCapabilities,
+        },
+        Exchange {
+            op: Op::WindowPlacementConfig,
+            request: contract!("window_placement_config.request"),
+            reply: contract!("window_placement_config.reply"),
+            answered_with: ReplyKind::WindowPlacementConfig,
+        },
+        Exchange {
+            op: Op::ConfigureWindowDefault,
+            request: contract!("configure_window_default.request"),
+            reply: contract!("configure_window_default.reply"),
+            answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::ConfigureWindowApp,
+            request: contract!("configure_window_app.request"),
+            reply: contract!("configure_window_app.reply"),
+            answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::ClearWindowPlacement,
+            request: contract!("clear_window_placement.request"),
+            reply: contract!("clear_window_placement.reply"),
+            answered_with: ReplyKind::Ok,
         },
     ];
 

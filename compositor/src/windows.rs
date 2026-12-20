@@ -526,6 +526,37 @@ impl State {
         client.send(object, xdg_surface::Event::Configure { serial });
     }
 
+    pub(crate) fn opening_placement(
+        &self,
+        surface: SurfaceId,
+        area: Rect,
+        bounds: Rect,
+    ) -> Option<(Rect, Option<(i32, i32)>)> {
+        let xdg = self.xdg_surface(surface)?;
+        let requests = &xdg.toplevel;
+        if requests.fullscreen
+            || requests.maximized
+            || self.parent_output(surface).is_some()
+            || requests.app_id == LEVER_SETTINGS_APP_ID
+            || self.client(xdg.client)?.identity != crate::identity::Identity::App
+            || self.thread_of_surface_client(surface).is_some()
+        {
+            return None;
+        }
+        let placement = self.window_placement().opening(&requests.app_id)?;
+        let outer = placement.resolve(area);
+        let size = placement.apply_size.then(|| {
+            crate::model::window_placement::content_size(
+                outer,
+                self.bar_height(surface),
+                bounds,
+                requests.min_size,
+                requests.max_size,
+            )
+        });
+        Some((outer, size))
+    }
+
     /// The size a toplevel's configure asks for: its mode's, or the size it
     /// floated at when it leaves a mode, or else none, which leaves it to
     /// the client.
@@ -542,6 +573,17 @@ impl State {
         };
         if let Some(rect) = self.toplevel_mode_rect(surface, mode) {
             return (rect.width, rect.height);
+        }
+        if window.is_none()
+            && mode == Mode::Floating
+            && let Some(output) = self.output_for_new_window()
+        {
+            let area = self.usable_area(output);
+            let bounds = self.content_bounds(surface, self.placement_bounds(output));
+            return self
+                .opening_placement(surface, area, bounds)
+                .and_then(|(_, size)| size)
+                .unwrap_or_default();
         }
         let minimized = self.is_minimized(surface);
         self.window_mut(surface)
@@ -765,16 +807,7 @@ impl State {
     }
 }
 
-/// Shrinks `dim` to `limit` when it overflows, honouring the client's `min`
-/// and `max` hints and never growing a dimension that already fits or exceeds
-/// `dim`.
-pub(crate) fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
-    if dim <= limit {
-        return dim;
-    }
-    let fitted = if max > 0 { limit.min(max) } else { limit };
-    fitted.max(min).max(1).min(dim)
-}
+pub(crate) use crate::model::window_placement::fit_axis;
 
 /// Keeps a window of `size` inside `bounds`. On an axis where the window is
 /// larger than `bounds`, it is pinned to the top or left edge of `bounds`.

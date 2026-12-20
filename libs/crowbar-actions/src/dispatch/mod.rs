@@ -50,6 +50,9 @@ use crate::viewer::{
 };
 #[cfg(test)]
 use crate::windows::SocketWindows;
+use crate::windows::placement::{
+    self, PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs, WindowsPaths,
+};
 use crate::windows::{
     self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
     WindowsUnminimizeArgs, WorkspacesShowArgs,
@@ -65,6 +68,7 @@ pub struct DispatchContext<'a> {
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
     pub power_paths: Option<&'a PowerPaths>,
+    pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
@@ -101,6 +105,7 @@ pub(crate) fn run_json(
     let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
     let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
     let idle_art_paths = IdleArtPaths::in_dir(paths.xdg_config_dir().join("murmuration"));
+    let windows_paths = WindowsPaths::in_dir(paths.config_dir().to_path_buf());
     let fulcrum = SocketFulcrumBridge::disabled();
     let windows = SocketWindows::disabled();
     let socket = root_helper::default_socket_path();
@@ -114,6 +119,7 @@ pub(crate) fn run_json(
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
+            windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
             fulcrum: &fulcrum,
             windows: &windows,
@@ -183,6 +189,9 @@ pub fn run_json_streaming_in(
             | ActionId::TransferDevices
             | ActionId::TransferSend
             | ActionId::IdleArtSet
+            | ActionId::WindowsPlacementSet
+            | ActionId::WindowsPlacementCapture
+            | ActionId::WindowsPlacementReset
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -554,6 +563,44 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for idle-art disable: {e}")))?;
             idle_art::disable(idle_art_paths()?)?;
             serde_json::to_value(idle_art::get(idle_art_paths()?)?).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsPlacementGet => {
+            let paths = ctx
+                .windows_paths
+                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
+            let _: PlacementGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows placement get: {e}")))?;
+            serde_json::to_value(placement::get_with(paths, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsPlacementSet => {
+            let paths = ctx
+                .windows_paths
+                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
+            let parsed: PlacementSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows placement set: {e}")))?;
+            serde_json::to_value(placement::set_with(paths, &parsed, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsPlacementCapture => {
+            let paths = ctx
+                .windows_paths
+                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
+            let parsed: PlacementCaptureArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for windows placement capture: {e}"))
+            })?;
+            serde_json::to_value(placement::capture_with(paths, &parsed, ctx.windows, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsPlacementReset => {
+            let paths = ctx
+                .windows_paths
+                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
+            let parsed: PlacementResetArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for windows placement reset: {e}"))
+            })?;
+            serde_json::to_value(placement::reset_with(paths, &parsed, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
             let act = match id {

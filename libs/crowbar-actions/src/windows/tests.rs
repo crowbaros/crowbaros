@@ -58,6 +58,7 @@ fn sample_list() -> WindowList {
                 display: Some("HDMI-A-1".into()),
                 focused: true,
                 minimized: false,
+                geometry: None,
             },
             WindowInfo {
                 id: "0x2b".into(),
@@ -67,6 +68,7 @@ fn sample_list() -> WindowList {
                 display: Some("HDMI-A-1".into()),
                 focused: false,
                 minimized: true,
+                geometry: None,
             },
         ],
     }
@@ -168,6 +170,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
                 display: None,
                 focused: false,
                 minimized: false,
+                geometry: None,
             },
             WindowInfo {
                 id: "0x20".into(),
@@ -177,6 +180,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
                 display: None,
                 focused: false,
                 minimized: true,
+                geometry: None,
             },
         ],
     }));

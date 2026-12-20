@@ -43,6 +43,7 @@ fn the_desk() -> Snapshot {
         address: PERSONS_WINDOW.into(),
         class: "org.example.Editor".into(),
         title: "notes.md".into(),
+        placement: PlacementTarget::Focused,
         workspace: Workspace { id: 1 },
         output: DISPLAY.into(),
         ..Client::default()

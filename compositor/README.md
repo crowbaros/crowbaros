@@ -1390,3 +1390,14 @@ in these docs, such as #41, are its own, not CrowbarOS's.
 Code adapted from an MIT-licensed project keeps its attribution, in a
 `LICENSE-*.txt` file beside Fulcrum's own [`LICENSE`](LICENSE). Code under GPL-3.0 is read
 for ideas, and none of it is copied.
+
+## Window opening placement
+
+Ordinary floating windows use a saved proportional outer-frame rule when one is
+configured. Fulcrum resolves basis-point coordinates against the usable area of
+the output under the pointer, applies client size hints, and chooses the first
+unoccupied slot. Occupied defaults stagger by 32 logical pixels with edge-aware
+direction changes. Dialogs, Lever Settings, maximized and fullscreen launches,
+and thread Agent workspaces retain their existing placement rules. The settings
+bridge operations are `window_placement_config`, `configure_window_default`,
+`configure_window_app`, and `clear_window_placement`.

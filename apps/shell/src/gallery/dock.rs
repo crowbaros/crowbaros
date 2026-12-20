@@ -93,6 +93,7 @@ fn dock_client(id: &str, class: &str, title: &str, workspace: i32, minimized: bo
         workspace: Workspace { id: workspace },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized,
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),

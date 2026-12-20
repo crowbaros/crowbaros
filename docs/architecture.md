@@ -2498,3 +2498,13 @@ CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do.
+
+### Window placement settings
+
+Window opening placement is owned by Fulcrum's compositor model and persisted
+by `crowbar-actions` in `windows.json`. The settings bridge carries flat integer
+basis-point requests so the shell can validate and replay preferences without
+sharing compositor state. Fulcrum resolves each rule against the pointer's
+output usable area and performs occupancy-aware slot selection. The launcher
+serves the saved document to the shell during startup, while Studio Settings
+and the CLI remain clients of the same bridge and action layer.

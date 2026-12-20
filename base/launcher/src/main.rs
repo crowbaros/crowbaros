@@ -38,6 +38,7 @@ mod trials;
 use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
+use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
@@ -343,6 +344,20 @@ fn dispatch(
             &person.dir,
             person.uid,
             POWER_FILE_NAME,
+        )?)),
+        Request::CaptureWindowPlacement { window, app_id } => {
+            if person.uid != sys::uid() {
+                return Err("Window placement must be saved by the person.".into());
+            }
+            let paths = WindowsPaths::in_dir(crowbar_fs::person_config_dir(&person.dir));
+            placement::capture(&paths, &PlacementCaptureArgs { window, app_id })
+                .map(|_| done())
+                .map_err(|error| error.message)
+        }
+        Request::WindowsPreferences {} => Ok(saved_preferences(person_state::preferences(
+            &person.dir,
+            person.uid,
+            WINDOWS_FILE_NAME,
         )?)),
         Request::DrawerPlace {} => {
             let place = person_state::drawer_place(&person.dir, person.uid)?;

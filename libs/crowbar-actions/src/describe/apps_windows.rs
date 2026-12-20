@@ -12,6 +12,10 @@ pub(super) enum Action {
     WindowsClose,
     WindowsMinimize,
     WindowsUnminimize,
+    WindowsPlacementGet,
+    WindowsPlacementSet,
+    WindowsPlacementCapture,
+    WindowsPlacementReset,
 }
 
 /// What every action on windows says about where it is refused.
@@ -215,6 +219,19 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "minimized": {
                                     "type": "boolean",
                                     "description": "Whether the window is minimized."
+                                },
+                                "geometry": {
+                                    "type": "object", "additionalProperties": false,
+                                    "description": "Outer frame relative to the display's usable area, when available.",
+                                    "required": ["state", "x", "y", "width", "height", "usable_width", "usable_height", "x_bp", "y_bp", "width_bp", "height_bp"],
+                                    "properties": {
+                                        "state": {"enum": ["floating","snapped","maximized","fullscreen","minimized"]},
+                                        "x": {"type":"integer"}, "y": {"type":"integer"},
+                                        "width": {"type":"integer"}, "height": {"type":"integer"},
+                                        "usable_width": {"type":"integer"}, "usable_height": {"type":"integer"},
+                                        "x_bp": {"type":"integer"}, "y_bp": {"type":"integer"},
+                                        "width_bp": {"type":"integer"}, "height_bp": {"type":"integer"}
+                                    }
                                 }
                             },
                             "required": ["id", "app_id", "title", "workspace", "display", "focused", "minimized"],
@@ -397,5 +414,43 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
         },
+        Action::WindowsPlacementGet => placement_descriptor(id, "Read", false, empty_input_schema()),
+        Action::WindowsPlacementSet => placement_descriptor(id, "Set", true, placement_set_schema()),
+        Action::WindowsPlacementCapture => placement_descriptor(id, "Capture", true, json!({
+            "type":"object","required":["window"],"additionalProperties":false,
+            "properties":{"window":window_id_schema("The eligible floating or snapped window's ID."),"app_id":{"type":"string"}}
+        })),
+        Action::WindowsPlacementReset => placement_descriptor(id, "Reset", true, json!({
+            "type":"object","additionalProperties":false,
+            "properties":{"app_id":{"type":"string"},"all":{"type":"boolean"}}
+        })),
+    }
+}
+
+fn placement_set_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "app_id":{"type":"string","minLength":1,"maxLength":255},
+            "mode":{"type":"string","enum":["custom","app_default"]},
+            "x_bp":{"type":"integer","minimum":0,"maximum":10000},
+            "y_bp":{"type":"integer","minimum":0,"maximum":10000},
+            "width_bp":{"type":"integer","minimum":1,"maximum":10000},
+            "height_bp":{"type":"integer","minimum":1,"maximum":10000},
+            "apply_size":{"type":"boolean"}
+        }
+    })
+}
+
+fn placement_descriptor(id: ActionId, verb: &str, mutates: bool, input_schema: Value) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: format!("{verb} window opening placement rules."),
+        description: "Window opening defaults are proportional to the usable display area and may be set globally or for one Wayland app ID. Values are whole-number basis points, with occupancy-aware 32 pixel staggering in Fulcrum.".into(),
+        mutates,
+        needs_root: false,
+        input_schema,
+        output_schema: json!({"type":"object"}),
     }
 }

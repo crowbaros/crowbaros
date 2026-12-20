@@ -2221,3 +2221,12 @@ cargo test --locked
 The tests that run the `crowbar` command are in [`cli/`](cli/README.md), the
 tests that install a vendor app with it among them. The installer's unit
 tests are in [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md).
+
+### Window placement
+
+`windows placement get` reads the global and per-app opening rules.
+`windows placement set` stores a basis-point outer-frame rectangle or an
+`app_default` opt-out. `windows placement reset` clears the global rule, one app
+rule, or all rules. Settings are stored in
+`~/.config/crowbaros/windows.json` with bounded validation and atomic writes.
+Capture remains gated on Fulcrum's authoritative window geometry state.

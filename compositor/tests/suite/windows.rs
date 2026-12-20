@@ -631,12 +631,11 @@ fn assert_inside_usable(rect: crowbar_compositor::geometry::Rect, usable: crowba
 }
 
 #[test]
-fn a_new_window_whose_offset_would_cross_an_edge_opens_fully_inside_the_usable_area() {
+fn a_new_window_whose_next_step_would_cross_an_edge_wraps_to_the_first_slot() {
     let compositor = Compositor::start();
     let mut shell = compositor.shell();
     open_top_bar(&mut shell, 44);
     let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
-    let frame = crowbar_compositor::FRAME_WIDTH;
 
     let mut app = client(&compositor);
     for i in 0..5 {
@@ -651,8 +650,8 @@ fn a_new_window_whose_offset_would_cross_an_edge_opens_fully_inside_the_usable_a
     assert_eq!(
         picker,
         crowbar_compositor::geometry::Rect::new(
-            usable.x + usable.width - frame - 1150,
-            usable.y + usable.height - frame - 650,
+            usable.x + NEW_WINDOW_OFFSET.0,
+            usable.y + NEW_WINDOW_OFFSET.1,
             1150,
             650,
         )
@@ -986,4 +985,196 @@ fn lever_settings_opens_centred_on_the_display_the_pointer_is_on() {
     app.open_toplevel("Other", "test.other", (200, 120), RED).unwrap();
     let other_rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_ne!(other_rect.x, second_usable.x + (second_usable.width - 200) / 2);
+}
+
+#[test]
+fn saved_outer_frame_sizes_the_first_configure_and_the_guide_does_not_occupy_a_slot() {
+    use crowbar_compositor::geometry::Rect;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    open_top_bar(&mut shell, 40);
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_default","x_bp":2500,"y_bp":2500,"width_bp":5000,"height_bp":5000}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let mut app = client(&compositor);
+    let guide = app
+        .open_toplevel("Guide", "com.crowbaros.StudioSettings.PlacementGuide", (100, 60), RED)
+        .unwrap();
+    let first = app.open_toplevel("First", "org.example.One", (100, 60), BLUE).unwrap();
+    app.open_toplevel("Second", "org.example.Two", (100, 60), GREEN)
+        .unwrap();
+    for window in [&guide, &first] {
+        let event = app.take_event(window.toplevel, "configure").unwrap();
+        assert!(matches!(
+            event.args.as_slice(),
+            [fulcrum_wire::Arg::Int(636), fulcrum_wire::Arg::Int(346), _]
+        ));
+    }
+    let base = Rect::new(322, 262, 636, 346);
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [base, base, Rect::new(354, 294, 636, 346)]
+    );
+    super::focus::close_window(&mut app, &first);
+    app.open_toplevel("Next", "org.example.Three", (200, 120), BLUE)
+        .unwrap();
+    assert_eq!(compositor.with(|state| *state.window_rects().last().unwrap()), base);
+}
+
+#[test]
+fn a_saved_rule_respects_client_hints_and_position_only_and_app_default_overrides() {
+    use crowbar_compositor::geometry::Rect;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = client(&compositor);
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_default","x_bp":5000,"y_bp":5000,"width_bp":5000,"height_bp":5000}"#),
+        ok
+    );
+    let fixed = app
+        .open_toplevel_then("Fixed", "org.example.Fixed", (160, 110), RED, |app, w| {
+            app.request(
+                w.toplevel,
+                xdg_toplevel::Request::SetMinSize {
+                    width: 160,
+                    height: 110,
+                },
+            )?;
+            app.request(
+                w.toplevel,
+                xdg_toplevel::Request::SetMaxSize {
+                    width: 160,
+                    height: 110,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &fixed), (160, 110));
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_app","app_id":"org.example.OptOut","mode":"app_default"}"#),
+        ok
+    );
+    let opt_out = app
+        .open_toplevel("Opt out", "org.example.OptOut", (300, 200), BLUE)
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &opt_out), (0, 0));
+    assert_eq!(control.ask(r#"{"op":"configure_window_app","app_id":"org.example.Custom","mode":"custom","x_bp":1250,"y_bp":1250,"width_bp":6500,"height_bp":7000,"apply_size":false}"#),ok);
+    let custom = app
+        .open_toplevel("Custom", "org.example.Custom", (200, 180), GREEN)
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &custom), (0, 0));
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [
+            Rect::new(642, 432, 160, 110),
+            Rect::new(48, 48, 300, 200),
+            Rect::new(162, 132, 200, 180)
+        ]
+    );
+    assert_eq!(
+        control.ask(r#"{"op":"clear_window_placement","app_id":"org.example.Custom"}"#),
+        ok
+    );
+    app.open_toplevel("Inherits", "org.example.Custom", (100, 60), BLUE)
+        .unwrap();
+    assert_eq!(
+        compositor.with(|state| *state.window_rects().last().unwrap()),
+        Rect::new(610, 400, 636, 366)
+    );
+}
+
+#[test]
+fn defaults_leave_children_lever_settings_and_initial_modes_alone() {
+    use crowbar_compositor::geometry::Rect;
+    let compositor = Compositor::start();
+    let mut app = client(&compositor);
+    let mut control = Control::connect(&compositor);
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_default","x_bp":0,"y_bp":0,"width_bp":5000,"height_bp":5000}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let first = app.open_toplevel("Parent", "org.example.One", (80, 50), RED).unwrap();
+    let dialog = app
+        .open_toplevel_then("Child", "org.example.One", (200, 100), BLUE, |app, w| {
+            app.request(
+                w.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(first.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &dialog), (0, 0));
+    let lever = app
+        .open_toplevel("Lever Settings", "com.crowbaros.LeverSettings", (300, 240), RED)
+        .unwrap();
+    assert_eq!(last_configure_size(&mut app, &lever), (0, 0));
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [
+            Rect::new(2, 32, 636, 366),
+            Rect::new(220, 165, 200, 100),
+            Rect::new(490, 280, 300, 240)
+        ]
+    );
+    for (title, request, leave, expected) in [
+        (
+            "Maximized",
+            xdg_toplevel::Request::SetMaximized,
+            xdg_toplevel::Request::UnsetMaximized,
+            (1276, 766),
+        ),
+        (
+            "Fullscreen",
+            xdg_toplevel::Request::SetFullscreen { output: None },
+            xdg_toplevel::Request::UnsetFullscreen,
+            (1280, 800),
+        ),
+    ] {
+        let window = app
+            .open_toplevel_then(title, "org.example.Mode", (80, 50), BLUE, |app, w| {
+                app.request(w.toplevel, request)
+            })
+            .unwrap();
+        assert_eq!(last_configure_size(&mut app, &window), expected);
+        app.request(window.toplevel, leave).unwrap();
+        app.roundtrip().unwrap();
+        app.redraw(&window, (80, 50), BLUE).unwrap();
+        assert_inside_usable(
+            compositor.with(|state| *state.window_rects().last().unwrap()),
+            Rect::new(0, 0, 1280, 800),
+        );
+    }
+}
+
+#[test]
+fn placement_uses_the_pointers_logical_display_and_only_its_occupied_slots() {
+    use crowbar_compositor::geometry::Rect;
+    let compositor = Compositor::start();
+    compositor.with(|state| {
+        let second = state.add_output("TEST-2", (1920, 1200), 60_000);
+        state.set_output_scale(second, 240).unwrap();
+    });
+    let mut control = Control::connect(&compositor);
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_default","x_bp":2500,"y_bp":2500,"width_bp":5000,"height_bp":5000}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let mut app = client(&compositor);
+    compositor.pointer(10, 10);
+    app.open_toplevel("A", "org.example.App", (80, 50), RED).unwrap();
+    compositor.pointer(1350, 100);
+    app.open_toplevel("B", "org.example.App", (80, 50), BLUE).unwrap();
+    app.open_toplevel("C", "org.example.App", (80, 50), GREEN).unwrap();
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [
+            Rect::new(322, 232, 636, 366),
+            Rect::new(1522, 182, 476, 266),
+            Rect::new(1554, 214, 476, 266)
+        ]
+    );
 }

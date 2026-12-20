@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: MIT
+
+mod guide;
+mod view;
+
+use super::{
+    SettingsPage,
+    common::{scope_label, tab_focus},
+};
+use crate::{Settings, async_state::AsyncState, theme::Palette};
+use crowbar_actions::{
+    apps,
+    fulcrum::FulcrumBridge,
+    windows::{
+        self, SocketWindows, WindowInfo,
+        placement::{
+            self, AppRule, PlacementCaptureArgs, PlacementReport, PlacementResetArgs, PlacementSetArgs, WindowsPaths,
+        },
+    },
+};
+use crowbar_protocol::{settings::SettingsApp, settings_bridge::valid_app_id};
+use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, WindowHandle};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+type Target = Option<String>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    Guide(Target),
+    Pick(Target),
+    ApplySize(Target),
+    AppDefault(String),
+    Reset(Target),
+    Add,
+    App(String),
+    Window(String),
+    Back,
+}
+
+#[derive(Clone)]
+enum Picker {
+    Apps,
+    Windows(Target),
+}
+
+enum Change {
+    Set(PlacementSetArgs),
+    Capture(PlacementCaptureArgs),
+    Reset(PlacementResetArgs),
+}
+
+#[derive(Clone)]
+struct Backend {
+    paths: WindowsPaths,
+    bridge: Arc<dyn FulcrumBridge>,
+    windows: SocketWindows,
+}
+
+impl Backend {
+    fn save(&self, change: Change) -> Result<PlacementReport, String> {
+        let bridge = self.bridge.as_ref();
+        match change {
+            Change::Set(args) => placement::set_with(&self.paths, &args, bridge),
+            Change::Capture(args) => placement::capture_with(&self.paths, &args, &self.windows, bridge),
+            Change::Reset(args) => placement::reset_with(&self.paths, &args, bridge),
+        }
+        .map_err(|error| error.message)
+    }
+}
+
+#[derive(Default)]
+struct Desktop {
+    apps: BTreeMap<String, String>,
+    open: Vec<WindowInfo>,
+    usable: Option<(i32, i32)>,
+    list_error: Option<String>,
+}
+
+impl Desktop {
+    fn load(windows: &SocketWindows) -> Self {
+        let entries = apps::discover_personal_and_system(
+            apps::personal_application_dir().as_deref(),
+            &apps::system_application_dirs(),
+            &apps::current_locale(),
+            apps::is_executable,
+        );
+        let mut desktop = Self::default();
+        for entry in entries {
+            let id = if entry.wm_class.is_empty() {
+                entry.id.trim_end_matches(".desktop")
+            } else {
+                &entry.wm_class
+            };
+            if valid_app_id(id) && !placement::is_guide(id) {
+                desktop.apps.entry(id.to_owned()).or_insert(entry.name);
+            }
+        }
+        match windows::list(windows) {
+            Ok(list) => {
+                for window in list.windows.into_iter().rev() {
+                    if placement::is_guide(&window.app_id) || window.workspace == windows::AGENT_WORKSPACE {
+                        continue;
+                    }
+                    if valid_app_id(&window.app_id) {
+                        desktop
+                            .apps
+                            .entry(window.app_id.clone())
+                            .or_insert_with(|| window.app_id.clone());
+                    }
+                    if placement::captured(&window).is_ok() {
+                        desktop.open.push(window);
+                    }
+                }
+            }
+            Err(error) => desktop.list_error = Some(error.message),
+        }
+        desktop.usable = windows
+            .own_window(SettingsApp::StudioSettings.app_id())
+            .ok()
+            .flatten()
+            .and_then(|win| win.geometry)
+            .map(|g| (g.usable_width, g.usable_height));
+        desktop
+    }
+
+    fn name<'a>(&'a self, app: &'a str) -> &'a str {
+        self.apps.get(app).map_or(app, String::as_str)
+    }
+}
+
+pub(crate) struct WindowsPage {
+    backend: Backend,
+    state: AsyncState<PlacementReport>,
+    desktop: Desktop,
+    picker: Option<Picker>,
+    adding: Option<String>,
+    focus: HashMap<Control, FocusHandle>,
+    order: Vec<Control>,
+    restore: Option<Control>,
+    guide: Option<WindowHandle<guide::Guide>>,
+}
+
+impl WindowsPage {
+    pub(crate) fn new(paths: WindowsPaths, bridge: Arc<dyn FulcrumBridge>, windows: SocketWindows) -> Self {
+        Self {
+            backend: Backend { paths, bridge, windows },
+            state: AsyncState::new(),
+            desktop: Desktop::default(),
+            picker: None,
+            adding: None,
+            focus: HashMap::new(),
+            order: Vec::new(),
+            restore: None,
+            guide: None,
+        }
+    }
+
+    fn targets(&self) -> impl Iterator<Item = String> + '_ {
+        let saved = self
+            .state
+            .value()
+            .into_iter()
+            .flat_map(|report| report.settings.apps.keys());
+        self.adding
+            .iter()
+            .chain(saved.filter(|app| self.adding.as_ref() != Some(app)))
+            .cloned()
+    }
+
+    fn controls(&self) -> Vec<Control> {
+        let Some(report) = self.state.value() else {
+            return Vec::new();
+        };
+        let mut order = Vec::new();
+        match &self.picker {
+            Some(Picker::Apps) => {
+                let mut apps = self
+                    .desktop
+                    .apps
+                    .iter()
+                    .filter(|(id, _)| !report.settings.apps.contains_key(*id))
+                    .collect::<Vec<_>>();
+                apps.sort_by_cached_key(|(_, name)| name.to_lowercase());
+                order.extend(apps.into_iter().map(|(id, _)| Control::App(id.clone())));
+                order.push(Control::Back);
+            }
+            Some(Picker::Windows(target)) => {
+                order.extend(
+                    self.desktop
+                        .open
+                        .iter()
+                        .filter(|w| target.as_ref().is_none_or(|id| *id == w.app_id))
+                        .map(|w| Control::Window(w.id.clone())),
+                );
+                order.push(Control::Back);
+            }
+            None => {
+                order.extend([
+                    Control::Guide(None),
+                    Control::Pick(None),
+                    Control::ApplySize(None),
+                    Control::Reset(None),
+                    Control::Add,
+                ]);
+                for app in self.targets() {
+                    let target = Some(app.clone());
+                    order.extend([
+                        Control::Guide(target.clone()),
+                        Control::Pick(target.clone()),
+                        Control::ApplySize(target.clone()),
+                        Control::AppDefault(app),
+                        Control::Reset(target),
+                    ]);
+                }
+            }
+        }
+        order
+    }
+
+    fn enabled(&self, key: &Control) -> bool {
+        let Some(report) = self.state.value() else { return false };
+        if self.state.is_in_flight() || self.guide.is_some() {
+            return matches!(key, Control::Back) && !self.state.busy;
+        }
+        match key {
+            Control::ApplySize(app) => report.settings.placement(app.as_deref()).is_some(),
+            Control::Reset(None) => report.settings.global.is_some(),
+            Control::Add => report.settings.apps.len() < placement::MAX_APP_OVERRIDES,
+            _ => true,
+        }
+    }
+
+    fn move_focus(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Settings>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let stops = self
+            .order
+            .iter()
+            .filter(|key| self.enabled(key))
+            .filter_map(|key| self.focus.get(key))
+            .collect::<Vec<_>>();
+        let Some(index) = stops.iter().position(|focus| focus.is_focused(w)) else {
+            return;
+        };
+        let next = match event.keystroke.key.as_str() {
+            "up" | "left" => index.saturating_sub(1),
+            "down" | "right" => (index + 1).min(stops.len() - 1),
+            "home" => 0,
+            "end" => stops.len() - 1,
+            _ => return,
+        };
+        w.focus(stops[next], cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn dismiss(&mut self) -> bool {
+        self.restore = match self.picker.take() {
+            Some(Picker::Apps) => Some(Control::Add),
+            Some(Picker::Windows(app)) => Some(Control::Pick(app)),
+            None if self.adding.take().is_some() => Some(Control::Add),
+            None => return false,
+        };
+        true
+    }
+
+    fn activate(&mut self, key: Control, p: Palette, w: &mut Window, cx: &mut Context<Settings>) {
+        if !self.enabled(&key) {
+            return;
+        }
+        if let Some(focus) = self.focus.get(&key) {
+            w.focus(focus, cx);
+        }
+        let Some(report) = self.state.value() else { return };
+        match key {
+            Control::Guide(app) => self.show_guide(app, p, w, cx),
+            Control::Add | Control::Pick(_) => {
+                self.picker = Some(if let Control::Pick(app) = key {
+                    Picker::Windows(app)
+                } else {
+                    Picker::Apps
+                });
+                self.refresh(cx);
+            }
+            Control::App(app) => {
+                self.picker = None;
+                self.adding = Some(app.clone());
+                self.restore = Some(Control::Guide(Some(app)));
+            }
+            Control::Window(window) => {
+                let Some(Picker::Windows(app_id)) = self.picker.clone() else {
+                    return;
+                };
+                self.save(Change::Capture(PlacementCaptureArgs { window, app_id }), cx);
+            }
+            Control::ApplySize(app_id) => {
+                let Some(saved) = report.settings.placement(app_id.as_deref()) else {
+                    return;
+                };
+                self.save(
+                    Change::Set(PlacementSetArgs {
+                        app_id,
+                        apply_size: Some(!saved.apply_size),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+            Control::AppDefault(app) => {
+                if report.settings.apps.get(&app) == Some(&AppRule::AppDefault) {
+                    self.show_guide(Some(app), p, w, cx);
+                } else {
+                    self.save(
+                        Change::Set(PlacementSetArgs {
+                            app_id: Some(app),
+                            mode: Some("app_default".into()),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
+            }
+            Control::Reset(app_id) => {
+                if app_id.is_some() && self.adding == app_id {
+                    self.dismiss();
+                } else {
+                    self.save(Change::Reset(PlacementResetArgs { app_id, all: false }), cx);
+                }
+            }
+            Control::Back => {
+                self.dismiss();
+            }
+        }
+        cx.notify();
+    }
+
+    fn saved(&mut self, report: PlacementReport) {
+        if let Some(Picker::Windows(app)) = self.picker.take() {
+            self.restore = Some(Control::Pick(app));
+        }
+        if self
+            .adding
+            .as_ref()
+            .is_some_and(|app| report.settings.apps.contains_key(app))
+        {
+            self.adding = None;
+        }
+        self.state.finish_mutation_ok(report, "Window placement saved.");
+    }
+
+    fn save(&mut self, change: Change, cx: &mut Context<Settings>) {
+        if !self.state.begin_mutation("Saving window placement…") {
+            return;
+        }
+        let backend = self.backend.clone();
+        let task = cx.background_executor().spawn(async move { backend.save(change) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.windows;
+                match result {
+                    Ok(report) => page.saved(report),
+                    Err(error) => page.state.finish_mutation_err(error, "Placement could not be saved."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl SettingsPage for WindowsPage {
+    fn on_enter(&mut self, cx: &mut Context<Settings>) {
+        self.refresh(cx);
+    }
+
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.picker = None;
+        self.adding = None;
+        self.restore = None;
+    }
+
+    fn cancel_escape(&mut self, _: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if self.state.busy || !self.dismiss() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        let old = self
+            .focus
+            .iter()
+            .find(|(_, f)| f.is_focused(window))
+            .map(|(key, _)| key.clone());
+        self.order = self.controls();
+        let mut previous = std::mem::take(&mut self.focus);
+        for key in &self.order {
+            let focus = previous.remove(key).unwrap_or_else(|| tab_focus(cx));
+            self.focus.insert(key.clone(), focus);
+        }
+        if let Some(key) = self.restore.take() {
+            window.focus(self.focus.get(&key).unwrap_or(fallback), cx);
+        } else if old.is_some_and(|key| !self.focus.contains_key(&key)) {
+            window.focus(self.focus.get(&Control::Add).unwrap_or(fallback), cx);
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        if self.guide.is_some() || !self.state.begin_refresh() {
+            return false;
+        }
+        let backend = self.backend.clone();
+        let task = cx.background_executor().spawn(async move {
+            let report = placement::get_with(&backend.paths, backend.bridge.as_ref()).map_err(|error| error.message);
+            (report, Desktop::load(&backend.windows))
+        });
+        cx.spawn(async move |this, cx| {
+            let (report, desktop) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.windows;
+                page.desktop = desktop;
+                match report {
+                    Ok(report) => page.state.finish_ready(report),
+                    Err(error) => page.state.finish_load_failed(error),
+                }
+                if page.picker.is_some() {
+                    page.restore = page.controls().into_iter().next();
+                    this.navigation.reveal = true;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    fn can_refresh(&self) -> bool {
+        self.state.can_refresh() && self.guide.is_none()
+    }
+
+    fn blocks_close(&self) -> bool {
+        self.state.busy || self.guide.is_some()
+    }
+
+    fn keep_focus_on_refresh(&self, w: &Window) -> bool {
+        self.focus.values().any(|f| f.is_focused(w))
+    }
+
+    fn footer_status(&self) -> String {
+        if self.state.is_loading() {
+            "Reading window placement…".into()
+        } else if self.state.busy {
+            "Saving window placement…".into()
+        } else if self.guide.is_some() {
+            "Move and resize the guide window.".into()
+        } else if let Some(report) = self.state.value() {
+            scope_label(report.live).into()
+        } else {
+            "Window placement unavailable".into()
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        self.state.error().map(str::to_owned)
+    }
+
+    fn render(&self, p: Palette, w: &Window, cx: &Context<Settings>) -> Div {
+        view::render(self, p, w, cx)
+    }
+}

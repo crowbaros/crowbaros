@@ -8,7 +8,9 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 use fulcrum_wire::{ArgReader, ConnectionError, Encode, Incoming, NewId};
 
 use super::door::{Door, resolve_door};
-use super::{Answer, CloseOutcome, Refusal, WindowInfo, WindowList, WindowOp, WindowsPort};
+use super::{
+    Answer, CloseOutcome, PlacementState, Refusal, WindowGeometry, WindowInfo, WindowList, WindowOp, WindowsPort,
+};
 use crate::error::ActionError;
 
 /// How long one call may take, from connecting to Fulcrum's answer. A close
@@ -97,7 +99,7 @@ impl Drop for IdleInhibitor {
 }
 
 impl SocketWindows {
-    pub(crate) fn own_window(&self, app_id: &str) -> Result<Option<WindowInfo>, ActionError> {
+    pub fn own_window(&self, app_id: &str) -> Result<Option<WindowInfo>, ActionError> {
         let (answer, owned) = self.list_with_owners(OWNED_VERSION)?;
         if matches!(
             answer,
@@ -162,6 +164,57 @@ impl SocketWindows {
                         display,
                         focused: focused != 0,
                         minimized,
+                        geometry: None,
+                    });
+                }
+                crowbar_windows_list_v1::Event::WindowGeometry {
+                    id,
+                    state,
+                    x,
+                    y,
+                    width,
+                    height,
+                    usable_width,
+                    usable_height,
+                    x_bp,
+                    y_bp,
+                    width_bp,
+                    height_bp,
+                } => {
+                    use crowbar_windows_list_v1::placement_state;
+                    let invalid = || ActionError::unavailable("Fulcrum sent invalid window geometry.");
+                    let state = match state {
+                        placement_state::FLOATING => PlacementState::Floating,
+                        placement_state::SNAPPED => PlacementState::Snapped,
+                        placement_state::MAXIMIZED => PlacementState::Maximized,
+                        placement_state::FULLSCREEN => PlacementState::Fullscreen,
+                        placement_state::MINIMIZED => PlacementState::Minimized,
+                        _ => return Err(invalid()),
+                    };
+                    if width <= 0
+                        || height <= 0
+                        || usable_width <= 0
+                        || usable_height <= 0
+                        || width_bp == 0
+                        || height_bp == 0
+                        || x_bp.saturating_add(width_bp) > 10_000
+                        || y_bp.saturating_add(height_bp) > 10_000
+                    {
+                        return Err(invalid());
+                    }
+                    let window = out.iter_mut().rev().find(|w| w.id == id).ok_or_else(invalid)?;
+                    window.geometry = Some(WindowGeometry {
+                        state,
+                        x,
+                        y,
+                        width,
+                        height,
+                        usable_width,
+                        usable_height,
+                        x_bp: x_bp as u16,
+                        y_bp: y_bp as u16,
+                        width_bp: width_bp as u16,
+                        height_bp: height_bp as u16,
                     });
                 }
                 crowbar_windows_list_v1::Event::WindowOwned { id } => {

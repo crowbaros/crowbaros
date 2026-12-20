@@ -676,6 +676,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(unminimized) => format!("{} unminimized.", unminimized.window),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::WindowsPlacementGet
+        | ActionId::WindowsPlacementSet
+        | ActionId::WindowsPlacementCapture
+        | ActionId::WindowsPlacementReset => serde_json::to_string_pretty(output).unwrap_or_default(),
         ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {
             Ok(list) => format_vendor_app_list(&list),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),

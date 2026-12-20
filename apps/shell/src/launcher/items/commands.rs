@@ -20,6 +20,8 @@ pub(in crate::launcher) enum Command {
     Microphone(bool),
     Transfer(bool),
     Wallpaper,
+    Placement,
+    AppPlacement,
     Scale,
 }
 
@@ -106,6 +108,18 @@ impl Command {
                 "Cycle Wallpaper",
                 "next wallpaper background picture",
                 Icon::Image,
+            ),
+            Self::Placement => (
+                "window-placement",
+                "Set as default opening place & size",
+                "focused window placement position size",
+                Icon::Display,
+            ),
+            Self::AppPlacement => (
+                "app-window-placement",
+                "Set as default for focused app",
+                "focused window placement position size app override",
+                Icon::Display,
             ),
             Self::Scale => ("scale", "Display Scale →", "display scale dpi zoom", Icon::Display),
         }
@@ -243,6 +257,17 @@ impl Command {
 }
 
 pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
+    if let Some(window) = model
+        .snapshot
+        .clients
+        .iter()
+        .find(|client| client.placement == crate::compositor::PlacementTarget::Focused)
+    {
+        items.push(Command::Placement.item(format!("Use {} for new windows", window.title)));
+        if crowbar_protocol::settings_bridge::valid_app_id(&window.class) {
+            items.push(Command::AppPlacement.item(format!("Use {} for this app", window.title)));
+        }
+    }
     let yolo = model.agent.state().yolo_mode();
     items.extend([
         Command::Lock.item("Require your password to return"),

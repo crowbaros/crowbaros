@@ -928,3 +928,81 @@ fn idle_inhibition_requires_one_reachable_window_of_the_same_process_and_thread(
     assert_eq!(old.starting_app().unwrap(), Answer::Done);
     assert!(old.inhibit_idle().is_err());
 }
+
+#[test]
+fn geometry_lists_the_visible_frame_and_mode_and_preserves_older_clients() {
+    use fulcrum_wire::protocol::crowbar_windows_v1::crowbar_windows_list_v1::placement_state;
+    use fulcrum_wire::protocol::xdg_shell::xdg_toplevel;
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let first = app
+        .open_toplevel("One", "org.example.Editor", (636, 366), 0xff22_4455)
+        .unwrap();
+    let mut actions = person(&compositor);
+    let mut older = WindowsClient::connect_at(&compositor.person_actions_socket(), 6).unwrap();
+    assert!(window(&mut older, "One").geometry.is_none());
+    let info = window(&mut actions, "One");
+    let frame = info.geometry.unwrap();
+    assert_eq!(frame.state, placement_state::FLOATING);
+    assert_eq!(frame.rect, (46, 16, 640, 400));
+    assert_eq!(frame.usable, (1280, 800));
+    assert_eq!(frame.bp, (359, 200, 5000, 5000));
+    compositor.chord(&[KEY_LEFTMETA, 105]);
+    let left = window(&mut actions, "One").geometry.unwrap();
+    assert_eq!(left.state, placement_state::SNAPPED);
+    assert_eq!(left.rect, (0, 0, 640, 800));
+    assert_eq!(left.bp, (0, 0, 5000, 10000));
+    for (request, state) in [
+        (xdg_toplevel::Request::SetMaximized, placement_state::MAXIMIZED),
+        (
+            xdg_toplevel::Request::SetFullscreen { output: None },
+            placement_state::FULLSCREEN,
+        ),
+    ] {
+        app.request(first.toplevel, request).unwrap();
+        app.roundtrip().unwrap();
+        assert_eq!(window(&mut actions, "One").geometry.unwrap().state, state);
+    }
+    assert_eq!(actions.minimize_window(&info.id).unwrap(), Answer::Done);
+    assert_eq!(
+        window(&mut actions, "One").geometry.unwrap().state,
+        placement_state::MINIMIZED
+    );
+}
+
+#[test]
+fn every_way_a_window_frees_a_slot_lets_the_next_window_backfill_it() {
+    use fulcrum_wire::protocol::xdg_shell::xdg_toplevel;
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let mut actions = person(&compositor);
+    for action in ["snap", "maximize", "minimize", "move", "close", "workspace"] {
+        let first = app
+            .open_toplevel(action, "org.example.Editor", (240, 140), 0xff33_4455)
+            .unwrap();
+        let info = window(&mut actions, action);
+        assert_eq!(info.geometry.unwrap().rect, (46, 16, 244, 174), "{action}");
+        match action {
+            "snap" => compositor.chord(&[KEY_LEFTMETA, 105]),
+            "maximize" => app
+                .request(first.toplevel, xdg_toplevel::Request::SetMaximized)
+                .unwrap(),
+            "minimize" => assert_eq!(actions.minimize_window(&info.id).unwrap(), Answer::Done),
+            "move" => {
+                compositor.pointer(62, 62);
+                compositor.key(KEY_LEFTMETA, true);
+                compositor.with(|state| state.pointer_button(0x110, true, 0));
+                compositor.pointer(400, 300);
+                compositor.with(|state| state.pointer_button(0x110, false, 0));
+                compositor.key(KEY_LEFTMETA, false);
+            }
+            "close" => close_app_window(&mut app, &first),
+            "workspace" => assert_eq!(actions.move_window(&info.id, 2).unwrap(), Answer::Done),
+            _ => unreachable!(),
+        }
+        app.roundtrip().unwrap();
+    }
+    app.open_toplevel("Last", "org.example.Editor", (240, 140), 0xff33_4455)
+        .unwrap();
+    assert_eq!(window(&mut actions, "Last").geometry.unwrap().rect, (46, 16, 244, 174));
+}

@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use crowbar_actions::fulcrum::{SOCKET_ENV, configure_input_request, configure_power_request};
 use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
+use crowbar_actions::windows::placement::WindowsSettings;
 use crowbar_ipc::line::read_bounded_line;
 use crowbar_protocol::settings_bridge::{FieldKind, Refusal, Reply, ReplyKind, Request};
 use serde::{Serialize, de::DeserializeOwned};
@@ -111,12 +112,16 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
             .map(|caps| serde_json::json!(Reply::FrameCapabilities(*caps))),
         Request::InputConfig => adapter.input_config(),
         Request::PowerConfig => adapter.power_config(),
+        Request::WindowPlacementConfig => adapter.window_placement_config(),
         Request::ConfigureOutput(_)
         | Request::TrialOutput(_)
         | Request::ConfirmOutput(_)
         | Request::RevertOutput(_) => adapter.configure_output(serde_json::json!(request)),
         Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
         Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
+        Request::ConfigureWindowDefault(_) => configure(&request, |sent| adapter.configure_window_default(sent)),
+        Request::ConfigureWindowApp(_) => configure(&request, |sent| adapter.configure_window_app(sent)),
+        Request::ClearWindowPlacement(_) => configure(&request, |sent| adapter.clear_window_placement(sent)),
     };
     answer.unwrap_or_else(|e| refusal(&e.to_string()))
 }
@@ -144,7 +149,11 @@ fn refusal_text(refused: &Refusal) -> String {
             match field.kind {
                 FieldKind::OutputName => format!("{} requires a non-empty output name", op.name()),
                 FieldKind::LayoutName => format!("{name} must be a non-empty layout name"),
-                FieldKind::WholeNumber | FieldKind::RequiredWholeNumber => format!("{name} must be a whole number"),
+                FieldKind::WholeNumber | FieldKind::RequiredWholeNumber | FieldKind::BasisPoints => {
+                    format!("{name} must be a whole number")
+                }
+                FieldKind::RequiredAppId | FieldKind::AppId => format!("{name} must be a valid app ID"),
+                FieldKind::RequiredPlacementMode => format!("{name} must be custom or app_default"),
                 FieldKind::NonNegativeInteger => format!("{name} must be a non-negative integer"),
                 FieldKind::Boolean => format!("{name} must be a boolean"),
             }
@@ -156,6 +165,21 @@ fn refusal_text(refused: &Refusal) -> String {
 /// through the same validation as a live settings request. The file cannot
 /// choose an operation or omit fields.
 fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapter) -> Result<()> {
+    if kind == "windows" {
+        let settings = if saved.is_null() {
+            WindowsSettings::default()
+        } else {
+            serde_json::from_value(saved).context("Invalid saved windows preferences")?
+        };
+        settings.validate().map_err(|error| anyhow::anyhow!(error.message))?;
+        for change in settings.replay() {
+            let reply = handle_display_request(&serde_json::to_string(&change.request())?, adapter);
+            if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
+                bail!("Saved window placement was rejected");
+            }
+        }
+        return Ok(());
+    }
     if saved.is_null() {
         return Ok(());
     }
@@ -191,7 +215,7 @@ fn saved_settings<T: Default + Serialize + DeserializeOwned>(
 /// them to Fulcrum. This runs before accepting live settings changes, each
 /// time the shell starts (including after the compositor restarts).
 fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherClient) {
-    for kind in ["input", "power"] {
+    for kind in ["input", "power", "windows"] {
         // runit starts launcher and shell independently; retry briefly while the launcher binds.
         let deadline = Instant::now() + Duration::from_secs(5);
         let saved = loop {

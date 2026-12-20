@@ -9,6 +9,7 @@
 use crate::error::ActionError;
 use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crate::settings_model::power::{POWER_SCHEMA_VERSION, PowerSettings};
+use crate::settings_model::windows::{WindowUpdate, WindowsSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use crowbar_protocol::settings_bridge::{
     ConfigureInput, ConfigurePower, Field, FieldKind, FrameCapabilities, InputConfig, PowerConfig, Reply, ReplyKind,
@@ -75,6 +76,16 @@ pub trait FulcrumBridge: Send + Sync {
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError>;
+    fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {
+        Err(FulcrumError::NotConfigured(
+            "Fulcrum window placement is unavailable.".into(),
+        ))
+    }
+    fn update_window_placement(&self, _change: &WindowUpdate) -> Result<(), FulcrumError> {
+        Err(FulcrumError::NotConfigured(
+            "Fulcrum window placement is unavailable.".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +212,9 @@ fn unreadable(field: Field, settings: &str) -> FulcrumError {
         FieldKind::WholeNumber
         | FieldKind::RequiredWholeNumber
         | FieldKind::NonNegativeInteger
+        | FieldKind::BasisPoints
         | FieldKind::Boolean => "Invalid",
+        FieldKind::RequiredAppId | FieldKind::AppId | FieldKind::RequiredPlacementMode => "Invalid",
     };
     FulcrumError::Failed(format!("{fault} {} in Fulcrum {settings} reply.", field.name))
 }
@@ -319,6 +332,35 @@ impl FulcrumBridge for SocketFulcrumBridge {
         if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating power settings.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {
+        let reply = self.exchange(
+            &json!(Request::WindowPlacementConfig),
+            "Fulcrum rejected the window placement query.",
+        )?;
+        let Ok(Reply::WindowPlacementConfig(body)) = serde_json::from_value(reply) else {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when reading window placement.".into(),
+            ));
+        };
+        let settings: WindowsSettings = serde_json::from_value(body)
+            .map_err(|error| FulcrumError::Failed(format!("Invalid window placement from Fulcrum: {error}")))?;
+        settings.validate().map_err(|e| FulcrumError::Failed(e.message))?;
+        Ok(settings)
+    }
+
+    fn update_window_placement(&self, change: &WindowUpdate) -> Result<(), FulcrumError> {
+        let reply = self.exchange(
+            &json!(change.request()),
+            "Fulcrum rejected the window placement change.",
+        )?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when updating window placement.".into(),
             ));
         }
         Ok(())

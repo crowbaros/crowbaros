@@ -1,4 +1,5 @@
 {
   "agent": "com.crowbaros.Agent",
-  "lever-settings": "com.crowbaros.LeverSettings"
+  "lever-settings": "com.crowbaros.LeverSettings",
+  "placement-guide": "com.crowbaros.StudioSettings.PlacementGuide"
 }

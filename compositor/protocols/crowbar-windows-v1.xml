@@ -56,9 +56,12 @@
     process identifier from the caller.
 
     Version 6 identifies the listing process's own windows.
+
+    Version 7 adds authoritative outer-frame geometry and placement state to
+    each listed window.
   </description>
 
-  <interface name="crowbar_windows_v1" version="6">
+  <interface name="crowbar_windows_v1" version="7">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -162,7 +165,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="6">
+  <interface name="crowbar_windows_list_v1" version="7">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -216,12 +219,41 @@
       <arg name="id" type="string"/>
     </event>
 
+    <enum name="placement_state">
+      <entry name="floating" value="0"/>
+      <entry name="snapped" value="1"/>
+      <entry name="maximized" value="2"/>
+      <entry name="fullscreen" value="3"/>
+      <entry name="minimized" value="4"/>
+    </enum>
+
+    <event name="window_geometry" since="7">
+      <description summary="authoritative outer-frame geometry">
+        Sent after window for each listed window on a personal workspace
+        with an output. State is a placement_state. Coordinates and extents
+        are in logical pixels relative to the usable area. The basis points
+        describe the closest rectangle that fits that area.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="state" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="usable_width" type="int"/>
+      <arg name="usable_height" type="int"/>
+      <arg name="x_bp" type="uint"/>
+      <arg name="y_bp" type="uint"/>
+      <arg name="width_bp" type="uint"/>
+      <arg name="height_bp" type="uint"/>
+    </event>
+
     <request name="destroy" type="destructor">
       <description summary="destroy the list object"/>
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="6">
+  <interface name="crowbar_windows_op_v1" version="7">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.

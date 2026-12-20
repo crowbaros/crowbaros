@@ -343,6 +343,22 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar windows unminimize --window <0x...> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::WindowsPlacementGet => format!(
+            "Usage: crowbar windows placement get [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsPlacementSet => format!(
+            "Usage: crowbar windows placement set [--app-id <id>] [--mode <custom|app_default>] [--x-bp <0..10000>] [--y-bp <0..10000>] [--width-bp <1..10000>] [--height-bp <1..10000>] [--apply-size <true|false>] [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsPlacementCapture => format!(
+            "Usage: crowbar windows placement capture --window <0x...> [--app-id <id>] [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsPlacementReset => format!(
+            "Usage: crowbar windows placement reset [--app-id <id>] [--all] [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::VendorAppsList => format!(
             "Usage: crowbar vendor-apps list [--json] [--input <json|->]\n\n{}\n",
             desc.description

@@ -83,6 +83,16 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
+        ActionId::WindowsPlacementGet => {
+            if flags.is_empty() {
+                Ok(json!({}))
+            } else {
+                Err(ActionError::invalid_input("windows placement get takes no arguments."))
+            }
+        }
+        ActionId::WindowsPlacementSet => placement_flags(flags, false),
+        ActionId::WindowsPlacementCapture => placement_flags(flags, true),
+        ActionId::WindowsPlacementReset => reset_placement_flags(flags),
         ActionId::TransferSet => parse_transfer_set_flags(flags),
         ActionId::TransferSend => parse_transfer_send_flags(flags),
         ActionId::AppearanceHistory
@@ -1276,6 +1286,78 @@ fn parse_window_flags(
             )));
         };
         map.insert("workspace".to_string(), Value::from(workspace));
+    }
+    Ok(Value::Object(map))
+}
+
+fn placement_flags(flags: &[String], capture: bool) -> Result<Value, ActionError> {
+    let mut map = Map::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        let (flag, inline) = split_flag(raw);
+        let value = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(value) = inline {
+                return Ok(value.to_owned());
+            }
+            *i += 1;
+            flags
+                .get(*i)
+                .cloned()
+                .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+        };
+        let key = match flag {
+            "--app-id" => "app_id",
+            "--mode" => "mode",
+            "--x-bp" => "x_bp",
+            "--y-bp" => "y_bp",
+            "--width-bp" => "width_bp",
+            "--height-bp" => "height_bp",
+            "--apply-size" => "apply_size",
+            "--window" if capture => "window",
+            other => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{other}' for window placement."
+                )));
+            }
+        };
+        let value = value(&mut i)?;
+        let json_value = match key {
+            "x_bp" | "y_bp" | "width_bp" | "height_bp" => Value::from(
+                value
+                    .parse::<u16>()
+                    .map_err(|_| ActionError::invalid_input(format!("{flag} must be a whole number.")))?,
+            ),
+            "apply_size" => Value::Bool(parse_bool(flag, &value)?),
+            _ => Value::String(value),
+        };
+        map.insert(key.into(), json_value);
+        i += 1;
+    }
+    Ok(Value::Object(map))
+}
+
+fn reset_placement_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut map = Map::new();
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--all" => map.insert("all".into(), Value::Bool(true)),
+            "--app-id" => {
+                i += 1;
+                let value = flags
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input("Missing value for --app-id."))?;
+                map.insert("app_id".into(), Value::String(value))
+            }
+            raw => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{raw}' for windows placement reset."
+                )));
+            }
+        };
+        i += 1;
     }
     Ok(Value::Object(map))
 }

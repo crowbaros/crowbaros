@@ -999,3 +999,11 @@ Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
 and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in
 [`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). See
 [font provenance](../../libs/crowbar-ui/fonts/README.md).
+
+## Windows
+
+Use `--page windows` or `crowbar-studio-settings://windows` to inspect the
+opening placement rule. Exact basis-point placement, per-app overrides, capture
+and reset are also available through `crowbar windows placement get`, `set`,
+`capture`, and `reset`. Fulcrum applies saved rules on startup and reports
+whether the current values are live or saved locally.
