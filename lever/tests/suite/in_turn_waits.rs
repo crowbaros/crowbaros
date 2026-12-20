@@ -522,6 +522,7 @@ fn stop_ends_an_in_progress_wait_immediately() {
 fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let gate = child_gate(&dir.0);
     let pid_fast = dir.0.join("fast.pid");
     let pid_unfiltered = dir.0.join("unfiltered.pid");
     let script = write_script(
@@ -536,9 +537,9 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
                             "kind": "spawn",
                             "pid_file": pid_fast.to_str().unwrap(),
                             "detach": true,
-                            "command": "sleep 0.03; exit 7"
+                            "command": format!("read go < '{}'; exit 7", gate.display())
                         },
-                        { "kind": "pause_ms", "ms": 120 },
+                        { "kind": "ask", "id": "child", "title": "Finish the child process" },
                         {
                             "kind": "mcp_call",
                             "id": "call-fast",
@@ -559,7 +560,7 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
                             "kind": "spawn",
                             "pid_file": pid_unfiltered.to_str().unwrap(),
                             "detach": true,
-                            "command": "sleep 0.12; exit 9"
+                            "command": format!("read go < '{}'; exit 9", gate.display())
                         },
                         {
                             "kind": "mcp_call",
@@ -602,23 +603,30 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     let timeout = peer.read_timeout().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     let (tid, turn1) = send(&mut peer, None, "fast-exit");
+    let fast_pid = read_pid_file(&pid_fast);
+    before_first_wait(&mut peer, &tid, || {
+        release_child(&gate);
+        wait_until("fast process to exit", || !alive(fast_pid));
+    });
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
     let text1 = text_of(&events1);
     let res1: Value = serde_json::from_str(text1.strip_prefix("FAST=").expect(&text1))
         .unwrap_or_else(|e| panic!("bad json ({e}): {text1}"));
-    let fast_pid: u64 = std::fs::read_to_string(&pid_fast).unwrap().trim().parse().unwrap();
     assert_eq!(res1["matched"], true);
     assert_eq!(res1["process"]["pid"], fast_pid);
     assert_eq!(res1["process"]["exit_code"], 7);
 
     let (_, turn2) = send(&mut peer, Some(&tid), "unfiltered-exit");
+    wait_for_working_act(&mut peer, &tid, turn2);
+    release_child(&gate);
     let events2 = turn_events(&mut peer, &tid, turn2);
     assert_eq!(events2.last().unwrap()["event"], "done");
     let text2 = text_of(&events2);
     let res2: Value = serde_json::from_str(text2.strip_prefix("ANY=").expect(&text2))
         .unwrap_or_else(|e| panic!("bad json ({e}): {text2}"));
     assert_eq!(res2["matched"], true);
+    assert_eq!(res2["process"]["pid"], read_pid_file(&pid_unfiltered));
     assert_eq!(res2["process"]["exit_code"], 9);
 
     peer.set_read_timeout(timeout).unwrap();
