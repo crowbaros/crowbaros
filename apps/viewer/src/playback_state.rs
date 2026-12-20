@@ -53,7 +53,10 @@ fn state_path() -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|home| home.join(".local/state"))
         })
-        .map(|root| root.join("crowbaros-viewer/positions.json"))
+        .map(|root| {
+            root.join(crowbar_actions::viewer::VIEWER_PROGRAM)
+                .join("positions.json")
+        })
 }
 
 struct Snapshot {
