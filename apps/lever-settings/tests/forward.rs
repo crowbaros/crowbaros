@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 #[test]
-fn a_failed_navigation_cannot_make_the_second_start_open_a_window() -> Result<(), Box<dyn std::error::Error>> {
+fn the_second_start_requests_focus_only_after_the_window_accepts_navigation() -> Result<(), Box<dyn std::error::Error>>
+{
     let home = tempfile::tempdir()?;
-    crowbar_ui::settings_navigation::test_support::assert_failed_forwarding(
+    crowbar_ui::settings_navigation::test_support::assert_forwarding(
         env!("CARGO_BIN_EXE_crowbaros-lever-settings"),
         home.path(),
         crowbar_protocol::settings::SettingsApp::LeverSettings,

@@ -1145,6 +1145,13 @@ impl AppearancePage {
         self.history.is_some()
     }
 
+    pub(crate) fn leave_history(&mut self, cx: &mut Context<Settings>) {
+        if self.browsing_history() {
+            self.on_leave(cx);
+            self.scroll.set_offset(Default::default());
+        }
+    }
+
     pub(crate) fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         if self.state.in_flight() {
             return;
@@ -1167,8 +1174,7 @@ impl AppearancePage {
         }
         let Some(history) = &mut self.history else { return };
         if matches!(command, history::Command::Back) {
-            self.on_leave(cx);
-            self.scroll.set_offset(Default::default());
+            self.leave_history(cx);
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
             return;
@@ -1329,6 +1335,7 @@ impl AppearancePage {
                     return;
                 }
                 if this.page != crate::pages::PageId::Appearance
+                    || this.pages.appearance.browsing_history()
                     || this.pages.any_save_busy()
                     || this.close_guard.confirming_close
                     || this.pages.has_unsaved_edits()

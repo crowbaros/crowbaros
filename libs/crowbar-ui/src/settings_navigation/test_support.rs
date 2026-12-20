@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Checks that a running instance's refusal or incomplete reply stops a second launch.
-pub fn assert_failed_forwarding(
+/// Checks the second process's exit status and access to Fulcrum for each forwarding outcome.
+pub fn assert_forwarding(
     binary: &str,
     home: &Path,
     destination: SettingsApp,
@@ -26,11 +26,13 @@ pub fn assert_failed_forwarding(
     let actions = UnixListener::bind(&actions_path)?;
     actions.set_nonblocking(true)?;
     for (reply, expected) in [
-        ("incomplete reply", "single-instance exchange failed"),
+        ("incomplete reply", Some("single-instance exchange failed")),
         (
             "{\"status\":\"error\",\"message\":\"Navigation refused\"}\n",
-            "Navigation refused",
+            Some("Navigation refused"),
         ),
+        ("{\"status\":\"ok\",\"outcome\":\"navigated\"}\n", None),
+        ("{\"status\":\"ok\",\"outcome\":\"blocked_by_draft\"}\n", None),
     ] {
         let mut forwarded = false;
         let mut app = Command::new(binary)
@@ -42,10 +44,10 @@ pub fn assert_failed_forwarding(
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(8);
-        let mut focused = false;
+        let mut tried_focus = false;
         while app.try_wait()?.is_none() {
             if actions.accept().is_ok() {
-                focused = true;
+                tried_focus = true;
             }
             if let Ok((mut peer, _)) = listener.accept() {
                 peer.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -64,19 +66,22 @@ pub fn assert_failed_forwarding(
             if Instant::now() >= deadline {
                 let _ = app.kill();
                 let _ = app.wait();
-                panic!("Settings started another instance after the navigation failed");
+                panic!("The second Settings instance did not exit after forwarding");
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         let result = app.wait_with_output()?;
         assert!(forwarded);
-        assert!(
-            !focused && actions.accept().is_err(),
-            "Rejected navigation raised the window"
-        );
-        assert_eq!(result.status.code(), Some(1));
+        tried_focus |= actions.accept().is_ok();
         let message = String::from_utf8_lossy(&result.stderr);
-        assert!(message.contains(expected), "{message}");
+        if let Some(expected) = expected {
+            assert!(!tried_focus, "Rejected navigation raised the window");
+            assert_eq!(result.status.code(), Some(1));
+            assert!(message.contains(expected), "{message}");
+        } else {
+            assert_eq!(result.status.code(), Some(0), "{message}");
+            assert!(tried_focus, "Accepted navigation did not try to focus the window");
+        }
         assert!(path.exists());
     }
     Ok(())

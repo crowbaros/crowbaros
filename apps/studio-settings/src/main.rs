@@ -226,12 +226,8 @@ impl Settings {
             if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
                 return self.keep_draft(window, cx);
             }
-            if self.page != PageId::Appearance {
-                self.select_page(PageId::Appearance, window, cx);
-            } else if self.navigation.panel.is_some() {
-                self.navigation.panel = None;
-                window.focus(self.page_focus(window), cx);
-            }
+            self.pages.appearance.leave_history(cx);
+            self.select_page(PageId::Appearance, window, cx);
             self.pages.appearance.accept_trial_invitation(invitation, cx);
             cx.notify();
             return ControlReply::Ok {

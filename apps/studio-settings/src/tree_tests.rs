@@ -3388,9 +3388,61 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_forwarded_preview_is_visible_after_leaving_appearance_history(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        keypress(cx, "ctrl-h");
+        cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                assert!(settings.pages.appearance.browsing_history());
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!settings.pages.appearance.browsing_history());
+                assert!(settings.page_focus(window).is_focused(window));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.error()).as_deref(),
+            Some("Could not open that preview. Choose the theme again.")
+        );
+    }
+
+    enum PreviewStart {
+        ReloadFromSound,
+        History,
+        OpenHistoryBeforeReply,
+    }
+
+    #[gpui::test]
     fn running_clean_studio_settings_accepts_forwarded_trial_invitation_and_preserves_connected_trial(
         cx: &mut TestAppContext,
     ) {
+        forwarded_preview(cx, PreviewStart::ReloadFromSound);
+    }
+
+    #[gpui::test]
+    fn a_forwarded_preview_replaces_history_with_save_and_undo(cx: &mut TestAppContext) {
+        forwarded_preview(cx, PreviewStart::History);
+    }
+
+    #[gpui::test]
+    fn a_late_forwarded_preview_cannot_stage_a_hidden_draft_under_history(cx: &mut TestAppContext) {
+        forwarded_preview(cx, PreviewStart::OpenHistoryBeforeReply);
+    }
+
+    fn forwarded_preview(cx: &mut TestAppContext, start: PreviewStart) {
         use crowbar_actions::appearance;
         use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
         use std::io::{BufRead, BufReader, Write};
@@ -3442,23 +3494,36 @@ pub(crate) mod tests {
         cx.executor().allow_parking();
         cx.update(crate::bind_settings_keys);
         cx.update(bind_text_input_keys);
+        let initial_page = match start {
+            PreviewStart::ReloadFromSound => PageId::Sound,
+            PreviewStart::History | PreviewStart::OpenHistoryBeforeReply => PageId::Appearance,
+        };
         let (view, cx) =
-            cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, PageId::Sound, window, cx));
+            cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, initial_page, window, cx));
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
-        assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Sound);
-
+        assert_eq!(cx.read(|cx| view.read(cx).page), initial_page);
+        if matches!(start, PreviewStart::History) {
+            keypress(cx, "ctrl-h");
+            assert!(cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+        }
         let reply = cx.update(|window, cx| {
             view.update(cx, |settings, cx| {
-                assert!(settings.pages.appearance.refresh(cx));
-                settings.handle_external_navigation(
+                if matches!(start, PreviewStart::ReloadFromSound) {
+                    assert!(settings.pages.appearance.refresh(cx));
+                }
+                let reply = settings.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: None,
                         trial_invitation: Some("a".repeat(32)),
                     },
                     window,
                     cx,
-                )
+                );
+                if matches!(start, PreviewStart::OpenHistoryBeforeReply) {
+                    settings.pages.appearance.toggle_history(window, cx);
+                }
+                reply
             })
         });
         cx.run_until_parked();
@@ -3470,7 +3535,14 @@ pub(crate) mod tests {
         );
         let _owner = peer.join().unwrap();
         cx.run_until_parked();
+        if matches!(start, PreviewStart::OpenHistoryBeforeReply) {
+            assert!(cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+            assert!(!cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+            return;
+        }
         assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
+        assert!(!cx.read(|cx| view.read(cx).pages.appearance.browsing_history()));
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.can_primary()));
         assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
         assert_eq!(
             cx.read(|cx| view.read(cx).pages.appearance.footer_status()),
@@ -3504,6 +3576,7 @@ pub(crate) mod tests {
 
         keypress(cx, "ctrl-z");
         cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
         drop(_owner);
     }
 }
