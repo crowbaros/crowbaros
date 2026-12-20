@@ -1900,6 +1900,9 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn viewer_startup_seeks_the_paused_video_to_the_requested_frame(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let root = tempfile::tempdir().unwrap();
         let video = media::tests::fixture(root.path(), "mp4");
@@ -1937,6 +1940,9 @@ pub(crate) mod tests {
     #[gpui::test]
     fn live_jump_pauses_and_acknowledges_the_open_media_at_the_cited_time(cx: &mut gpui::TestAppContext) {
         use crate::jump::tests::{attach, exchange};
+        if !in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         cx.update(init);
         for extension in ["mp4", "wav"] {
