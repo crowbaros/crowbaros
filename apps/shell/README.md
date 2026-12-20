@@ -309,9 +309,11 @@ historical behavior evidence, not a current Fedora workflow.
   Hover over the ellipsis to check whether an app is pinned.
 - Repeated choices rise in searches and in **Recent**. The shell asks
   Base's launcher service to save the item ID and, for a single short
-  search term, the normalized term. It never saves a calculation or
-  a multiword query. Counts halve every seven days. If the service is
-  unavailable the launcher still learns for this session.
+  search term, the normalized term. Calculations, multiword queries
+  and visits to waiting threads stay out of this history. Pending
+  requests keep their own place above **Recent** until answered.
+  Counts halve every seven days. If the service is unavailable the
+  launcher still learns for this session.
   [Search at 300%](docs/assets/launcher-compact.webp) ·
   [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
 - Search by project name or by any of its folder paths. Click the project

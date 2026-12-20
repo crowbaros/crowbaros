@@ -295,12 +295,12 @@ impl Launcher {
             return;
         }
         let Some(item) = self.selected_item() else { return };
-        let choice = Choice::new(&item.id, Query::parse(&self.query).text);
+        let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
         let m = self.model.read(cx);
         match &item.kind {
             ItemKind::Screenshot => {
                 let tx = m.tx.clone();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice));
+                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                 self.close(window, cx);
                 let _ = tx.send(crate::events::Event::Screenshot);
             }
@@ -330,7 +330,7 @@ impl Launcher {
                 let id = id.clone();
                 let output = m.displays.first().cloned().unwrap_or_default();
                 let width = window.viewport_size().width.into();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice));
+                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                 self.close(window, cx);
                 crate::drawer::open_project(&self.model, id, output, width, cx);
             }
@@ -338,7 +338,7 @@ impl Launcher {
                 if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
                     let address = client.address.clone();
                     let compositor = m.compositor.clone();
-                    self.model.update(cx, |m, _| m.launcher_history.record(choice));
+                    self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                     self.close(window, cx);
                     compositor.focus_window(address);
                 } else {
@@ -346,6 +346,7 @@ impl Launcher {
                     let launcher_client = m.launcher_client.clone();
                     let tx = m.tx.carrying();
                     let path = app.path.clone();
+                    let choice = choice();
                     self.busy = true;
                     self.error = None;
                     launcher_client.launch_from_search(path, compositor, tx, choice);

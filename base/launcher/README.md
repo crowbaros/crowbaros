@@ -122,11 +122,15 @@ The service serializes updates and atomically replaces
 `~/.local/state/crowbaros/launcher.json` with a private file. It keeps the
 96 most recent item and term records together. The shell ranks locally
 and can keep using its session history while the service is unavailable.
-It retries an interrupted initial read before sending queued choices.
+It retries an interrupted initial read before sending up to 32 queued
+choices. When the queue fills, further choices count for this session
+only. Waiting threads have their own live section above recent choices.
+Opening one leaves both histories untouched.
 A malformed or oversized history fails the read. The next valid choice
 starts a fresh history only when the old file is a regular file with one
-link owned by the person. A link, unsafe directory or I/O error blocks the
-write.
+link owned by the person. Base refuses writes through links or through
+a directory under the home folder that another account owns or that
+allows group or world writes. An I/O error also blocks the write.
 
 ## The Agent’s surface
 

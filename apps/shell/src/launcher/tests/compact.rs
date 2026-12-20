@@ -306,11 +306,11 @@ fn home_headings_leave_the_first_recent_app_and_its_menu_reachable(cx: &mut Test
         fits(&mut view, width, height);
         let tree = crowbar_ui::assert_window_tree(&mut view);
         let bounds = |role, name| tree.find(role, name).unwrap().bounds.unwrap();
-        assert!(tree.find(Role::Group, "Waiting for you").is_some());
-        assert!(tree.find(Role::Group, "Recent").is_some());
-        assert!(bounds(Role::Heading, "Waiting for you").y1 <= bounds(Role::Heading, "Recent").y0);
+        let waiting = bounds(Role::Group, "Waiting for you");
+        let group = bounds(Role::Group, "Recent");
         let recent = bounds(Role::ListBoxOption, "App 00");
-        assert!(bounds(Role::Heading, "Recent").y1 <= recent.y0);
+        assert!(waiting.y1 <= group.y0);
+        assert!(group.y0 < recent.y0 && recent.y1 <= group.y1);
         view.simulate_keystrokes("shift-f10");
         fits(&mut view, width, height);
         let tree = crowbar_ui::assert_window_tree(&mut view);

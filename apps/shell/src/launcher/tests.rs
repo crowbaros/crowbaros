@@ -790,8 +790,10 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
     cx.update(|cx| super::refresh_entries(&model, cx));
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(tree.find(Role::Heading, "Waiting for you").is_some());
-    assert!(tree.find(Role::Heading, "Recent").is_some());
+    for section in ["Waiting for you", "Recent"] {
+        assert!(tree.find(Role::Group, section).is_some());
+        assert!(tree.find(Role::Heading, section).is_none());
+    }
     handle
         .read_with(cx, |view, _| {
             let ids = view
@@ -809,19 +811,25 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
     win.simulate_input("@");
     win.simulate_keystrokes("ctrl-n ctrl-p ctrl-n");
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(tree.find(Role::Heading, "Recent").is_none());
+    assert!(tree.find(Role::Group, "Recent").is_none());
     assert!(tree.find(Role::ListBoxOption, "App 10").is_none());
     assert_eq!(
         tree.find(Role::ListBoxOption, "Review the changes").unwrap().selected,
         Some(true)
     );
+    win.simulate_input("review");
+    win.run_until_parked();
+    let before = model.update(cx, |m, _| {
+        m.launcher_history.usage.record("10.desktop", Some("app"), 1).unwrap();
+        m.launcher_history.usage.clone()
+    });
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     model.read_with(cx, |m, _| {
         assert!(m.popover::<Launcher>().is_none());
         assert!(m.agent_window.is_some());
         assert_eq!(m.agent.state().thread(), Some("b"));
-        assert!(m.launcher_history.usage.entries().is_empty());
+        assert_eq!(m.launcher_history.usage, before);
     });
 }
 

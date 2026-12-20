@@ -693,9 +693,6 @@ impl Render for Launcher {
                             .gap(px(ROW_GAP))
                             .child(
                                 div()
-                                    .id(("launcher-heading", i))
-                                    .role(Role::Heading)
-                                    .aria_label(label)
                                     .h(px(layout.heading - ROW_GAP))
                                     .pl(px(layout.row_start()))
                                     .text_color(rgb(p.muted))
