@@ -74,7 +74,7 @@ fn the_stops_are_the_documented_sizes_around_a_13_pixel_default() {
 }
 
 #[test]
-fn text_size_survives_a_theme_change_and_a_reset_and_reaches_the_active_theme() {
+fn text_size_survives_a_theme_change_until_recovery_restores_the_default() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     let large = TextSize::new(18).unwrap();
@@ -105,7 +105,10 @@ fn text_size_survives_a_theme_change_and_a_reset_and_reaches_the_active_theme() 
     assert_eq!(store.load_active().text_size, large);
 
     store.reset_appearance(false).unwrap();
-    assert_eq!(store.load_active().text_size, large);
+    assert_eq!(store.load_active().text_size, TextSize::DEFAULT);
+    let history = store.appearance_history().unwrap();
+    assert!(history[0].fields.contains(&AppearanceField::TextSize));
+    assert_eq!(history[0].before.text_size, large);
 }
 
 #[test]

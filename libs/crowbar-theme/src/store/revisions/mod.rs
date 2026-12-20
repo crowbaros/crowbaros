@@ -628,7 +628,6 @@ impl AppearanceLock {
         let mut next = SavedAppearance {
             reduced_motion: current.reduced_motion,
             high_contrast: current.high_contrast,
-            text_size: current.text_size,
             generation: current.generation.saturating_add(1),
             ..SavedAppearance::default()
         };

@@ -284,7 +284,8 @@ never returns less than the design.
 It is one field of the saved appearance beside reduced motion, not part
 of a theme or of the per-design font choices, so selecting a theme keeps
 it. `ActiveTheme` and `AppearancePreferences` both carry it to readers.
-History names a change `text-size` and undoes it like the switches. A
+History names a change `text-size` and undoes it like the switches.
+Recovery returns it to 13 px, as it does every other size. A
 record at the default omits the field, and a record without it reads as
 13. Font records written with a size of their own still load, and that
 size is dropped.

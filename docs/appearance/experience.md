@@ -360,7 +360,7 @@ stay in place. **Escape** leaves the desktop as it was.
 If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
-Recovery restores Nullkeel Dark, default fonts and sizes,
+Recovery restores Nullkeel Dark, default fonts, the 13 px text size,
 icons, cursor, opaque surfaces and standard frames. Pause appearance rules
 until resumed. Keep accessibility protections, custom themes, profiles and
 history. Bypass incompatible overrides in recovery and let the person
