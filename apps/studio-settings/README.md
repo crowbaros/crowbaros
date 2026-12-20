@@ -592,7 +592,7 @@ screen to the left, right, above or below the named screen. If a screen
 disconnects, choosing the current position leaves the remaining screens
 in place.
 
-**Scale** and **Position** take effect immediately. Click **−** or **+** to
+**Scale** and **Position** apply and save immediately. Click **−** or **+** to
 change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
 Click the percentage or Tab to it to use the keyboard. **Left** or **Down**
 lowers the scale one step. **Right** or **Up** raises it one step.
@@ -615,11 +615,19 @@ the focus ring. Home and End move to the first and last choices. The
 check mark stays on the current choice. Click or press Enter or Space
 to choose, or press Escape to cancel.
 
-Changing the resolution or refresh rate starts a 15-second countdown.
+Changing the resolution or refresh rate starts a 15-second trial.
 **Revert** has focus so pressing Enter or Space restores the previous mode
-even if the screen goes dark. Choose **Keep** to accept the new mode.
-Settings also restores the previous mode if you press Escape, switch
-pages, close Settings or let the countdown end.
+even if the screen goes dark. Escape, switching pages and closing
+Settings also request a revert. Only **Keep** saves the new mode.
+
+Fulcrum sets the deadline shown in the countdown and restores the previous
+mode when time runs out, even if Settings stops responding. Restarting
+during a trial leaves the saved layout intact.
+
+On first connection, Fulcrum uses the panel's physical dimensions to
+recognize a native mode when the preferred mode has the wrong shape.
+Scale follows the display's pixel density across resolution changes
+until you choose a scale yourself.
 
 If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces

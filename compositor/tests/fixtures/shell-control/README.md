@@ -13,9 +13,10 @@ happens.
 Each file is one JSON document, named `<op>.request.json`, `<op>.reply.json`,
 or `<event>.event.json`.
 
-Six more ops of this channel carry the settings bridge: `outputs`,
-`configure_output`, `input_config`, `configure_input`, `power_config`, and
-`configure_power`. Their messages are in
+Nine more ops carry settings over this channel. They are `outputs`,
+`configure_output`, `trial_output`, `confirm_output`, `revert_output`,
+`input_config`, `configure_input`, `power_config`, and `configure_power`.
+Their messages are in
 [`settings-bridge/`](../settings-bridge/README.md), and are not written
 again here.
 

@@ -292,22 +292,32 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   and updated through the shell's control channel (`outputs` and
   `configure_output`) or interactively with `Super` + scroll over bare
   desktop space. A mode the kernel refuses in a test commit is
-  an error, and the display keeps the mode it shows. Of monitors
+  an error, and the display keeps the mode it shows. Studio Settings
+  uses `trial_output` for a resolution or refresh change. Fulcrum waits
+  up to 15 seconds for `confirm_output` before saving the mode. On
+  `revert_output` or expiry it restores the previous mode and placement
+  even if the app has exited. Other layout changes wait for this trial
+  to end. A disconnect cancels it without saving. Of monitors
   connected at once that report one identity, the first keeps it and
   each further one is kept by the identity and its connector's name, so
   each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
   keeps its place whichever connects first; until then, whichever connects
-  first takes the place kept under the identity. A monitor the layout does
-  not name takes its preferred mode, the place to the right of the others,
-  and a scale picked from its density: its pixels over the physical size
-  its EDID reports. A scale of 1 suits about 110 pixels an inch on a
+  first takes the place kept under the identity. A saved mode wins when
+  the monitor offers it. Without one, Fulcrum checks the preferred mode
+  against the panel's physical aspect ratio. If those disagree, it tries
+  the matching mode with the most pixels at its highest refresh rate.
+  If the panel reports no reliable size, no mode matches or that mode
+  fails to light, Fulcrum tries the preferred mode, then the first mode.
+  A new monitor sits to the right of the others. Its scale comes from
+  its pixel density and the physical size its EDID reports. A scale of 1 suits about 110 pixels an inch on a
   monitor, and about 135 on a panel under 20 inches, which is looked at
   from closer. The scale is the
   density over that, to the nearest quarter, from 1 to 3, so a 27-inch 4K
   monitor starts at 1.5 and a 1080p one at 1. A display that reports no
-  size, or one that cannot be its own, starts at 1. The picked scale is not
-  kept: only a scale the person sets is, and it wins.
+  size, or one that cannot be its own, starts at 1. Fulcrum recalculates
+  that scale on a mode change. A scale the person sets stays in the layout
+  and takes precedence across mode changes and restarts.
 - **Fractional scale**: a surface hears the scale it should draw at, in
   120ths: the largest scale of the outputs it is on, again whenever that
   changes.
@@ -578,7 +588,10 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"lock"}` | Locks the desktop. It is answered once every display shows it locked, or after a second where one shows nothing, and the connection is sent nothing in between |
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
-| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets what it names of a display's mode, place, and scale, and keeps the display's placement for its monitor (`src/layout.rs`). A field it leaves out stays as it is |
+| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets and saves the requested mode, place and scale immediately (`src/layout.rs`). A new mode recalculates an automatic scale unless the request supplies one |
+| `{"op":"trial_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951}` | Tries an exact mode without saving it. The reply carries `{"reply":"output_trial","name":"HDMI-A-1","deadline_ns":15000000000}` with the actual deadline on `CLOCK_MONOTONIC` in nanoseconds |
+| `{"op":"confirm_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Saves the placement for this trial if it is still active and the display has switched |
+| `{"op":"revert_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Restores this trial's previous mode. A request for a trial that has ended leaves the display alone |
 | `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/control/shares.rs`) |
 | `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/control/shares.rs`) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
