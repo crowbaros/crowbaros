@@ -974,7 +974,7 @@ def bluetooth_reachable(out):
             and "array [" in out)
 
 
-def mpv_defaults_ready(out):
+def viewer_media_defaults_ready(out):
     """Whether the media runtime links cleanly and Viewer owns media MIME defaults."""
     lines = labelled(out)
     return (only(lines, "video") == "com.crowbaros.Viewer.desktop"
@@ -1991,7 +1991,7 @@ CHECKS = [
      "test -f /etc/mpv/mpv.conf && echo 'conf yes' || echo 'conf no'; "
      "test -r /usr/lib/libmpv.so.2 && echo 'libmpv yes' || echo 'libmpv no'; "
      "ldd /usr/bin/mpv /usr/lib/libmpv.so.2",
-     lambda out: mpv_defaults_ready(out)),
+     lambda out: viewer_media_defaults_ready(out)),
     ("OpenCode, ripgrep, and git are on PATH, and OpenCode's license ships with it",
      "echo \"opencode-path $(command -v opencode)\"; "
      "echo \"opencode-license $(head -n 1 /usr/share/licenses/opencode/LICENSE)\"; "

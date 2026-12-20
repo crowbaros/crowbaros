@@ -4113,7 +4113,7 @@ class AudioBluetoothAndMpv(unittest.TestCase):
         self.assertFalse(boot_checks.bluetooth_reachable(good.replace("dbus-exit 0", "dbus-exit 1")))
         self.assertFalse(boot_checks.bluetooth_reachable(good.replace("run: ", "down: ")))
 
-    def test_mpv_defaults_ready_checks_mime_version_conf_and_libs(self):
+    def test_viewer_media_defaults_ready_checks_mime_version_conf_and_libs(self):
         good = (
             "video com.crowbaros.Viewer.desktop\n"
             "audio com.crowbaros.Viewer.desktop\n"
@@ -4122,14 +4122,14 @@ class AudioBluetoothAndMpv(unittest.TestCase):
             "libmpv yes\n"
             "\tlibpipewire-0.3.so.0 => /usr/lib/libpipewire-0.3.so.0 (0x00007f00)\n"
         )
-        self.assertTrue(boot_checks.mpv_defaults_ready(good))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("video com.crowbaros.Viewer.desktop", "video vlc.desktop")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("audio com.crowbaros.Viewer.desktop", "audio ")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("conf yes", "conf no")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("libmpv yes", "libmpv no")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("com.crowbaros.Viewer.desktop", "mpv.desktop")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good + "\tlibfoo.so => not found\n"))
-        self.assertFalse(boot_checks.mpv_defaults_ready(
+        self.assertTrue(boot_checks.viewer_media_defaults_ready(good))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good.replace("video com.crowbaros.Viewer.desktop", "video vlc.desktop")))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good.replace("audio com.crowbaros.Viewer.desktop", "audio ")))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good.replace("conf yes", "conf no")))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good.replace("libmpv yes", "libmpv no")))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good.replace("com.crowbaros.Viewer.desktop", "mpv.desktop")))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(good + "\tlibfoo.so => not found\n"))
+        self.assertFalse(boot_checks.viewer_media_defaults_ready(
             good.replace("mpv mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects",
                          "mpv Error parsing option osd-color (option requires parameter)")))
 

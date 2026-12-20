@@ -266,9 +266,12 @@ mod tests {
     #[test]
     fn opening_and_grid_previews_agree_on_media_files() {
         for (formats, expected) in [
-            ("mp4 mov mkv avi webm m4v mpeg mpg ogv 3gp mts m2ts wmv ts", Kind::Video),
             (
-                "mp3 flac wav ogg oga opus aac m4a aif aiff wma mka weba spx",
+                "mp4 f4v lrf lrv mov qt moov qtvr mkv avi divx avf webm m4v mpeg mpg mpe vob vdr ogv 3gp 3gpp mts m2ts m2t wmv ts",
+                Kind::Video,
+            ),
+            (
+                "mp3 mp2 mpga flac wav ogg oga opus aac adts m4a f4a aif aiff wma mka weba spx 3ga",
                 Kind::Audio,
             ),
         ] {

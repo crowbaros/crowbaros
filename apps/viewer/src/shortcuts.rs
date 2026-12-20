@@ -494,6 +494,14 @@ mod tests {
             "home" => "Home".into(),
             "end" => "End".into(),
             "shift-r" => "Shift+R".into(),
+            "shift-left" => "Shift+Left".into(),
+            "shift-right" => "Shift+Right".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
+            "up" => "Up".into(),
+            "down" => "Down".into(),
+            "backspace" => "Backspace".into(),
+            "enter" => "Enter".into(),
             single if single.chars().count() == 1 => single.to_uppercase(),
             other => other.into(),
         }
@@ -547,9 +555,6 @@ mod tests {
             for key in shortcut.keys {
                 if shortcut.command == Command::SeekTenth {
                     assert!(shown.contains(&"0–9"));
-                    continue;
-                }
-                if !plain_typing(key) && !matches!(*key, "home" | "end" | "tab") {
                     continue;
                 }
                 let label = sheet_label(key);
