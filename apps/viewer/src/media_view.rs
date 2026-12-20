@@ -71,6 +71,14 @@ impl Media {
         }
     }
 
+    pub(crate) fn boundary(&self, last: bool) -> Option<Control> {
+        Some(Control::Seek(if last {
+            self.latest.source.info.duration()?.saturating_sub(1)
+        } else {
+            0
+        }))
+    }
+
     pub(crate) fn step(&self, forward: bool) -> Control {
         let end = self.latest.source.info.duration().unwrap_or(u64::MAX).saturating_sub(1);
         let at = self.position();
@@ -147,11 +155,7 @@ pub(crate) fn open(
                             true
                         }
                         Err(error) => {
-                            if let Some(Document::Media(media)) = view.document.take() {
-                                media.retire(&mut view.retired);
-                            }
-                            view.path = None;
-                            view.status = error;
+                            view.playback_failed(error, cx);
                             false
                         }
                     }
@@ -185,7 +189,7 @@ pub(crate) fn toggle(view: &mut Viewer, cx: &mut Context<Viewer>) {
 }
 
 pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::Status>, cx: &mut Context<Viewer>) {
-    if view.busy {
+    if view.busy || view.prompt.is_some() {
         return;
     }
     let Some(Document::Media(media)) = &view.document else {
@@ -438,4 +442,56 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
             row.child(panel)
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[gpui::test]
+    fn home_and_end_seek_to_the_bounds_of_the_recording(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.wav");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=12"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+        for (key, expected) in [(None, 0), (Some("end"), 12_000), (Some("home"), 0)] {
+            if let Some(key) = key {
+                win.simulate_keystrokes(key);
+            }
+            let start = Instant::now();
+            loop {
+                win.run_until_parked();
+                let position = win.update(|_, cx| match &viewer.read(cx).document {
+                    Some(Document::Media(media)) => Some(media.position()),
+                    _ => None,
+                });
+                if position.is_some_and(|ms| ms.abs_diff(expected) < 150) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "{key:?} at {position:?}, expected {expected}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }

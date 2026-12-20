@@ -503,6 +503,12 @@ impl Viewer {
         self.target = Some(target);
     }
 
+    pub(crate) fn playback_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.clear_document();
+        self.collection.current = None;
+        self.report(error, cx);
+    }
+
     fn clear_document(&mut self) {
         self.generation += 1;
         self.pending_reload = false;
@@ -2155,7 +2161,11 @@ impl Viewer {
                     self.load(Request::Select(collection, String::new()), cx);
                 }
             }
-            Some(Document::Media(media)) => media_view::control(self, media.step(last), cx),
+            Some(Document::Media(media)) => {
+                if let Some(command) = media.boundary(last) {
+                    media_view::control(self, command, cx);
+                }
+            }
             None => {}
         }
     }

@@ -377,7 +377,12 @@ impl Viewer {
         if self.busy || self.prompt.is_some() {
             return;
         }
-        let Some(path) = self.path.as_ref() else { return };
+        let Some(path) = self.path.as_deref().or_else(|| {
+            let QuoteRequest::Submit { metadata, .. } = &self.markup.as_ref()?.request;
+            metadata.file_path.as_deref().map(Path::new)
+        }) else {
+            return;
+        };
         let Some(dir) = path.parent() else { return };
         let raster = self.visible_raster().cloned();
         let frame = match &self.document {
@@ -398,7 +403,7 @@ impl Viewer {
             }
             picture
         });
-        if raster.is_none() && frame.is_none() {
+        if picture.is_none() && raster.is_none() && frame.is_none() {
             return;
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Picture");

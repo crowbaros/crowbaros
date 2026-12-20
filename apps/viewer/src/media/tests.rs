@@ -134,9 +134,24 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
             assert!(captured(replay.state.position.unwrap())[(0, 0)][0] > 200);
             let _pending = player.frames.preview().unwrap();
         }
+        let closing = Instant::now();
         drop(player);
+        assert!(closing.elapsed() < Duration::from_secs(4));
         assert!(rx.is_closed());
     }
+}
+
+#[test]
+fn grid_thumbnails_are_scaled_by_the_reader_and_honor_cancellation() {
+    let root = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    let path = fixture(root.path(), "mp4");
+    let source = Source::open(&path, &stop).unwrap();
+    let image = source.thumbnail(48, &stop).unwrap();
+    assert_eq!(image.dimensions(), (48, 32));
+    assert!(image[(0, 0)][0] > 200);
+    stop.store(true, Ordering::Release);
+    assert_eq!(source.thumbnail(48, &stop).unwrap_err(), "Reading stopped.");
 }
 
 #[test]
@@ -171,6 +186,57 @@ fn a_capture_between_timestamps_keeps_the_frame_still_on_screen() {
         let color = decode(&png).unwrap()[(0, 0)];
         assert!(color[channel] > 200, "at {ms} ms: {color:?}");
     }
+}
+
+#[test]
+fn a_30_fps_capture_includes_a_rounded_timestamp_and_the_last_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fractional.mp4");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=96x64:r=30:d=3,drawbox=c=lime:t=fill:enable='eq(n,2)+eq(n,89)'",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stop = AtomicBool::new(false);
+    let source = Source::open(&path, &stop).unwrap();
+    for (at, channel) in [
+        (0.066, 0),
+        (2. / 30., 1),
+        (0.067, 1),
+        (0.1, 0),
+        (2.96, 0),
+        (89. / 30., 1),
+        (3., 1),
+    ] {
+        let pixel = decode(&source.frame(at, &stop).unwrap()).unwrap()[(0, 0)];
+        assert!(pixel[channel] > 200, "{at}: {pixel:?}");
+    }
+}
+
+#[test]
+fn a_priming_offset_is_a_ready_first_frame_even_after_a_seek() {
+    let mut state = State::default();
+    state.observe_position(f64::NAN);
+    assert!(state.position.is_none());
+    for at in [-0.007, 46., -0.001] {
+        state.observe_position(at);
+        assert_eq!(state.position, Some(at.max(0.)));
+    }
+    state.observe_position(f64::INFINITY);
+    assert_eq!(state.position, Some(0.));
 }
 
 #[test]

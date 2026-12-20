@@ -131,6 +131,9 @@ fn run_command(
     limit: u64,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Reading stopped.".into());
+    }
     let args = [
         "-v",
         "error",
@@ -193,7 +196,12 @@ impl Source {
     }
 
     pub(crate) fn frame(&self, at: f64, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-        self.extract(at, false, cancelled)
+        self.extract(at, None, cancelled)
+    }
+
+    pub(crate) fn thumbnail(&self, edge: u32, cancelled: &AtomicBool) -> Result<image::RgbaImage, String> {
+        let png = self.extract(0., Some((edge, edge)), cancelled)?;
+        decode(&png)
     }
 
     pub(crate) fn strip(&self, cancelled: &AtomicBool) -> Result<Vec<(u64, image::RgbaImage)>, String> {
@@ -202,13 +210,13 @@ impl Source {
         (0..count)
             .map(|i| {
                 let at = i * duration / count;
-                let png = self.extract(at as f64 / 1000., true, cancelled)?;
+                let png = self.extract(at as f64 / 1000., Some((144, 90)), cancelled)?;
                 Ok((at, decode(&png)?))
             })
             .collect()
     }
 
-    fn extract(&self, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+    fn extract(&self, at: f64, preview: Option<(u32, u32)>, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
         milliseconds(at).ok_or("Invalid frame time.")?;
         let position = if at == 0. {
@@ -216,11 +224,7 @@ impl Source {
         } else {
             self.frame_time(video, at, cancelled)?
         };
-        let png = self.png_at(video, position, preview, cancelled)?;
-        if png.is_empty() {
-            return Err("No video frame at this position.".into());
-        }
-        Ok(png)
+        self.png_at(video, position, preview, cancelled)
     }
 
     fn frame_time(&self, video: &Stream, at: f64, cancelled: &AtomicBool) -> Result<f64, String> {
@@ -256,7 +260,13 @@ impl Source {
             .ok_or_else(|| missing.into())
     }
 
-    fn png_at(&self, video: &Stream, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+    fn png_at(
+        &self,
+        video: &Stream,
+        at: f64,
+        preview: Option<(u32, u32)>,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
         let seek = format!("{at:.6}");
         let stream = format!("0:{}", video.index);
         let mut args = vec![
@@ -274,15 +284,17 @@ impl Source {
             "-threads",
             "1",
         ];
-        if preview {
-            args.extend(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
+        let scale;
+        if let Some((width, height)) = preview {
+            scale = format!("scale={width}:{height}:force_original_aspect_ratio=decrease");
+            args.extend(["-vf", &scale]);
         }
         args.extend(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
         let png = run_command(
             "ffmpeg",
             &args,
             &self.file,
-            if preview { 128 << 10 } else { MAX_FRAME },
+            if preview.is_some() { 512 << 10 } else { MAX_FRAME },
             cancelled,
         )?;
         if png.is_empty() {

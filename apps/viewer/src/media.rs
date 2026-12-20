@@ -174,7 +174,7 @@ fn play(
         ..Default::default()
     };
     let mut image = None;
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
@@ -191,6 +191,7 @@ fn play(
             player.events(&mut state)?;
         }
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
+            deadline = None;
             if changed
                 && tx
                     .force_send(Ok(Update::new(source.clone(), state, image.clone())))
@@ -200,7 +201,7 @@ fn play(
             }
             thread::park();
         } else {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err("Could not start playback.".into());
             }
             thread::park_timeout(Duration::from_millis(50));
@@ -210,38 +211,8 @@ fn play(
 }
 
 pub(crate) fn is_media(path: &Path) -> bool {
-    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
-        return false;
-    };
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "3gp"
-            | "aac"
-            | "avi"
-            | "flac"
-            | "m4a"
-            | "m4v"
-            | "mka"
-            | "mkv"
-            | "mov"
-            | "mp3"
-            | "mp4"
-            | "mpeg"
-            | "mpg"
-            | "m2ts"
-            | "mts"
-            | "oga"
-            | "ogg"
-            | "ogv"
-            | "opus"
-            | "ts"
-            | "wav"
-            | "webm"
-            | "weba"
-            | "wmv"
-            | "wma"
-            | "aif"
-    )
+    use crate::file_kind::{Kind, kind};
+    matches!(kind(path), Kind::Video | Kind::Audio)
 }
 
 #[cfg(test)]

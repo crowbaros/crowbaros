@@ -207,6 +207,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_playback_failure_keeps_a_frozen_edit_but_leaves_no_delete_target(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = media::tests::fixture(dir.path(), "mp4");
+        let copy = dir.path().join("frame.png");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(clip.clone()), w, cx));
+        let start = std::time::Instant::now();
+        loop {
+            win.run_until_parked();
+            if win.update(|_, cx| !viewer.read(cx).busy) {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(15));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        win.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(dir.path().join("Trash"))));
+        win.simulate_keystrokes("ctrl-e");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                assert!(s.markup.is_some(), "{}", s.status);
+                s.playback_failed("Playback stopped.".into(), cx);
+                assert!(s.target.is_none() && s.collection.current.is_none() && s.path.is_none());
+            });
+        });
+        win.simulate_keystrokes("ctrl-s");
+        win.run_until_parked();
+        assert!(win.did_prompt_for_new_path());
+        win.simulate_new_path_selection(|_| Some(copy.clone()));
+        win.run_until_parked();
+        assert_eq!(image::image_dimensions(&copy).unwrap(), (96, 64));
+        win.simulate_keystrokes("escape delete");
+        win.run_until_parked();
+        assert!(clip.exists());
+    }
+
+    #[gpui::test]
     fn ordered_playlist_trash_advance_and_restore_do_not_overwrite(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let paths = ["z.png", "a.png", "m.png"].map(|name| dir.path().join(name));

@@ -97,6 +97,8 @@ fn run_bounded_io(
         output: output_limit,
         wall,
     } = limits;
+    // SAFETY: The child hook uses only setrlimit and errno reads, with no
+    // allocations, locking, or inherited runtime access after fork.
     unsafe {
         command.pre_exec(move || {
             for (resource, value) in [
@@ -201,6 +203,31 @@ mod tests {
             Err(Failure::Timeout)
         ));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn cancellation_reaps_the_reader_before_its_deadline() {
+        let children = std::fs::canonicalize("/proc/thread-self").unwrap().join("children");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let cancel = scope.spawn(|| {
+                let start = Instant::now();
+                loop {
+                    let pids = std::fs::read_to_string(&children).unwrap();
+                    if let Some(pid) = pids.split_whitespace().next() {
+                        stop.store(true, Ordering::Release);
+                        return (pid.to_owned(), Instant::now());
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let result = run_bounded_with_input("sleep", &["30".into()], limits(64), None, &stop);
+            let (pid, cancelled) = cancel.join().unwrap();
+            assert!(matches!(result, Err(Failure::Timeout)));
+            assert!(cancelled.elapsed() < Duration::from_secs(2));
+            assert!(!Path::new("/proc").join(pid).exists());
+        });
     }
 
     #[test]

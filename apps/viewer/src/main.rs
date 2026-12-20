@@ -2,6 +2,7 @@
 mod animation;
 mod app;
 mod child;
+mod file_kind;
 mod handoff;
 mod image_document;
 mod markup;

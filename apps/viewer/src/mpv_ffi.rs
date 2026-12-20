@@ -107,6 +107,14 @@ pub(crate) struct State {
     pub(crate) ready: bool,
 }
 
+impl State {
+    pub(crate) fn observe_position(&mut self, time: f64) {
+        if time.is_finite() && crate::media_worker::milliseconds(time.max(0.)).is_some() {
+            self.position = Some(time.max(0.));
+        }
+    }
+}
+
 impl Player {
     pub(crate) fn open(source: &Source) -> Result<Self, String> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -216,7 +224,7 @@ impl Player {
                     match (event.key, prop.format) {
                         (POSITION, DOUBLE) => {
                             let time = unsafe { *prop.data.cast::<f64>() };
-                            state.position = crate::media_worker::milliseconds(time).map(|_| time);
+                            state.observe_position(time);
                         }
                         (PAUSED, FLAG) => state.paused = unsafe { *prop.data.cast::<c_int>() != 0 },
                         (END, FLAG) => state.ended = unsafe { *prop.data.cast::<c_int>() != 0 },

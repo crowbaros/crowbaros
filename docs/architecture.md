@@ -802,7 +802,8 @@ Only opening local media starts a playback thread. It holds a regular file
 descriptor checked by `crowbar-fs`. The player and the readers reopen that
 descriptor through procfs, so renaming or replacing the path cannot redirect
 a frame capture. Viewer owns `ffprobe` for stream and chapter information and
-`ffmpeg` for preview strips and full-resolution PNGs. The readers accept
+`ffmpeg` for grid thumbnails, preview strips and full-resolution PNGs.
+Closing or replacing the grid cancels its thumbnail readers. The readers accept
 local file input and a bounded list of containers. They share the Poppler
 child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
 address space, CPU and file size limits before exec. On timeout or cancellation

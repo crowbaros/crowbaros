@@ -3,7 +3,10 @@
 pub(super) mod grid;
 pub(super) mod trash;
 
-use crate::{image_document, view_model};
+use crate::{
+    file_kind::{Kind, kind},
+    view_model,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,34 +14,6 @@ use std::{
 };
 
 const MAX_ITEMS: usize = 10_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
-    Photo,
-    Video,
-    Audio,
-    Pdf,
-    Other,
-}
-
-pub(super) fn kind(path: &Path) -> Kind {
-    if image_document::is_image_path(path) {
-        return Kind::Photo;
-    }
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" | "mpeg" | "mpg" | "ogv" | "3gp" | "mts" | "m2ts") => {
-            Kind::Video
-        }
-        Some("mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "m4a" | "aif" | "aiff" | "wma") => Kind::Audio,
-        Some("pdf") => Kind::Pdf,
-        _ => Kind::Other,
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Group {
@@ -282,6 +257,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["a.JPG", "middle.tiff", "z.png"]
         );
+    }
+
+    #[test]
+    fn opening_and_grid_previews_agree_on_media_files() {
+        for (formats, expected) in [
+            ("mp4 mov mkv avi webm m4v mpeg mpg ogv 3gp mts m2ts wmv ts", Kind::Video),
+            ("mp3 flac wav ogg oga opus aac m4a aif aiff wma mka weba", Kind::Audio),
+        ] {
+            for ext in formats.split_whitespace() {
+                let path = PathBuf::from(format!("movie.{}", ext.to_ascii_uppercase()));
+                assert_eq!(kind(&path), expected, "{ext}");
+                assert!(crate::media::is_media(&path), "{ext}");
+            }
+        }
     }
 
     #[test]
