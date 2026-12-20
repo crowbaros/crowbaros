@@ -22,7 +22,9 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
     let command = if m.control {
         match k {
             "q" => {
-                cx.quit();
+                if view.may_close(w, cx) {
+                    w.remove_window();
+                }
                 return;
             }
             "s" if !event.is_held => {
@@ -273,6 +275,7 @@ impl Lightbox {
 
     pub(crate) fn render(&self, view: &Viewer, w: &mut Window, cx: &mut Context<Viewer>) -> AnyElement {
         let p = view.palette;
+        let weak = cx.weak_entity();
         w.set_window_title("Compare — Viewer");
         let size = w.viewport_size();
         let width = (f32::from(size.width) - 2. * GAP).max(1.);
@@ -339,7 +342,12 @@ impl Lightbox {
             .child(
                 crowbar_ui::titlebar(
                     "Compare",
-                    crowbar_ui::window_controls(p, w, |w, _| w.remove_window()).focus(&view.window_controls_focus),
+                    crowbar_ui::window_controls(p, w, move |w, cx| {
+                        if weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true) {
+                            w.remove_window();
+                        }
+                    })
+                    .focus(&view.window_controls_focus),
                     p,
                 )
                 .leading(button("Done", "Escape", Command::Close))

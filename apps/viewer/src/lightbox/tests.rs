@@ -276,13 +276,52 @@ fn a_mixed_launch_preserves_pdf_page_and_exact_frame_provenance(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn quitting_a_comparison_closes_only_its_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "a.png", 10);
+    let second = photo(dir.path(), "b.png", 20);
+    cx.update(init);
+    let (other, other_window) = cx.add_window_view(|w, cx| Viewer::new(Some(second.clone()), w, cx));
+    other_window.run_until_parked();
+    let (_viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(vec![second.clone()]));
+    win.run_until_parked();
+    center(win, Role::Button, "Swipe");
+    win.simulate_keystrokes("ctrl-q");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    other.read_with(cx, |viewer, _| assert_eq!(viewer.path.as_ref(), Some(&second)));
+}
+
+#[gpui::test]
 fn holding_a_page_compares_two_views_of_the_same_pdf(cx: &mut TestAppContext) {
     let pdf = pdf_document::tests::fixture_with_sizes(&[300, 400]);
     cx.update(init);
     let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(pdf.path().to_path_buf()), w, cx));
+    win.simulate_resize(size(px(720.), px(480.)));
     win.run_until_parked();
     win.simulate_keystrokes("ctrl-shift-b");
     win.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(win);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for label in [
+        "Release",
+        "Compare",
+        "Grid",
+        "Mark up",
+        "Select area",
+        "Ask Agent",
+        "Fill & Sign",
+        "Go to page",
+    ] {
+        let bounds = report.find(Role::Button, label).unwrap().bounds.unwrap();
+        assert!(
+            bounds.x0 >= 0. && bounds.x1 <= 720. * scale && bounds.y1 <= 480. * scale,
+            "{label} {bounds:?}"
+        );
+    }
     win.simulate_keystrokes("right");
     win.run_until_parked();
     win.simulate_keystrokes("ctrl-d");
