@@ -93,14 +93,14 @@ pub(crate) fn run_bounded_to_file(
     output.rewind().map_err(Failure::Io)
 }
 
-pub(crate) fn stream_bounded<T>(
+pub(crate) fn stream_bounded<T, E>(
     program: &str,
     args: &[OsString],
     limits: Limits,
     input: &File,
     cancelled: &AtomicBool,
-    read: impl FnOnce(&mut std::io::Take<File>) -> T,
-) -> Result<T, Failure> {
+    read: impl FnOnce(&mut std::io::Take<File>) -> Result<T, E>,
+) -> Result<Result<T, E>, Failure> {
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
     let (reader, writer) = UnixStream::pair().map_err(Failure::Io)?;
@@ -120,7 +120,11 @@ pub(crate) fn stream_bounded<T>(
         if exhausted {
             return Err(Failure::TooLarge);
         }
-        status.map(|()| result)
+        match (status, result) {
+            (Ok(()), result) => Ok(result),
+            (Err(Failure::Exit), Err(error)) => Ok(Err(error)),
+            (Err(failure), _) => Err(failure),
+        }
     })
 }
 
@@ -294,9 +298,13 @@ mod tests {
         });
         assert!(matches!(result, Err(Failure::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(matches!(
+            stream_bounded("false", &[], limits(64), &input, &stop, |_| Ok::<_, ()>(())),
+            Err(Failure::Exit)
+        ));
         stop.store(true, Ordering::Release);
         assert!(matches!(
-            stream_bounded("cat", &[], limits(64), &input, &stop, |_| {}),
+            stream_bounded("cat", &[], limits(64), &input, &stop, |_| Err::<(), _>("stopped")),
             Err(Failure::Timeout)
         ));
     }

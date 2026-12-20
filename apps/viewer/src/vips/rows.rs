@@ -151,6 +151,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_band_keeps_the_destination_error_when_the_decoder_stops_writing() {
+        let picture = RgbaImage::from_pixel(1024, 1024, Rgba([20, 40, 60, 255]));
+        let mut file = tempfile::tempfile().unwrap();
+        picture.write_to(&mut file, ImageFormat::Png).unwrap();
+        let rect = crate::large_image::full(picture.dimensions());
+        let error = read_bands(
+            &file,
+            rect,
+            Orientation::NoTransforms,
+            4,
+            &AtomicBool::new(false),
+            |_, _| Err("The destination is full.".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error, "The destination is full.");
+    }
+
+    #[test]
     fn each_whole_image_transform_matches_the_presented_pixels_across_strip_boundaries() {
         let source = RgbaImage::from_fn(43, 29, |x, y| Rgba([x as u8, 128, y as u8, (x * y) as u8]));
         let mut file = tempfile::tempfile().unwrap();
