@@ -558,7 +558,7 @@ impl Monitor {
             header = header.child(
                 div()
                     .when(i == 0, gpui::Styled::flex_1)
-                    .when(i > 0, |d| d.w(px(100.)))
+                    .when(i > 0, |d| d.w(p.grow(100.)))
                     .child(
                         self.control(("sort", i), name, Control::Sort(sort), true, w, cx)
                             .w_full()
@@ -584,7 +584,7 @@ impl Monitor {
                             div()
                                 .id(("pid", process.pid as usize))
                                 .w_full()
-                                .h(px(36.))
+                                .h(p.grow(36.))
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -614,7 +614,7 @@ impl Monitor {
                                     .into_iter()
                                     .map(|v| {
                                         div()
-                                            .w(px(100.))
+                                            .w(p.grow(100.))
                                             .flex_shrink_0()
                                             .truncate()
                                             .font(p.mono.font())
@@ -774,7 +774,7 @@ impl Monitor {
             )
             .child(
                 div()
-                    .w(px(220.))
+                    .w(p.grow(220.))
                     .flex_shrink_0()
                     .truncate()
                     .font(p.mono.font())
