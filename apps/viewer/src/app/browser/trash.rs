@@ -181,7 +181,13 @@ mod tests {
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&paths[1])));
-        cx.simulate_keystrokes("delete");
+        cx.update(|w, cx| {
+            viewer.update(cx, |s, cx| {
+                s.delete_current(cx);
+                assert!(s.busy);
+                s.show_shortcuts(w, cx);
+            });
+        });
         cx.run_until_parked();
         assert!(!paths[1].exists());
         assert!(trash.join("files/a.png").exists());

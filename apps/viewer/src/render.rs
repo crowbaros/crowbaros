@@ -103,13 +103,13 @@ impl Viewer {
                     Icon::Keyboard,
                     "Keyboard shortcuts",
                     Shortcuts,
-                    true,
+                    ready,
                     w,
                 ))
             })
             .when(!pdf, |d| {
                 d.child(self.button("rotate", "Rotate", Rotate, ready, w))
-                    .child(self.symbol("shortcuts", Icon::Keyboard, "Keyboard shortcuts", Shortcuts, true, w))
+                    .child(self.symbol("shortcuts", Icon::Keyboard, "Keyboard shortcuts", Shortcuts, ready, w))
                     .child(
                         self.button("info", "Image tools", Inspector, true, w)
                             .when(self.inspector, |button| button.bg(rgb(self.palette.surface_elevated))),

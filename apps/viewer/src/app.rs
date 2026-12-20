@@ -2081,6 +2081,9 @@ impl Viewer {
     }
 
     pub(crate) fn show_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
         self.sheet = true;
         self.sheet_scroll = ScrollHandle::new();
         self.sheet_focus.focus(w, cx);
