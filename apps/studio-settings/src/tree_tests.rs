@@ -637,16 +637,44 @@ pub(crate) mod tests {
         let floating = gpui::WindowBounds::Windowed(bounds);
         let wide = size(px(1280.), px(960.));
         let small = size(px(427.), px(320.));
-        assert!(crate::maximize_on_shrink(floating, wide, small));
-        assert!(crate::maximize_on_shrink(floating, wide, size(px(1280.), px(720.))));
-        assert!(!crate::maximize_on_shrink(floating, wide, size(px(1219.), px(914.))));
-        assert!(!crate::maximize_on_shrink(floating, small, small));
-        assert!(!crate::maximize_on_shrink(floating, small, wide));
-        for window in [
-            gpui::WindowBounds::Fullscreen(bounds),
-            gpui::WindowBounds::Maximized(bounds),
+        for decorations in [
+            gpui::Decorations::Server,
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
         ] {
-            assert!(!crate::maximize_on_shrink(window, wide, small));
+            let maximize = |window, from, to| crate::maximize_on_shrink(window, decorations, from, to);
+            assert!(maximize(floating, wide, small));
+            assert!(maximize(floating, wide, size(px(1280.), px(720.))));
+            assert!(!maximize(floating, wide, size(px(1219.), px(914.))));
+            assert!(!maximize(floating, wide, size(px(1024.), px(768.))));
+            assert!(!maximize(floating, small, small));
+            assert!(!maximize(floating, small, wide));
+            for window in [
+                gpui::WindowBounds::Fullscreen(bounds),
+                gpui::WindowBounds::Maximized(bounds),
+            ] {
+                assert!(!maximize(window, wide, small));
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapped_window_stays_in_its_tile_when_the_desktop_shrinks() {
+        let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(636.), px(854.)));
+        let window = gpui::WindowBounds::Windowed(bounds);
+        let wide = size(px(1280.), px(960.));
+        for left in [true, false] {
+            let tiling = gpui::Tiling {
+                top: true,
+                bottom: true,
+                left,
+                right: !left,
+            };
+            let decorations = gpui::Decorations::Client { tiling };
+            for next in [size(px(1219.), px(914.)), size(px(640.), px(480.))] {
+                assert!(!crate::maximize_on_shrink(window, decorations, wide, next));
+            }
         }
     }
 

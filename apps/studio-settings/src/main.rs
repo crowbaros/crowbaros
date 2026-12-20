@@ -349,7 +349,9 @@ impl Settings {
         let previous = self.display_size.replace(size);
         if self.page == PageId::Displays {
             self.navigation.reveal |= !self.navigation.browsing;
-            if previous.is_some_and(|old| maximize_on_shrink(window.window_bounds(), old, size)) {
+            if previous
+                .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))
+            {
                 window.zoom_window();
             }
         }
@@ -974,15 +976,20 @@ fn display_size(window: &Window, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
     ))
 }
 
-fn fits_display(window: gpui::Size<gpui::Pixels>, display: gpui::Size<gpui::Pixels>) -> bool {
-    display.width >= window.width + px(96.) && display.height >= window.height + px(128.)
-}
-
-fn maximize_on_shrink(window: WindowBounds, before: gpui::Size<gpui::Pixels>, after: gpui::Size<gpui::Pixels>) -> bool {
+fn maximize_on_shrink(
+    window: WindowBounds,
+    decorations: gpui::Decorations,
+    before: gpui::Size<gpui::Pixels>,
+    after: gpui::Size<gpui::Pixels>,
+) -> bool {
     let WindowBounds::Windowed(bounds) = window else {
         return false;
     };
-    (after.width < before.width || after.height < before.height) && !fits_display(bounds.size, after)
+    if matches!(decorations, gpui::Decorations::Client { tiling } if tiling.is_tiled()) {
+        return false;
+    }
+    (after.width < before.width || after.height < before.height)
+        && (bounds.size.width >= after.width || bounds.size.height >= after.height)
 }
 
 fn opening_bounds(
@@ -995,7 +1002,9 @@ fn opening_bounds(
         _ => None,
     });
     match screen {
-        Some(size) if !fits_display(bounds.size, size) => WindowBounds::Maximized(bounds),
+        Some(size) if size.width < bounds.size.width + px(96.) || size.height < bounds.size.height + px(128.) => {
+            WindowBounds::Maximized(bounds)
+        }
         _ => WindowBounds::Windowed(bounds),
     }
 }

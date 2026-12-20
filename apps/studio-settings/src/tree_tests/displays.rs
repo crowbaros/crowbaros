@@ -138,6 +138,12 @@ fn scale_buttons_keyboard_and_presets_apply_immediately_and_stop_at_the_limits(c
         ("home", 100),
     ] {
         keypress(cx, key);
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
         focused(cx, Role::SpinButton, "Scale");
         assert_scale(cx, percent);
         assert_eq!(fulcrum.fetch_outputs().unwrap()[0].scale, i32::from(percent) * 6 / 5);
@@ -711,17 +717,19 @@ fn external_scale_changes_refresh_on_reentry_and_reselecting_stale_scale_applies
     click_control(cx, Role::Tab, "Displays");
     assert_scale(cx, 100);
 
-    monitors.0.lock().unwrap()[0].scale = 156;
-    monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 156).0;
+    monitors.0.lock().unwrap()[0].scale = 150;
+    monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 150).0;
     click_control(cx, Role::Tab, "About");
     click_control(cx, Role::Tab, "Displays");
-    assert_scale(cx, 130);
+    assert_scale(cx, 125);
 
     monitors.0.lock().unwrap()[0].scale = 168;
     monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 168).0;
     click_control(cx, Role::SpinButton, "Scale");
-    assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 156);
-    assert_scale(cx, 130);
+    assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 168);
+    change_scale(cx, "125%");
+    assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 150);
+    assert_scale(cx, 125);
 
     monitors.0.lock().unwrap()[0].scale = 240;
     monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 240).0;

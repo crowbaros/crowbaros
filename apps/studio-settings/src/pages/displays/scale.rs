@@ -92,7 +92,7 @@ impl Scale {
             .child(choices::activate(readout, enabled, cx, move |this, w, cx| {
                 w.focus(&focus, cx);
                 this.navigation.reveal = true;
-                this.pages.displays.apply_scale(selected, current, cx);
+                cx.notify();
             }))
             .child(
                 button(
@@ -115,17 +115,23 @@ impl Scale {
                     _ => return,
                 };
                 cx.stop_propagation();
-                if enabled && current != scale {
+                if enabled && !event.is_held && current != scale {
                     this.pages.displays.apply_scale(selected, scale, cx);
                 }
             }));
         let presets = SCALE_PRESETS.into_iter().zip(&self.presets).map(|(scale, focus)| {
             let label = format_scale(scale);
             let selected = current == scale;
-            button(focus, label.clone().into(), scale, true)
+            let face = if selected {
+                ButtonLabel::leading(Icon::Check, label.clone())
+            } else {
+                label.clone().into()
+            };
+            button(focus, face, scale, true)
                 .aria_label(format!("Set scale to {label}"))
                 .aria_toggled(toggled(selected))
-                .min_w(px(50.))
+                .gap(px(2.))
+                .min_w(px(60.))
                 .when(selected, |b| {
                     b.bg(rgb(p.surface_elevated))
                         .text_color(rgb(crowbar_ui::compact::signal(p)))
