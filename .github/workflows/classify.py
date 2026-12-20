@@ -84,6 +84,7 @@ CONTRACT_READERS = {
     b"compositor/tests/fixtures/app-ids/": ("crowbar-ui", "crowbaros-lever-settings", "crowbaros-shell"),
     b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/idle-art/": ("crowbar-launcher",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
     b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbar-protocol", "crowbaros-shell"),
     b"compositor/tests/fixtures/shell-control/": (

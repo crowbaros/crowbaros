@@ -513,6 +513,28 @@ that takes no other program's word for who is asking.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 
+### Art on the idle desktop
+
+The person can opt in to [Murmuration](https://github.com/crowbaros/murmuration)
+on an unlocked desktop with a locally installed player and world. Fulcrum
+owns the idle clock, the waking input and the decision to show a picture.
+The [launcher](../base/launcher/README.md#idle-art) checks the person's
+preference and the installed pair and runs the player as the person.
+
+For one idle period Fulcrum can send the launcher a
+[private invitation](../compositor/tests/fixtures/idle-art/README.md).
+The Wayland connection in that invitation identifies the player. A window's
+title, app ID and user ID cannot grant that role. The connection offers
+outputs and drawing, with no seat, clipboard, capture, idle inhibitor or
+lock interface. This limits that connection. The player still runs with
+the person's ordinary file permissions.
+
+Input, a protected ask, lock, switching away, the suspend deadline or loss
+of every output ends the visit. Fulcrum removes the picture and closes the
+invitation without waiting for the player. The launcher closes the player's
+input pipe and reaps it. A missing, failed or stalled player cannot move
+the lock or suspend deadline. Only the shell can draw the lock screen.
+
 ### What is not separated
 
 Apps, Lever, and every harness run as the person's account, so file

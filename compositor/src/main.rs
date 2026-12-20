@@ -54,6 +54,11 @@ required:
                          unless a shown surface inhibits idle. Without it,
                          the shell and idle timer lock it.
 
+  --idle-art-socket PATH Offer an idle display to the launcher once per
+                         idle period. Without it no art is requested.
+  --idle-art-after SECONDS
+                         Time to wait before the offer (default 120).
+
   --unlock-socket PATH   Where the unlock authority connects, from
   --unlock-uid UID       --unlock-uid alone. With it, only the authority
                          unlocks the session: the shell's word is not
@@ -104,6 +109,8 @@ struct Args {
     thread_cgroups: Option<String>,
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
+    idle_art_socket: Option<PathBuf>,
+    idle_art_after: std::time::Duration,
     unlock: Option<TrustedPart>,
     root_helper: Option<TrustedPart>,
     start_locked: bool,
@@ -119,6 +126,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut thread_cgroups = None;
     let mut layout = None;
     let mut lock_after = None;
+    let mut idle_art_socket = None;
+    let mut idle_art_after = std::time::Duration::from_secs(120);
     let (mut unlock_socket, mut unlock_uid) = (None, None);
     let (mut root_helper_socket, mut root_helper_uid) = (None, None);
     let mut start_locked = false;
@@ -151,6 +160,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--root-helper-uid" => root_helper_uid = Some(uid(value()?)?),
             "--start-locked" => start_locked = true,
             "--ctrl-alt-del-socket" => ctrl_alt_del = Some(PathBuf::from(value()?)),
+            "--idle-art-socket" => idle_art_socket = Some(PathBuf::from(value()?)),
+            "--idle-art-after" => {
+                let seconds = value()?
+                    .parse::<std::num::NonZeroU32>()
+                    .map_err(|_| "idle art needs a positive delay")?;
+                idle_art_after = std::time::Duration::from_secs(seconds.get().into());
+            }
             "--lock-after" => {
                 let text = value()?;
                 let seconds = text
@@ -203,6 +219,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         thread_cgroups,
         layout,
         lock_after,
+        idle_art_socket,
+        idle_art_after,
         unlock,
         root_helper,
         start_locked,
@@ -228,6 +246,9 @@ fn main() -> std::process::ExitCode {
             state.keep_layout_in(layout);
         }
         state.lock_after_idle(args.lock_after);
+        if let Some(path) = args.idle_art_socket {
+            state.offer_idle_art(path, args.idle_art_after);
+        }
         if args.start_locked {
             state.lock("start");
         }
@@ -296,6 +317,24 @@ mod tests {
         assert_eq!(args.parts.shell.uid, 901);
         assert_eq!(args.parts.apps.socket, PathBuf::from("/run/crowbar-apps/wayland-0"));
         assert_eq!(args.parts.apps.uid, 1003);
+    }
+
+    #[test]
+    fn idle_art_needs_a_socket_and_a_positive_delay_and_does_not_set_the_lock_clock() {
+        let parse_with = |flags: &[&str]| parse(&[&PARTS[..], flags].concat());
+        let off = parse_with(&[]).unwrap();
+        assert!(off.idle_art_socket.is_none());
+        let socket = ["--idle-art-socket", "/run/idle/socket"];
+        let defaults = parse_with(&socket).unwrap();
+        assert_eq!(defaults.idle_art_socket, Some(PathBuf::from(socket[1])));
+        assert_eq!(defaults.idle_art_after.as_secs(), 120);
+        assert!(defaults.lock_after.is_none());
+        for delay in ["0", "-1", "4294967296", "abc"] {
+            assert!(parse_with(&[socket[0], socket[1], "--idle-art-after", delay]).is_err());
+        }
+        let clocks = parse_with(&[socket[0], socket[1], "--lock-after", "10", "--idle-art-after", "20"]).unwrap();
+        assert_eq!(clocks.idle_art_after.as_secs(), 20);
+        assert_eq!(clocks.lock_after.unwrap().as_secs(), 10);
     }
 
     #[test]

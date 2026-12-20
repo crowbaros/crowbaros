@@ -25,6 +25,7 @@ use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
+use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use gpui::{Context, Div, FocusHandle, Window};
@@ -273,6 +274,13 @@ impl Pages {
     ) -> Self {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+        let idle_paths = IdleArtPaths::in_dir(
+            paths
+                .config_dir()
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("murmuration"),
+        );
         Self {
             appearance: appearance::AppearancePage::new(
                 paths,
@@ -292,7 +300,7 @@ impl Pages {
                 backends.spelling_available,
                 cx,
             ),
-            power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
+            power: power::PowerPage::new(power_paths, idle_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
             about: about::AboutPage::new(backends.collect_system_info),

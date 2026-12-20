@@ -1,7 +1,5 @@
 //! Every way a client can connect.
 //!
-//! There are two path sockets, one for each kind of client, and nothing else:
-//!
 //! - **The shell's socket.** Base puts it in a directory that only the
 //!   compositor and the shell can enter.
 //! - **The apps' socket.** Every app connects here, as the person's account.
@@ -9,8 +7,7 @@
 //!   `WAYLAND_DISPLAY` names it.
 //!
 //! On each, the compositor checks the peer's user ID as the kernel reports
-//! it, and refuses any other. Nothing here reads a flag or an environment
-//! variable, and there is no third way.
+//! it, and refuses any other.
 //!
 //! A socket that cannot accept, as when the compositor has no descriptor
 //! left, is left alone for [`ACCEPT_RETRY`] and then tried again. It does not
@@ -64,6 +61,22 @@ pub struct TrustedParts {
 }
 
 impl State {
+    pub(crate) fn invite_idle_player(&mut self, path: &Path) -> Option<crate::model::lock::IdleVisit> {
+        let (server, display) = UnixStream::pair().ok()?;
+        let permission = crate::idle_art::invite(path, &display).ok()?;
+        self.add_client(server, Identity::IdleArt, None);
+        let client = self.next_client;
+        self.client(client)?;
+        if self
+            .watch_as(permission.as_fd(), Token::IdlePermission(client), false)
+            .is_err()
+        {
+            self.disconnect(client);
+            return None;
+        }
+        Some(crate::model::lock::IdleVisit { client, permission })
+    }
+
     /// Starts listening for the shell and for the person's apps.
     pub fn listen(&mut self, parts: &TrustedParts) -> io::Result<()> {
         self.listen_for(&parts.shell, Identity::Shell)?;
@@ -204,6 +217,7 @@ impl State {
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {
         self.forget_client_gesture(id);
+        self.idle_art_ended(id);
         self.agent_input_client_disconnected(id);
         self.forget_client_agent_ops(id);
         self.forget_client_captures(id);

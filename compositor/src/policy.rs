@@ -94,6 +94,22 @@ pub const LEVER_OFFERED: &[&str] = &[
     "crowbar_agent_tree_bridge_v1",
 ];
 
+/// Drawing and output globals for an idle visit. Fulcrum handles all input.
+pub const IDLE_ART_OFFERED: &[&str] = &[
+    "wl_compositor",
+    "wl_output",
+    "wl_shm",
+    "wl_subcompositor",
+    "wp_fractional_scale_manager_v1",
+    "wp_linux_drm_syncobj_manager_v1",
+    "wp_presentation",
+    "wp_viewporter",
+    "xdg_wm_base",
+    "zwp_linux_dmabuf_v1",
+    "zxdg_decoration_manager_v1",
+    "zxdg_output_manager_v1",
+];
+
 /// The globals offered on the person's actions socket.
 pub const PERSON_OFFERED: &[&str] = &["crowbar_windows_v1"];
 
@@ -103,6 +119,7 @@ pub fn offers(identity: &Identity, interface: &str) -> bool {
     match identity {
         Identity::Shell => !SHELL_REFUSED.contains(&interface),
         Identity::App => !APPS_REFUSED.contains(&interface),
+        Identity::IdleArt => IDLE_ART_OFFERED.contains(&interface),
         Identity::Thread(_) => !THREAD_REFUSED.contains(&interface),
         Identity::Lever => LEVER_OFFERED.contains(&interface),
         Identity::Person => PERSON_OFFERED.contains(&interface),

@@ -1,9 +1,25 @@
-use std::time::{Duration, Instant};
+use std::{
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
-use crate::{event_loop::TimerId, model::output::Output};
+use crate::{
+    event_loop::TimerId,
+    model::{ids::ClientId, output::Output},
+};
+
+#[derive(Debug)]
+pub(crate) struct IdleVisit {
+    pub(crate) client: ClientId,
+    pub(crate) permission: UnixStream,
+}
 
 #[derive(Debug)]
 pub(crate) struct Lock {
+    art_offer: Option<(PathBuf, Duration)>,
+    art_attempted: bool,
+    art_visit: Option<IdleVisit>,
     locked: bool,
     /// For each output there was when the session locked, the first draw
     /// that shows it locked.
@@ -20,6 +36,9 @@ impl Default for Lock {
     fn default() -> Self {
         Lock {
             locked: false,
+            art_offer: None,
+            art_attempted: false,
+            art_visit: None,
             locked_from: Vec::new(),
             idle_after: None,
             suspend_after: None,
@@ -90,6 +109,48 @@ impl Lock {
     /// The person did something: the idle timer starts again.
     pub(crate) fn input_seen(&mut self) {
         self.last_input = Instant::now();
+    }
+
+    pub(crate) fn configure_art(&mut self, socket: PathBuf, after: Duration) {
+        self.art_offer = Some((socket, after));
+        self.art_attempted = false;
+    }
+
+    pub(crate) fn idle_art_deadline(&self) -> Option<Instant> {
+        if self.locked {
+            return None;
+        }
+        if self.art_visit.is_some() {
+            return self.suspend_deadline();
+        }
+        if self.art_attempted {
+            return None;
+        }
+        self.last_input.checked_add(self.art_offer.as_ref()?.1)
+    }
+
+    pub(crate) fn take_idle_offer(&mut self) -> Option<PathBuf> {
+        if self.art_visit.is_some() || Instant::now() < self.idle_art_deadline()? {
+            return None;
+        }
+        self.art_attempted = true;
+        self.art_offer.as_ref().map(|(path, _)| path.clone())
+    }
+
+    pub(crate) fn rearm_idle_offer(&mut self) -> bool {
+        std::mem::take(&mut self.art_attempted)
+    }
+
+    pub(crate) fn idle_client(&self) -> Option<ClientId> {
+        self.art_visit.as_ref().map(|v| v.client)
+    }
+
+    pub(crate) fn idle_visit_mut(&mut self) -> &mut Option<IdleVisit> {
+        &mut self.art_visit
+    }
+
+    pub(crate) fn suspend_deadline(&self) -> Option<Instant> {
+        self.suspend_after.and_then(|after| self.last_input.checked_add(after))
     }
 
     /// The idle timer there was, which the lock keeps no longer.

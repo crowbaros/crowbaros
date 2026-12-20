@@ -70,6 +70,9 @@ impl State {
     /// mapped, else its mapped parent's output, else the output the pointer is
     /// on.
     pub(crate) fn output_for_toplevel(&self, surface: SurfaceId) -> Option<u64> {
+        if let Some(output) = self.xdg_surface(surface).and_then(|xdg| xdg.toplevel.idle_output) {
+            return Some(output);
+        }
         if self.windows.iter().any(|window| window.surface == surface) {
             return self.output_of_window(surface);
         }

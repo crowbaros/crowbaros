@@ -49,6 +49,7 @@ impl State {
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
                 Token::Quote => self.quote_ready(),
+                Token::IdlePermission(id) => self.idle_art_ended(id),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
                 Token::RootHelperListener => self.accept_root_helper(),
                 Token::RootHelper(id) => self.root_helper_ready(id, readiness),
@@ -72,7 +73,18 @@ impl State {
                 TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
                 TimerKey::Quote(generation) => self.quote_timeout(generation),
-                TimerKey::IdleLock => self.idle_timer(),
+                TimerKey::IdleLock => {
+                    if let Some(path) = self.idle_timer()
+                        && let Some(visit) = self.invite_idle_player(&path)
+                    {
+                        self.begin_idle_art(visit);
+                    }
+                }
+                TimerKey::IdleArtGone(id) => {
+                    if self.idle_art_client(id) {
+                        self.disconnect(id);
+                    }
+                }
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
@@ -118,6 +130,7 @@ impl State {
     }
 
     fn reconcile_turn(&mut self) {
+        self.reconcile_idle_art();
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
         self.reconcile_trees();

@@ -48,6 +48,7 @@ mod grabs;
 mod hit;
 mod human_holds;
 pub mod identity;
+mod idle_art;
 mod idle_inhibit;
 pub mod image;
 mod input;

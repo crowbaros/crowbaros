@@ -31,6 +31,35 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn has_input_held(&self) -> bool {
+        self.seat.has_input_held()
+    }
+
+    pub(crate) fn capturing_desktop(&self) -> bool {
+        self.captures.active_stream_sessions().next().is_some() || !self.capture_outline_targets().is_empty()
+    }
+
+    pub(crate) fn idle_visit_mut(&mut self) -> &mut Option<crate::model::lock::IdleVisit> {
+        self.lock.idle_visit_mut()
+    }
+
+    pub(crate) fn idle_art_client(&self, client: ClientId) -> bool {
+        self.client(client).is_some_and(|c| c.identity == Identity::IdleArt)
+    }
+
+    pub(crate) fn showing_idle_art(&self) -> bool {
+        self.lock.idle_client().is_some() && self.outputs.iter().any(|o| self.idle_view(o.number).is_some())
+    }
+
+    pub(crate) fn idle_view(&self, output: u64) -> Option<SurfaceId> {
+        let client = self.lock.idle_client()?;
+        self.xdg
+            .iter()
+            .filter(|(_, xdg)| xdg.client == client && xdg.mapped && xdg.toplevel.idle_output == Some(output))
+            .map(|(&id, _)| id)
+            .max()
+    }
+
     /// A client, while it is connected.
     pub(crate) fn client(&self, id: ClientId) -> Option<&Client> {
         self.clients.get(&id)
