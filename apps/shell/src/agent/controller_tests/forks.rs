@@ -258,23 +258,20 @@ fn a_folder_choice_uses_the_saved_project_and_rechecks_before_releasing_the_draf
 #[test]
 fn the_source_draft_survives_a_shell_restart_while_the_fork_is_in_front() {
     let mut ctrl = with_source();
-    let effects = act(&mut ctrl, action(ForkMessage::Reply));
-    let saved = effects
-        .into_iter()
-        .find_map(|effect| match effect {
-            AgentEffect::SaveDrafts(record) => Some(record),
-            _ => None,
-        })
-        .expect("keep the source draft when starting a fork");
+    let text = "Next, format the dates in both files";
+    let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+    assert_eq!(last_saved(&effects).followups["source"], text);
+    effects.extend(act(&mut ctrl, action(ForkMessage::Reply)));
+    let saved = last_saved(&effects);
     assert!(saved.valid());
-    let mut restored = AgentController::restore((*saved).clone(), 40);
+    let mut restored = AgentController::restore(saved, 40);
     restored.handle_event(connected());
     restored.handle_intent(AgentIntent::DrawerOpened);
     act(&mut restored, ThreadAction::Open("child".into()));
     receive(&mut restored, json!({"reply":"resumed","thread":"child","turns":[]}));
     assert!(restored.current_draft().is_empty());
     act(&mut restored, ThreadAction::Open("source".into()));
-    assert_eq!(restored.current_draft(), "Next, format the dates");
+    assert_eq!(restored.current_draft(), text);
 }
 
 fn last_saved(effects: &[AgentEffect]) -> DraftArchive {

@@ -28,6 +28,21 @@ pub(crate) use mark::*;
 pub(crate) use requests::*;
 pub(crate) use turn::*;
 
+pub(crate) fn attached_to(thread: &ThreadSummary) -> Option<&str> {
+    thread
+        .parent
+        .as_deref()
+        .filter(|task| !task.independent)
+        .map(|task| task.thread.as_str())
+        .or_else(|| {
+            thread
+                .side
+                .as_deref()
+                .filter(|side| !side.independent)
+                .map(|side| side.thread.as_str())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

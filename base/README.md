@@ -793,6 +793,12 @@ The top-bar palette button and Theme Studio offer [44 choices in 16 families](..
 Base installs the palettes, wallpaper files and notices alongside the
 local fonts and shell assets. The default is Nullkeel Dark with Signal Feather.
 
+When the chosen face lacks a character, the desktop can draw it from
+the installed DejaVu and Noto fonts. This includes Chinese, Japanese,
+Korean, Devanagari and Thai text in the Agent drawer. The boot check
+looks up sample characters in the regular and bold faces. The desktop
+uses separate faces so emphasis survives a change of script.
+
 For menus that read desktop entries, Base installs [scalable app icons](desktop/icons/)
 in the hicolor theme. These use the same Outline drawings as the shell
 on a fixed Nullkeel tile. The shell draws the person's chosen treatment

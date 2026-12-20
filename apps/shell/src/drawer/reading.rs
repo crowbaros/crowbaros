@@ -2,6 +2,7 @@
 use super::AgentSurface;
 use crate::agent::{AgentState, ReadingPlace};
 use crowbar_protocol::lever::ForkPoint;
+use crowbar_ui::Typeface;
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -64,9 +65,17 @@ pub(super) struct ScrollState {
     pub(super) subagent_id: Option<String>,
     pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
+    pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
     pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ReadingColumn {
+    pub(super) width: Pixels,
+    pub(super) interface: Typeface,
+    pub(super) mono: Typeface,
 }
 
 #[derive(Default, Clone)]
@@ -79,7 +88,8 @@ pub(super) struct Reading {
     full_position: Rc<Cell<Option<ListOffset>>>,
     thread: Option<String>,
     first: u64,
-    size: Size<Pixels>,
+    column: Option<ReadingColumn>,
+    height: Pixels,
     turns: Rc<RefCell<TurnBounds>>,
     messages: Rc<RefCell<MessageBounds>>,
     #[cfg(test)]
@@ -88,7 +98,7 @@ pub(super) struct Reading {
 
 impl Reading {
     pub(super) fn width(&self) -> Pixels {
-        self.size.width
+        self.column.map_or(px(0.), |column| column.width)
     }
 
     pub(super) fn bounds(&self) -> Bounds<Pixels> {
@@ -182,10 +192,14 @@ impl Reading {
         let handle = self.handle.clone();
         Some(
             canvas(
-                move |_, window, _| {
+                move |area, window, _| {
                     if let Some(layout) = target.layout.get() {
-                        let y = target.top - window.layout_bounds(layout).top();
-                        handle.set_offset(point(px(0.), y));
+                        let bounds = window.layout_bounds(layout);
+                        let top = match target.top {
+                            AlignTop::Screen(top) => top,
+                            AlignTop::Saved(place) => area.top() + distance(place, bounds),
+                        };
+                        handle.set_offset(point(px(0.), top - bounds.top()));
                     }
                 },
                 |_, (), _, _| {},
@@ -278,18 +292,21 @@ impl Reading {
     pub(super) fn prepare(
         &mut self,
         state: Option<&AgentState>,
-        width: f32,
+        column: ReadingColumn,
         saved: Option<ReadingPlace>,
         bottom: bool,
         all: bool,
         window: &mut Window,
     ) {
-        let size = size(px(width), window.viewport_size().height);
+        let height = window.viewport_size().height;
+        let reflow = self.column != Some(column);
+        let resized = reflow || height != self.height;
         let thread = state.filter(|s| !s.turns().is_empty()).and_then(AgentState::thread);
         let turns = state.map_or(&[][..], AgentState::turns);
         let first = turns.first().map_or(0, |t| t.turn);
         let changed = self.thread.as_deref() != thread;
         let use_list = turns.len() > FULL_THREAD_TURNS && !all;
+        let rebuild = first != self.first || use_list != self.is_list();
         let restore = if changed {
             *self = Self {
                 thread: thread.map(str::to_owned),
@@ -298,12 +315,17 @@ impl Reading {
             thread.and(saved)
         } else if first < self.first && saved.is_some_and(|p| p.turn < self.first) {
             saved
-        } else if !bottom && (size != self.size || first != self.first || use_list != self.is_list()) {
-            self.position(false).map(|(_, p)| p)
+        } else if !bottom && (rebuild || (resized && !use_list)) {
+            self.position(false).map(|(_, mut place)| {
+                if !reflow {
+                    place.height = 0;
+                }
+                place
+            })
         } else {
             None
         };
-        let switching = !changed && size == self.size && first == self.first && use_list != self.is_list();
+        let switching = !changed && !resized && first == self.first && use_list != self.is_list();
         self.fade_top = self.offset() < px(-1.);
         self.show_newest =
             thread.is_some() && !bottom && !self.near_bottom() && self.bounds().size.height >= px(NEWEST_HEIGHT);
@@ -314,6 +336,9 @@ impl Reading {
         } else if self.list.is_none() || first != self.first {
             self.list = Some(ListState::new(turns.len(), ListAlignment::Bottom, px(320.)));
         } else if let Some(list) = &self.list {
+            if reflow {
+                list.remeasure();
+            }
             let old = list.item_count();
             if old != turns.len() {
                 let common = old.min(turns.len());
@@ -321,7 +346,8 @@ impl Reading {
             }
         }
         self.first = first;
-        self.size = size;
+        self.column = Some(column);
+        self.height = height;
         #[cfg(test)]
         self.built.set(0);
         if let Some(place) = restore.filter(|p| !p.at_bottom) {
@@ -334,10 +360,17 @@ impl Reading {
                     .map(|(turn, bounds)| {
                         Rc::new(Alignment {
                             turn: *turn,
-                            top: bounds.top(),
+                            top: AlignTop::Screen(bounds.top()),
                             layout: Cell::default(),
                         })
                     });
+            } else if !use_list && place.message.is_none() && turns.iter().any(|t| t.turn == place.turn) {
+                self.align = Some(Rc::new(Alignment {
+                    turn: place.turn,
+                    top: AlignTop::Saved(place),
+                    layout: Cell::default(),
+                }));
+                window.on_next_frame(|window, _| window.refresh());
             } else if let (Some(list), Some(offset)) = (&self.list, from_row) {
                 list.scroll_to(offset);
             } else {
@@ -371,9 +404,14 @@ fn distance(place: ReadingPlace, bounds: Bounds<Pixels>) -> Pixels {
     }
 }
 
+enum AlignTop {
+    Screen(Pixels),
+    Saved(ReadingPlace),
+}
+
 struct Alignment {
     turn: u64,
-    top: Pixels,
+    top: AlignTop,
     layout: Cell<Option<LayoutId>>,
 }
 

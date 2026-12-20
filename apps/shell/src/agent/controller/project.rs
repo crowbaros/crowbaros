@@ -10,6 +10,8 @@ use std::sync::Arc;
 mod clone;
 mod moves;
 
+pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CloneStep {
     Edit(String),
@@ -51,7 +53,9 @@ pub(crate) enum ProjectPanel {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectFormState {
     pub(crate) saved: Arc<[ProjectSummary]>,
+    pub(crate) received_projects: bool,
     pub(crate) panel: ProjectPanel,
+    pub(crate) from_projects: bool,
     pub(crate) saving: bool,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -71,6 +75,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_home: Option<String>,
     pub(crate) repository: Option<String>,
     pub(crate) browse_entries: Vec<DirEntry>,
+    pub(crate) clone_notice: Option<String>,
     pub(crate) error: Option<String>,
 }
 
@@ -96,6 +101,17 @@ impl ProjectFormState {
             .filter(|project| same_destination(Some(saved), Some(project)))
     }
 
+    pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
+        let project = state.draft_project()?;
+        if !self.received_projects {
+            Some("Loading projects…")
+        } else if self.browse_loading || self.saving {
+            Some("Wait for the folder check to finish, then send again.")
+        } else {
+            self.destination(project).is_none().then_some(DESTINATION_CHANGED)
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.panel != ProjectPanel::Closed
     }
@@ -109,7 +125,9 @@ impl ProjectFormState {
     }
 
     pub(super) fn open(&mut self, panel: ProjectPanel, effects: &mut Vec<AgentEffect>) {
+        let from_projects = self.from_projects || matches!(self.panel, ProjectPanel::Add | ProjectPanel::Clone(_));
         self.close();
+        self.from_projects = from_projects;
         self.panel = panel;
         self.place = self.making().then(|| "~/Projects".into());
         let cloning = matches!(self.panel, ProjectPanel::Clone(_));
@@ -133,6 +151,7 @@ impl ProjectFormState {
         let was_open = self.is_open();
         *self = Self {
             saved: std::mem::take(&mut self.saved),
+            received_projects: self.received_projects,
             browse_home: self.browse_home.take(),
             saving: self.saving,
             folder_request: self.folder_request,
@@ -315,6 +334,7 @@ impl ProjectFormState {
         let changed = folder != self.folder;
         self.folder.clone_from(&folder);
         if changed {
+            self.clone_notice = None;
             self.error = None;
             state.clear_error();
         }

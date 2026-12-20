@@ -146,6 +146,38 @@ impl AgentController {
         self.in_hand.opening_request.is_some()
     }
 
+    pub(crate) fn mark_revision(&self) -> u64 {
+        if self.state.mark() == super::Mark::Done {
+            self.in_hand.result_revision
+        } else {
+            self.in_hand.live_revision
+        }
+    }
+
+    pub(crate) fn marked_threads(&self) -> impl Iterator<Item = &crate::agent::types::ThreadSummary> {
+        self.in_hand.marked_threads(&self.state)
+    }
+
+    pub(crate) fn has_marked_threads(&self) -> bool {
+        self.state.connected() && self.in_hand.has_marked_threads(self.state.mark())
+    }
+
+    pub(crate) fn stopping_threads(&self) -> &std::collections::HashSet<String> {
+        &self.in_hand.stopping
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.in_hand.all_stopping()
+            && matches!(self.state.mark(), super::Mark::Waiting | super::Mark::Working)
+            && self.state.ask_threads().is_empty()
+            && !self.state.any_window_in_use()
+            && !self.state.any_capture_stream_active()
+    }
+
+    pub(crate) fn finished_away(&self) -> impl Iterator<Item = &crate::agent::types::ThreadSummary> {
+        self.in_hand.finished_away(&self.state)
+    }
+
     pub(crate) fn list_place(&self) -> &ListPlace {
         &self.in_hand.history.list
     }
@@ -186,8 +218,8 @@ impl AgentController {
             .and_then(|t| t.project.as_deref())
     }
 
-    pub(crate) fn visiting_request(&self) -> bool {
-        self.in_hand.before_request.is_some()
+    pub(crate) fn visiting_activity(&self) -> bool {
+        self.in_hand.before_visit.is_some()
     }
 
     pub(crate) fn manual_order(&self) -> bool {
@@ -218,8 +250,14 @@ impl AgentController {
 
     /// Current head of the unified docked-ask queue without cloning full `AgentState`.
     pub(crate) fn pending_ask(&self) -> Option<PendingAskSnapshot> {
-        let pq = self.asks.pending_question_snapshot(&self.state);
-        self.asks.pending_ask_snapshot(&self.state, pq.as_ref())
+        self.current_ask(self.pending_question().as_ref())
+    }
+
+    fn current_ask(&self, question: Option<&PendingQuestionSnapshot>) -> Option<PendingAskSnapshot> {
+        if self.state.stopping(self.stopping_threads()) {
+            return None;
+        }
+        self.asks.pending_ask_snapshot(&self.state, question)
     }
 
     pub(crate) fn current_draft(&self) -> &str {
@@ -227,9 +265,10 @@ impl AgentController {
     }
 
     pub(crate) fn spelling_scope(&mut self) -> crowbar_spelling::IgnoredWords {
-        if let Some((request, _)) = self.asks.structured_question(&self.state)
+        if let Some((turn, request, _)) = self.asks.structured_question(&self.state)
             && let Some(pending) = &mut self.asks.pending_question
-            && pending.request_id == request.id
+            && pending.link.turn == turn
+            && pending.link.request == request.id
             && let Some(question) = request.questions.get(pending.question_index)
         {
             return pending.drafts.entry(question.id.clone()).or_default().ignored.clone();
@@ -449,6 +488,7 @@ impl AgentController {
     /// Pure read-only calculation of the open slash menu, if any.
     pub(crate) fn menu(&self) -> Option<Menu> {
         if self.asks.pending_question.is_some()
+            || self.asks.question_prompt(&self.state).is_some()
             || self.state.needs_first_run_card()
             || self.state.list_view()
             || self.in_hand.confirm_delete()

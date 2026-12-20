@@ -42,8 +42,10 @@ class ThreadLinks(unittest.TestCase):
             thread_links.exercise(stub)
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['links-01-answer', 'links-02-focused', 'links-03-open', 'links-04-unavailable'])
-        self.assertEqual(session.key.call_args_list, [call('ctrl', 'l'), call('shift', 'tab'), call('ret'),
-                                                     call('ctrl', 'l'), call('ctrl', 'l')])
+        self.assertEqual(session.key.call_args_list, [
+            call('ctrl', 'l'), call('shift', 'tab'), call('shift', 'tab'), call('shift', 'tab'),
+            call('ret'), call('ctrl', 'l'), call('ctrl', 'l'),
+        ])
         stub.click_control.assert_any_call('thread-link:t-a', click=session.click)
         stub.lever_surface.assert_called_with({'op': 'transcript', 'thread': 't-b'})
 

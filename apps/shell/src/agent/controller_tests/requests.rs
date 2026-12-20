@@ -68,6 +68,36 @@ fn no_navigation(effects: &[AgentEffect]) {
 }
 
 #[test]
+fn a_folded_decision_is_scoped_to_the_turn_and_kind_even_when_ids_repeat() {
+    let resume = |share: bool, turn: u64| {
+        let mut row = json!({"turn":turn, "state":"working", "message":"Review the change"});
+        if share {
+            row["share_requests"] = json!([{"request":"same","kind":"clipboard","state":"waiting"}]);
+        } else {
+            row["requests"] = json!([{"request":"same","kind":"command","state":"waiting",
+                "detail":"printf HARBOR","answers":[{"answer":"once","name":"Allow once"}]}]);
+        }
+        parse_agent_event(&json!({"reply":"resumed","thread":"t-1","working":true,"turns":[row]})).unwrap()
+    };
+    for first in [false, true] {
+        for next in [false, true] {
+            for turn in [1, 2] {
+                let mut ctrl = controller_with_two_threads();
+                ctrl.handle_event(resume(first, 1));
+                ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+                assert!(ctrl.pending_ask().unwrap().collapsed);
+                ctrl.handle_event(resume(next, turn));
+                assert_eq!(
+                    ctrl.pending_ask().unwrap().collapsed,
+                    first == next && turn == 1,
+                    "share {first} to {next}, turn {turn}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft() {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_event(AgentEvent::Projects(
@@ -101,7 +131,7 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
             "second".into()
         )))
     );
-    assert!(ctrl.render_snapshot().back_from_request);
+    assert!(ctrl.render_snapshot().back_from_visit);
     assert_eq!(ctrl.pending_question().unwrap().thread, "second");
     assert_eq!(ctrl.pending_ask().unwrap().pending_count, 3);
     ctrl.handle_intent(AgentIntent::DraftChanged("Part two".into()));
@@ -121,12 +151,12 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
         })
         .collect();
     assert_eq!(answered, [("second", "same", "Part two")]);
-    let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+    let back = act(&mut ctrl, ThreadAction::BackFromVisit);
     assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert_eq!(ctrl.current_draft(), "Keep this paragraph");
     assert_eq!(ctrl.render_snapshot().active_unsent, Some(original));
     assert_eq!(ctrl.state().draft_project().unwrap().id, "draft");
-    assert!(!ctrl.render_snapshot().back_from_request);
+    assert!(!ctrl.render_snapshot().back_from_visit);
 }
 
 #[test]
@@ -163,7 +193,7 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
         cmd,
         AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }
     )));
-    let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+    let back = act(&mut ctrl, ThreadAction::BackFromVisit);
     assert!(back.contains(&AgentEffect::Focus(FocusTarget::Surface)));
     assert_eq!(ctrl.state().thread(), Some("t-1"));
     assert_eq!(ctrl.current_draft(), "My notes");
@@ -192,7 +222,7 @@ fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
     });
     act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
     ctrl.handle_event(source(&key));
-    assert!(ctrl.render_snapshot().back_from_request);
+    assert!(ctrl.render_snapshot().back_from_visit);
     ctrl.handle_intent(AgentIntent::RememberPlace {
         thread: key.thread.clone(),
         place: ReadingPlace {
@@ -201,7 +231,7 @@ fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
             ..original
         },
     });
-    let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+    let back = act(&mut ctrl, ThreadAction::BackFromVisit);
     assert_eq!(ctrl.render_snapshot().place, Some(original));
     assert!(back.contains(&AgentEffect::Focus(FocusTarget::Surface)));
 }
@@ -264,7 +294,7 @@ fn stale_requests_never_replace_the_work_in_front_or_raise_the_drawer() {
         }
         no_navigation(&ctrl.handle_event(result));
         assert_eq!(ctrl.state().thread(), Some("t-1"), "{event}");
-        assert!(!ctrl.render_snapshot().back_from_request);
+        assert!(!ctrl.render_snapshot().back_from_visit);
         if event == "closed" {
             ctrl.handle_intent(AgentIntent::DrawerOpened);
         }
@@ -273,6 +303,323 @@ fn stale_requests_never_replace_the_work_in_front_or_raise_the_drawer() {
             if event == "typing" { "Keep writing" } else { "Keep" },
             "{event}"
         );
+    }
+}
+
+#[test]
+fn a_late_decision_cannot_grant_access_while_its_thread_is_stopping() {
+    for share in [false, true] {
+        for stop in [
+            AgentIntent::StopTurn,
+            AgentIntent::StopListed("t-1".into()),
+            AgentIntent::StopAllFromMark,
+        ] {
+            for via_shortcut in [true, false] {
+                let mut ctrl = controller_with_two_threads();
+                let mut turn = json!({"turn":1,"state":"working","message":"Check a file"});
+                let answer = if share {
+                    turn["share_requests"] = json!([{"request":"same","kind":"clipboard","state":"waiting"}]);
+                    AgentIntent::AnswerShare {
+                        request: "same".into(),
+                        answer: "once".into(),
+                    }
+                } else {
+                    turn["requests"] = json!([{"request":"same","kind":"command","state":"waiting",
+                        "detail":"printf HARBOR","answers":[{"answer":"once","name":"Allow once"}]}]);
+                    AgentIntent::AnswerRequest {
+                        request: "same".into(),
+                        answer: "once".into(),
+                    }
+                };
+                let answer = if via_shortcut {
+                    AgentIntent::AnswerWaiting(0)
+                } else {
+                    answer
+                };
+                ctrl.handle_event(
+                    parse_agent_event(&json!({"reply":"resumed","thread":"t-1","working":true,"turns":[turn]}))
+                        .unwrap(),
+                );
+                ctrl.handle_event(
+                    parse_agent_event(&json!({"event":"threads","threads":[
+                        {"thread":"t-1","turns":1,"working":true,"waiting":true,
+                         "pending":[{"link":{"thread":"t-1","turn":1,"request":"same","share":share},"title":"Check?"}]}
+                    ]}))
+                    .unwrap(),
+                );
+                ctrl.handle_intent(AgentIntent::DraftChanged("Read this later".into()));
+                assert!(ctrl.pending_ask().is_some());
+                ctrl.handle_intent(stop.clone());
+                for request in [Some("different".into()), None] {
+                    ctrl.handle_event(AgentEvent::Error {
+                        code: "no-request".into(),
+                        message: "A different request has ended".into(),
+                        request,
+                    });
+                    assert!(ctrl.pending_ask().is_none());
+                }
+                let grants = |effects: &[AgentEffect]| {
+                    effects.iter().any(|effect| {
+                        matches!(
+                            effect,
+                            AgentEffect::AnswerShareWithGrant { grant: Some(_), .. }
+                                | AgentEffect::SendLeverCommand(
+                                    AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }
+                                )
+                        )
+                    })
+                };
+                assert!(!grants(&ctrl.handle_intent(answer.clone())), "{stop:?} {answer:?}");
+                assert!(ctrl.pending_ask().is_none() && ctrl.render_snapshot().pending_ask.is_none());
+                assert!(ctrl.render_snapshot().send_blocker().is_some());
+                assert!(ctrl.handle_intent(AgentIntent::Enter).is_empty());
+                assert_eq!(ctrl.current_draft(), "Read this later");
+                ctrl.handle_event(AgentEvent::Error {
+                    code: "storage-error".into(),
+                    message: "Could not stop".into(),
+                    request: None,
+                });
+                assert!(ctrl.pending_ask().is_some());
+                assert!(
+                    grants(&ctrl.handle_intent(answer)),
+                    "{stop:?} share={share} shortcut={via_shortcut}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_question_arriving_at_any_point_in_a_draft_keeps_the_rest_of_the_draft_out_of_the_answer() {
+    let draft = "Keep the lantern lit.\nÜber den Hafen 灯台";
+    for split in draft.char_indices().map(|(i, c)| i + c.len_utf8()) {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "event":"message","thread":"t-1","turn":1,"text":"Choose a title"
+            }))
+            .unwrap(),
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged(draft[..split].into()));
+        let question = || {
+            parse_agent_event(&json!({
+                "event":"request","thread":"t-1","turn":1,"request":"same","kind":"question",
+                "title":"Title","questions":[{"id":"title","prompt":"Which title?"}],"state":"waiting"
+            }))
+            .unwrap()
+        };
+        let effects = ctrl.handle_event(question());
+        assert_eq!(ctrl.current_draft(), &draft[..split], "split {split}");
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AgentEffect::SetComposerText(_) | AgentEffect::Focus(_)))
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+        ctrl.handle_event(question());
+        assert_eq!(ctrl.draft_for("t-1"), Some(draft));
+        assert!(ctrl.pending_ask().unwrap().collapsed);
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Answer the question first"));
+        let enter = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(!has_command(&enter, |_| true));
+        assert!(enter.contains(&AgentEffect::Focus(FocusTarget::Request)));
+        assert_eq!(ctrl.current_draft(), draft);
+        ctrl.handle_intent(AgentIntent::StopTurn);
+        assert!(ctrl.handle_intent(AgentIntent::AskToggleCollapsed).is_empty());
+        assert_eq!(ctrl.current_draft(), draft);
+        assert_eq!(ctrl.draft_for("t-1"), Some(draft));
+    }
+}
+
+#[test]
+fn starting_an_answer_keeps_the_whole_note_and_never_submits_it_as_an_answer() {
+    for note in ["Keep writing", "Keep two lines\n", "/mode plan", "/"] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_intent(AgentIntent::DraftChanged(note.into()));
+        if note == "/" {
+            assert!(ctrl.menu().is_some());
+        }
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"t-1","working":true,"turns":[
+                    {"turn":1,"message":"Title","state":"working","requests":[
+                        {"request":"same","kind":"question","questions":[{"id":"name","prompt":"Which title?"}]}
+                    ]}
+                ]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(ctrl.current_draft(), note);
+        assert!(ctrl.menu().is_none());
+        let opened = ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+        assert!(ctrl.current_draft().is_empty());
+        assert!(ctrl.pending_question().unwrap().custom_answer.is_empty());
+        assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |_| true));
+        ctrl.handle_intent(AgentIntent::DraftChanged("First watch".into()));
+        ctrl.handle_intent(AgentIntent::DrawerClosed);
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        assert_eq!(ctrl.current_draft(), "First watch");
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(has_command(&sent, |command| matches!(command,
+            AgentCommand::AnswerQuestion { responses, .. } if responses["name"] == "First watch"
+        )));
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "event":"request","thread":"t-1","turn":1,"request":"same","kind":"question",
+                "title":"Title","state":"answered","answer":"reply"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(ctrl.current_draft(), note);
+    }
+}
+
+#[test]
+fn stop_covers_a_question_before_the_list_catches_up_but_never_a_later_turn() {
+    for stop in [AgentIntent::StopTurn, AgentIntent::StopAllFromCompositor] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Notes".into()));
+        let question = |turn| {
+            parse_agent_event(&json!({"reply":"resumed","thread":"t-1","working":true,"mode":"ask-first","turns":[
+            {"turn":turn,"message":"Which chapter?","state":"working","requests":[
+                {"request":"same","kind":"question","title":"Choose","questions":[{"id":"name","prompt":"Chapter?"}]}
+            ]}
+        ]})).unwrap()
+        };
+        ctrl.handle_event(question(2));
+        assert_eq!(ctrl.current_draft(), "Notes");
+        ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        ctrl.handle_intent(AgentIntent::DraftChanged("Chapter one".into()));
+        assert!(ctrl.pending_question().is_some());
+        ctrl.handle_intent(stop.clone());
+        assert!(ctrl.handle_intent(AgentIntent::Enter).is_empty());
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), "Notes");
+        assert_ne!(ctrl.composer_placeholder(), "Type your answer");
+        ctrl.handle_intent(AgentIntent::DraftChanged("Notes in progress".into()));
+        ctrl.handle_event(AgentEvent::Error {
+            code: "disconnected".into(),
+            message: "Could not stop".into(),
+            request: None,
+        });
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Chapter one");
+        ctrl.handle_intent(stop);
+        assert_eq!(ctrl.current_draft(), "Notes in progress");
+        ctrl.handle_event(AgentEvent::Activity {
+            working: vec!["t-1".into()],
+            waiting: vec!["t-1".into()],
+        });
+        assert!(ctrl.pending_question().is_none());
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"request","thread":"t-1","turn":2,"request":"same",
+                "kind":"question","state":"withdrawn","title":"Choose"}))
+            .unwrap(),
+        );
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Wait for this turn to stop")
+        );
+        ctrl.handle_event(AgentEvent::Stopped {
+            thread: "t-1".into(),
+            turn: 2,
+        });
+        assert_eq!(ctrl.current_draft(), "Notes in progress");
+        assert_eq!(ctrl.render_snapshot().send_blocker(), None);
+        ctrl.handle_event(question(3));
+        assert_eq!(ctrl.current_draft(), "Notes in progress");
+        ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    }
+}
+
+#[test]
+fn stopping_a_message_before_the_first_summary_keeps_the_next_message_available() {
+    for stop in [AgentIntent::StopTurn, AgentIntent::StopAllFromMark] {
+        let mut ctrl = controller_with_two_threads();
+        let message = |turn| {
+            parse_agent_event(&json!({
+                "event":"message","thread":"t-1","turn":turn,"text":"Build the index"
+            }))
+            .unwrap()
+        };
+        ctrl.handle_event(message(1));
+        ctrl.handle_intent(stop);
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Wait for this turn to stop")
+        );
+        ctrl.handle_event(message(2));
+        assert_eq!(ctrl.render_snapshot().send_blocker(), None);
+    }
+}
+
+#[test]
+fn stopping_or_leaving_a_question_never_prefills_another_turn_with_the_same_request_id() {
+    for stop in [true, false] {
+        let mut ctrl = controller_with_two_threads();
+        let question = |turn| {
+            parse_agent_event(&json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+                {"turn":turn,"message":"Review","state":"working","requests":[
+                    {"request":"same","kind":"question","questions":[{"id":"name","prompt":"Which chapter?"}]}
+                ]}
+            ]}))
+            .unwrap()
+        };
+        ctrl.handle_event(question(1));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Only chapter one".into()));
+        if stop {
+            ctrl.handle_intent(AgentIntent::StopTurn);
+        }
+        ctrl.handle_event(question(2));
+        let next = ctrl.pending_question().unwrap();
+        assert!(next.custom_answer.is_empty() && !next.can_advance, "stop={stop}");
+        assert!(ctrl.current_draft().is_empty());
+        assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |cmd| {
+            matches!(cmd, AgentCommand::AnswerQuestion { .. })
+        }));
+    }
+}
+
+#[test]
+fn stopping_uses_the_request_in_front_even_if_the_list_does_not_show_it_yet() {
+    for phase in ["working", "done"] {
+        let mut ctrl = controller_with_two_threads();
+        let working = phase == "working";
+        let row = |waiting| {
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"t-1","turns":1,"working":working,"waiting":waiting,
+                "pending":if waiting {json!([{"link":link("t-1"),"title":"Check?"}])} else {json!([])}}
+            ]}))
+            .unwrap()
+        };
+        ctrl.handle_event(row(false));
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"t-1","working":working,"turns":[
+                {"turn":1,"message":"Review","state":phase,"requests":[
+                    {"request":"same","kind":"command","state":"waiting",
+                     "answers":[{"answer":"once","name":"Allow once"}]}
+                ]}
+            ]}))
+            .unwrap(),
+        );
+        assert!(ctrl.pending_ask().is_some());
+        ctrl.handle_intent(AgentIntent::StopTurn);
+        assert!(ctrl.pending_ask().is_none(), "{phase}");
+        ctrl.handle_event(row(true));
+        assert!(ctrl.pending_ask().is_none(), "{phase} after summary");
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"request","thread":"t-1","turn":1,"request":"same",
+                "kind":"command","state":"withdrawn"}))
+            .unwrap(),
+        );
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"request","thread":"t-1","turn":1,"request":"different",
+                "kind":"command","state":"waiting","answers":[{"answer":"once","name":"Allow once"}]}))
+            .unwrap(),
+        );
+        assert_eq!(ctrl.pending_ask().unwrap().link.request, "different");
     }
 }
 
@@ -290,6 +637,7 @@ fn stopping_a_listed_thread_checks_its_current_activity_and_keeps_the_work_in_fr
     ));
     assert_eq!(ctrl.state().thread(), Some("t-1"));
     assert_eq!(ctrl.current_draft(), "My notes");
+    assert!(act(&mut ctrl, ThreadAction::OpenRequest(link("second"))).is_empty());
     ctrl.handle_event(threads(&[link("first")]));
     assert!(ctrl.handle_intent(stop.clone()).is_empty());
     ctrl.handle_event(threads(&[link("second")]));
@@ -321,9 +669,135 @@ fn back_returns_to_the_list_when_the_previous_work_was_put_away() {
             threads[0].archived = true;
             ctrl.handle_event(AgentEvent::Threads { threads, finished });
         }
-        let effects = act(&mut ctrl, ThreadAction::BackFromRequest);
+        let effects = act(&mut ctrl, ThreadAction::BackFromVisit);
         assert!(ctrl.state().list_view());
-        assert!(!ctrl.render_snapshot().back_from_request);
+        assert!(!ctrl.render_snapshot().back_from_visit);
+        assert!(!has_command(&effects, |command| matches!(
+            command,
+            AgentCommand::Select { .. }
+        )));
+    }
+}
+
+#[test]
+fn back_from_threads_keeps_live_changes_only_if_the_thread_is_still_open() {
+    for scenario in [
+        "streaming",
+        "done",
+        "disconnected",
+        "later turn",
+        "finishing",
+        "request",
+        "queued",
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"t-1","title":"First","working":true,
+            "turns":[{"turn":1,"message":"Read","answer":"Beginning","state":"working"}]}))
+            .unwrap(),
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep writing".into()));
+        act(&mut ctrl, ThreadAction::List);
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"text","thread":"t-1","turn":1,"text":" and middle"})).unwrap(),
+        );
+        assert_eq!(ctrl.state().turns()[0].answer, "Beginning and middle");
+        if scenario == "disconnected" {
+            ctrl.handle_event(AgentEvent::Disconnected);
+            ctrl.handle_event(AgentEvent::Connected {
+                status: status(true, true),
+                resumed: None,
+                preserved_thread: Some("t-1".into()),
+                resume_error: None,
+            });
+        }
+        let mut item = listed_thread("t-1", "First", "/home/person/Code/site");
+        if matches!(scenario, "done" | "later turn") {
+            ctrl.handle_event(AgentEvent::Done {
+                thread: "t-1".into(),
+                turn: 1,
+            });
+        }
+        item.working = matches!(scenario, "streaming" | "request" | "queued");
+        item.state = if item.working { "working" } else { "done" }.into();
+        item.waiting = scenario == "request";
+        item.queued = scenario == "queued";
+        item.unread = !item.working;
+        item.turns = if scenario == "later turn" { 2 } else { 1 };
+        ctrl.handle_event(AgentEvent::Threads {
+            threads: vec![item],
+            finished: false,
+        });
+        let back = act(&mut ctrl, ThreadAction::BackFromList);
+        assert_eq!(ctrl.state().thread(), Some("t-1"));
+        assert!(!ctrl.state().list_view());
+        assert_eq!(ctrl.current_draft(), "Keep writing");
+        let reload = !matches!(scenario, "streaming" | "done");
+        assert_eq!(ctrl.state().loading(), reload, "{scenario}");
+        assert_eq!(
+            has_command(
+                &back,
+                |cmd| matches!(cmd, AgentCommand::Select { thread: Some(id) } if id=="t-1")
+            ),
+            reload
+        );
+        assert_eq!(
+            has_command(
+                &back,
+                |cmd| matches!(cmd, AgentCommand::MarkUnread { thread, unread: false } if thread=="t-1")
+            ),
+            scenario == "done"
+        );
+        if !reload {
+            assert_eq!(ctrl.state().turns()[0].answer, "Beginning and middle");
+            assert_eq!(ctrl.state().working(), scenario == "streaming");
+        }
+    }
+}
+
+#[test]
+fn returning_from_threads_requires_the_same_destination_to_still_exist() {
+    for retired in ["archived", "gone", "discarded", "project"] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(threads(&[]));
+        let mut draft = None;
+        if retired == "discarded" {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::DraftChanged("Keep writing".into()));
+            draft = ctrl.render_snapshot().active_unsent;
+        } else if retired == "project" {
+            ctrl.handle_event(
+                parse_agent_event(&json!({"event":"projects","projects":[
+                    {"id":"saved","name":"Books","primary":"/books"}
+                ]}))
+                .unwrap(),
+            );
+            act(&mut ctrl, ThreadAction::NewInProject("saved".into()));
+        }
+        act(&mut ctrl, ThreadAction::List);
+        assert!(ctrl.render_snapshot().back_from_list, "{retired}");
+        match retired {
+            "discarded" => {
+                act(&mut ctrl, ThreadAction::DiscardDraft(draft.unwrap()));
+            }
+            "project" => {
+                ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+            }
+            _ => {
+                let AgentEvent::Threads { mut threads, finished } = threads(&[]) else {
+                    unreachable!()
+                };
+                if retired == "archived" {
+                    threads[0].archived = true;
+                } else {
+                    threads.remove(0);
+                }
+                ctrl.handle_event(AgentEvent::Threads { threads, finished });
+            }
+        }
+        assert!(!ctrl.render_snapshot().back_from_list, "{retired}");
+        let effects = act(&mut ctrl, ThreadAction::BackFromList);
+        assert!(ctrl.state().list_view(), "{retired}");
         assert!(!has_command(&effects, |command| matches!(
             command,
             AgentCommand::Select { .. }

@@ -1,33 +1,165 @@
 // SPDX-License-Identifier: MIT
 
+use super::super::focus::activate_with_source;
 use super::*;
-use crowbar_protocol::lever::RequestLink;
+use crowbar_protocol::lever::{RequestLink, ThreadState};
+use rows::ActivityTarget;
+use std::fmt::Write as _;
+use std::rc::Rc;
 
 pub(in crate::drawer) fn control_id(link: &RequestLink) -> String {
     let kind = if link.share { "share" } else { "request" };
     format!("waiting:{}:{}:{kind}:{}", link.thread, link.turn, link.request)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Waiting,
+    Working,
+    Stopping,
+    Queued,
+    Failed,
+    Unread,
+    Finished,
+}
+
+pub(super) enum Scope<'a> {
+    All,
+    Project(&'a str, &'a str),
+    Folder(&'a str, &'a rows::Activity),
+}
+
+impl Kind {
+    const LIVE: [Self; 4] = [Self::Waiting, Self::Working, Self::Queued, Self::Stopping];
+    pub(super) const ALL: [Self; 6] = [
+        Self::Waiting,
+        Self::Failed,
+        Self::Working,
+        Self::Queued,
+        Self::Stopping,
+        Self::Unread,
+    ];
+
+    pub(super) fn project(group: &rows::Group<'_>, expanded: bool) -> Option<Self> {
+        let activity = &group.activity;
+        if !expanded {
+            return Self::ALL.into_iter().find(|kind| !kind.targets(activity).is_empty());
+        }
+        if !activity.waiting.is_empty() {
+            return Some(Self::Waiting);
+        }
+        group.more?;
+        if activity.failed.is_empty() && activity.unread.is_empty() {
+            return None;
+        }
+        let listed: HashSet<_> = group.threads.iter().map(|thread| thread.thread.as_str()).collect();
+        [Self::Failed, Self::Unread].into_iter().find(|kind| {
+            kind.targets(activity)
+                .iter()
+                .any(|target| !listed.contains(group.row_for(target)))
+        })
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Working => "working",
+            Self::Stopping => "stopping",
+            Self::Queued => "queued",
+            Self::Failed => "failed",
+            Self::Unread => "unread",
+            Self::Finished => "finished",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting for you",
+            Self::Working => "Working threads",
+            Self::Stopping => "Stopping threads",
+            Self::Queued => "Queued threads",
+            Self::Failed => "Failed threads",
+            Self::Unread => "Unread threads",
+            Self::Finished => "Finished threads",
+        }
+    }
+
+    fn empty(self) -> &'static str {
+        match self {
+            Self::Waiting => "No requests waiting",
+            Self::Working => "No threads working",
+            Self::Stopping => "No threads stopping",
+            Self::Queued => "No threads queued",
+            Self::Failed => "No failed threads",
+            Self::Unread => "No unread threads",
+            Self::Finished => "No finished threads",
+        }
+    }
+
+    pub(super) fn targets(self, activity: &rows::Activity) -> &[ActivityTarget] {
+        match self {
+            Self::Waiting => &activity.waiting,
+            Self::Working => &activity.working,
+            Self::Stopping => &activity.stopping,
+            Self::Queued => &activity.queued,
+            Self::Failed => &activity.failed,
+            Self::Unread => &activity.unread,
+            Self::Finished => &activity.finished,
+        }
+    }
+
+    fn current<'a>(
+        self,
+        agent: &agent::AgentController,
+        targets: impl IntoIterator<Item = &'a ActivityTarget>,
+    ) -> rows::Activity {
+        let ids: HashSet<_> = targets.into_iter().map(ActivityTarget::thread).collect();
+        let threads = agent
+            .state()
+            .threads()
+            .iter()
+            .filter(|t| ids.contains(t.thread.as_str()));
+        if self == Self::Finished {
+            rows::Activity::finished(threads)
+        } else {
+            rows::Activity::all(threads, agent.stopping_threads())
+        }
+    }
+}
+
 struct Choice {
-    link: RequestLink,
+    target: ActivityTarget,
     title: String,
     source: String,
 }
 
-fn shared_sources(choices: &[Choice]) -> HashSet<String> {
+impl Choice {
+    fn source_key(&self) -> (&str, Option<&str>) {
+        let title = (!matches!(self.target, ActivityTarget::Request(_))).then_some(self.title.as_str());
+        (&self.source, title)
+    }
+}
+
+fn shared_sources<'a>(choices: &[Choice], harness: impl Fn(&Choice) -> Option<&'a str>) -> Vec<usize> {
     let mut owners = HashMap::new();
-    let mut shared_names = HashSet::new();
+    let mut shared = HashSet::new();
     for choice in choices {
-        if let Some(owner) = owners.insert(&choice.source, &choice.link.thread)
-            && owner != &choice.link.thread
+        let key = (choice.source_key(), harness(choice));
+        if let Some(owner) = owners.insert(key, choice.target.thread())
+            && owner != choice.target.thread()
         {
-            shared_names.insert(choice.source.clone());
+            shared.insert(key);
         }
     }
-    shared_names
+    choices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| shared.contains(&(c.source_key(), harness(c))).then_some(i))
+        .collect()
 }
 
 pub(super) struct Chooser {
+    kind: Kind,
     choices: Vec<Choice>,
     index: usize,
     scroll: ScrollHandle,
@@ -36,6 +168,31 @@ pub(super) struct Chooser {
 }
 
 impl Navigation {
+    pub(in crate::drawer) fn show_list(&mut self, shown: bool) {
+        self.list_shown = shown;
+        if !shown {
+            self.clear_activity();
+        }
+    }
+
+    fn clear_activity(&mut self) {
+        self.observed_work.clear();
+        self.activity_height.set(px(0.));
+        self.activity_above = 0;
+        self.activity_below = false;
+    }
+
+    fn activity_above_list(&mut self, count: usize, window: &Window) -> usize {
+        let extra = count.saturating_sub(self.activity_above);
+        let room = self.sidebar.bounds().bottom() - window.mouse_position().y;
+        let keep_rows = self.pointer.is_some() && room >= px(34.) * extra as f32;
+        self.activity_below = extra > 0 && (self.activity_below || keep_rows);
+        if !self.activity_below {
+            self.activity_above = count;
+        }
+        self.activity_above
+    }
+
     pub(super) fn keeps_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
         focus.is_focused(window) || self.chooser.as_ref().and_then(|chooser| chooser.previous.as_ref()) == Some(focus)
     }
@@ -50,6 +207,50 @@ impl Navigation {
 }
 
 impl AgentSurface {
+    pub(in crate::drawer) fn busy_for_activity(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        !agent.can_open_desktop_target()
+            || agent.opening_request()
+            || agent.project_form_open()
+            || agent.confirm_delete()
+            || agent.confirm_promotion()
+            || agent.fork_folders_open()
+            || agent.share_menu_open()
+            || agent.header_menu_open()
+            || self.navigation().choosing_request()
+            || self.thread_menu_open()
+            || self.picker_open
+            || self.renaming.is_some()
+            || self.has_quote_popover()
+            || self.has_lightbox()
+            || self.is_file_picker_open()
+    }
+
+    pub(in crate::drawer) fn visit_activity(
+        &mut self,
+        mark: agent::Mark,
+        activity: &rows::Activity,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.model.read(cx).agent.state();
+        let kind = match mark {
+            agent::Mark::Waiting if activity.waiting.is_empty() => Kind::Stopping,
+            agent::Mark::Waiting => Kind::Waiting,
+            agent::Mark::Working => Kind::Working,
+            agent::Mark::Done => Kind::Finished,
+            _ => return,
+        };
+        let targets = kind.targets(activity);
+        if let [ActivityTarget::Thread(thread, _) | ActivityTarget::Finished(thread, _)] = targets
+            && state.thread() == Some(thread)
+            && !state.list_view()
+        {
+            return;
+        }
+        self.show_activity(kind, targets, w, cx);
+    }
+
     pub(in crate::drawer) fn cancel_request_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).agent.opening_request() {
             self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
@@ -61,41 +262,69 @@ impl AgentSurface {
             return false;
         };
         self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
+        self.dispatch_intent(AgentIntent::ThreadCovered(false), w, cx);
         w.focus(chooser.previous.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
         true
     }
 
-    pub(in crate::drawer) fn show_requests(&mut self, links: &[RequestLink], w: &mut Window, cx: &mut Context<Self>) {
-        if !links.is_empty() && self.model.read(cx).agent.state().list_view() {
+    pub(in crate::drawer) fn show_requests(
+        &mut self,
+        links: &[ActivityTarget],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_activity(Kind::Waiting, links, w, cx);
+    }
+
+    fn open_activity(&mut self, kind: Kind, target: &ActivityTarget, w: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.model.read(cx).agent;
+        let state = agent.state();
+        if !state.connected() || state.is_busy() || !kind.targets(&kind.current(agent, [target])).contains(target) {
+            return;
+        }
+        let action = match target {
+            ActivityTarget::Request(link) => ThreadAction::OpenRequest(link.clone()),
+            ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _) if !state.list_view() => {
+                if state.thread() == Some(id) {
+                    self.dismiss_requests(w, cx);
+                    self.return_to_thread(w, cx);
+                    return;
+                }
+                ThreadAction::VisitActivity(id.clone())
+            }
+            ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _) => ThreadAction::Open(id.clone()),
+        };
+        self.action(action, w, cx);
+    }
+
+    fn show_activity(&mut self, kind: Kind, targets: &[ActivityTarget], w: &mut Window, cx: &mut Context<Self>) {
+        if targets.is_empty() {
+            return;
+        }
+        if self.model.read(cx).agent.state().list_view() {
             self.remember_list(Some(w), cx);
+        }
+        if let [target] = targets {
+            self.open_activity(kind, target, w, cx);
+            return;
         }
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
-        if !state.connected() || state.is_busy() || links.is_empty() {
+        if !state.connected() || state.is_busy() {
             return;
         }
-        if let [link] = links {
-            self.action(ThreadAction::OpenRequest(link.clone()), w, cx);
-            return;
-        }
+        let current = kind.current(agent, targets);
+        let active: HashSet<_> = kind.targets(&current).iter().collect();
         let threads: HashMap<_, _> = state.threads().iter().map(|row| (row.thread.as_str(), row)).collect();
-        let mut choices = links
+        let mut choices = targets
             .iter()
-            .filter_map(|link| {
-                let thread = threads
-                    .get(link.thread.as_str())
-                    .filter(|thread| !thread.archived && thread.waiting)?;
-                let (index, request) = thread
-                    .pending
-                    .iter()
-                    .enumerate()
-                    .find(|(_, request)| request.link == *link)?;
-                let parent = thread
-                    .parent
-                    .as_ref()
-                    .filter(|p| !p.independent)
-                    .and_then(|p| threads.get(p.thread.as_str()).copied());
+            .filter(|target| active.contains(target))
+            .filter_map(|target| {
+                let thread = threads.get(target.thread())?;
+                let parent = rows::attached_to(thread)
+                    .and_then(|id| threads.get(id).copied())
+                    .filter(|owner| !owner.archived && rows::attached_to(owner).is_none());
                 let project = parent.unwrap_or(thread).project.as_deref().map_or_else(
                     || "No project".to_owned(),
                     |id| {
@@ -106,27 +335,37 @@ impl AgentSurface {
                     },
                 );
                 let owner = rows::row_title_or_untitled(&thread.title);
-                let source = if let Some(parent) = parent {
-                    format!("{project} · {} › {owner}", rows::row_title_or_untitled(&parent.title))
+                let mut source = if let Some(parent) = parent {
+                    format!("{project} · {}", rows::row_title_or_untitled(&parent.title))
                 } else {
-                    format!("{project} · {owner}")
+                    project
                 };
-                let title = if request.title.is_empty() {
-                    if link.share {
-                        "Share request".to_owned()
+                let title = if let ActivityTarget::Request(link) = target {
+                    let (index, request) = thread
+                        .pending
+                        .iter()
+                        .enumerate()
+                        .find(|(_, request)| request.link == *link)?;
+                    source.push_str(if parent.is_some() { " › " } else { " · " });
+                    source.push_str(&owner);
+                    let title = match (request.title.is_empty(), link.share) {
+                        (true, true) => "Share request".to_owned(),
+                        (true, false) => "Request".to_owned(),
+                        _ => request.title.clone(),
+                    };
+                    if thread.pending.len() > 1 {
+                        format!("Request {} · {title}", index + 1)
                     } else {
-                        "Request".to_owned()
+                        title
                     }
                 } else {
-                    request.title.clone()
-                };
-                let title = if thread.pending.len() > 1 {
-                    format!("Request {} · {title}", index + 1)
-                } else {
-                    title
+                    if let Some(outcome) = target.outcome() {
+                        let _ = write!(source, " · {}", rows::result_label(outcome));
+                    }
+                    owner
                 };
                 Some(Choice {
-                    link: link.clone(),
+                    target: target.clone(),
                     title,
                     source,
                 })
@@ -135,32 +374,46 @@ impl AgentSurface {
         if choices.is_empty() {
             return;
         }
-        let shared = shared_sources(&choices);
-        if !shared.is_empty() {
-            for choice in &mut choices {
-                if shared.contains(&choice.source)
-                    && let Some(name) = threads[choice.link.thread.as_str()].harness_name.as_deref()
-                    && !name.is_empty()
-                {
-                    choice.source = format!("{} · {name}", choice.source);
-                }
+        let harness = |choice: &Choice| {
+            threads[choice.target.thread()]
+                .harness_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+        };
+        let shared = shared_sources(&choices, |_| None);
+        let identifiers = shared_sources(&choices, harness);
+        let snapshot = agent.render_snapshot();
+        let numbers = rows::thread_numbers(&snapshot);
+        for choice in &mut choices {
+            if let Some(number) = numbers.get(choice.target.thread()) {
+                let label = match choice.target {
+                    ActivityTarget::Thread(..) | ActivityTarget::Finished(..) => &mut choice.title,
+                    ActivityTarget::Request(_) => &mut choice.source,
+                };
+                let _ = write!(label, " #{number}");
             }
-            let same_harness = shared_sources(&choices);
-            for choice in &mut choices {
-                if same_harness.contains(&choice.source) {
-                    choice.source = format!("{} · {}", choice.source, choice.link.thread);
-                }
+        }
+        for i in shared {
+            let choice = &mut choices[i];
+            if let Some(name) = harness(choice) {
+                choice.source = format!("{} · {name}", choice.source);
             }
+        }
+        for i in identifiers {
+            let choice = &mut choices[i];
+            choice.source = format!("{} · {}", choice.source, choice.target.thread());
         }
         if !state.list_view() {
             self.remember_place(Some(w), cx);
         }
         self.put_away_header_menus(w, cx);
+        self.dispatch_intent(AgentIntent::ThreadCovered(true), w, cx);
         self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
         let previous = w.focused(cx);
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         self.navigation_mut().chooser = Some(Chooser {
+            kind,
             choices,
             index: 0,
             scroll: ScrollHandle::new(),
@@ -178,11 +431,6 @@ impl AgentSurface {
         let previous = chooser.index;
         match key {
             "escape" => return self.dismiss_requests(w, cx),
-            "enter" => {
-                let link = chooser.choices[chooser.index].link.clone();
-                self.action(ThreadAction::OpenRequest(link), w, cx);
-                return true;
-            }
             "up" => chooser.index = chooser.index.saturating_sub(1),
             "down" => chooser.index = (chooser.index + 1).min(last),
             "home" => chooser.index = 0,
@@ -197,28 +445,85 @@ impl AgentSurface {
         true
     }
 
-    pub(super) fn waiting_button(
+    pub(super) fn activity_button(
         &self,
-        id: &str,
-        label: String,
-        activity: &rows::Activity,
+        kind: Kind,
+        targets: &[ActivityTarget],
+        scope: Scope<'_>,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let links = activity.links.clone();
-        let click = links.clone();
-        let enabled = !links.is_empty() && self.model.read(cx).agent.state().connected();
-        let global = id == "waiting";
+        let global = matches!(scope, Scope::All);
+        let status = !matches!(scope, Scope::Project(..));
+        let (id, owner) = match scope {
+            Scope::All => (kind.name(), None),
+            Scope::Project(id, name) => (id, Some(name)),
+            Scope::Folder(path, _) => ("folder-activity", Some(path)),
+        };
+        let count = targets.len();
+        let enabled = count > 0 && self.model.read(cx).agent.state().connected();
+        let updates = kind == Kind::Unread && targets.iter().any(|t| t.outcome() != Some(&ThreadState::Done));
+        let label = match (kind, count) {
+            (_, 0) if global => kind.empty().into(),
+            (_, 0) => "Resolved".into(),
+            (Kind::Unread, 1) if global && updates => "1 update".into(),
+            (Kind::Unread, _) if global && updates => format!("{count} updates"),
+            (Kind::Unread, 1) if global => "1 new reply".into(),
+            (Kind::Unread, _) if global => format!("{count} new replies"),
+            (Kind::Failed, 1) if global => "1 new failure".into(),
+            (Kind::Failed, _) if global => format!("{count} new failures"),
+            _ => format!("{count} {}", kind.name()),
+        };
+        let mut name = if count == 0 {
+            kind.empty().to_string()
+        } else if global && matches!(kind, Kind::Failed | Kind::Unread) {
+            format!("Open {label}")
+        } else {
+            let unit = match (kind, count) {
+                (Kind::Waiting, 1) => "request",
+                (Kind::Waiting, _) => "requests",
+                (_, 1) => "thread",
+                _ => "threads",
+            };
+            format!("Open {label} {unit}")
+        };
+        if let Some(owner) = owner {
+            name.push_str(" in ");
+            name.push_str(owner);
+        }
+        let ink = match kind {
+            Kind::Waiting => p.warning(),
+            Kind::Working => p.focus,
+            Kind::Queued => p.text,
+            Kind::Stopping => p.muted,
+            Kind::Failed => p.danger(),
+            Kind::Unread if updates => p.text,
+            Kind::Unread | Kind::Finished => p.success(),
+        };
+        let shortcut = global && kind == Kind::Waiting;
+        let other = if let Scope::Folder(_, activity) = scope {
+            Kind::LIVE
+                .into_iter()
+                .filter(|k| *k != kind && !k.targets(activity).is_empty())
+                .map(|k| format!("{} {}", k.targets(activity).len(), k.name()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            String::new()
+        };
+        let tip = if shortcut {
+            format!("{name} (Ctrl+Shift+L)")
+        } else if !other.is_empty() {
+            format!("{name}\n{other}")
+        } else {
+            name.clone()
+        };
         div()
             .id(SharedString::from(id.to_owned()))
             .role(Role::Button)
-            .aria_label(if activity.waiting == 0 {
-                "No requests waiting".into()
-            } else if global {
-                format!("Open {label} requests")
-            } else {
-                format!("Open {label} in this project")
-            })
+            .aria_label(name)
+            .when(!other.is_empty(), |r| r.aria_description(other))
             .aria_disabled(!enabled)
             .relative()
             .tab_index(0)
@@ -232,118 +537,274 @@ impl AgentSurface {
             .items_center()
             .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
-            .bg(rgb(style::mix(p.canvas, p.warning(), 0.12)))
-            .text_color(rgb(p.warning()))
-            .focus(move |s| s.border_color(rgb(p.focus)))
-            .when(global, |r| r.aria_keyshortcuts("Control+Shift+L"))
+            .gap(px(4.))
+            .when(count > 0, |r| {
+                r.bg(rgb(style::mix(p.canvas, ink, 0.11)))
+                    .text_color(rgb(ink))
+                    .when(kind == Kind::Waiting, |r| {
+                        r.child(p.icon(crowbar_ui::Icon::Clock, ink, 13.).flex_none())
+                    })
+                    .when(kind == Kind::Working, |r| r.child(style::state_dot(ink)))
+            })
+            .when(count == 0, |r| r.text_color(rgb(p.muted)))
+            .focus(style::button_focus(p))
+            .when(shortcut, |r| r.aria_keyshortcuts("Control+Shift+L"))
+            .when(enabled && !self.navigation().choosing_request(), |r| {
+                let hint = style::Tip::new(tip, p).live(SharedString::from(format!("{id}-tip")), window, cx);
+                r.tooltip(move |_, _| hint.clone().into())
+            })
             .when(enabled, |r| {
                 r.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.warning(), 0.22))))
+                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, ink, 0.22))))
             })
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-count")))
-                    .when(global, |r| r.role(Role::Status).aria_label(label.clone()))
+                    .role(if status { Role::Status } else { Role::Label })
+                    .aria_label(label.clone())
                     .child(label),
             )
+            .when(enabled, |r| {
+                r.child(
+                    p.icon(
+                        if count == 1 {
+                            crowbar_ui::Icon::ArrowRight
+                        } else {
+                            crowbar_ui::Icon::ChevronDown
+                        },
+                        ink,
+                        12.,
+                    )
+                    .flex_none(),
+                )
+            })
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if enabled {
-                    this.show_requests(&click, w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
-                    this.show_requests(&links, w, cx);
-                }
-            }))
+            .when(enabled, |button| {
+                let targets: Rc<[ActivityTarget]> = targets.into();
+                let pressed = targets.clone();
+                let button = button.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _| {
+                        this.navigation_mut().pressed_activity = Some((kind, pressed.clone()));
+                    }),
+                );
+                activate_with_source(
+                    button,
+                    move |this, keyboard, w, cx| {
+                        let pressed = this.navigation_mut().pressed_activity.take();
+                        if keyboard || pressed.is_some_and(|(key, shown)| key == kind && shown == targets) {
+                            this.show_activity(kind, &targets, w, cx);
+                        }
+                    },
+                    cx,
+                )
+            })
+    }
+
+    pub(in crate::drawer) fn draft_folder_activity(
+        &mut self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let state = &controller.state;
+        let folder = &state.draft_project()?.primary;
+        if !state.connected() || state.no_harness() {
+            return None;
+        }
+        let activity = rows::Activity::live(
+            state.threads().iter().filter(|thread| thread.cwd == *folder),
+            &controller.stopping,
+        );
+        let held = self
+            .navigation()
+            .folder_focus
+            .as_ref()
+            .and_then(|(kind, focus)| self.navigation().keeps_focus(focus, window).then_some(*kind));
+        let kind = held.or_else(|| Kind::LIVE.into_iter().find(|kind| !kind.targets(&activity).is_empty()))?;
+        let (previous, focus) = self
+            .navigation_mut()
+            .folder_focus
+            .get_or_insert_with(|| (kind, cx.focus_handle().tab_stop(true)));
+        *previous = kind;
+        let focus = focus.clone();
+        let path = display_folder_path(folder, controller.project.browse_home.as_deref());
+        Some(
+            self.activity_button(
+                kind,
+                kind.targets(&activity),
+                Scope::Folder(&path, &activity),
+                p,
+                window,
+                cx,
+            )
+            .track_focus(&focus)
+            .child(tracked(&self.frame, "folder-activity".into(), false)),
+        )
     }
 
     pub(in crate::drawer) fn activity_strip(
         &mut self,
         controller: &AgentRenderSnapshot,
+        gutter: f32,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> (Option<Div>, Option<Div>) {
         if !controller.state.connected() || controller.state.no_harness() {
-            return None;
+            self.navigation_mut().clear_activity();
+            return (None, None);
         }
-        let activity = rows::Activity::all(controller.state.threads());
-        let focus = self
-            .navigation_mut()
-            .waiting
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let focused = self.navigation().keeps_focus(&focus, window);
-        let count = |n, text| format!("{n} {text}");
-        let waiting = count(activity.waiting, "waiting");
-        let working = count(activity.working, "working");
-        let line = div()
-            .flex_none()
-            .h(px(33.))
-            .w_full()
-            .px(px(8.))
-            .py(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(p.interface.px(style::SMALL))
-            .text_color(rgb(p.muted));
-        let line = if activity.waiting > 0 || focused {
-            line.child(
-                self.waiting_button("waiting", waiting, &activity, p, cx)
-                    .track_focus(&focus)
-                    .child(tracked(&self.frame, "waiting".into(), false)),
-            )
-        } else {
-            line.child(waiting)
+        let activity = rows::Activity::in_list(controller, &mut self.navigation_mut().observed_work);
+        let enabled = activity.has_live_work();
+        let results = !activity.failed.is_empty() || !activity.unread.is_empty();
+        let hold = self.navigation().activity_height.get() > px(0.) && self.navigation().pointer.is_some();
+        let keep_stop = self
+            .navigation()
+            .stop_all_focus
+            .as_ref()
+            .is_some_and(|focus| self.navigation().keeps_focus(focus, window));
+        if !enabled
+            && !results
+            && !hold
+            && !keep_stop
+            && !self
+                .navigation()
+                .activity_focus
+                .iter()
+                .flatten()
+                .any(|focus| self.navigation().keeps_focus(focus, window))
+        {
+            self.navigation_mut().clear_activity();
+            return (None, None);
+        }
+        let height = self.navigation().activity_height.clone();
+        let minimum = if hold { height.get().max(px(34.)) } else { px(34.) };
+        let activity_line = || {
+            div()
+                .relative()
+                .flex_none()
+                .min_h(px(34.))
+                .w_full()
+                .pl(px(gutter))
+                .pr(px(gutter - 8.))
+                .py(px(4.))
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .text_size(p.interface.px(style::SMALL))
+                .text_color(rgb(p.muted))
         };
-        Some(
-            line.child(
+        let counts = || {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(6.))
+                .gap_y(px(4.))
+        };
+        let mut buttons = Vec::new();
+        for (i, kind) in Kind::ALL.into_iter().enumerate() {
+            let targets = kind.targets(&activity);
+            let focus = self.navigation_mut().activity_focus[i]
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone();
+            if !targets.is_empty() || self.navigation().keeps_focus(&focus, window) {
+                buttons.push(
+                    self.activity_button(kind, targets, Scope::All, p, window, cx)
+                        .track_focus(&focus)
+                        .child(tracked(&self.frame, kind.name().into(), false)),
+                );
+            }
+        }
+        if buttons.is_empty() && !keep_stop {
+            buttons.push(
                 div()
-                    .id("working-count")
+                    .id("list-work-ended")
                     .role(Role::Status)
-                    .aria_label(working.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(working),
-            )
-            .child(
+                    .aria_label("No active work")
+                    .h(px(25.))
+                    .flex()
+                    .items_center()
+                    .child("No active work"),
+            );
+        }
+        let scope = "Stop work in all threads and clear queued messages";
+        let stop = self
+            .navigation_mut()
+            .stop_all_focus
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let above = self.navigation_mut().activity_above_list(buttons.len(), window);
+        let extra = if above > 0 {
+            buttons.split_off(above)
+        } else {
+            Vec::new()
+        };
+        let line = activity_line().child(counts().children(buttons));
+        let strip = line.when(enabled || keep_stop, |line| {
+            line.child(
                 div()
                     .id("agent-stop-all")
-                    .tab_index(0)
+                    .track_focus(&stop)
                     .role(Role::Button)
                     .aria_label("Stop all work")
+                    .aria_description(if enabled { scope } else { "No work to stop" })
+                    .aria_disabled(!enabled)
                     .relative()
                     .flex_none()
-                    .px(px(5.))
+                    .px(px(7.))
                     .h(px(26.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(transparent_black())
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .focus(style::button_focus(p))
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_color(rgb(p.text))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.16))))
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(rgb(p.danger())))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if enabled { p.text } else { p.muted }))
+                    .when(enabled, |s| {
+                        s.cursor_pointer()
+                            .bg(rgb(style::stop_fill(p)))
+                            .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.16))))
+                    })
+                    .when(enabled && !self.navigation().choosing_request(), |s| {
+                        s.tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope, p)).into())
+                    })
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded(px(2.))
+                            .bg(rgb(if enabled { p.danger() } else { p.muted })),
+                    )
                     .child("Stop all")
                     .child(tracked(&self.frame, "stop-all".into(), false))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        this.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
-                    })),
-            ),
-        )
+                    .when(enabled, |button| {
+                        activate_button(
+                            button,
+                            |this, w, cx| {
+                                this.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
+                            },
+                            cx,
+                        )
+                    }),
+            )
+        });
+        if self.navigation().activity_below && above == 0 {
+            return (None, Some(strip));
+        }
+        let upper = strip.min_h(minimum).child(
+            canvas(move |bounds, _, _| height.set(bounds.size.height), |_, (), _, _| {})
+                .absolute()
+                .size_full(),
+        );
+        let lower = (!extra.is_empty()).then(|| activity_line().child(counts().children(extra)));
+        (Some(upper), lower)
     }
 
     pub(in crate::drawer) fn request_layer(
@@ -355,54 +816,82 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let chooser = self.navigation().chooser.as_ref()?;
         let viewport = window.viewport_size();
+        let kind = chooser.kind;
+        let list_name = match kind {
+            Kind::Waiting => "Waiting requests",
+            _ => kind.heading(),
+        };
         let mut list = div()
             .id("agent-requests")
             .role(Role::List)
-            .aria_label("Waiting requests")
+            .aria_label(list_name)
             .track_scroll(&chooser.scroll)
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.));
-        let waiting: HashSet<_> = controller
-            .state
-            .threads()
-            .iter()
-            .filter(|thread| !thread.archived && thread.waiting)
-            .flat_map(|thread| thread.pending.iter().map(|request| &request.link))
-            .collect();
+        let activity = kind.current(&self.model.read(cx).agent, chooser.choices.iter().map(|c| &c.target));
+        let active: HashSet<_> = kind.targets(&activity).iter().collect();
+        let mut remaining = 0;
         for (index, choice) in chooser.choices.iter().enumerate() {
-            let link = &choice.link;
-            let id = control_id(link);
-            let outstanding = waiting.contains(link);
+            let target = &choice.target;
+            let outstanding = active.contains(target);
+            remaining += usize::from(outstanding);
             let available = controller.state.connected() && outstanding;
             let selected = chooser.index == index;
             let status = if !controller.state.connected() {
                 "Offline"
             } else if !outstanding {
-                "No longer waiting"
+                match kind {
+                    Kind::Waiting => "No longer waiting",
+                    Kind::Working => "No longer working",
+                    Kind::Stopping => "No longer stopping",
+                    Kind::Queued => "No longer queued",
+                    Kind::Failed | Kind::Unread => "No longer listed",
+                    Kind::Finished => "Result changed",
+                }
             } else {
                 &choice.title
             };
-            let description = format!("{} · Turn {}", choice.source, link.turn);
+            let (id, description, identity) = match target {
+                ActivityTarget::Request(link) => (
+                    control_id(link),
+                    format!("{} · Turn {}", choice.source, link.turn),
+                    format!("{} · {}", link.thread, link.request),
+                ),
+                ActivityTarget::Thread(thread, _) | ActivityTarget::Finished(thread, _) => (
+                    format!("{}:{thread}", kind.name()),
+                    if available {
+                        choice.source.clone()
+                    } else {
+                        format!("{} · {}", choice.title, choice.source)
+                    },
+                    thread.clone(),
+                ),
+            };
             let label = format!("{status}, {description}");
-            let click = link.clone();
+            let title = div()
+                .w_full()
+                .text_size(p.interface.px(style::UI))
+                .text_color(rgb(if available { p.text } else { p.muted }))
+                .font_weight(FontWeight::MEDIUM)
+                .text_ellipsis();
+            let title = if available {
+                title.child(clipped_title(status.to_owned().into(), label.clone().into(), p))
+            } else {
+                title.child(status.to_owned())
+            };
+            let click = target.clone();
             list = list.child(
                 div()
                     .id(SharedString::from(id.clone()))
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(label)
                     .aria_disabled(!available)
                     .aria_selected(selected)
                     .when(selected, |row| row.track_focus(&chooser.focus))
-                    .aria_description(format!(
-                        "{} of {} · {} · {}",
-                        index + 1,
-                        chooser.choices.len(),
-                        link.thread,
-                        link.request
-                    ))
+                    .aria_description(format!("{} of {} · {identity}", index + 1, chooser.choices.len()))
                     .relative()
                     .flex_none()
                     .w_full()
@@ -419,38 +908,46 @@ impl AgentSurface {
                     .when(available, |row| {
                         row.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
                     })
+                    .child(title)
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(style::UI))
-                            .text_color(rgb(if available { p.text } else { p.muted }))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_ellipsis()
-                            .child(status.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(style::SMALL))
+                            .text_size(p.interface.px(style::SMALL))
                             .text_color(rgb(p.muted))
                             .whitespace_normal()
                             .child(description),
                     )
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
                     .child(tracked(&self.frame, id, false))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if available && let Some(chooser) = &mut this.navigation_mut().chooser {
-                            chooser.index = index;
-                            this.action(ThreadAction::OpenRequest(click.clone()), w, cx);
-                            cx.notify();
-                        }
-                    })),
+                    .when(available, |button| {
+                        activate_button(
+                            button,
+                            move |this, w, cx| {
+                                if let Some(chooser) = &mut this.navigation_mut().chooser {
+                                    chooser.index = index;
+                                    this.open_activity(kind, &click, w, cx);
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        )
+                    }),
             );
         }
+        let heading = if !controller.state.connected() {
+            if kind == Kind::Waiting {
+                "Requests offline".into()
+            } else {
+                "Threads offline".into()
+            }
+        } else if remaining == 0 {
+            kind.empty().into()
+        } else {
+            format!("{} · {remaining}", kind.heading())
+        };
         let panel = div()
             .id("request-chooser")
             .role(Role::Dialog)
-            .aria_label("Waiting for you")
+            .aria_label(kind.heading())
             .w((viewport.width - px(24.)).min(px(420.)))
             .max_h(viewport.height - px(48.))
             .p(px(10.))
@@ -477,16 +974,25 @@ impl AgentSurface {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(style::UI))
+                            .text_size(p.interface.px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Waiting for you"),
+                            .id("remaining-requests")
+                            .role(Role::Status)
+                            .aria_label(heading.clone())
+                            .child(heading),
                     )
                     .child(
-                        style::icon_button("close-waiting", "close", "Close waiting requests", true, p)
-                            .child(tracked(&self.frame, "close-waiting".into(), false))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.dismiss_requests(w, cx);
-                            })),
+                        style::icon_button(
+                            "close-waiting",
+                            "close",
+                            format!("Close {}", list_name.to_lowercase()),
+                            true,
+                            p,
+                        )
+                        .child(tracked(&self.frame, "close-waiting".into(), false))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.dismiss_requests(w, cx);
+                        })),
                     ),
             )
             .child(list);

@@ -36,7 +36,7 @@ use crate::{
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
     theme::{Preferences, Theme},
-    ui::{self, Assets, BAR_HEIGHT, MARK_LAYER, layer, with_margin},
+    ui::{self, Assets, BAR_HEIGHT, layer, with_margin},
     unlock::UnlockClient,
 };
 
@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 75] = [
+pub(crate) const SCENES: [&str; 78] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -85,6 +85,8 @@ pub(crate) const SCENES: [&str; 75] = [
     "quotes-sent-details",
     "request",
     "request-act",
+    "request-warning",
+    "request-scope",
     "request-question",
     "request-question-multi",
     "request-plan",
@@ -97,6 +99,7 @@ pub(crate) const SCENES: [&str; 75] = [
     "mark-using",
     "list",
     "project-list",
+    "project-activity",
     "list-menu",
     "list-menu-copy",
     "list-rename",
@@ -380,7 +383,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             let _ = cx.open_window(
                 with_margin(
                     layer(
-                        MARK_LAYER,
+                        "gallery",
                         Layer::Overlay,
                         Anchor::TOP | Anchor::RIGHT,
                         188.,
@@ -390,7 +393,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     ),
                     (px(36.), px(12.), px(0.), px(0.)),
                 ),
-                move |_, cx| cx.new(|_| MarkOverlay { model: overlay_model }),
+                move |w, cx| cx.new(|cx| MarkOverlay::new(overlay_model, w, cx)),
             );
             cx.refresh_windows();
             return;
@@ -618,15 +621,21 @@ mod tests {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
-                "project-list" => {
+                "project-list" | "project-activity" => {
                     assert!(state.list_view());
                     let drafts = controller.render_snapshot().unsent_threads;
                     assert_eq!(drafts.len(), 1);
                     assert_eq!(drafts[0].project.as_ref().unwrap().id, "book");
                     assert_eq!(drafts[0].text, "Check the closing paragraph");
-                    let activity = crate::drawer::rows::Activity::all(state.threads());
-                    assert_eq!((activity.waiting, activity.working), (2, 1));
-                    let [first, second] = activity.links.as_slice() else {
+                    let activity = crate::drawer::rows::Activity::all(state.threads(), controller.stopping_threads());
+                    let extra = usize::from(name == "project-activity");
+                    assert_eq!(
+                        (activity.waiting.len(), activity.working.len(), activity.queued.len()),
+                        (2, 1 + extra, extra)
+                    );
+                    use crate::drawer::rows::ActivityTarget;
+                    let [ActivityTarget::Request(first), ActivityTarget::Request(second)] = activity.waiting.as_slice()
+                    else {
                         unreachable!()
                     };
                     assert_eq!(first.request, second.request);
@@ -773,8 +782,17 @@ mod tests {
                 }
                 "request-act" => {
                     let req = &state.turns()[0].requests[0];
-                    let card = crate::agent::action_request(&req.title, &req.detail, |_| None).expect("an action");
+                    let card = req.action_card(|_| None).expect("an action");
                     assert_eq!(card.fields.len(), 1, "{name}");
+                }
+                "request-warning" | "request-scope" => {
+                    let req = &state.turns()[0].requests[0];
+                    assert_eq!(req.answers.len(), 4);
+                    let label = req.answers[1].label();
+                    assert_eq!(label.contains('\n'), name == "request-warning");
+                    if name == "request-scope" {
+                        assert!(label.contains("rest of this session"));
+                    }
                 }
                 "project" | "project-name" | "project-folder" => {
                     assert!(controller.project_form_open(), "{name}");

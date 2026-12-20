@@ -1904,6 +1904,61 @@ fn modes_are_lever_s_own_and_only_those_the_harness_reports() {
 }
 
 #[test]
+fn only_unpopulated_pending_shell_starts_from_opencode_have_a_limit() {
+    use agent_client_protocol_schema::v1::{Implementation, ToolCall};
+
+    let mut oc = OpenCodeAcpDialect::default();
+    let empty = json!({"toolCallId":"test","title":"shell","kind":"execute","status":"pending"});
+    let call: ToolCall = serde_json::from_value(empty.clone()).unwrap();
+    assert!(GenericAcpDialect.empty_call_limit(&call).is_none());
+    assert!(oc.empty_call_limit(&call).is_none());
+    oc.on_initialize(Some(&Implementation::new("opencode", "1")));
+    for input in [Value::Null, json!(""), json!({})] {
+        let mut wire = empty.clone();
+        wire["rawInput"] = input;
+        let start = serde_json::from_value(wire).unwrap();
+        assert_eq!(oc.empty_call_limit(&start).unwrap().0, 64);
+    }
+    for (input, location, placeholder) in [
+        (json!({"cwd":"/work"}), json!({"path":"/work"}), true),
+        (
+            json!({"cwd":"/work","command":"printf HARBOR"}),
+            json!({"path":"/work"}),
+            false,
+        ),
+        (json!({"cwd":"/work"}), json!({"path":"/work/other"}), false),
+        (json!({"cwd":"/work"}), json!({"path":"/work","line":2}), false),
+    ] {
+        let mut wire = empty.clone();
+        wire["rawInput"] = input;
+        wire["locations"] = json!([location]);
+        let start = serde_json::from_value(wire).unwrap();
+        assert_eq!(oc.empty_call_limit(&start).is_some(), placeholder);
+    }
+    for (field, value) in [
+        ("name", json!("other")),
+        ("title", json!("printf HARBOR")),
+        ("kind", json!("read")),
+        ("status", json!("in_progress")),
+        ("status", json!("completed")),
+        ("status", json!("failed")),
+        ("rawInput", json!({"command":"printf HARBOR"})),
+        ("rawInput", json!("printf HARBOR")),
+        ("rawOutput", json!({"output":"HARBOR"})),
+        ("locations", json!([{"path":"/tmp/output"}])),
+        (
+            "content",
+            json!([{"type":"content","content":{"type":"text","text":"HARBOR"}}]),
+        ),
+    ] {
+        let mut wire = empty.clone();
+        wire[field] = value;
+        let start = serde_json::from_value(wire).unwrap();
+        assert!(oc.empty_call_limit(&start).is_none(), "{field}");
+    }
+}
+
+#[test]
 fn transport_retry_failure_triggers_only_for_repeated_transport_errors() {
     let oc = OpenCodeAcpDialect::default();
     let early = json!({

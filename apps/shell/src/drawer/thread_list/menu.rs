@@ -24,7 +24,6 @@ impl AgentSurface {
                 );
             }
         };
-        let activate = show.clone();
         style::icon_button(
             SharedString::from(options.clone()),
             "more",
@@ -41,11 +40,7 @@ impl AgentSurface {
                 .is_some_and(|m| matches!(m.kind, RowKind::Project { .. }) && m.id == *id),
         )
         .child(tracked(&self.frame, options, self.navigation().in_thread_area))
-        .on_click(cx.listener(move |this, _, w, cx| show(this, w, cx)))
-        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-            cx.stop_propagation();
-            activate(this, w, cx);
-        }))
+        .map(|button| activate_button(button, show, cx))
     }
 
     fn take_project_item(

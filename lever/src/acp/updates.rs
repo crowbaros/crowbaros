@@ -11,13 +11,27 @@ use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, CancelRequestNotification, CreateElicitationRequest,
+    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelRequestNotification, CreateElicitationRequest,
     CreateElicitationResponse, ElicitationAction, ElicitationMode, ElicitationScope, IdleStopReason,
     PermissionOptionKind, RequestId, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SessionId, SessionUpdate, StateUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
 };
 use serde_json::Value;
 use std::collections::HashMap;
+
+impl super::PromptCalls {
+    fn cancelling(&self) -> bool {
+        self.stopping || self.cancel_reason.is_some()
+    }
+
+    fn progress(&mut self, id: Option<&str>) {
+        if !self.cancelling() {
+            self.empty_calls.clear();
+        } else if let Some(id) = id {
+            self.empty_calls.remove(id);
+        }
+    }
+}
 
 impl AcpHarness {
     pub(super) fn is_prompt_worker(&self, id: &str) -> bool {
@@ -53,15 +67,57 @@ impl AcpHarness {
             .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
     }
 
-    pub(super) fn worker_calls(&mut self, thread: &str) -> Option<&mut super::WorkerCalls> {
+    pub(super) fn prompt_calls(&mut self, thread: &str) -> Option<&mut super::PromptCalls> {
         self.pending.values_mut().find_map(|rpc| match rpc {
             PendingRpc::Prompt {
                 thread_id,
-                worker_calls,
+                prompt_calls,
                 ..
-            } if thread_id == thread => Some(worker_calls),
+            } if thread_id == thread => Some(prompt_calls),
             _ => None,
         })
+    }
+
+    pub(super) fn notify_cancel(&mut self, session: &str) {
+        let cancel = super::CancelNotification::new(SessionId::new(session.to_string()));
+        self.transport
+            .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
+        let _ = self.transport.process.on_writable();
+    }
+
+    fn cancel_failed_prompt(&mut self, thread: &str, session: &str, message: String) {
+        if let Some(calls) = self.prompt_calls(thread)
+            && !calls.cancelling()
+        {
+            calls.cancel_reason = Some(message);
+            self.notify_cancel(session);
+        }
+    }
+
+    fn prompt_progress(&mut self, thread: &str) {
+        if let Some(calls) = self.prompt_calls(thread) {
+            calls.progress(None);
+        }
+    }
+
+    fn accept_prompt_call(&mut self, thread: &str, session: &str, call: &ToolCall) -> bool {
+        let limit = self.dialect.empty_call_limit(call);
+        let Some(calls) = self.prompt_calls(thread) else {
+            return true;
+        };
+        let Some((limit, message)) = limit else {
+            calls.progress(Some(&call.tool_call_id.0));
+            return true;
+        };
+        if calls.cancelling() {
+            return false;
+        }
+        if calls.empty_calls.len() >= limit && !calls.empty_calls.contains(call.tool_call_id.0.as_ref()) {
+            self.cancel_failed_prompt(thread, session, message.to_owned());
+            return false;
+        }
+        calls.empty_calls.insert(call.tool_call_id.0.to_string());
+        true
     }
 
     fn accept_worker_call(&mut self, thread: &str, session: &str, call: &str, update: bool) -> bool {
@@ -71,9 +127,9 @@ impl AcpHarness {
         if self.thread_to_session.get(thread).is_none_or(|root| root != session) {
             return false;
         }
-        self.worker_calls(thread).is_some_and(|calls| {
+        self.prompt_calls(thread).is_some_and(|calls| {
             if update {
-                calls.statuses.contains_key(call)
+                calls.worker_statuses.contains_key(call)
             } else {
                 !calls.stopping
             }
@@ -82,9 +138,12 @@ impl AcpHarness {
 
     fn note_worker_call(&mut self, thread: &str, call: &str, status: Option<ToolCallStatus>) {
         if self.dialect.worker_caller(call).is_some()
-            && let Some(calls) = self.worker_calls(thread)
+            && let Some(calls) = self.prompt_calls(thread)
         {
-            let current = calls.statuses.entry(call.to_owned()).or_insert(ToolCallStatus::Pending);
+            let current = calls
+                .worker_statuses
+                .entry(call.to_owned())
+                .or_insert(ToolCallStatus::Pending);
             if let Some(status) = status {
                 *current = status;
             }
@@ -247,6 +306,11 @@ impl AcpHarness {
             if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]) {
                 let effective_title = child_title.or_else(|| self.child_titles.get(&child_sid).cloned());
                 Some((owner, Some(child_sid), effective_title))
+            } else if self
+                .prompt_calls(&owner)
+                .is_some_and(|calls| calls.cancel_reason.is_some())
+            {
+                None
             } else {
                 Some((owner, None, None))
             }
@@ -301,6 +365,9 @@ impl AcpHarness {
             );
             let _ = self.transport.process.on_writable();
             return;
+        }
+        if harness_subagent_id.is_none() {
+            self.prompt_progress(&thread_id);
         }
         let call = &request.tool_call;
         let call_id = call.tool_call_id.0.as_ref().to_string();
@@ -1060,6 +1127,9 @@ impl AcpHarness {
         match update {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => {
                 if let Some(text) = content_block_text(&chunk.content) {
+                    if !text.trim().is_empty() {
+                        self.prompt_progress(&thread_id);
+                    }
                     events.push(HarnessEvent::TextChunk { thread_id, text });
                 } else {
                     let plain = self.render_unknown_update(&thread_id, raw_update);
@@ -1071,6 +1141,9 @@ impl AcpHarness {
                 }
             }
             Ok(SessionUpdate::ToolCall(tc)) => {
+                if !self.accept_prompt_call(&thread_id, session_id, &tc) {
+                    return;
+                }
                 let call_id = tc.tool_call_id.0.as_ref().to_string();
                 self.thread_tool_ids
                     .entry(thread_id.clone())
@@ -1104,6 +1177,21 @@ impl AcpHarness {
             }
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
+                if self.dialect.empty_call_interrupted(&tcu.fields) {
+                    let known = self
+                        .thread_tool_ids
+                        .get(&thread_id)
+                        .is_some_and(|ids| ids.contains(&call_id));
+                    if self
+                        .prompt_calls(&thread_id)
+                        .is_some_and(|calls| calls.cancelling() && (!known || calls.empty_calls.contains(&call_id)))
+                    {
+                        return;
+                    }
+                }
+                if let Some(calls) = self.prompt_calls(&thread_id) {
+                    calls.progress(Some(&call_id));
+                }
                 self.thread_tool_ids
                     .entry(thread_id.clone())
                     .or_default()
@@ -1252,15 +1340,9 @@ impl AcpHarness {
                         });
                     }
                 }
-                if let Some(raw_msg) = self.dialect.extract_transport_retry_failure(raw_update)
-                    && !self.transport_failures.contains_key(&thread_id)
-                {
+                if let Some(raw_msg) = self.dialect.extract_transport_retry_failure(raw_update) {
                     let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
-                    self.transport_failures.insert(thread_id, message);
-                    let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
-                    self.transport
-                        .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
-                    let _ = self.transport.process.on_writable();
+                    self.cancel_failed_prompt(&thread_id, session_id, message);
                 }
             }
             Ok(SessionUpdate::AvailableCommandsUpdate(update)) => {
@@ -1341,6 +1423,9 @@ impl AcpHarness {
                 if let Some(text) = content_block_text(&chunk.content)
                     && !text.is_empty()
                 {
+                    if !text.trim().is_empty() {
+                        self.prompt_progress(&thread_id);
+                    }
                     events.push(HarnessEvent::ThoughtChunk {
                         thread_id,
                         harness_thought_id: None,

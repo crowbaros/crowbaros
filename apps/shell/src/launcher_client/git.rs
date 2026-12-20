@@ -45,6 +45,10 @@ impl CloneJob {
     pub(crate) fn cancelled(&self) -> bool {
         self.progress().cancelled
     }
+
+    pub(crate) fn cancellation_confirmed(&self, error: &ActionError) -> bool {
+        self.cancelled() && *error == cancelled()
+    }
 }
 
 impl PartialEq for CloneJob {
@@ -104,6 +108,16 @@ mod tests {
             remote: "/source/Book.git".into(),
             destination: "/work/Book".into(),
         })
+    }
+
+    #[test]
+    fn only_a_requested_and_confirmed_cancellation_is_routine() {
+        let job = job();
+        assert!(!job.cancellation_confirmed(&cancelled()));
+        job.cancel();
+        assert!(job.cancellation_confirmed(&cancelled()));
+        assert!(!job.cancellation_confirmed(&unavailable()));
+        assert!(!job.cancellation_confirmed(&ActionError::io(cancelled().message)));
     }
 
     #[test]

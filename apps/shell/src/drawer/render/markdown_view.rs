@@ -298,15 +298,40 @@ fn thread_status(row: &ThreadSummary, p: Palette) -> (&'static str, u32) {
     if row.working {
         return ("Working", p.focus);
     }
-    match row.state {
-        ThreadState::Working => ("Working", p.focus),
-        ThreadState::Failed => ("Failed", p.danger()),
-        ThreadState::Interrupted => ("Interrupted", p.danger()),
-        ThreadState::Stopped => ("Stopped", p.muted),
-        ThreadState::Done => ("Done", p.success()),
-        ThreadState::Idle => ("Idle", p.muted),
-        ThreadState::Other(_) => ("Unknown", p.muted),
-    }
+    let ink = match row.state {
+        ThreadState::Working => p.focus,
+        ThreadState::Failed | ThreadState::Interrupted => p.danger(),
+        ThreadState::Done => p.success(),
+        ThreadState::Stopped | ThreadState::Idle | ThreadState::Other(_) => p.muted,
+    };
+    (super::super::rows::result_label(&row.state), ink)
+}
+
+pub(super) fn thought_text(
+    scope: &str,
+    source: &str,
+    mut palette: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> AnyElement {
+    palette.text = palette.muted;
+    styled_selectable(
+        StyledLineSpec {
+            scope,
+            line: &markdown::line(source),
+            palette,
+            weight: FontWeight::NORMAL,
+            block_kind: BlockKind::Plain,
+            join_plain: Cow::Borrowed(""),
+            join_markdown: Cow::Borrowed(""),
+        },
+        sel,
+    )
+}
+
+pub(super) fn inline_code_colors(p: Palette, ink: u32) -> (u32, u32) {
+    let tint = style::mix(p.canvas, p.text, if p.is_dark() { 0.14 } else { 0.10 });
+    let fill = crowbar_theme::ensure_contrast(tint, p.canvas, 1.25);
+    (crowbar_theme::ensure_contrast(ink, fill, 4.5), fill)
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
@@ -323,8 +348,10 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         return div().into_any_element();
     }
     let plain = |weight: FontWeight| {
-        let mut face = style::face();
-        face.weight = weight;
+        let mut face = literal_font(p.interface);
+        if weight > face.weight {
+            face.weight = weight;
+        }
         face
     };
     let run = |len: usize, look: Option<&markdown::Look>| -> TextRun {
@@ -339,9 +366,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             };
         };
         let face = if look.code {
-            let mut face = font("IBM Plex Mono");
-            face.weight = FontWeight::MEDIUM;
-            face
+            literal_font(p.mono)
         } else if look.strong {
             plain(FontWeight::BOLD)
         } else if look.emphasis {
@@ -349,12 +374,18 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         } else {
             plain(weight)
         };
-        let color: Hsla = rgb(if look.link.is_some() { p.focus } else { p.text }).into();
+        let ink = if look.link.is_some() { p.focus } else { p.text };
+        let (color, background_color) = if look.code {
+            let (text, fill) = inline_code_colors(p, ink);
+            (rgb(text).into(), Some(rgb(fill).into()))
+        } else {
+            (rgb(ink).into(), None)
+        };
         TextRun {
             len,
             font: face,
             color,
-            background_color: None,
+            background_color,
             underline: look.link.is_some().then_some(UnderlineStyle {
                 color: Some(color),
                 thickness: px(1.),
@@ -552,7 +583,7 @@ pub(crate) fn code_spans(source: &str) -> markdown::Line {
 }
 
 fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (StyledText, String) {
-    let mono = font("IBM Plex Mono");
+    let mono = literal_font(p.mono);
     let coloured = code::lines(language, text);
     if coloured.is_empty() {
         return (StyledText::new(" "), " ".to_string());
@@ -630,8 +661,8 @@ fn quote_source(
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_size(px(style::SMALL))
-                .line_height(px(18.))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.muted))
                 .when(opens, |row| row.child(disclosure_icon(shown, p.muted)))
@@ -656,8 +687,8 @@ fn quote_source(
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .text_size(px(style::META))
-                    .line_height(px(16.))
+                    .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.px(16.))
                     .children(details.into_iter().map(|(name, value)| {
                         let name = match name.as_str() {
                             "window id" => "Window",
@@ -685,7 +716,9 @@ fn quote_source(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .font_family("IBM Plex Mono")
+                                    .font(literal_font(p.mono))
+                                    .text_size(p.mono.px(style::META))
+                                    .line_height(p.mono.px(16.))
                                     .text_color(rgb(p.text))
                                     .child(value),
                             )
@@ -718,7 +751,9 @@ pub(super) fn message_bubble_with(
     let blocks = bubble_quotes(parse_bubble_blocks(&text));
     let quotes = blocks.iter().any(|(quote, _)| quote.is_some());
     let mut pictures = pictures.into_iter();
+    let bubble = format!("bubble-{scope}");
     let mut said = div()
+        .debug_selector(move || bubble.clone())
         .when(quotes && !wide, |d| d.w(relative(0.86)))
         .when(quotes && wide, |d| d.min_w(px(320.)))
         .max_w(relative(0.86))
@@ -729,8 +764,8 @@ pub(super) fn message_bubble_with(
         .flex()
         .flex_col()
         .gap(px(if quotes { 16. } else { 6. }))
-        .text_size(px(style::BODY))
-        .line_height(px(style::BODY_LINE))
+        .text_size(p.interface.px(style::BODY))
+        .line_height(p.interface.px(style::BODY_LINE))
         .text_color(rgb(p.text));
     let mut within = p;
     within.canvas = bubble_fill(p);
@@ -790,7 +825,7 @@ pub(super) fn message_bubble_with(
                         if had_segment {
                             pending_blanks += 1;
                         }
-                        col = col.child(div().h(px(style::BODY_LINE)).into_any_element());
+                        col = col.child(div().h(p.interface.px(style::BODY_LINE)).into_any_element());
                     } else {
                         let join: Cow<'static, str> = if !had_segment {
                             Cow::Borrowed(block_join)
@@ -824,8 +859,8 @@ pub(super) fn message_bubble_with(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .text_size(px(style::SMALL))
-                    .line_height(px(18.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.px(18.))
                     .text_color(rgb(p.muted));
                 let mut had_segment = false;
                 let mut pending_blanks = 0usize;
@@ -900,8 +935,8 @@ pub(super) fn message_bubble_with(
                     .when_some(lang_label, |card, lang| {
                         card.child(
                             div()
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
+                                .font(literal_font(p.mono))
+                                .text_size(p.mono.px(style::META))
                                 .text_color(rgb(p.muted))
                                 .child(lang),
                         )
@@ -909,9 +944,9 @@ pub(super) fn message_bubble_with(
                     .child(
                         div()
                             .w_full()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(style::SMALL))
-                            .line_height(px(18.))
+                            .font(literal_font(p.mono))
+                            .text_size(p.mono.px(style::SMALL))
+                            .line_height(p.mono.px(18.))
                             .text_color(rgb(p.text))
                             .child(code_el),
                     )
@@ -1005,6 +1040,7 @@ fn code_action(button: Stateful<Div>, activate: impl Fn(&mut App) + 'static) -> 
     let enter = std::rc::Rc::new(activate);
     let click = enter.clone();
     button
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
         .on_click(move |_, _, cx| click(cx))
         .on_action(move |_: &SendMessage, _, cx| {
             cx.stop_propagation();
@@ -1055,14 +1091,21 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         .child(code_el);
     let wrap = {
         let (surface, block) = (view.view.clone(), id.clone());
-        let button = style::icon_button(
+        let tip = if wraps {
+            "Turn off line wrapping"
+        } else {
+            "Wrap long lines"
+        };
+        let ink = if wraps { style::accent_ink(p) } else { p.muted };
+        let button = style::icon_control(
             SharedString::from(format!("wrap-{id}")),
-            "wrap",
-            if wraps { "Let long lines run" } else { "Wrap long lines" },
+            "Wrap long lines".into(),
             true,
             p,
         )
-        .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.12))))
+        .aria_toggled(if wraps { Toggled::True } else { Toggled::False })
+        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+        .child(icon("wrap", ink, 16.))
         .child(tracked(view.frame, format!("wrap:{id}"), true));
         code_action(button, move |cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
@@ -1102,8 +1145,9 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family("IBM Plex Mono")
-                        .text_size(px(style::META))
+                        .font(literal_font(p.mono))
+                        .text_size(p.mono.px(style::META))
+                        .line_height(p.mono.px(16.))
                         .text_color(rgb(p.muted))
                         .text_ellipsis()
                         .child(code::language_label(language).unwrap_or_default()),
@@ -1118,9 +1162,9 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
                 .px(px(12.))
                 .pb(px(10.))
                 .when(!wraps, gpui::StatefulInteractiveElement::overflow_x_scroll)
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .line_height(px(19.))
+                .font(literal_font(p.mono))
+                .text_size(p.mono.px(style::SMALL))
+                .line_height(p.mono.px(19.))
                 .text_color(rgb(p.text))
                 .child(lines),
         )
@@ -1167,8 +1211,8 @@ pub(super) fn answer_blocks_at(
         .flex()
         .flex_col()
         .gap(px(10.))
-        .text_size(px(size))
-        .line_height(px(line))
+        .text_size(p.interface.px(size))
+        .line_height(p.interface.px(line))
         .text_color(rgb(p.text));
     for (block_ix, block) in blocks.into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
@@ -1195,8 +1239,8 @@ pub(super) fn answer_blocks_at(
                 div()
                     .w_full()
                     .pt(px(6.))
-                    .text_size(px(size))
-                    .line_height(px((size * 1.35).round()))
+                    .text_size(p.interface.px(size))
+                    .line_height(p.interface.px((size * 1.35).round()))
                     .child(styled_selectable(
                         StyledLineSpec {
                             scope: prefix,
@@ -1264,7 +1308,7 @@ pub(super) fn answer_blocks_at(
                 .w_full()
                 .pl(px(12.))
                 .border_l_2()
-                .border_color(rgb(p.muted))
+                .border_color(rgb(style::mix(p.canvas, p.muted, 0.46)))
                 .text_color(rgb(p.muted))
                 .child(styled_selectable(
                     StyledLineSpec {
@@ -1290,8 +1334,8 @@ pub(super) fn answer_blocks_at(
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .text_size(px(style::UI))
-                    .line_height(px(20.));
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(20.));
                 let mut first_cell = true;
                 for (row_ix, cells) in rows.into_iter().enumerate() {
                     let head = headed && row_ix == 0;

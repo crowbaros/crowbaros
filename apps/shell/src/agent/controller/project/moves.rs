@@ -21,10 +21,8 @@ impl ProjectFormState {
     }
 
     fn move_request(&self, state: &AgentState, id: &str, to: Option<&str>) -> Option<MoveToProject> {
-        let thread = state.threads().iter().find(|t| {
-            t.thread == id && !t.archived && t.project_choices.is_empty() && t.parent.is_none() && t.side.is_none()
-        })?;
-        if state.thread() != Some(id) || state.list_view() || !state.connected() || state.is_busy() {
+        let thread = state.movable_thread().filter(|thread| thread.thread == id)?;
+        if !state.connected() || state.is_busy() {
             return None;
         }
         Some(MoveToProject {

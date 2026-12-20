@@ -169,9 +169,11 @@ pub(super) struct LoadSessionContext {
 }
 
 #[derive(Default)]
-pub(super) struct WorkerCalls {
+pub(super) struct PromptCalls {
     stopping: bool,
-    statuses: HashMap<String, ToolCallStatus>,
+    worker_statuses: HashMap<String, ToolCallStatus>,
+    empty_calls: HashSet<String>,
+    cancel_reason: Option<String>,
 }
 
 pub(super) enum PendingRpc {
@@ -245,7 +247,7 @@ pub(super) enum PendingRpc {
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
-        worker_calls: WorkerCalls,
+        prompt_calls: PromptCalls,
         workers: Option<Box<WorkerTurn>>,
         steer: Option<PromptSteer>,
     },
@@ -409,10 +411,6 @@ pub(crate) struct AcpHarness {
     child_prompts: HashMap<String, PromptFrom>,
     /// The subagent session that launched each nested child, by child.
     child_launchers: HashMap<String, String>,
-    /// Transport failure recorded when Lever cancels an endless retry loop on a
-    /// session whose Model is unreachable, turned into `TurnOutcome::Failed`
-    /// when the harness answers the cancelled prompt.
-    transport_failures: HashMap<String, String>,
 }
 
 impl AcpHarness {
@@ -528,7 +526,6 @@ impl AcpHarness {
             pending_subagent_calls: HashMap::new(),
             child_prompts: HashMap::new(),
             child_launchers: HashMap::new(),
-            transport_failures: HashMap::new(),
         };
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
@@ -713,9 +710,9 @@ impl AcpHarness {
                     PendingRpc::Prompt {
                         thread_id,
                         turn,
-                        worker_calls,
+                        prompt_calls,
                         ..
-                    } => Some((thread_id, turn, worker_calls.stopping)),
+                    } => Some((thread_id, turn, prompt_calls.stopping)),
                     _ => None,
                 })
             {
@@ -956,7 +953,6 @@ impl Harness for AcpHarness {
         self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
-        self.transport_failures.remove(thread_id);
         let session_id = self.thread_to_session.remove(thread_id);
         if let Some(sid) = session_id {
             self.session_to_thread.remove(&sid);
@@ -979,7 +975,6 @@ impl Harness for AcpHarness {
         self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
-        self.transport_failures.remove(thread_id);
         if let Some(session_id) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&session_id);
             self.session_models.remove(&session_id);
@@ -1144,7 +1139,6 @@ impl Harness for AcpHarness {
             self.session_modes.failures.push(review::failed(thread_id, turn));
             return;
         }
-        self.transport_failures.remove(thread_id);
         self.session_modes.suggestion_source = self
             .session_modes
             .suggestions_enabled
@@ -1160,7 +1154,7 @@ impl Harness for AcpHarness {
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
-                worker_calls: WorkerCalls::default(),
+                prompt_calls: PromptCalls::default(),
                 workers: self
                     .dialect
                     .worker_links(session_id)
@@ -1249,16 +1243,13 @@ impl Harness for AcpHarness {
         if self.is_prompt_worker(session_id) && !self.session_to_thread.contains_key(session_id) {
             return;
         }
-        if let Some(thread_id) = self.session_to_thread.get(session_id).cloned() {
-            self.transport_failures.remove(&thread_id);
-            if let Some(calls) = self.worker_calls(&thread_id) {
-                calls.stopping = true;
-            }
+        if let Some(thread_id) = self.session_to_thread.get(session_id).cloned()
+            && let Some(calls) = self.prompt_calls(&thread_id)
+        {
+            calls.stopping = true;
+            calls.cancel_reason = None;
         }
-        let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
-        self.transport
-            .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
-        let _ = self.transport.process.on_writable();
+        self.notify_cancel(session_id);
     }
 
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {

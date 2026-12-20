@@ -49,9 +49,9 @@ pub(crate) fn format_local_time(at: i64, now: i64) -> Option<String> {
     let at = chrono::Local.timestamp_opt(at, 0).single()?;
     let today = chrono::Local.timestamp_opt(now, 0).single();
     match today {
-        Some(today) if at.date_naive() == today.date_naive() => Some(at.format("%-I:%M %p").to_string()),
-        Some(today) if at.year() == today.year() => Some(at.format("%b %-d, %-I:%M %p").to_string()),
-        _ => Some(at.format("%b %-d, %Y, %-I:%M %p").to_string()),
+        Some(today) if at.date_naive() == today.date_naive() => Some(at.format("%H:%M").to_string()),
+        Some(today) if at.year() == today.year() => Some(at.format("%b %-d, %H:%M").to_string()),
+        _ => Some(at.format("%b %-d, %Y, %H:%M").to_string()),
     }
 }
 

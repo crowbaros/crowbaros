@@ -6,10 +6,10 @@ use super::*;
 pub(crate) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
     match &ask.kind {
         agent::PendingAskKind::Request { request, .. } => request.subagent.as_deref() == Some(sub_id),
-        agent::PendingAskKind::Question(pq) => turn
+        agent::PendingAskKind::QuestionPrompt { .. } | agent::PendingAskKind::Question(_) => turn
             .requests
             .iter()
-            .any(|r| r.id == pq.request_id && r.subagent.as_deref() == Some(sub_id)),
+            .any(|r| r.id == ask.link.request && r.subagent.as_deref() == Some(sub_id)),
         agent::PendingAskKind::Share { .. } => false,
     }
 }
@@ -147,7 +147,7 @@ impl AgentSurface {
                         None => self.act_row(
                             controller,
                             ActRowScope {
-                                turn: turn.turn,
+                                turn,
                                 subagent: Some(&sub.id),
                                 turn_state: &sub_turn_state,
                                 focus_composer: !narrow,
@@ -181,7 +181,7 @@ impl AgentSurface {
                 )
             })
         {
-            if !req.act.as_ref().is_some_and(|act| self.has_act_outcome(act)) {
+            if !super::turn::request_in_act(turn, req) {
                 inner = inner.child(self.request_card(&turn.state, req, None, p));
             }
         }
@@ -233,7 +233,7 @@ impl AgentSurface {
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(transparent_black())
-                .focus(move |s| s.border_color(rgb(p.focus)))
+                .focus(style::button_focus(p))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                 .flex()
@@ -349,7 +349,7 @@ impl AgentSurface {
                             .mx_auto()
                             .px(px(style::GUTTER))
                             .pb(px(12.))
-                            .child(self.pending_ask_panel(controller, ask, p, cx)),
+                            .child(self.pending_ask_panel(controller, ask, p, window, cx)),
                     )
                 }
             })

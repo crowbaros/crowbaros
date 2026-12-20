@@ -983,6 +983,11 @@ class Desktop(BuildFixture):
                     'openbsd-netcat', 'whois', 'time'):
             self.assertIn(pkg, rootfs.CFG['packages'])
 
+    def test_multilingual_replies_have_separate_regular_and_bold_fallback_faces(self):
+        for package in ('noto-fonts-cjk-sans', 'noto-fonts-ttf'):
+            with self.subTest(package=package):
+                self.assertIn(package, rootfs.CFG['packages'])
+
     def test_starship_is_the_interactive_bash_prompt_for_the_person(self):
         self.assertIn('starship', rootfs.CFG['packages'])
         desktop = rootfs.HERE / 'desktop'
@@ -1484,6 +1489,26 @@ class PersonSshCheck(unittest.TestCase):
         self.assertEqual(users["the person's sudo takes their password, for power too"],
                          image.LAB_ACCOUNT['name'])
         self.assertEqual(users['Base keeps no sudo rule that takes no password'], 'root')
+
+
+class DesktopFontCheck(unittest.TestCase):
+    def test_missing_either_weight_for_any_sample_character_fails_the_boot_check(self):
+        [(person, command, passes)] = [
+            (person, command, passes) for name, person, command, passes in boot_checks.boot_checks()
+            if name.startswith('desktop fonts cover')
+        ]
+        self.assertEqual(person, image.LAB_ACCOUNT['name'])
+        self.assertTrue(boot_checks.FALLBACK_GLYPHS)
+        probe = 'missing=$1; fc-list() { if [ "$3" != "$missing" ]; then printf 1; fi; }; ' + command
+
+        def covered(missing=''):
+            return passes(subprocess.check_output(['bash', '-c', probe, 'bash', missing], text=True))
+
+        self.assertTrue(covered())
+        for code in boot_checks.FALLBACK_GLYPHS:
+            for weight in ('regular', 'bold'):
+                with self.subTest(code=code, weight=weight):
+                    self.assertFalse(covered(f':charset={code}:weight={weight}:index=0'))
 
 
 class SystemLogCheck(unittest.TestCase):

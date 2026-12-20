@@ -4,6 +4,33 @@ use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecheckState {
+    Ready,
+    Busy,
+    Unavailable,
+}
+
+impl RecheckState {
+    pub(super) fn for_task(state: &AgentState, task: &str) -> Self {
+        if state.task_parent().is_none_or(|link| link.task != task) {
+            Self::Unavailable
+        } else if state.working() || state.can_stop() {
+            Self::Busy
+        } else {
+            Self::Ready
+        }
+    }
+
+    pub(crate) fn blocker(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Busy => Some("Wait for this reviewer to finish, then send the recheck again."),
+            Self::Unavailable => Some("This assignment is no longer available."),
+        }
+    }
+}
+
 pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
     if revision_changed(source, evidence) {
         Some("Revision changed")

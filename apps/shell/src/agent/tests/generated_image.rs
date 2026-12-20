@@ -68,7 +68,10 @@ fn generated_images_are_visible_once_in_order_through_live_delivery_resume_and_c
             "turn":1,"state":"working","message":"Draw","answer":"Done.",
             "acts":[{"act":"before","order":2,"at":at,"state":"done"},image,{"act":"after","order":5,"at":at,"state":"done"}]
         })).unwrap();
-        for timeline in [turn.timeline(), turn.timeline_settled()] {
+        for timeline in [
+            turn.timeline(),
+            turn.timeline_settled(turn.live_footer().as_ref(), None),
+        ] {
             assert!(matches!(timeline.as_slice(), [
                 TimelineItem::WorkBurst{key:start,..}, TimelineItem::GeneratedImage(card),
                 TimelineItem::WorkBurst{key:end,..}, TimelineItem::Prose("Done.")

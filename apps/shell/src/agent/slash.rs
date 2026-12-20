@@ -1025,7 +1025,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
             let (item, _) = choice(
                 &mode.id,
                 name.clone(),
-                mode_says(&mode.id),
+                mode.description(),
                 Some(&mode.id) == current.as_ref(),
                 run,
             );
@@ -1079,11 +1079,6 @@ fn free_models(query: &str, state: &AgentState) -> Menu {
         menu.note = Some("Choose `on` or `off`.".into());
     }
     menu
-}
-
-/// What a mode does, in a few words, for the modes the drawer knows.
-fn mode_says(id: &str) -> String {
-    crowbar_protocol::lever::mode_description(id)
 }
 
 /// What Enter does with the message box when no list has a row to take.
@@ -1557,7 +1552,10 @@ mod tests {
             (labels(&list), list.start()),
             (vec!["Ask first", "Full access", "Plan"], 2)
         );
-        assert_eq!(list.items[0].detail, "Asks before a command or an edit");
+        assert_eq!(
+            list.items[0].detail,
+            "Asks before commands and edits unless already allowed."
+        );
         assert_eq!(labels(&menu("/mode fu", &state, None).unwrap()), ["Full access"]);
         let starting = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(
@@ -1713,8 +1711,10 @@ mod tests {
             labels(&mode_menu),
             ["Ask first", "Accept edits", "Auto", "Plan", "Full access"]
         );
-        assert_eq!(mode_says("accept-edits"), "Accepts file edits, asks for commands");
-        assert_eq!(mode_says("auto"), "Decides what needs asking");
+        for (row, mode) in mode_menu.items.iter().zip(state.modes()) {
+            assert!(!row.detail.is_empty());
+            assert_eq!(row.detail, mode.description());
+        }
 
         let default_menu = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(default_menu.kind, MenuKind::DefaultModes);

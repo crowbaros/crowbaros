@@ -16,6 +16,7 @@ impl Navigation {
 
     pub(in crate::drawer) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
         self.restore_focus.clone_from(&place.focus);
+        self.page_end = None;
         self.restore_offset = Some(place.offset);
     }
 
@@ -71,9 +72,20 @@ impl Navigation {
         self.rows.iter().position(|row| row.focus.is_focused(window))
     }
 
+    pub(in crate::drawer) fn sidebar_focus(&mut self, cx: &App) -> &FocusHandle {
+        self.sidebar_focus.get_or_insert_with(|| cx.focus_handle())
+    }
+
+    pub(in crate::drawer) fn sidebar_focused(&self, window: &Window, cx: &App) -> bool {
+        self.sidebar_focus
+            .as_ref()
+            .is_some_and(|panel| panel.contains_focused(window, cx))
+    }
+
     pub(in crate::drawer) fn change_scope(&mut self, id: Option<&str>) {
         self.restore_offset = Some(0);
         self.restore_focus = None;
+        self.page_end = None;
         self.focus_first = true;
         self.dirty = true;
         if let Some(id) = id {
@@ -88,25 +100,43 @@ impl Navigation {
         w: &mut Window,
         cx: &mut App,
     ) {
+        w.focus(&row.focus, cx);
+        self.reveal_through(frame, row, None, w, cx);
+    }
+
+    pub(super) fn reveal_through(
+        &self,
+        frame: &Rc<RefCell<crate::drawer::ControlFrame>>,
+        row: &ListControl,
+        page_end: Option<String>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
         let scroll = self.sidebar.clone();
         let frame = frame.clone();
         let id = row.id.clone();
         let focus = row.focus.clone();
-        w.focus(&focus, cx);
+        let first = self.rows.first().is_some_and(|item| item.id == id);
         w.defer(cx, move |window, _| {
             let frame = frame.borrow();
             let Some((_, bounds, _)) = frame.controls.iter().find(|(key, _, _)| *key == id) else {
                 return;
             };
             let area = scroll.bounds();
-            let delta = if bounds.top() < area.top() {
-                area.top() - bounds.top()
+            let below = px(style::LIST_EDGE);
+            let above = if first { px(16.) } else { below };
+            let bottom = page_end
+                .and_then(|last| frame.controls.iter().find(|(key, _, _)| *key == last))
+                .map_or(bounds.bottom(), |(_, last, _)| bounds.bottom().max(last.bottom()));
+            let delta = if bounds.top() < area.top() + above || bottom - bounds.top() + above + below > area.size.height
+            {
+                area.top() + above - bounds.top()
             } else {
-                (area.bottom() - bounds.bottom()).min(px(0.))
+                (area.bottom() - below - bottom).min(px(0.))
             };
             if delta != px(0.) && focus.is_focused(window) {
                 let mut offset = scroll.offset();
-                offset.y += delta;
+                offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
                 scroll.set_offset(offset);
                 window.refresh();
             }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{ThreadState, ThreadSummary};
 use serde::Serialize;
 
 use crate::compositor;
@@ -25,6 +26,28 @@ pub(crate) enum Mark {
 pub(crate) enum RootSign {
     Yolo,
     Allowance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FinishedTurn {
+    pub(crate) turn: u64,
+    pub(crate) state: ThreadState,
+}
+
+impl FinishedTurn {
+    pub(crate) fn of(thread: &ThreadSummary) -> Option<Self> {
+        if thread.archived || thread.working || thread.waiting || thread.queued {
+            return None;
+        }
+        matches!(
+            thread.state,
+            ThreadState::Done | ThreadState::Failed | ThreadState::Stopped | ThreadState::Interrupted
+        )
+        .then(|| Self {
+            turn: thread.turns,
+            state: thread.state.clone(),
+        })
+    }
 }
 
 impl Mark {

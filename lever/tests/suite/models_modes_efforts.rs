@@ -2732,6 +2732,101 @@ fn models_refresh_broadcasts_catalog_live_and_persists_signed_in_choice() {
 }
 
 #[test]
+fn a_run_of_empty_shell_calls_fails_only_that_prompt_and_leaves_the_next_command_intact() {
+    let dir = TempDir::new();
+    let pending = |i: usize| {
+        json!({"kind":"unknown","update":{
+            "sessionUpdate":"tool_call","toolCallId":format!("shell-{i}"),
+            "name":"shell","title":"shell","kind":"execute","status":"pending","rawInput":{}
+        }})
+    };
+    let mut replay = (0..72)
+        .map(|i| {
+            let mut event = pending(i);
+            let start = &mut event["update"];
+            start["rawInput"] = json!({"cwd":"/work"});
+            start["locations"] = json!([{"path":"/work"}]);
+            event
+        })
+        .collect::<Vec<_>>();
+    replay.extend((0..72).map(|i| {
+        json!({"kind":"unknown","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":format!("shell-{i}"),
+            "title":"shell","kind":"execute","status":"failed",
+            "locations":[{"path":"/work"}],"rawInput":{"cwd":"/work"},
+            "content":[{"type":"content","content":{"type":"text","text":"Tool execution interrupted"}}],
+            "rawOutput":{"metadata":{},"error":"Tool execution interrupted"}
+        }})
+    }));
+    replay.push(json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"shell-0","status":"completed",
+        "title":"printf HARBOR","rawInput":{"cwd":"/work","command":"printf HARBOR"},"rawOutput":"HARBOR"
+    }}));
+    let mut next = vec![pending(100); 80];
+    next.extend((101..140).map(pending));
+    next.push(json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call_update","toolCallId":"shell-100","status":"completed",
+        "title":"printf lighthouse","rawOutput":"lighthouse"
+    }}));
+    next.extend((140..180).map(pending));
+    next.push(json!({"kind":"text","text":"Finished."}));
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "agent_info":{"name":"opencode","version":"1"},
+            "turns":[
+                {"steps":(0..96).map(pending).collect::<Vec<_>>(),"stall":true,"cancel_with_error":true,
+                    "ask_on_cancel":{"id":"shell-1","request_without_call":true,"title":"Late command",
+                        "raw_input":{"command":"printf LATE"},"withdraw_after_ms":500,
+                        "options":[{"kind":"allow_once","name":"Allow once","optionId":"once"}]}},
+                {"steps":replay,"ignore_cancel":true,"stop_reason":"cancelled"},
+                {"steps":next}
+            ]
+        }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Report the output");
+    let mut starts = std::collections::HashSet::new();
+    let failed = read_until(&mut peer, |event| {
+        if event["event"] == "act" && event["state"] == "pending" {
+            starts.insert(event["act"].as_str().unwrap().to_owned());
+            assert!(starts.len() <= 64, "unbounded empty shell calls");
+        }
+        assert_ne!(event["event"], "request");
+        event["event"] == "failed"
+    });
+    assert_eq!(failed["thread"], thread);
+    assert_eq!(failed["turn"], turn);
+    assert_eq!(starts.len(), 64);
+    assert!(failed["message"].as_str().unwrap().contains("empty shell calls"));
+
+    let (_, turn) = send(&mut peer, Some(&thread), "Use the working directory");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "failed");
+    assert_eq!(events.iter().filter(|e| e["event"] == "act").count(), 65);
+    let (_, turn) = send(&mut peer, Some(&thread), "Try with a different command");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    assert_eq!(text_of(&events), "Finished.");
+    let saved = resume(&mut peer, &thread);
+    let turns = saved["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0]["acts"].as_array().unwrap().len(), 64);
+    let interrupted = turns[1]["acts"].as_array().unwrap();
+    assert_eq!(interrupted.len(), 64);
+    assert_eq!(interrupted[0]["title"], "printf HARBOR");
+    assert_eq!(interrupted[0]["detail"], "HARBOR");
+    assert_eq!(interrupted[0]["state"], "done");
+    let acts = turns[2]["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 80);
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[0]["title"], "printf lighthouse");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn unreachable_model_transport_retry_loop_fails_the_turn_with_reason() {
     let dir = TempDir::new();
     let uid = my_uid();

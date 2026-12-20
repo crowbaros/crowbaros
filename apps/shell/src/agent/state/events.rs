@@ -83,6 +83,44 @@ impl AgentState {
         changed || self.mark != before
     }
 
+    fn live_turn(&mut self, turn: u64) -> &mut Turn {
+        if let Some(index) = self.turns.iter().position(|t| t.turn == turn) {
+            return &mut self.turns[index];
+        }
+        let index = self.turns.len();
+        self.turns.push(Turn {
+            turn,
+            message: String::new(),
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            delegate: None,
+            acts: Vec::new(),
+            thoughts: Vec::new(),
+            compactions: Vec::new(),
+            notes: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            subagents: Vec::new(),
+            tasks: Vec::new(),
+            mode: self.mode.clone(),
+            answer: String::new(),
+            state: TurnState::Working,
+            started: Some(unix_now()),
+            ended: None,
+            from_harness: false,
+            from_wait: false,
+            changes: None,
+            cut_message: None,
+            cut_answer: None,
+            from_task: false,
+            assignment: None,
+            steered: Vec::new(),
+            queued: Vec::new(),
+        });
+        &mut self.turns[index]
+    }
+
     fn update_threads(
         &mut self,
         threads: Vec<ThreadSummary>,
@@ -218,7 +256,11 @@ impl AgentState {
                     t.archived = true;
                 }
                 if self.thread.as_deref() == Some(&thread) {
+                    let done = !drawer_up && self.thread_mark == Mark::Done;
                     self.clear_thread();
+                    if done {
+                        self.thread_mark = Mark::Done;
+                    }
                     self.pending_mode = None;
                     self.list_view = true;
                 }
@@ -232,7 +274,7 @@ impl AgentState {
             } => {
                 let mut changed = !self.connected || self.error != resume_error || self.missing_model.is_some();
                 self.connected = true;
-                self.sending = false;
+                self.sending.message = None;
                 self.error = resume_error;
                 self.missing_model = None;
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -302,7 +344,7 @@ impl AgentState {
                 }
                 self.loading = false;
                 let changed = self.connected
-                    || self.sending
+                    || self.sending()
                     || self.lever_version.is_some()
                     || self.harness_started
                     || !self.harnesses.is_empty()
@@ -328,7 +370,7 @@ impl AgentState {
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                 self.thread_instance.suggestion = None;
                 self.connected = false;
-                self.sending = false;
+                self.sending.message = None;
                 self.active_turn = None;
                 self.lever_version = None;
                 self.harness_started = false;
@@ -393,7 +435,11 @@ impl AgentState {
                 true
             }
             AgentEvent::Sent { thread, turn } => {
-                self.sending = false;
+                let sent = self
+                    .sending
+                    .message
+                    .take()
+                    .filter(|text| !text.is_empty() && self.thread().is_none_or(|current| current == thread));
                 self.working_before_disconnect = None;
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
@@ -438,6 +484,17 @@ impl AgentState {
                 } else {
                     self.pending_instance = None;
                 }
+                if let Some(message) = sent
+                    && self.turns.last().is_none_or(|t| t.turn < turn)
+                {
+                    if self.thread.is_none() && !self.in_side() {
+                        self.title = message
+                            .lines()
+                            .next()
+                            .map(|line| line.trim().chars().take(80).collect());
+                    }
+                    self.live_turn(turn).message = message.to_string();
+                }
                 self.thread = Some(thread);
                 self.new_thread.project = None;
                 self.cwd.chosen = false;
@@ -465,59 +522,27 @@ impl AgentState {
                 let from_task = origin == Some(TurnOrigin::TaskResult);
                 let assignment = origin.as_ref().and_then(TurnOrigin::assignment);
                 if origin.is_none() {
-                    self.sending = false;
+                    self.sending.message = None;
                 }
                 self.active_turn = Some(turn);
-                if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
-                    existing.message = text;
-                    existing.from_wait = from_wait;
-                    existing.from_task = from_task;
-                    existing.assignment = assignment;
-                    if !images.is_empty() {
-                        existing.images = images;
-                    }
-                    if !documents.is_empty() {
-                        existing.documents = documents;
-                    }
-                    if delegate.is_some() {
-                        existing.delegate = delegate;
-                    }
-                    if from_harness {
-                        existing.from_harness = true;
-                        existing.state = TurnState::Working;
-                        existing.ended = None;
-                    }
-                } else {
-                    self.turns.push(Turn {
-                        turn,
-                        message: text,
-                        shares: Vec::new(),
-                        images,
-                        documents,
-                        delegate,
-                        acts: Vec::new(),
-                        thoughts: Vec::new(),
-                        compactions: Vec::new(),
-                        notes: Vec::new(),
-                        requests: Vec::new(),
-                        share_requests: Vec::new(),
-                        subagents: Vec::new(),
-                        tasks: Vec::new(),
-                        mode: self.mode.clone(),
-                        answer: String::new(),
-                        state: TurnState::Working,
-                        started: Some(unix_now()),
-                        ended: None,
-                        from_harness,
-                        from_wait,
-                        changes: None,
-                        cut_message: None,
-                        cut_answer: None,
-                        from_task,
-                        assignment,
-                        steered: Vec::new(),
-                        queued: Vec::new(),
-                    });
+                let existing = self.live_turn(turn);
+                existing.message = text;
+                existing.from_wait = from_wait;
+                existing.from_task = from_task;
+                existing.assignment = assignment;
+                if !images.is_empty() {
+                    existing.images = images;
+                }
+                if !documents.is_empty() {
+                    existing.documents = documents;
+                }
+                if delegate.is_some() {
+                    existing.delegate = delegate;
+                }
+                if from_harness {
+                    existing.from_harness = true;
+                    existing.state = TurnState::Working;
+                    existing.ended = None;
                 }
                 self.error = None;
                 self.thread_mark = Mark::Working;
@@ -547,7 +572,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending = false;
+                self.sending.message = None;
                 self.error = None;
                 true
             }
@@ -555,7 +580,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending = false;
+                self.sending.message = None;
                 self.error = None;
                 true
             }
@@ -1447,7 +1472,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending = false;
+                self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Failed(calm_turn_error(&message));
                     existing.ended.get_or_insert_with(unix_now);
@@ -1462,7 +1487,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending = false;
+                self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Interrupted;
                     existing.ended.get_or_insert_with(unix_now);
@@ -1637,7 +1662,7 @@ impl AgentState {
                     return true;
                 }
                 self.loading = false;
-                let was_sending = std::mem::take(&mut self.sending);
+                let was_sending = self.sending.message.take().is_some();
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
                         request.sending = None;

@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecheckDraft {
+    pub(crate) task: String,
+    pub(crate) original: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Submission {
     pub(crate) key: Option<String>,
     pub(crate) owner: String,
@@ -25,6 +31,8 @@ pub(crate) struct DraftArchive {
     pub(crate) listed: bool,
     pub(crate) drafts: Vec<UnsentThreadDraft>,
     pub(crate) followups: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) rechecks: HashMap<String, RecheckDraft>,
     pub(crate) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(crate) images: HashMap<String, Vec<StagedImage>>,
     pub(crate) documents: HashMap<String, Vec<StagedDocument>>,
@@ -75,6 +83,14 @@ impl DraftArchive {
         }
         for owner in self.followups.keys() {
             if owner.is_empty() || owner.starts_with("draft:") || !owners.insert(owner) {
+                return false;
+            }
+        }
+        for (thread, recheck) in &self.rechecks {
+            if recheck.task.trim().is_empty()
+                || recheck.original.trim().is_empty()
+                || self.followups.get(thread).is_none_or(|text| text.trim().is_empty())
+            {
                 return false;
             }
         }

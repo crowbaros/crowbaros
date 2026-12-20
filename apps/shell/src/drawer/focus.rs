@@ -1,5 +1,105 @@
 // SPDX-License-Identifier: MIT
+use super::AgentSurface;
+use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+pub(super) fn activate_button(
+    button: Stateful<Div>,
+    activate: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + 'static,
+    cx: &Context<AgentSurface>,
+) -> Stateful<Div> {
+    let view = cx.weak_entity();
+    crowbar_ui::bind_activate(button, true, move |w, cx| {
+        let _ = view.update(cx, |this, cx| activate(this, w, cx));
+    })
+}
+
+pub(super) fn activate_with_source(
+    button: Stateful<Div>,
+    activate: impl Fn(&mut AgentSurface, bool, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
+    cx: &Context<AgentSurface>,
+) -> Stateful<Div> {
+    let key = activate.clone();
+    button
+        .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+            if !event.is_keyboard() {
+                activate(this, false, w, cx);
+            }
+        }))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+            if crowbar_ui::is_activate_key(event) {
+                cx.stop_propagation();
+                key(this, true, w, cx);
+            }
+        }))
+}
+
+pub(super) fn activate_once(
+    button: Stateful<Div>,
+    activate: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
+    cx: &Context<AgentSurface>,
+) -> Stateful<Div> {
+    let click = activate.clone();
+    button
+        .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+            if !event.is_keyboard() && event.click_count() <= 1 {
+                click(this, w, cx);
+            }
+        }))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+            if crowbar_ui::is_activate_key(event) {
+                cx.stop_propagation();
+                activate(this, w, cx);
+            }
+        }))
+}
+
+pub(super) struct DecisionFocus {
+    pub(super) shown: Arc<PendingAskSnapshot>,
+    pub(super) panel: FocusHandle,
+    pub(super) heading: FocusHandle,
+    pub(super) review: FocusHandle,
+    displayed: Option<Rc<Cell<bool>>>,
+}
+
+impl DecisionFocus {
+    pub(super) fn new(shown: Arc<PendingAskSnapshot>, cx: &mut App) -> Self {
+        Self {
+            shown,
+            panel: cx.focus_handle(),
+            heading: cx.focus_handle().tab_stop(true),
+            review: cx.focus_handle().tab_stop(true),
+            displayed: None,
+        }
+    }
+
+    pub(super) fn same_panel(&self, ask: &PendingAskSnapshot) -> bool {
+        match (&self.shown.kind, &ask.kind) {
+            (PendingAskKind::Question(before), PendingAskKind::Question(now)) => {
+                self.shown.link == ask.link
+                    && before.question_index == now.question_index
+                    && before.question_count == now.question_count
+                    && before.active_question == now.active_question
+            }
+            _ => self.shown.same_request(ask),
+        }
+    }
+
+    pub(super) fn show_choices(&mut self, visible: bool, window: &Window) {
+        if !visible {
+            self.displayed = None;
+        } else if self.displayed.is_none() {
+            let displayed = Rc::new(Cell::new(false));
+            self.displayed = Some(displayed.clone());
+            window.on_next_frame(move |_, _| displayed.set(true));
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.displayed.as_ref().is_some_and(|displayed| displayed.get())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PickerFocus {
@@ -12,6 +112,15 @@ pub(super) fn track_picker_focus(
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, PickerFocus) {
+    track_picker_focus_with(button, None, window, cx)
+}
+
+pub(super) fn track_picker_focus_with(
+    button: Stateful<Div>,
+    target: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Stateful<Div>, PickerFocus) {
     let Some(id) = Element::id(&button) else {
         return (button, PickerFocus::default());
     };
@@ -19,6 +128,7 @@ pub(super) fn track_picker_focus(
         (cx.focus_handle().tab_stop(true), std::cell::Cell::new(None))
     });
     let (focus, previous) = state.read(cx);
+    let focus = target.unwrap_or(focus);
     let size = focus.is_focused(window).then(|| window.viewport_size());
     (
         button.track_focus(focus),

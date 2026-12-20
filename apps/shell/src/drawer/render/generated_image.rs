@@ -74,10 +74,10 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(style::UI))
+                .text_size(p.interface.px(style::UI))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(style::accent_ink(p)))
-                .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
+                .focus(style::button_focus(p))
                 .child(self.thread_control(id))
                 .when(thread.is_some(), |button| {
                     reveal_on_focus(button, &[scroll], window, cx)
@@ -147,8 +147,8 @@ impl AgentSurface {
             .flex_col()
             .items_start()
             .gap(px(4.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(18.))
             .text_color(rgb(p.muted))
             .child(preview)
             .child(

@@ -73,6 +73,10 @@ impl Agent {
 /// The namespace of the shell's layer surface that is the Agent's surface.
 pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
 
+/// The namespace of the shell's floating Agent mark overlay over a fullscreen
+/// window.
+pub const MARK_NAMESPACE: &str = "crowbaros-mark";
+
 /// The app ID of the shell's window that is the Agent's surface, popped out
 /// of the drawer. An app's window with this app ID is an app's window.
 pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";

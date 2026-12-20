@@ -344,6 +344,32 @@ def cut(stub, when, text):
     return result
 
 
+def same_reply(view, thread, original):
+    state = view['state']
+    turns = state['turns']
+    return (view['drawer_up'] and not state['list_view'] and state['thread'] == thread
+            and len(turns) == 1 and turns[0]['state']['kind'] == 'done'
+            and all(turns[0][key] == original[key] for key in ('turn', 'message', 'answer'))
+            and StubModelSession.control(view, 'reply-copy:' + str(original['turn'])) is not None)
+
+
+def restart_with_followup(session, thread):
+    original, = session.agent_view()['state']['turns']
+    text = 'Check the reference'
+    session.type(text)
+    session.wait('the reply draft belongs to this thread on disk',
+                 lambda: archive(session)['followups'].get(thread) == text)
+    restart_shell(session)
+    session.wait('the saved reply and its draft return together',
+                 lambda: (v := session.agent_view()) and same_reply(v, thread, original) and v['draft'] == text)
+    session.tap('s')
+    view = session.wait('the next letter appends to the draft',
+                        lambda: (v := session.agent_view()) and v['draft'] == text + 's' and v)
+    session.check('recovery keeps the follow-up unsent and restores no allowance',
+                  no_access(view) and same_reply(view, thread, original))
+    drawer.frame(session, 'drafts-09-followup')
+
+
 def interruptions(stub, project, ids):
     session = stub.session
     first, second, _ = ids
@@ -368,6 +394,7 @@ def interruptions(stub, project, ids):
         on_disk(session, last)
         after = cut(stub, 'after', last)
         drawer.frame(session, 'drafts-08-after')
+        restart_with_followup(session, after['thread'])
         events = [json.loads(line) for line in session.run(f'cat {RELAY}/events').splitlines()]
         keys = [r['key'] for r in (unsent, before, after)]
         sends = [event['key'] for event in events if event['op'] == 'send']
@@ -384,7 +411,7 @@ def interruptions(stub, project, ids):
         session.check('the two untouched project drafts still have their own work',
                       row(archive(session), FIRST + 'abcd')['id'] == first
                       and row(archive(session), SECOND + 'xy')['id'] == second)
-        drawer.frame(session, 'drafts-09-remaining', min_canvas=0.30)
+        drawer.frame(session, 'drafts-10-remaining', min_canvas=0.30)
 
 
 def run(session):

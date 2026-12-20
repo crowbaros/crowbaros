@@ -536,9 +536,24 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
             assert_eq!(parsed.spans.len(), 1, "{partial}");
             assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
             assert_eq!(parsed.text, "Report](https://example.org)");
-            v.quotes.selection.as_mut().unwrap().head.offset = segment.display_text.len();
+            for (start, _) in title.char_indices() {
+                for end in title.len()..=segment.display_text.len() {
+                    let selection = v.quotes.selection.as_mut().unwrap();
+                    selection.anchor.offset = start;
+                    selection.head.offset = end;
+                    let extract = v.quotes.last_frame.borrow().extract(selection).unwrap();
+                    assert_eq!(extract.plain, title[start..], "{start}..{end}");
+                    if start == 0 {
+                        assert_eq!(extract.markdown, source);
+                    }
+                }
+            }
+            let selection = v.quotes.selection.as_mut().unwrap();
+            selection.anchor.offset = segment.display_text.len() - 1;
+            selection.head.offset = 0;
             assert!(v.open_quote_popover_from_selection(w, cx));
             assert_eq!(v.quote_popover_snapshot().unwrap().markdown, source);
+            assert_eq!(v.quote_popover_snapshot().unwrap().preview, title);
             assert_eq!(v.model.read(cx).agent.state().turns()[0].answer, source);
         });
     });

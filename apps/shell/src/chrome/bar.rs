@@ -10,7 +10,7 @@ use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
 
 use crate::{
     agent, agent_workspaces, appearance, calendar, compositor,
-    drawer::{self, bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign},
+    drawer::{self, activity_mark, bar_mark_asset, render_mark_stop, render_root_sign},
     launcher,
     model::Model,
     quick_settings,
@@ -409,15 +409,20 @@ impl Bar {
         px(fit.pad + fit.left - SHIELD / 2.)
     }
 
-    fn tools(m: &Model, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+    fn tools(&self, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+        let m = self.model.read(cx);
         let state = m.agent.state();
-        let mark = state.mark();
         let track = || (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
         let sign = state.root_sign().filter(|s| *s != agent::RootSign::Yolo);
         let quick = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
         let themes = m.popover::<appearance::switcher::ThemeSwitcher>().is_some();
         let lock = m.compositor.clone();
-        let pill = render_mark_pill(mark, state.mark_highlighted(), p);
+        let pill = activity_mark(
+            &self.model,
+            m.displays.first().map_or("", String::as_str),
+            Some(bar_w),
+            cx,
+        );
         div()
             .flex_1()
             .min_w_0()
@@ -434,29 +439,19 @@ impl Bar {
                 )
             })
             .when_some(pill, |d, pill| {
-                let label = if mark == agent::Mark::Idle {
-                    "looking"
-                } else {
-                    mark.label()
-                };
-                d.child(
-                    status(pill, fit.mark, fit.compact_status)
-                        .role(Role::Status)
-                        .aria_label(format!("Agent {label}")),
-                )
-                .when(state.mark_shows_stop(), |d| {
-                    d.child(
-                        status(render_mark_stop(p, track()), fit.stop, fit.compact_status)
-                            .role(Role::Button)
-                            .aria_label("Stop")
-                            .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
-                    )
-                })
+                d.child(status(pill, fit.mark, fit.compact_status))
+                    .when(state.mark_shows_stop(), |d| {
+                        d.child(
+                            status(render_mark_stop(p, track()), fit.stop, fit.compact_status)
+                                .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
+                        )
+                    })
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
-                    agent_button(m, fit, p)
-                        .on_click(cx.listener(move |this, _, _, cx| drawer::toggle_from_bar(&this.model, bar_w, cx))),
+                    agent_button(m, fit, p).on_click(cx.listener(move |this, _, window, cx| {
+                        drawer::toggle_from_bar(&this.model, bar_w, window.display(cx).map(|d| d.id()), cx);
+                    })),
                 )
             })
             .when(matches!(fit.group, Group::None | Group::Workspaces), |d| {
@@ -487,11 +482,6 @@ impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let width = f32::from(window.viewport_size().width);
-        if width > 0.
-            && let Ok(mut view) = m.agent_view.lock()
-        {
-            view.bar_width = width;
-        }
         let p = m.palette();
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let workspaces = Workspaces::read(m);
@@ -657,7 +647,7 @@ impl Render for Bar {
                     )
                     .when_some(below, |d, t| d.child(t.h(half).line_height(half))),
             )
-            .child(Self::tools(m, fit, width, p, after, cx))
+            .child(self.tools(fit, width, p, after, cx))
     }
 }
 

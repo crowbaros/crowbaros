@@ -123,6 +123,37 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
+        "request-warning" | "request-scope" => {
+            let mut t = turn(1, "Show which files changed.", "", TurnState::Working, (15, 0));
+            let mut choices = answers();
+            if name == "request-scope" {
+                choices[1].name = "Allow git diff in this folder for the rest of this session".into();
+            } else {
+                choices[1].name.push_str("\nA later command could run without asking.");
+            }
+            choices.push(RequestAnswer {
+                answer: "never".into(),
+                name: "Always reject".into(),
+            });
+            t.requests.push(Request {
+                id: "changes".into(),
+                act: None,
+                subagent: None,
+                kind: "command".into(),
+                title: "Run a command".into(),
+                detail: "git diff --stat".into(),
+                path: None,
+                answers: choices,
+                questions: Vec::new(),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+            });
+            Scene {
+                events: with(resumed("t-changes", "Review changes", HOME, vec![t])),
+                then: Vec::new(),
+            }
+        }
         "quotes-sent" | "quotes-sent-details" => {
             let mut thread = settled();
             let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
@@ -600,8 +631,8 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::List)],
         },
-        "project-list" => Scene {
-            events: project_list(),
+        "project-list" | "project-activity" => Scene {
+            events: project_list(name == "project-activity"),
             then: vec![
                 action(ThreadAction::NewInProject("book".into())),
                 Then::Intent(AgentIntent::DraftChanged("Check the closing paragraph".into())),

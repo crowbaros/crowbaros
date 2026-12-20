@@ -13,18 +13,21 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) fork_folders: Option<ForkFolders>,
     pub(crate) forking: bool,
     pub(crate) place: Option<ReadingPlace>,
-    pub(crate) back_from_request: bool,
+    pub(crate) back_from_visit: bool,
+    pub(crate) back_from_list: bool,
     pub(crate) parent_place: Option<ReadingPlace>,
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
     pub(crate) review_details: bool,
     pub(crate) confirm_promotion: bool,
     pub(crate) checking_review: bool,
-    pub(crate) recheck: bool,
+    pub(crate) recheck: Option<review::RecheckState>,
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
     pub(crate) checking_receipt: bool,
+    pub(crate) retryable_receipt: Option<String>,
+    pub(crate) receipt_elsewhere: bool,
     pub(crate) can_change_destination: bool,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
@@ -34,6 +37,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) staged_delegate: Option<crowbar_protocol::lever::TurnDelegate>,
     pub(crate) attachment_notice: Option<String>,
     pub(crate) draft_threads: HashSet<String>,
+    pub(crate) stopping: HashSet<String>,
     pub(crate) unsent_threads: Vec<UnsentThreadDraft>,
     pub(crate) active_unsent: Option<String>,
     pub(crate) focused_project: Option<String>,
@@ -86,12 +90,72 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) active_window_id: Option<String>,
     pub(crate) active_workspace: i32,
     pub(crate) pending_question: Option<PendingQuestionSnapshot>,
-    pub(crate) pending_ask: Option<PendingAskSnapshot>,
+    pub(crate) pending_ask: Option<std::sync::Arc<PendingAskSnapshot>>,
+}
+
+impl AgentRenderSnapshot {
+    pub(crate) fn destination_warning(&self) -> Option<&'static str> {
+        if self.can_change_destination && self.state.connected() && self.project.received_projects {
+            self.project.draft_blocker(&self.state)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn send_blocker(&self) -> Option<&'static str> {
+        let state = &self.state;
+        if !state.configured() || !state.connected() {
+            Some("Waiting for the Agent to reconnect")
+        } else if state.stopping(&self.stopping) {
+            Some("Wait for this turn to stop")
+        } else if self
+            .pending_ask
+            .as_ref()
+            .is_some_and(|ask| matches!(ask.kind, PendingAskKind::QuestionPrompt { .. }))
+        {
+            Some("Answer the question first")
+        } else if state.sending() {
+            Some("Sending message…")
+        } else if self.checking_receipt {
+            Some("Checking whether Lever saved the message…")
+        } else if self.retryable_receipt.is_some() {
+            Some("Check delivery before sending another message")
+        } else if self.checking_start {
+            Some("Checking choices for this folder…")
+        } else if state.loading() {
+            Some("Loading the thread…")
+        } else if !state.in_side()
+            && let Some(problem) = self.project.draft_blocker(state)
+        {
+            Some(problem)
+        } else if let Some(unusable) = state.fixed_harness_problem() {
+            Some(unusable.fixed_harness_hint())
+        } else if state.no_harness() {
+            Some("Turn on a harness in Lever Settings")
+        } else if state.needs_model_choice() || state.no_models_available() {
+            Some("Choose an available Model")
+        } else if !state.can_send() {
+            Some("Check the harness in Lever Settings")
+        } else if state.draft_problem().is_some() {
+            Some("Check the choices for this folder")
+        } else if !state.in_side()
+            && (!state.destination_chosen() || state.offer_known())
+            && state.needs_access_choice()
+        {
+            Some("Choose access before sending")
+        } else {
+            self.recheck.and_then(review::RecheckState::blocker)
+        }
+    }
 }
 
 impl AgentController {
     pub(crate) fn fork_folders_open(&self) -> bool {
         self.in_hand.forks.folders_for(&self.state).is_some()
+    }
+
+    pub(super) fn panel_covers_thread(&self) -> bool {
+        self.project_form_open() || self.confirm_promotion() || self.fork_folders_open()
     }
 
     pub(crate) fn header_menu_open(&self) -> bool {
@@ -107,8 +171,8 @@ impl AgentController {
     pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
         let menu = self.menu();
         let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
-        let pending_question = self.asks.pending_question_snapshot(&self.state);
-        let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
+        let pending_question = self.pending_question();
+        let pending_ask = self.current_ask(pending_question.as_ref());
         let review_parent = self.in_hand.review.parent(&self.state);
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         let mut unsent_threads = self.composer.unsent_threads.clone();
@@ -124,21 +188,25 @@ impl AgentController {
         }
         AgentRenderSnapshot {
             state: self.state.clone(),
+            stopping: self.stopping_threads().clone(),
             fork_folders: self.in_hand.forks.folders_for(&self.state).cloned(),
             forking: self.forking(),
             place: self.in_hand.place(&self.state),
-            back_from_request: self.in_hand.before_request.is_some(),
+            back_from_visit: self.in_hand.before_visit.is_some(),
+            back_from_list: self.list_destination().is_some(),
             parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),
             review_parent,
             review_evidence: self.in_hand.review.evidence.clone(),
             review_details: self.in_hand.review.details,
             confirm_promotion: self.confirm_promotion(),
-            recheck: recheck.is_some(),
+            recheck: recheck.map(|draft| review::RecheckState::for_task(&self.state, &draft.task)),
             unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),
             checking_review: self.in_hand.review.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
             checking_receipt: self.composer.checking_receipt,
+            retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
+            receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),
             can_change_destination: self.can_change_destination(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),
@@ -167,7 +235,11 @@ impl AgentController {
             highlight: self.slash_menu.highlight,
             confirm_delete: self.in_hand.confirm_delete(),
             delete_target: self.in_hand.delete_target().cloned(),
-            looked_at: self.in_hand.looked_at(&self.state).map(str::to_string),
+            looked_at: self
+                .in_hand
+                .looked_at(&self.state)
+                .filter(|_| !self.panel_covers_thread())
+                .map(str::to_string),
             project: self.project.clone(),
             project_form_open: self.project_form_open(),
             expanded_acts: self.unfolded.expanded_acts.clone(),
@@ -181,7 +253,7 @@ impl AgentController {
             open_subagent: self.unfolded.open_subagent.clone(),
             collapsed_live_footers: self.unfolded.collapsed_live_footers.clone(),
             side_choices: self.unfolded.side_choices,
-            waits_folded: self.unfolded.waits_folded,
+            waits_folded: self.unfolded.waits_folded || pending_ask.as_ref().is_some_and(|ask| !ask.collapsed),
             header_menu: self.unfolded.header_menu,
             clipboard_share: self.current_clipboard_share(),
             visual_share: self.current_visual_share(),
@@ -197,7 +269,7 @@ impl AgentController {
             active_window_id: self.desktop.last_active_window().cloned(),
             active_workspace: self.desktop.active_workspace(),
             pending_question,
-            pending_ask,
+            pending_ask: pending_ask.map(std::sync::Arc::new),
         }
     }
 }

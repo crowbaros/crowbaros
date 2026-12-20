@@ -168,6 +168,12 @@ can use Super+M to minimize, Super+Up to maximize, Super+Down to restore,
 Super+Left or Right to snap and Super+W to close. Lever’s window commands
 let the Agent minimize, unminimize or close a window it can act on.
 
+The shell draws the Agent's activity in the bar. It can also place a
+floating mark over a fullscreen window. Fulcrum draws that mark and
+routes pointer input to it only while its display shows a fullscreen
+window. The bar takes over as soon as the window leaves fullscreen,
+even if the shell still has the floating layer open.
+
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,
 floating resize and the split between snapped windows. A snapped window’s

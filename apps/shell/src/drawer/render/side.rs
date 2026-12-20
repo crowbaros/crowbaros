@@ -250,7 +250,7 @@ impl AgentSurface {
                     row = row
                         .tab_index(0)
                         .cursor_pointer()
-                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .focus(style::button_focus(p))
                         .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))

@@ -56,8 +56,9 @@ The drawer can return to the source window or the thread's Agent workspace.
 to pin, move, rename or choose an icon for a project. **Focus on project**
 limits the list and filter to one project. **All projects** brings the
 other headings back. Open a heading to see drafts, the five most recent
-threads, the selection and any waiting work. **Show more** reveals older
-threads. **No project** starts open. The count above the list includes
+threads and the selection. Older threads with drafts or waiting, working
+or queued activity stay visible. **Show more** reveals the rest in groups
+of five. **No project** starts open. The count above the list includes
 requests in other projects and outside the filter. A sole request opens
 directly. With several, choose one by its description, project, thread
 and turn.
@@ -187,7 +188,7 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
-| Alt+Left | Return from a request to the previous work |
+| Alt+Left | Return from a request or the thread list to the previous work |
 | Ctrl+O | Pop out or return to the drawer |
 | Up and Down | Move through visible rows without opening them |
 | Left and Right | Fold or unfold a project or a thread's details |

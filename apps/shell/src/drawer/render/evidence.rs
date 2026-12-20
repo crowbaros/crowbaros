@@ -268,7 +268,7 @@ impl AgentSurface {
                 b.tab_index(0)
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(hover)))
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .focus(style::button_focus(p))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
                     .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
@@ -306,8 +306,9 @@ impl AgentSurface {
                 .mx(px(-4.))
                 .flex_none()
                 .text_color(rgb(p.muted))
-                .font_family("IBM Plex Mono")
-                .font_weight(FontWeight::NORMAL)
+                .font(literal_font(p.mono))
+                .text_size(p.mono.px(style::SMALL))
+                .line_height(p.mono.px(18.))
                 .child(icon("copy", p.muted, 13.))
                 .aria_label(format!("Copy the revision Lever observed at review time, {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
@@ -321,7 +322,9 @@ impl AgentSurface {
             let path = display_folder_path(path, controller.project.browse_home.as_deref());
             folder = folder.child(
                 line(path.clone(), p)
-                    .font_family("IBM Plex Mono")
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::SMALL))
+                    .line_height(p.mono.px(18.))
                     .text_ellipsis()
                     .id("evidence-folder")
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
@@ -394,9 +397,10 @@ impl AgentSurface {
                     .mt(px(if short_window { 6. } else { 10. }))
                     .child(
                         line(path.to_owned(), p)
-                            .font_family("IBM Plex Mono")
+                            .font(literal_font(p.mono))
                             .text_color(rgb(p.text))
-                            .text_size(px(style::UI))
+                            .text_size(p.mono.px(style::UI))
+                            .line_height(p.mono.px(18.))
                             .text_ellipsis()
                             .id("evidence-path")
                             .role(Role::Label)

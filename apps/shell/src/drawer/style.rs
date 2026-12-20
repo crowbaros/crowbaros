@@ -7,7 +7,10 @@
 
 use gpui::{prelude::*, *};
 
-use crate::{theme::Palette, ui::icon};
+use crate::{
+    theme::{Palette, literal_font},
+    ui::icon,
+};
 
 /// Times, states, key hints, and labels over a block.
 pub(crate) const META: f32 = 11.;
@@ -30,6 +33,7 @@ pub(crate) const RADIUS_L: f32 = 12.;
 pub(crate) const CONTROL: f32 = 28.;
 /// The drawer's side padding.
 pub(crate) const GUTTER: f32 = 16.;
+pub(super) const LIST_EDGE: f32 = 4.;
 
 /// From this width the drawer shows the list of threads beside the thread.
 pub(crate) const WIDE_FROM: f32 = 760.;
@@ -62,6 +66,10 @@ pub(crate) fn primary_focus(p: Palette) -> u32 {
     p.on_accent
 }
 
+pub(super) fn button_focus(p: Palette) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |s| s.border_dashed().border_color(rgb(p.focus))
+}
+
 /// A colour `t` of the way from `a` to `b`.
 pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     crowbar_theme::mix(a, b, f64::from(t))
@@ -75,6 +83,10 @@ pub(crate) fn hover_fill(p: Palette) -> u32 {
     } else {
         p.surface
     }
+}
+
+pub(super) fn stop_fill(p: Palette) -> u32 {
+    mix(p.canvas, p.text, 0.065)
 }
 
 /// The fill of a block that sits in the thread: code, and what an act gave.
@@ -168,22 +180,6 @@ pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
     }
 }
 
-/// The drawer's face for words: Manrope as it is written, with no letters
-/// joined or swapped, so that `--` in a command stays two dashes.
-pub(crate) fn face() -> Font {
-    Font {
-        family: "Manrope".into(),
-        features: FontFeatures(std::sync::Arc::new(
-            ["calt", "liga", "clig", "dlig"]
-                .map(|tag| (tag.to_string(), 0))
-                .to_vec(),
-        )),
-        weight: FontWeight::NORMAL,
-        style: FontStyle::Normal,
-        fallbacks: None,
-    }
-}
-
 /// `text` cut in its middle to at most `most` letters, keeping more of its
 /// end, where a path has its file's name.
 pub(crate) fn middle_ellipsis(text: &str, most: usize) -> String {
@@ -224,19 +220,27 @@ impl Tip {
         }
     }
 
-    pub(crate) fn element(&self) -> Div {
+    pub(super) fn live(self, key: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let tip = window.use_keyed_state(key, cx, |_, _| Self::new(self.label.clone(), self.palette));
+        tip.update(cx, |current, _| *current = self);
+        tip
+    }
+
+    pub(crate) fn element(&self, window: &Window) -> Div {
         let p = self.palette;
         div().pt(px(6.)).child(
             div()
                 .debug_selector(|| format!("Tip: {}", self.label))
+                .max_w((window.viewport_size().width - px(16.)).min(px(420.)))
+                .whitespace_normal()
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(RADIUS_S))
                 .bg(rgb(p.elevated()))
                 .border_1()
                 .border_color(rgb(p.line))
-                .font(face())
-                .text_size(px(SMALL))
+                .font(literal_font(p.interface))
+                .text_size(p.interface.px(SMALL))
                 .text_color(rgb(p.text))
                 .child(self.label.clone()),
         )
@@ -244,8 +248,8 @@ impl Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.element()
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.element(window)
     }
 }
 
@@ -276,10 +280,14 @@ pub(crate) fn untipped_icon_button(
     enabled: bool,
     p: Palette,
 ) -> Stateful<Div> {
+    icon_control(id, label, enabled, p).child(icon(name, p.muted, 16.))
+}
+
+pub(super) fn icon_control(id: impl Into<ElementId>, label: SharedString, enabled: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(label)
         .relative()
         .flex_none()
         .size(px(CONTROL))
@@ -288,12 +296,11 @@ pub(crate) fn untipped_icon_button(
         .items_center()
         .justify_center()
         .tab_index(0)
-        .border_2()
+        .border_1()
         .border_color(transparent_black())
-        .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
+        .focus(button_focus(p))
         .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(rgb(hover_fill(p)))))
         .when(!enabled, |s| s.opacity(0.4))
-        .child(icon(name, p.muted, 16.))
 }
 
 /// Whether a thread is one the person is looking for: every word they

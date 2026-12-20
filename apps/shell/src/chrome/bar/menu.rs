@@ -176,12 +176,13 @@ impl Menu {
             return;
         }
         let width = f32::from(window.viewport_size().width);
+        let display = window.display(cx).map(|d| d.id());
         self.close(window, cx);
         match action {
             Action::Workspace(id) => model.read(cx).compositor.focus_workspace(*id),
             Action::Thread(thread) => model.read(cx).compositor.show_agent_workspace(thread.clone()),
             Action::Apps => launcher::toggle(model, cx),
-            Action::Agent => drawer::toggle_from_bar(&model, width, cx),
+            Action::Agent => drawer::toggle_from_bar(&model, width, display, cx),
             Action::Themes => appearance::toggle_theme_switcher(model, cx),
             Action::Lock => model.read(cx).compositor.lock(true),
             Action::Settings => quick_settings::toggle(model, cx),

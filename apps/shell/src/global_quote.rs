@@ -131,43 +131,31 @@ impl GlobalQuotePopover {
             source: Some(self.source.clone()),
             images: staged_images,
         }));
-        let (effects, landed_key, landed_title, landed_count, drawer_up, display_width) =
-            self.model.update(cx, |m, _| {
-                let effects = m.agent.handle_intent(intent);
-                let key = m
-                    .agent
-                    .sticky_quote_target()
-                    .map(str::to_string)
-                    .or_else(|| m.agent.primary_quoted_target());
-                let title = key
-                    .as_deref()
-                    .map_or_else(|| "New thread".to_string(), |k| m.agent.target_label(k));
-                let count = key
-                    .as_deref()
-                    .map_or_else(|| m.agent.total_staged_quotes(), |k| m.agent.staged_quotes_for_key(k));
-                let drawer_up = m.agent_window.is_some();
-                let width = m
-                    .agent_view
-                    .lock()
-                    .map_or(1280., |v| if v.bar_width > 0. { v.bar_width } else { 1280. });
-                (effects, key, title, count, drawer_up, width)
-            });
+        let (effects, landed_key, landed_title, landed_count, drawer_up) = self.model.update(cx, |m, _| {
+            let effects = m.agent.handle_intent(intent);
+            let key = m
+                .agent
+                .sticky_quote_target()
+                .map(str::to_string)
+                .or_else(|| m.agent.primary_quoted_target());
+            let title = key
+                .as_deref()
+                .map_or_else(|| "New thread".to_string(), |k| m.agent.target_label(k));
+            let count = key
+                .as_deref()
+                .map_or_else(|| m.agent.total_staged_quotes(), |k| m.agent.staged_quotes_for_key(k));
+            (effects, key, title, count, m.agent_window.is_some())
+        });
         let model = self.model.clone();
         let output = self.output.clone();
+        let display = window.display(cx).map(|d| d.id());
+        let width = window.viewport_size().width.into();
         self.close(window, cx);
         let refresh = drawer::apply_effects_from_app(&model, effects, cx);
         if open_drawer {
-            drawer::open_to_target(&model, landed_key, output, display_width, cx);
+            drawer::open_to_target(&model, landed_key, output, width, display, cx);
         } else if !drawer_up {
-            show_landing_pill(
-                &model,
-                landed_key,
-                landed_title,
-                landed_count,
-                output,
-                display_width,
-                cx,
-            );
+            show_landing_pill(&model, landed_key, landed_title, landed_count, output, display, cx);
         }
         if refresh {
             cx.refresh_windows();
@@ -527,7 +515,6 @@ struct QuoteLandingPill {
     target_key: Option<String>,
     message: String,
     output: String,
-    display_width: f32,
     can_open: bool,
 }
 
@@ -578,6 +565,8 @@ impl Render for QuoteLandingPill {
                         row.child(
                             div()
                                 .id("quote-landing-open")
+                                .role(Role::Button)
+                                .aria_label("Open staged quote")
                                 .flex_none()
                                 .px(px(8.))
                                 .py(px(3.))
@@ -592,7 +581,8 @@ impl Render for QuoteLandingPill {
                                     let model = this.model.clone();
                                     let target = this.target_key.clone();
                                     let output = this.output.clone();
-                                    let width = this.display_width;
+                                    let display = w.display(cx).map(|d| d.id());
+                                    let width = crate::ui::layer_display_size(w, cx).map_or(0., |s| s.width.into());
                                     let handle = w.window_handle();
                                     model.update(cx, |m, _| {
                                         if m.quote_landing == Some(handle) {
@@ -600,7 +590,7 @@ impl Render for QuoteLandingPill {
                                         }
                                     });
                                     w.remove_window();
-                                    drawer::open_to_target(&model, target, output, width, cx);
+                                    drawer::open_to_target(&model, target, output, width, display, cx);
                                 })),
                         )
                     }),
@@ -612,7 +602,7 @@ struct LandingPillSpec {
     target_key: Option<String>,
     message: String,
     output: String,
-    display_width: f32,
+    display: Option<DisplayId>,
     can_open: bool,
     ttl: Duration,
 }
@@ -623,7 +613,7 @@ fn show_landing_pill(
     target_title: String,
     staged_count: usize,
     output: String,
-    display_width: f32,
+    display: Option<DisplayId>,
     cx: &mut App,
 ) {
     let short = drawer::quote_preview(&target_title, None, 28);
@@ -633,7 +623,7 @@ fn show_landing_pill(
             target_key,
             message: format!("Quoted to \"{short}\" · {staged_count} staged"),
             output,
-            display_width,
+            display,
             can_open: true,
             ttl: Duration::from_secs(3),
         },
@@ -648,7 +638,7 @@ fn show_hint_pill(model: &Entity<Model>, message: &str, cx: &mut App) {
             target_key: None,
             message: message.to_string(),
             output: String::new(),
-            display_width: 1280.,
+            display: None,
             can_open: false,
             ttl: Duration::from_millis(2400),
         },
@@ -669,12 +659,12 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         target_key,
         message,
         output,
-        display_width,
+        display,
         can_open,
         ttl,
     } = spec;
     let view_model = model.clone();
-    let opts = with_margin(
+    let mut opts = with_margin(
         layer(
             crate::ui::QUOTE_LANDING_LAYER,
             Layer::Overlay,
@@ -686,13 +676,13 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         ),
         (px(34.), px(12.), px(0.), px(0.)),
     );
+    opts.display_id = display;
     let Ok(view) = cx.open_window(opts, move |_window, cx| {
         cx.new(|_| QuoteLandingPill {
             model: view_model,
             target_key,
             message,
             output,
-            display_width,
             can_open,
         })
     }) else {

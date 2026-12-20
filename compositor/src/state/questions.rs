@@ -14,7 +14,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     model::{
-        agent::{AGENT_APP_ID, AGENT_NAMESPACE},
+        agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE},
         capture::WindowVisMeta,
         cursor::Cursor,
         grabs::Grab,
@@ -182,6 +182,19 @@ impl State {
         self.layers.iter().find(|layer| layer.surface == surface)
     }
 
+    pub(crate) fn layer_is_shown(&self, layer: &LayerSurface) -> bool {
+        if !layer.mapped || layer.namespace != MARK_NAMESPACE {
+            return layer.mapped;
+        }
+        let workspace = self.workspace_on_output(layer.output);
+        self.windows.iter().any(|window| {
+            window.mode == Mode::Fullscreen
+                && !window.minimized
+                && window.workspace == workspace
+                && self.output_at_window_corner(window) == Some(layer.output)
+        })
+    }
+
     /// Layers that still have a client and an output to receive input on.
     pub(crate) fn mapped_layers(&self) -> impl Iterator<Item = &LayerSurface> {
         self.layers.iter().filter(|layer| {
@@ -262,6 +275,10 @@ impl State {
     /// first.
     pub(crate) fn output_of_window(&self, surface: SurfaceId) -> Option<u64> {
         let window = self.windows.iter().find(|window| window.surface == surface)?;
+        self.output_at_window_corner(window)
+    }
+
+    fn output_at_window_corner(&self, window: &Window) -> Option<u64> {
         self.outputs
             .iter()
             .find(|output| output.rect().contains(window.location.0, window.location.1))

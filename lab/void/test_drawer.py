@@ -15,6 +15,74 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
+    def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
+        focus = iter(['reply-menu', 'copy-reply', 'files', 'viewer'])
+        current = 'inline'
+        shots = []
+
+        def run(tool, *args):
+            nonlocal current
+            self.assertEqual(tool, 'wtype')
+            self.assertEqual(args[:2], ('-M', 'shift'))
+            self.assertEqual(args[-2:], ('-m', 'shift'))
+            for _ in range(args.count('Tab')):
+                current = next(focus)
+
+        def capture(number, name, **options):
+            if name != 'missing':
+                self.assertEqual(name, current)
+            shots.append((number, name))
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.generated_images()
+        self.assertEqual(shots, list(enumerate(['inline', 'files', 'viewer', 'missing'])))
+
+    def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
+        for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:
+            edge = 360 if width == 360 else 288
+            background = bytes(CANVAS[theme])
+            ink = bytes([232 if theme == 'dark' else 28]) * 3
+            before = [background * width] * 240
+
+            def render(titles, controls, *, noise=False, scroll=0):
+                rows = [background * width] * 240
+                for y in range(240):
+                    line = bytearray(rows[y])
+                    for i, start in enumerate([140, 170, 200]):
+                        top = start - scroll
+                        if i in titles and top <= y < top + 8:
+                            line[48 * 3:96 * 3] = ink * 48
+                        if i in controls and top + 1 <= y < top + 7:
+                            line[(edge - 24) * 3:(edge - 16) * 3] = ink * 8
+                    if scroll and y + scroll < 140:
+                        line[:] = before[y + scroll]
+                    if noise and y < 24:
+                        line[:] = ink * width
+                    rows[y] = bytes(line)
+                ppm = f'P6\n{width} 240\n255\n'.encode() + b''.join(rows)
+                return project_gallery.changed_frame(ppm, width, 240, theme, before, older=True) is not None
+
+            all_rows = {0, 1, 2}
+            self.assertTrue(render(all_rows, all_rows))
+            for missing in all_rows:
+                self.assertFalse(render(all_rows - {missing}, all_rows, noise=True))
+                self.assertFalse(render(all_rows, all_rows - {missing}, noise=True))
+            self.assertFalse(render(set(), set(), noise=True))
+            before[140:148] = [background * 40 + ink * 40 + background * (width - 80)] * 8
+            self.assertFalse(render({1, 2}, all_rows))
+            before[140:148] = [background * width] * 8
+            for y in [80, 110]:
+                for i in range(y + 1, y + 7):
+                    before[i] = background * (edge - 24) + ink * 8 + background * (width - edge + 16)
+            self.assertTrue(render(all_rows, all_rows, scroll=20))
+            self.assertFalse(render(set(), set(), scroll=20))
+            for missing in all_rows:
+                self.assertFalse(render(all_rows - {missing}, all_rows, scroll=20))
+                self.assertFalse(render(all_rows, all_rows - {missing}, scroll=20))
+            before[140:148] = [background * 40 + ink * 40 + background * (width - 80)] * 8
+            self.assertFalse(render({1, 2}, all_rows, scroll=20))
+
     def test_a_blink_or_a_blank_display_does_not_stand_in_for_a_new_state(self):
         def frame(pixels, previous=None):
             return project_gallery.changed_frame(b'P6\n100 100\n255\n' + pixels, 100, 100, 'dark', previous)
@@ -289,7 +357,8 @@ class FocusedDrawer(unittest.TestCase):
             choose, *go(other, other + '/Chapters'), details(three),
             view('project-source:new'), view('project-name'), details(four),
             view('project:book'), view('project:second'), view('project-source:clone'),
-            remote, confirm, view('project-clone-review'), confirm, view('project-clone-cancel'), error,
+            remote, confirm, view('project-clone-review'), confirm, view('project-clone-cancel'),
+            view('project-clone-status', four),
             remote, confirm, confirm, error, remote, confirm, error, remote, confirm, confirm, details(five),
             close, view('add-project'), view('add-project'),
             view('project:book'), details(five, selected), close, view('open-lever-settings'),
@@ -465,6 +534,7 @@ class FocusedDrawer(unittest.TestCase):
 
         listed = view('project-heading:repo', 'new-thread-in:repo', 'new-thread-in:clone', 'stop-all', 'new-thread',
                       list_view=True)
+        active = view('project-heading:repo', 'project-working:repo', 'new-thread-in:repo', 'stop-all', list_view=True)
         expanded = view('project-heading:repo', 'project-details:repo', 'new-thread-in:repo', 'stop-thread:0',
                         'thread-details:0', *(f'thread:{i}' for i in range(4)), list_view=True)
         for control in expanded['controls']:
@@ -479,14 +549,15 @@ class FocusedDrawer(unittest.TestCase):
                  view('draft-destination', draft=anchor, cwd=repo, models=models), *pick('book', book),
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
                  *pick('other', other), view(error='Missing folder'), view('draft-destination', draft=anchor, cwd=other),
-                 home, *pick('repo', repo), answer(0)]
+                 home, *pick('repo', repo), answer(0), active, view('stop', thread='0')]
         for index in range(1, 4):
-            views.append(listed)
+            views.append(active)
             if index > 1:
-                views.append(listed)
+                views.append(active)
+            views.append(view('draft-destination', cwd=repo, models=models))
             views.extend([view('draft-destination', draft=messages[index], cwd=repo, models=models),
                           answer(index), answer(index)])
-        views.extend([listed, listed, expanded, expanded, expanded, expanded, view('stop', thread='0'),
+        views.extend([active, active, expanded, expanded, expanded, expanded, view('stop', thread='0'),
                       answer(0), expanded, expanded, listed, listed,
                       view('draft-destination', models=models[:1]), view('close'), dict(drawer_up=False)])
         for path, project in [(stub.home, None), (repo + '/src/ui', 'repo')]:
@@ -506,7 +577,7 @@ class FocusedDrawer(unittest.TestCase):
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable', '14-working',
                           '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
-        self.assertEqual(s.key.call_args_list.count(call('down')), 3)
+        self.assertEqual(s.key.call_args_list.count(call('down')), 7)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)
         self.assertEqual(s.as_app.call_count, 2)
         self.assertIn('cd ' + repo + '/src/ui && crowbar-agent', s.as_app.call_args.args[0])

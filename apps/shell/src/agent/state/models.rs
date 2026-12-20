@@ -184,6 +184,13 @@ impl AgentState {
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
+    pub(crate) fn needs_access_choice(&self) -> bool {
+        match self.shown_mode().as_deref() {
+            Some(mode) => mode == crowbar_protocol::lever::CHOOSE_ACCESS,
+            None => self.thread.is_none() && self.configured_access(self.active_instance()),
+        }
+    }
+
     pub(crate) fn shown_mode(&self) -> Option<String> {
         if self.thread.is_some() {
             self.mode.clone()
@@ -534,7 +541,11 @@ impl AgentState {
             Some(turn) => matches!(turn.state, TurnState::Working),
             None => self.thread_mark == Mark::Working,
         };
-        !self.connected || self.no_harness || self.sending || turn_works || !self.thread_options_available()
+        !self.connected
+            || self.no_harness
+            || self.sending.message.is_some()
+            || turn_works
+            || !self.thread_options_available()
     }
 
     /// A list needs what the harness offers: ask Lever for its Models and modes.
@@ -744,7 +755,8 @@ impl AgentState {
     }
 
     pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
-        let previous = (self.draft_project().is_some() && !self.sending).then(|| self.resolved_start());
+        let previous =
+            (self.draft_project().is_some() && self.sending.message.is_none()).then(|| self.resolved_start());
         let previous_instance = self.default_instance.clone();
         let defaults_changed = self.new_thread.settings != *new_thread || self.server_last_pick != *last_pick;
         if defaults_changed {

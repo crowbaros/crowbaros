@@ -240,6 +240,47 @@ fn slash_commands_only_stage_the_question_and_empty_side_leaves_no_draft() {
 }
 
 #[test]
+fn a_side_rechecks_its_own_harness_after_reconnect_without_opening_a_picker() {
+    let mut ctrl = connect(DraftArchive::default());
+    let mut frame = aside("child");
+    frame["reply"] = json!("resumed");
+    frame["instance"] = json!("work");
+    frame["working"] = json!(false);
+    frame["turns"][0]["state"] = json!("done");
+    let Some(AgentEvent::Resumed(record)) = parse_agent_event(&frame) else {
+        unreachable!()
+    };
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(AgentEvent::Resumed(record.clone()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep my question".into()));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    let fetch = AgentEffect::SendLeverCommand(AgentCommand::FetchInstances);
+    assert!(effects.contains(&fetch));
+    assert!(
+        !ctrl
+            .handle_intent(AgentIntent::DraftChanged("Keep my question?".into()))
+            .contains(&fetch)
+    );
+    let available = json!({"instances":[
+        {"id":"opencode","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+    ]});
+    ctrl.handle_event(AgentEvent::Instances(serde_json::from_value(available).unwrap()));
+    assert_eq!(
+        ctrl.render_snapshot().send_blocker(),
+        Some("This harness was removed. Start a new thread")
+    );
+    no_turn(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(ctrl.current_draft(), "Keep my question?");
+    assert_eq!(ctrl.state().thread(), Some("child"));
+}
+
+#[test]
 fn reconnect_never_retargets_an_open_side_to_the_resumed_parent() {
     for quoted in [false, true] {
         let mut ctrl = with_parent(None);
@@ -580,7 +621,7 @@ fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_projec
             .and_then(|m| snapshot.state.offered_model_label(draft.instance.as_deref(), m));
         let row = crate::drawer::rows::draft_row(draft, snapshot.state.instances(), &snapshot.project.saved, model);
         assert_eq!(row.harness.name, "OpenCode", "{project:?}");
-        assert_eq!(row.model, "example", "{project:?}");
+        assert_eq!(row.model.as_deref(), Some("example"), "{project:?}");
         assert_eq!(row.has_project, project.is_some());
         assert_eq!(row.project, if project.is_some() { "Books" } else { "No project" });
         assert_eq!(row.notes.as_deref(), Some("Side"));

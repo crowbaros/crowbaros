@@ -201,18 +201,7 @@ impl AgentSurface {
                                 );
                             }
                             agent::TimelineItem::WorkBurst { key, entries } => {
-                                let running = matches!(turn.state, agent::TurnState::Working)
-                                    && entries.iter().any(|entry| {
-                                        matches!(
-                                            entry,
-                                            agent::WorkEntry::Act(act)
-                                                if matches!(
-                                                    act.state,
-                                                    agent::types::ActState::Pending | agent::types::ActState::Working
-                                                )
-                                        )
-                                    });
-                                let (burst_icon, summary) = agent::format_work_burst_summary(&entries, running);
+                                let (burst_icon, summary, running) = turn.burst_summary(&entries, None);
                                 record = record.child(
                                     div()
                                         .id(SharedString::from(format!("parent-{key}")))
@@ -255,7 +244,7 @@ impl AgentSurface {
                                     agent::SubagentState::Failed(_) => super::turn::SubagentStands::Failed,
                                     _ => super::turn::SubagentStands::Ended,
                                 };
-                                let preview = sub.preview();
+                                let preview = sub.preview(turn);
                                 let is_active = matches!(
                                     stands,
                                     super::turn::SubagentStands::Working | super::turn::SubagentStands::Waiting
@@ -321,7 +310,7 @@ impl AgentSurface {
                                             row.tab_index(0)
                                                 .cursor_pointer()
                                                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                                                .focus(move |s| s.border_color(rgb(p.focus)))
+                                                .focus(style::button_focus(p))
                                         })
                                         .pl(px(4.))
                                         .pr(px(6.))
@@ -511,15 +500,15 @@ impl AgentSurface {
                             .when_some(folder, |col, path| {
                                 col.child(
                                     div()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(style::META))
+                                        .font(literal_font(p.mono))
+                                        .text_size(p.mono.px(style::META))
                                         .text_color(rgb(p.muted))
                                         .text_ellipsis()
                                         .child(path),
                                 )
                             }),
                     )
-                    .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
+                    .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, false, p, cx))),
             )
             .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
@@ -576,7 +565,7 @@ impl AgentSurface {
                             .font_weight(FontWeight::MEDIUM)
                             .border_1()
                             .border_color(transparent_black())
-                            .focus(move |s| s.border_color(rgb(p.focus)))
+                            .focus(style::button_focus(p))
                             .when(enabled, |b| b.cursor_pointer().hover(move |h| h.bg(rgb(p.elevated()))))
                             .text_color(rgb(reply_ink))
                             .child(icon("reply", reply_ink, 16.))

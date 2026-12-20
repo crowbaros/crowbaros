@@ -43,7 +43,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -484,20 +484,23 @@ historical behavior evidence, not a current Fedora workflow.
   foot; in another terminal it sees pictures.
 - Super+L, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
-  full height and a third of its width, above every window, a fullscreen one
-  included, and taking no room from any. The person drags the drawer's left
-  edge to make it wider or narrower, from 360 pixels to all but 120 of the
-  display, and Ctrl+Alt+Left and Ctrl+Alt+Right move the edge 48 pixels; a
-  double click on the edge goes back to a third. The drawer's pop-out
+  full height, above every window including a fullscreen one. It opens at
+  a third of the display width, with at least 340 logical pixels for the
+  composer or the whole display if narrower. Drag the left edge to resize.
+  Ctrl+Alt+Left and Ctrl+Alt+Right move it 48 pixels at a time.
+  The drawer normally leaves at least 120 pixels beside it. Its narrowest
+  width is 360 pixels or 5% of the display, whichever is greater, up to the
+  starting width on a small display. Double-click the edge to restore the
+  starting width. The drawer's pop-out
   control, or Ctrl+O, moves the surface into a window of its own, app ID
   `com.crowbaros.Agent`, which the compositor lays out with the person's
   other windows and takes for the Agent's surface; the popped-out header adds
   **Minimize** and **Maximize/Restore** controls beside **Dock** and **Close**,
-  with single-click drag and double-click maximize, and the same Dock control
-  moves it back. What the surface shows stays through the move, and the
-  surface does not move while the project form is open. The widest the
-  drawer goes is from its display as it is now, so a display that changed
-  its size keeps the drawer on it. The width,
+  with single-click drag and double-click maximize. Dock opens the drawer
+  on the window's current display. What the surface shows stays through
+  the move, and the surface does not move while the project form is open.
+  When the display size or scale changes, the drawer fits the new space
+  without changing the saved width. The width,
   as a part of the display's, and whether the surface is a window are kept
   with the person's other preferences, in `~/.config/crowbaros/drawer.json`,
   which Base's launcher service writes and reads for the shell
@@ -544,6 +547,12 @@ historical behavior evidence, not a current Fedora workflow.
   shows when no harness is configured. For an empty Model list, the drawer
   suggests sign-in or free hosted Models only when the selected instance
   offers that choice. Putting the drawer away stops nothing.
+  While a turn runs, the composer invites a follow-up. It says **Queue a
+  follow-up** if the harness cannot take a message during a turn or another
+  message is already waiting. The message can otherwise join the current
+  turn or wait for the next one. The Send button explains what needs
+  attention when it cannot send. A required access choice also holds back
+  **Send again** until a mode is selected.
   A transient history-read failure preserves the selected thread. If the next
   send finds that turn still working, the client reads its history again and
   rejoins its events; it never sends the message a second time. A delayed
@@ -558,27 +567,59 @@ historical behavior evidence, not a current Fedora workflow.
   collapsible ask panel directly above the composer instead of inline cards in
   the transcript (keeping the transcript uncluttered while one queued ask is
   frontmost; `Ask 1/N` shows when more than one ask is waiting):
-  - *Permission, Plan, and Share asks* show a collapsible header (with status
-    dot or Share icon, `Sending…` / `Paused` state and collapsed one-line
-    summary), the command/diff/plan or Share target copy,
-    and full-width clickable choice rows (`Alt+1`..`9` or bare `1`..`9` when
-    unfocused, Tab + Enter, while still exposing `answer:<request>:<answer>` and
-    `share-answer:<request>:<answer>` bounds in `controls`); the request's act
-    then says in its turn row what was answered, or that it was withdrawn, and
-    any resolved ask without an act row keeps a compact historical card in the
-    turn. A warning on a permission choice stays on that choice. Sending
-    and answered summaries use the first line of its label.
+  - *Permission, Plan, and Share asks* show a collapsible header with a
+    command, clock or Share icon, the command, diff, plan or Share target,
+    and the choices. No answer starts selected. In a tall drawer, a command
+    awaiting permission leaves a status in the conversation. A short drawer
+    places the choices side by side above the composer.
+    Opening a permission or Share request from Threads puts the keyboard
+    on its heading. Enter there folds or unfolds it. A request arriving
+    while you type leaves the keyboard in the message box.
+    Tab to a choice and press Enter, or use Alt+1 through Alt+9.
+    These shortcuts stay off while the keyboard is in **Threads**.
+    A number alone never grants or declines access. The choices must be
+    visible, and the request must still match what you saw.
+    Answering returns focus to the composer. A double-click or a click
+    started on another request cannot answer the next one.
+    When the same Agent or subagent asks
+    again for the same command in the same turn and folder, the heading
+    says **Allow the same command?**
+    The drawer exposes `pending-ask-toggle:<request>`,
+    `answer:<request>:<answer>` and `share-answer:<request>:<answer>`
+    bounds in `controls`. A permission warning appears on its choice.
+    In a short drawer or for a long warning, read it with the choice's
+    name in the scrollable request details. When the name itself is long,
+    the details pair the complete name with its keyboard shortcut.
+    When a harness offers **Always allow**
+    without further detail, the drawer explains that the Agent may act
+    again without asking. Sending and answered
+    summaries use the first line of its label. The turn records declined
+    and withdrawn requests separately from commands that ran. A resolved
+    request with no act row keeps a compact card in the turn.
   - *Structured `question` asks* (`kind == "question"` with `questions`) show a
     header with a counter for multiple questions (`1/2`) and **Decline to
     answer** when the request accepts `no`. The choices use
     radio buttons or checkboxes with optional monospace previews.
+    If a question arrives while you have a draft, quote or attachment,
+    the question appears above your draft. You can keep typing. Enter
+    moves focus to **Answer** without sending anything. Activate
+    **Answer** to set the draft aside and open the choices. A question
+    arriving at an empty composer opens right away.
     Alt+1 through Alt+9 pick options. Bare digits also work when the input
     lacks focus. Choosing a single option advances or submits after about
-    180 ms. Tab and Enter operate the choices and disclosure.
+    180 ms. Tab and Enter operate the choices and disclosure
+    (`pending-question-toggle:<request>`).
     Typing a custom answer takes precedence over the selected options.
     Clearing it restores those options. Enter advances or submits.
-    The drawer keeps the ordinary draft separate, leaves slash completion
-    closed and shows a read-only summary in the turn once answered.
+    The drawer keeps the ordinary draft separate and leaves slash completion
+    closed. After you answer, the turn shows a read-only summary. Answering
+    or stopping returns you to your draft. **Stop** stays clear of **Send**
+    as the controls change.
+  When a request is folded, Alt+1 through Alt+9 open it for review.
+  Press a shortcut again with the choices visible to answer.
+  A scroll bar beside a long request shows how much is left to read.
+  Scroll there or Tab to **Request details** and use the arrow keys,
+  Page Up, Page Down, Home or End. These keys leave the choices alone.
   A request that waits is kept with no time limit, as long as
   Lever says it does, after its turn ended too: the drawer redraws it when
   summoned again and after the shell restarts, from `resume`. Stop shows
@@ -616,8 +657,7 @@ historical behavior evidence, not a current Fedora workflow.
   input tool (`click`, `type`, `key`, etc.) without an active Share, a Share ask
   docks in the panel above the composer (**Share once** / **Allow in thread** / **Not now**,
   or **Use this turn** / **Allow use** / **Not now** for window/display use, also
-  keyboard-accessible with Tab/Enter and `Alt+1/2/3`, plus bare `1/2/3` when
-  unfocused); the shell grants to Fulcrum
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). The shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). An allowance given
   on a card Lever answers holds, even when the act it let through failed; a
@@ -636,6 +676,15 @@ historical behavior evidence, not a current Fedora workflow.
   (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
   and taking precedence over `Working` while yielding to `Waiting` and `Using`),
   also highlighting briefly on each single take.
+- In a new thread, **Browse commands** starts a slash command in an
+  empty message box. Escape removes the shortcut's slash if you haven't
+  typed anything. **Choose a model** opens search. **Choose a permission
+  mode** puts the keyboard on the current mode. If none is set and
+  **Ask first** is available, it gets focus without being selected.
+  The same controls below the message open the picker in the same places.
+  Opening or closing it keeps your draft and does not change access.
+  **Share clipboard** and **Share a window or display** open the same
+  menus as the buttons below the message.
 - The person drives a thread from the drawer's message box, with slash
   commands. A `/` that begins the message lists them above the box, narrowed
   as the person
@@ -667,7 +716,11 @@ historical behavior evidence, not a current Fedora workflow.
     underlines; drawer slash commands skip Markdown styling.
 - A command that needs a choice lists the choices in the same place: `/mode`
   lists the selected harness's modes and describes the commands, writes
-  and requests each allows. Switching harnesses clears an incompatible pick.
+  and requests each allows. The mode control and the Model picker explain
+  the active mode. The harness applies its rules. In **Ask first**, a
+  command or edit that a rule already allows can proceed without a prompt.
+  **Plan** alone gives no guarantee that files stay unchanged.
+  Switching harnesses clears an incompatible pick.
   Choose access before continuing a terminal Codex thread or moving between
   harnesses whose restrictions Lever cannot compare. Use `/default-mode` to choose
   how new threads start, `/effort` to choose effort and `/model` to pick a
@@ -710,8 +763,9 @@ historical behavior evidence, not a current Fedora workflow.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
   `@` button inserts quoted file paths. The paperclip attaches file
-  contents. A path alone leaves it to the harness to request or read the
-  file under the thread's access rules.
+  contents. Tab to either button and press Enter or Space to choose
+  files. Canceling returns to the draft. A path alone leaves it to the
+  harness to request or read the file under the thread's access rules.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
   and reset times for the instance. `/compact` summarizes the context while
@@ -828,13 +882,20 @@ historical behavior evidence, not a current Fedora workflow.
   Lever's `models` says (`steering`): it shows in the turn's answer where the
   harness took it, as the person's message does, set to the right, and stays
   there when the thread is read again. Where the harness cannot take one, or
-  did not take this one, it waits under the turn, faded, with **Take back**
-  (`unqueue`), and goes as its own turn when the turns before it end. A Stop
-  drops what waits, which then shows as not sent.
+  did not take this one, it waits under the turn, faded, and goes as its
+  own turn when the turns before it end. **Take back** (`unqueue`) removes
+  a waiting message while connected and returns the keyboard to the
+  message box. Anything you were typing stays there. The box says
+  **Queue a follow-up** when a message will queue, including while an
+  earlier message still waits. Otherwise it says **Write a follow-up**.
+  Stop drops what waits, which then shows as not sent. If delivery is
+  uncertain, Lever says so and never resends the message on its own.
 - **Side** opens a read-only question alongside a conversation, with
   or without a project. The original turn keeps running. Choose **Side**
-  above the conversation, type `/side` or `/btw`, or select a passage and
-  choose **Ask in Side**. Words after a shortcut become the question.
+  above the conversation. The button says **Ask in Side** when there’s
+  room and shows two speech bubbles when space is tight. You can also
+  type `/side` or `/btw`, or select a passage and choose **Ask in Side**. Words
+  after a shortcut become the question.
   A selection appears as a quote. Check the draft and press Enter to
   send. The parent keeps its own draft, reading position and focus.
 - Side uses the parent’s folder, harness, Model and effort. The drawer
@@ -884,8 +945,9 @@ historical behavior evidence, not a current Fedora workflow.
   code with no grammar, over 64 KiB, or with a line over 2000 bytes shows
   plain. Its copy control puts the code on the clipboard exactly as written,
   with no line added at its end, so it can be pasted into a terminal and
-  read before it runs. Its wrap control lets long lines run, to be scrolled
-  sideways, or wraps them again. Tab to either control and press Enter
+  read before it runs. **Wrap long lines** is highlighted while wrapping
+  is on. Turn it off to scroll sideways. Clicking either control leaves a
+  focused draft ready for typing or pasting. Tab to either control and press Enter
   to use it without sending a draft. A path in a sentence stays on one line
   where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
   the right. Each turn renders as a permanently interleaved chronological timeline of
@@ -902,7 +964,36 @@ historical behavior evidence, not a current Fedora workflow.
   one-line row (`Context compacted`, `Compacting…`, `Compaction failed`, or `Compaction
   cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
   A turn's `turn.changes` file link stays visible after the answer without opening a burst.
-  While a turn works, a collapsible active-turn footer (`Working for <elapsed>`, `working-footer:<turn>`) sits at the bottom below settled prose, collapsed earlier bursts, and inline agent rows. Inside it, live status rows for in-progress compaction (`Compacting…` / `Compacting for <elapsed>`), live reasoning (`thought:<id>`), and the current edit or tool (`act:<id>`) animate with a muted-to-foreground left-to-right shimmer wave that ticks only while a live row is visible in an open, connected drawer and falls back to steady text under reduced motion. Clicking the live reasoning row expands the streaming trace in real time; clicking a live command row expands an auto-scrolling stdout/stderr tail that stays pinned to the bottom edge until the person scrolls up and offers **Jump to live** (`tail-live:<key>`) to re-pin. Share reads show only `ShareAudit` metadata in live and settled details.
+  The first send shows **Sending message…** until the turn arrives.
+  Below the message, **Working** gives way to **Replying** as the answer
+  streams in. After ten seconds with no activity from the Agent, the status
+  says **Waiting for first response**. The elapsed time covers the whole turn.
+  If you scroll up, the drawer keeps the passage in view as the answer
+  grows, including when you hide the drawer and come back. Choose **Jump to
+  live reply** to follow new text or **Jump to latest** after the reply ends.
+  Tab to the button and press Enter or Space to return to the message box
+  without sending the draft.
+  A command can reach the drawer before its permission request. In
+  **Ask first**, the drawer shows **Command** until it can confirm that
+  the command was allowed. A command request in any mode shows
+  **Allow this command?** and the choices. **Allow once** has a heavier label. No choice is
+  preselected. If you were typing, the message box keeps the keyboard.
+  A tall drawer shows **Waiting for permission** under the message.
+  The command appears with its choices. Other commands and any extra
+  details stay in the conversation.
+  If the card is folded or there is other live work to show, the status
+  reads **Waiting for you**. The drawer shows when it sends the decision.
+  In a tall drawer, **Review** (`review-request`) beside the waiting status
+  unfolds the request and puts the keyboard on its heading. It leaves the
+  draft and every choice untouched.
+  When there are live details, press the status (`working-footer:<turn>`)
+  to fold or reopen them. A folded row names the current action. Compaction,
+  reasoning and tool rows shimmer only while visible and connected, and stay
+  steady under reduced motion. Open a reasoning row (`thought:<id>`) to
+  follow the trace or a command (`act:<id>`) to follow its output. Scroll up
+  to read earlier lines or Tab to **Command details** and use the arrows,
+  Page Up, Page Down, Home or End. Choose **Jump to live** (`tail-live:<key>`)
+  or press End to follow again. Share reads show only `ShareAudit` metadata.
   A completed `generate_image` act stays visible between work bursts. The
   preview names the Model and Provider or Harness and gives the original
   dimensions and format. Choose **Open in Viewer** on the preview or
@@ -979,8 +1070,10 @@ historical behavior evidence, not a current Fedora workflow.
   change. If neither turn has an answer, the draft asks the reviewer to
   check the assignment. The person can add
   text quotes and choose what to send. **Clear** removes an unedited
-  suggestion, even after reading more of the answer. If another message
-  reaches the reviewer first, the draft stays ready to retry. An accepted
+  suggestion, even after reading more of the answer. A restart keeps the
+  draft tied to its assignment. If the reviewer has a different assignment
+  when the person returns, the draft stays visible and cannot be sent to it.
+  If another message reaches the reviewer first, the draft stays ready to retry. An accepted
   [recheck](../../lever/README.md#recheck) gets its own turn and leaves
   both the original answer and the return to the parent intact. A message sent to a Model
   cannot be recalled.
@@ -1014,7 +1107,23 @@ historical behavior evidence, not a current Fedora workflow.
   once the last working thread ends with the drawer put away, until the drawer
   is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
-  surface (`crowbaros-mark`) at the top right. Whenever the mark is `Using`,
+  surface (`crowbaros-mark`) at the top right. Click **Waiting** to review a
+  request or **Working** to visit a running thread. When a turn ends
+  with the drawer put away, click **Done**, **Failed**, **Stopped** or
+  **Review** (an interrupted turn) to open that thread. **Results** lists
+  the threads that finished while the drawer was away, with the outcome
+  beside each project. Older unread threads stay in Threads.
+  Opening the chooser or a project leaves the thread behind it unread.
+  Only the thread you bring into view is marked read.
+  A closed drawer opens on the display where you clicked. With several
+  matches, choose one by project and thread. A result that changes while
+  you choose keeps its place and cannot be opened as a different turn.
+  Escape dismisses the chooser and preserves the draft. If you left
+  a draft or another thread to visit the work, **Back** (Alt+Left)
+  returns you to it. Opening a request leaves the decision to you.
+  When Fulcrum has its own question
+  waiting, **Waiting** brings up the Agent's surface for that question.
+  Whenever the mark is `Using`,
   `Working`, or `Waiting`, a compact **Stop** control sits beside the mark in
   both the bar and the fullscreen overlay. Clicking **Stop** (or pressing
   `Super+Escape`, which Fulcrum forwards as `stop_agent`) immediately stops the
@@ -1024,7 +1133,9 @@ historical behavior evidence, not a current Fedora workflow.
   before dispatching so the thread continues without re-sharing. If that
   resume fails, or a Stop comes while a message still waits to be sent, the
   message is not sent, it stays in the message box with the shares picked for
-  it, and the drawer says so.
+  it, and the drawer says so. **Stopping** stays beside **Stop** while
+  Lever interrupts the turns. You can press **Stop** again. New activity
+  and questions from Fulcrum still appear.
   The drawer never comes up on its own, not even for a request.
 - **YOLO mode and a thread's root allowance.**
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
@@ -1122,7 +1233,7 @@ historical behavior evidence, not a current Fedora workflow.
   `project-source:clone` opens `project-clone-remote` and
   `project-clone-destination`. The steps offer `project-clone-review`,
   `project-clone-edit`, `project-clone-confirm`, `project-clone-cancel`,
-  `project-clone-error` and `project-clone-open`. Control IDs carry no
+  `project-clone-status`, `project-clone-error` and `project-clone-open`. Control IDs carry no
   remote or other input from the form.
   When there are saved projects, `projects` holds their IDs, names, primary
   paths, any additional folders, pins, custom icons and any saved starting
@@ -1131,16 +1242,25 @@ historical behavior evidence, not a current Fedora workflow.
   out, but for a thread in the list beside the thread.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
-- **Threads**, `/threads` or `Ctrl+L` brings up the thread list. Each saved
+- **Threads**, `/threads` or `Ctrl+L` brings up the thread list. When the
+  list takes the place of a thread or draft, the back arrow beside
+  **Threads** or `Alt+Left` returns to it. Back keeps incoming replies
+  in view when the same conversation is still open and up to date.
+  If Lever needs to reopen a saved thread, the heading shows its title
+  while the history loads. Each saved
   project groups its drafts and threads under a folded heading. **No project**
   starts open and includes work outside home that Lever has left unrelated
   to a project. A folded heading shows urgent activity and identifies the
   current thread. At 760 pixels the list stays beside the thread. An open
   review gives that space to its parent until all three columns fit.
   An expanded heading shows drafts and the five most recently active threads.
-  The selection, waiting work and threads with a draft stay visible even when
-  older. **Show more** reveals five more threads at a time. Filter by project,
-  title or folder to see matches across all pages, including folded projects.
+  Older threads stay visible when selected, waiting, working, queued or
+  holding a draft. **Show more** reveals up to five more threads at a time.
+  The list scrolls to fit the new rows and puts the keyboard on the first one.
+  Click a failed or unread count to open the thread, or choose one when
+  several match. The count stays available when a matching thread is
+  behind **Show more**.
+  Filter by project, title or folder to see matches across all pages, including folded projects.
   Clearing the filter restores the folds and pages.
 - Open **…** beside a project name, right-click the name or press Menu or
   `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
@@ -1159,20 +1279,51 @@ historical behavior evidence, not a current Fedora workflow.
   every project. Press **All projects** to return to the full list. The
   drawer remembers the focused project, order, expanded headings, selected
   work, keyboard row and reading positions across restarts.
-- Each row shows the title and a state or age. **Draft** means unsent
-  work. **Queued** means a message has been sent and is waiting for a
-  turn. Press the chevron or use Right on a row for the full title,
-  harness, Model, effort, folder, waits and attached work. Left closes
-  the details. Press the square beside an active row to stop that work
-  without opening it. Up and Down reach both controls. Enter activates them.
-- The counts above the list include requests and work outside the filter,
-  below the visible rows and in attached threads. **Stop all** stops work
-  across threads. Press a project's waiting count to visit requests there,
-  or press the count above the list or `Ctrl+Shift+L` for all projects.
-  One request opens directly. For several, click a request or use Up,
-  Down and Enter. The chooser numbers requests from the same thread
+- Each row shows the title and a state or age. When titles match within
+  a project, the drawer numbers them in start order. Hover or open the
+  details for the start time, or the thread ID if the times match or
+  are missing. **Draft** means unsent work. **Queued** means a message
+  has been sent and is waiting for a turn. If a follow-up is queued
+  while a thread is working or waiting for you, the row keeps its live
+  state and shows **Queued** in the details. Press the chevron or use
+  Right on a row for the full title, harness, Model, effort, folder,
+  waits and attached work. Left closes the details. Press the square
+  beside an active row to stop that work without opening it. Up and
+  Down reach both controls. Enter activates them.
+- The list counts waiting requests and threads that are working, queued
+  or stopping. If you stop work at a request, its choices and shortcuts
+  close immediately. The thread says **Stopping** until Lever reports
+  the outcome or new work arrives. You can keep writing your draft
+  while you wait. If Stop fails while the question is still open,
+  its choices and your unfinished answer return.
+  Counts include work outside the filter, below the visible rows and in
+  attached threads. Press a count to open the matching work. New counts
+  can appear above **Lever Settings** while you point at a row so that
+  the row stays under the pointer. Open the list again to see all the
+  counts together under the filter.
+  One thread or request opens directly. For several, click a row
+  or use Up, Down and Enter. A thread that stops working or leaves the
+  queue stays in place in the chooser and cannot be selected by mistake.
+  When the last thread finishes while you browse, the counts give you a shortcut
+  to unread replies and failures from that work. Stopped or interrupted
+  turns count as updates. The row keeps **Stopped** or **Interrupted**
+  after you read the thread. If you start a follow-up, the row says
+  **Draft** and the outcome moves into its details. Leave the list and
+  those results stay on their threads and projects.
+  **Stop all** stops work and clears queued messages in every thread,
+  including those outside the filter. It stays available when all work
+  is queued. Press a project's waiting count to visit requests there,
+  or press `Ctrl+Shift+L` for all projects.
+  A folded project's working and queued counts open just that project's
+  matching threads. Tab moves through the counts and **Stop all** in
+  the order they appear. If work ends while a Stop button has the
+  keyboard, it stays in place, disabled, until focus moves. Tab can
+  also reach **Lever Settings** at the foot of the list. Press Enter or
+  Space to open it and keep your draft.
+  The chooser numbers requests from the same thread
   so you can tell matching titles apart. A request withdrawn while
   the chooser is open stays in its place as **No longer waiting**.
+  It leaves the count and Enter on that row does nothing.
   Escape closes the chooser. **Back** or `Alt+Left` returns
   from a request to the draft or passage you left. If the drawer reopened
   on the list after a restart, Back returns to your place in the list.
@@ -1200,15 +1351,18 @@ historical behavior evidence, not a current Fedora workflow.
   reply. You can fork while the Agent works on a later turn. Before the
   first reply finishes, there is no reply to fork from. To start at an
   earlier reply, a question or a follow-up, open **…** on that message or
-  right-click it and choose **Branch from here**. Person messages and steered
-  follow-ups also show a quiet right-aligned timestamp underneath, with hover
-  actions (and matching **…** menu items for keyboard use) for **Edit in fork**,
+  right-click it and choose **Branch from here**. Under a completed reply,
+  **Copy reply** copies its text with Markdown. For a reply that has only
+  partly loaded, **Copy visible reply** copies the loaded text. The **…**
+  menu also offers **Copy link** for the reply. Person messages and steered
+  follow-ups have an **…** menu beside the time under the message.
+  The menu and hover actions offer **Edit in fork**,
   **Copy message**, and **Copy link**. **Edit in fork** starts a new draft in
   the same project prefilled with turn 1's text, or forks immediately before a
   later turn or follow-up and prefills the fork's composer while leaving the
   source thread intact (fetching full text via `read-text` first when Lever
   truncated a long message). **Copy link** copies a deep link
-  (`crowbar-thread://t-<id>#turn-<N>` or `#turn-<N>-steer-<K>`). An attached
+  (`crowbar-thread://t-<id>#turn-<N>`, `#turn-<N>-reply`, or `#turn-<N>-steer-<K>`). An attached
   Side offers neither fork nor edit until it is made independent, and its Fork
   reads **Make independent first**. A thread whose project Lever cannot decide
   reads **Choose project first**, an archived thread reads **Restore first**,
@@ -1243,8 +1397,16 @@ historical behavior evidence, not a current Fedora workflow.
   Choices you leave to the project follow its current preferences. Resetting
   a project preference lets the draft use Lever Settings for that choice.
   If a choice is unavailable, choose another or return when it is available.
+- Unsent follow-ups stay with their own threads across restarts. The
+  shell saves their text, quotes and attachments in the same private
+  record as new drafts. Reopening a thread sends nothing and restores
+  no live permission. Clear the text and remove the staged items to
+  discard a follow-up.
 - If the connection breaks on the first send, the drawer checks with
   Lever. Until the check finishes, that draft keeps its destination.
+  If the result is uncertain, **Check delivery** asks Lever again
+  without resending the message. Send stays unavailable until Lever
+  confirms what happened.
   You can still edit it or start a separate draft in another project.
   A saved message opens in its thread if you stayed on that draft.
   Text and attachments you added while waiting remain there for your
@@ -1261,8 +1423,10 @@ historical behavior evidence, not a current Fedora workflow.
   live auto-scrolling terminal output tails for waiting commands (pausing when
   scrolled up, with **Jump to live**), schedules with live remaining countdowns
   and held or came status for durable Lever waits, and a scrollable per-wait
-  list when several waits are active together. **Stop** is scoped to the entry:
-  when one wait is active, **Stop** sits inline beside **Details** and ends
+  list when several waits are active together. A new request folds these
+  details to leave room for the decision. Open **Details** to return to
+  the log at the same line and fold the request without answering it.
+  When one wait is active, **Stop** sits inline beside **Details** and ends
   that durable Lever wait (`end-wait:<id>`), stops the explicitly named
   delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
   (`stop-wait-turn`) for an in-turn harness command that cannot be cancelled
@@ -1273,18 +1437,28 @@ historical behavior evidence, not a current Fedora workflow.
   wait when it connects, and follows each change. A turn a wait started shows
   what came, with a clock, where the person's message would be, and offers no
   **Send again**.
-- A thread's newest turn that failed offers **Send again**, which sends its
-  message as the thread's next, as long as a message can be sent and the
-  message box is empty. While Lever cannot be reached, a working turn shows
-  as paused and a waiting request's answers cannot be picked.
+- A failed turn gives a short explanation. **Show technical details**
+  reveals the original diagnostic when the drawer summarized it. If the
+  latest turn was your message, **Send again** sends it as the next turn
+  with the same delegate. This requires an idle thread ready to send with
+  no draft, attachments, pending answers or staged choices. **Choose model**
+  opens the picker when the choice is available and applies to the retry.
+  While Lever cannot be reached, work pauses on screen and a waiting
+  request's answers cannot be picked.
 - **Add project** or `Ctrl+P` opens the list of saved projects even
-  before the first thread or the choice of a harness. The drawer watches
+  before the first thread or the choice of a harness. In a narrow draft
+  with a project selected, look for the folder with a plus sign on the
+  right of the project name. The drawer watches
   Lever’s project list on each connection. Each entry shows its name and
   primary path so two projects named alike can be told apart. Open an
   entry to see its folders or choose **Add folder** to include another
   existing folder. The project stays in the list when it has no threads.
   In a thread with a project, press the project name or `Ctrl+Shift+P`
-  to open that project's menu.
+  to open that project's menu. Escape returns to the thread. If you
+  opened the project from the project list, Escape returns to that list.
+  You can also search the launcher by project name or folder. Choosing a
+  project there opens a closed drawer on the launcher's display and
+  leaves the current draft in its own folder.
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and
@@ -1307,8 +1481,9 @@ historical behavior evidence, not a current Fedora workflow.
   [launcher service](../../base/launcher/README.md#cloning-a-repository)
   to run the [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)
   as the person. The checkout is private.
-  **Cancel clone** or Escape stops Git. A cancellation or failure keeps
-  the fields for another attempt. On success the drawer opens the saved
+  **Cancel clone** or Escape asks Git to stop. The form confirms
+  cancellation or shows the problem and keeps the fields for another
+  attempt. On success the drawer opens the saved
   project at its primary folder. If Git finished before cancellation,
   the folder stays on disk and **Open project** is optional. If Lever
   could not open the checkout, **Open project** or Enter retries that
@@ -1321,7 +1496,12 @@ historical behavior evidence, not a current Fedora workflow.
   that name. Press it even on a folded heading to type straight into a
   draft in the project's primary folder. Pressing the name folds or
   unfolds the path, drafts and threads. Open the path to inspect the project.
-  `Ctrl+L` focuses the first row. Up and Down move between controls,
+  `Ctrl+L` focuses the first row or the filter when no rows match.
+  With **Threads** beside the conversation, `Alt+Left` returns the keyboard
+  to the message box or passage you left. A request's **Back** takes
+  precedence. If the window gets too narrow for both panes, a search or
+  rename stays open in **Threads**. Otherwise the conversation keeps your
+  place. Up and Down move between controls,
   Left and Right fold and unfold, and Enter activates the focused control.
   `Ctrl+Shift+N` starts in the project of the focused row or the thread
   in front. With no such project it opens a destination picker.
@@ -1339,20 +1519,26 @@ historical behavior evidence, not a current Fedora workflow.
   message, review them before sending again.
 - Press the destination in the draft header or use `Ctrl+Shift+P` to
   find a project by name or path, or choose **No project**. The draft
-  keeps its text and attachments. The header counts threads working in
-  the same folder. Opening a project draft starts no harness. Asking
+  keeps its text and attachments. Beside the destination, the drawer counts
+  waiting requests in that folder. If none are waiting, it shows working
+  threads, then queued threads. Press the count to visit that work. Hover
+  for the folder and any other counts. **Back** returns from a request
+  to the draft. Opening a project draft starts no harness. Asking
   for choices or sending checks the Models, modes and effort levels for
   that folder. Changing the destination cancels the old lookup and
   checks the choices again. Picking a replacement Model on the same
-  harness keeps the access mode you chose. If the folder or a choice is
-  unavailable, the draft stays open. Correct the choice, select another
-  destination or try sending again. If the folder picker is still
-  waiting for a listing, let it finish and send again.
+  harness keeps the access mode you chose. If the project or its folder
+  changes, choose the destination again before sending. If the folder
+  is temporarily unavailable, restore it and press Enter to check it
+  and send. The draft stays open while you fix a choice or pick another
+  destination. If the folder picker is still waiting for a listing, let
+  it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.
-- In an idle thread, choose **Move…** or press `Ctrl+Shift+M`. Search for a
+- In an idle thread, choose **Move thread** or press `Ctrl+Shift+M`. A thread with
+  no project can also open destinations with `Ctrl+Shift+P`. Search for a
   project or choose **No project** to work at home. Read the old and new
   paths and who can find the history. Page Up and Page Down scroll the
   review. The destination’s instructions and access limits apply on the
@@ -1527,8 +1713,10 @@ decide where the quote goes.
 
 Add an optional comment. **Stage** (Enter) saves the quote at that
 destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings
-it up in the drawer. Check the destination and wording there, then
-choose **Send**. Other drafts stay where you left them.
+it up in the drawer. If the drawer is closed, Ctrl+Enter and **Open**
+on the staging confirmation bring it up on the display where you staged
+the quote. Check the destination and wording there, then choose **Send**.
+Other drafts stay where you left them.
 
 In a thread, click its project or press Ctrl+Shift+P to open its folder
 actions. Ask the Agent to open a folder or move a window. Sharing what

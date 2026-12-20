@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, NewStagedQuote, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, Submission,
-    UnsentThreadDraft,
+    AgentEffect, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, StagedDocument, StagedImage, StagedQuote,
+    Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -15,12 +15,6 @@ use crate::agent::types::{
 };
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
-
-#[derive(Debug)]
-pub(super) struct RecheckDraft {
-    pub(super) task: String,
-    pub(super) original: String,
-}
 
 #[derive(Debug)]
 pub(super) struct Composer {
@@ -583,9 +577,6 @@ impl Composer {
 
     pub(super) fn put_away_blank(&mut self, state: &AgentState) {
         if state.in_side() {
-            if let Some(thread) = state.thread() {
-                self.keep_followup(thread);
-            }
             return;
         }
         if let Some(id) = &self.active_unsent
@@ -834,9 +825,6 @@ impl Composer {
         let input = open.then_some(self.current_draft.as_str());
         let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
         self.finish_sent_unsent(&owner, thread);
-        if sent.key.is_some() {
-            self.keep_followup(thread);
-        }
         next
     }
 
@@ -872,36 +860,6 @@ impl Composer {
         if let Some(entry) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
             Self::save_picks(entry, state);
         }
-    }
-
-    pub(super) fn draft_thread_ids(&self) -> HashSet<String> {
-        let mut out = HashSet::new();
-        for (key, text) in &self.drafts {
-            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && has_meaningful_draft_text(text) {
-                out.insert(key.clone());
-            }
-        }
-        for (key, quotes) in &self.quotes {
-            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !quotes.is_empty() {
-                out.insert(key.clone());
-            }
-        }
-        for (key, images) in &self.attached_images {
-            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !images.is_empty() {
-                out.insert(key.clone());
-            }
-        }
-        for (key, docs) in &self.attached_documents {
-            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !docs.is_empty() {
-                out.insert(key.clone());
-            }
-        }
-        for key in self.delegates.keys() {
-            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) {
-                out.insert(key.clone());
-            }
-        }
-        out
     }
 
     pub(super) fn has_current_content(&self, state: &AgentState) -> bool {

@@ -381,7 +381,9 @@ fn full_state() -> AgentState {
         free_hosted_models: true,
         models_chosen: true,
         no_harness: true,
-        sending: true,
+        sending: Outgoing {
+            message: Some("not exposed".into()),
+        },
         model: text("m-1"),
         missing_model: text("m-gone"),
         thread: text("t-1"),
@@ -498,7 +500,6 @@ fn full_view() -> AgentViewSnapshot {
         mark_overlay_output: text("DP-2"),
         mark_stop: Some(bounds("mark-stop")),
         mark_yolo: Some(bounds("mark-yolo")),
-        bar_width: 2560.0,
         list: Some(ListSnapshot {
             kind: "models".into(),
             items: vec!["m-1".into(), "m-2".into()],

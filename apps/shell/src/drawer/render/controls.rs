@@ -1,6 +1,83 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
+const LOG_LINE: f32 = 17.;
+const LOG_INSET: f32 = 6.;
+
+pub(super) fn log_size(column: f32, viewport: Pixels) -> Size<Pixels> {
+    let lines = ((f32::from(viewport) - 240.) / 60.).floor().clamp(4., 10.);
+    size(px(column), px(lines * LOG_LINE))
+}
+
+pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_bottom: bool) -> impl IntoElement {
+    const FADE: f32 = 12.;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let hidden = scroll.max_offset().y;
+            let offset = scroll.offset().y;
+            let Some((top, height)) = quotes::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
+            else {
+                return;
+            };
+            if fade_bottom && hidden + offset > px(1.) {
+                let fade = Bounds::new(
+                    point(bounds.left(), bounds.bottom() - px(FADE)),
+                    size(bounds.size.width, px(FADE)),
+                );
+                window.paint_quad(fill(
+                    fade,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(background << 8), 0.),
+                        linear_color_stop(rgb(background), 1.),
+                    ),
+                ));
+            }
+            let thumb = Bounds::new(
+                point(bounds.right() - px(8.), bounds.top() + px(top)),
+                size(px(4.), px(height)),
+            );
+            window.paint_quad(fill(thumb, rgb(style::mix(background, p.text, 0.45))).corner_radii(px(2.)));
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+pub(super) fn scroll_panel(body: Stateful<Div>, scroll: ScrollHandle, line: Pixels, p: Palette) -> Div {
+    let keys = scroll.clone();
+    let content = body.track_scroll(&scroll).min_h_0().rounded(px(style::RADIUS_S)).when(
+        scroll.max_offset().y > px(1.),
+        |body| {
+            body.tab_index(0)
+                .focus(move |s| {
+                    s.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
+                            .spread_radius(px(1.))
+                            .inset(),
+                    ])
+                })
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers == Modifiers::default()
+                        && super::super::reading::scroll_by_key(&keys, &event.keystroke.key, line)
+                    {
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                })
+        },
+    );
+    div()
+        .relative()
+        .w_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(content)
+        .child(overflow(scroll, style::block_fill(p), p, true))
+}
+
 /// Background, border, and text colors for a drawer button across its default,
 /// keyboard-focused, and hovered states. Primary buttons keep their accent fill
 /// under focus and hover so `on_accent` text never loses contrast against a
@@ -23,7 +100,7 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
             border: Some(p.accent),
             text: p.on_accent,
             focus_bg: Some(p.accent),
-            focus_border: p.text,
+            focus_border: style::primary_focus(p),
             hover_bg: None,
             hover_opacity: Some(0.9),
         }
@@ -67,6 +144,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             }
         }
         ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
+        ThreadAction::CheckDelivery(_) => "check-delivery".into(),
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),
@@ -77,9 +155,10 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
         ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::List => "threads".into(),
-        ThreadAction::Open(thread) => format!("thread:{thread}"),
+        ThreadAction::Open(thread) | ThreadAction::VisitActivity(thread) => format!("thread:{thread}"),
         ThreadAction::OpenRequest(link) => thread_list::request_control(link),
-        ThreadAction::BackFromRequest => "request-back".into(),
+        ThreadAction::BackFromVisit => "request-back".into(),
+        ThreadAction::BackFromList => "list-back".into(),
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),
@@ -313,6 +392,234 @@ impl AgentSurface {
         .inset_0()
     }
 
+    pub(super) fn start_actions(
+        &self,
+        controller: &AgentRenderSnapshot,
+        short: bool,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Div) {
+        use crowbar_ui::Icon;
+        let state = &controller.state;
+        let row = |id: &'static str, glyph: Svg, label: &'static str, live: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .relative()
+                .flex_none()
+                .min_h(px(if short { 24. } else { 32. }))
+                .px(px(8.))
+                .border_1()
+                .border_color(transparent_black())
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(p.interface.px(style::UI))
+                .text_color(rgb(if live { p.text } else { p.muted }))
+                .when(live, |d| {
+                    d.focus(style::button_focus(p))
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                })
+                .child(glyph.flex_none())
+                .child(div().flex_1().min_w_0().child(label))
+                .child(self.thread_control(id.to_string()))
+        };
+        let shortcut = |id,
+                        glyph,
+                        label: &'static str,
+                        key: &'static str,
+                        live: bool,
+                        activate: fn(&mut Self, &mut Window, &mut Context<Self>),
+                        cx: &mut Context<Self>| {
+            row(id, p.icon(glyph, p.muted, 14.), label, live)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_disabled(!live)
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .bg(rgb(style::block_fill(p)))
+                        .font(literal_font(p.mono))
+                        .text_size(p.mono.px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(key),
+                )
+                .when(live, |b| {
+                    b.tab_index(0)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, w, cx| activate(this, w, cx)))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && event.keystroke.modifiers == Modifiers::default()
+                            {
+                                cx.stop_propagation();
+                                if !event.is_held {
+                                    activate(this, w, cx);
+                                }
+                            }
+                        }))
+                })
+        };
+        let blank = controller.draft.is_empty();
+        let commands = shortcut(
+            "empty-commands",
+            Icon::Terminal,
+            "Browse commands",
+            "/",
+            blank,
+            |this, w, cx| {
+                if this.input.read(cx).text().is_empty() {
+                    this.dispatch_intent(AgentIntent::BrowseCommands, w, cx);
+                }
+            },
+            cx,
+        )
+        .when(!blank, |b| {
+            b.tooltip(move |_, cx| {
+                cx.new(|_| style::Tip::new("Commands start in a blank message", p))
+                    .into()
+            })
+        });
+        let model = shortcut(
+            "empty-model",
+            Icon::List,
+            "Choose a model",
+            "/model",
+            true,
+            Self::toggle_picker,
+            cx,
+        );
+        let mode = shortcut(
+            "empty-mode",
+            Icon::Lock,
+            "Choose a permission mode",
+            "/mode",
+            true,
+            Self::toggle_mode_picker,
+            cx,
+        )
+        .tooltip(move |_, cx| {
+            cx.new(|_| style::Tip::new("Choose when the Agent asks permission", p))
+                .into()
+        });
+        let group = || div().flex().flex_col().gap(px(if short { 2. } else { 4. }));
+        let commands = group()
+            .child(commands.when(blank, |b| self.reveal_thread_button(b, window, cx)))
+            .child(self.reveal_thread_button(model, window, cx))
+            .child(self.reveal_thread_button(mode, window, cx));
+        let mut share = |id, name, label, menu, cx: &mut Context<Self>| {
+            let live = state.can_share();
+            let button = row(id, icon(name, p.muted, 14.), label, live)
+                .child(disclosure_icon(controller.share_menu == Some(menu), p.muted));
+            Self::share_trigger(button, label, menu, controller.share_menu, live, cx)
+                .when(live, |b| self.reveal_thread_button(b, window, cx))
+        };
+        let sharing = group()
+            .child(share(
+                "empty-hint-clipboard",
+                "clipboard",
+                "Share clipboard",
+                ShareMenuKind::Clipboard,
+                cx,
+            ))
+            .child(share(
+                "empty-hint-window",
+                "display",
+                "Share a window or display",
+                ShareMenuKind::Visual,
+                cx,
+            ));
+        (commands, sharing)
+    }
+
+    pub(super) fn newest_button(
+        &self,
+        live: bool,
+        composing: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let label = if live { "Jump to live reply" } else { "Jump to latest" };
+        let ink = if live { p.focus } else { p.text };
+        div()
+            .id("agent-newest")
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .block_mouse_except_scroll()
+            .relative()
+            .h(px(style::CONTROL))
+            .pl(px(8.))
+            .pr(px(12.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .focus(style::button_focus(p))
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .shadow_md()
+            .cursor_pointer()
+            .text_size(px(style::SMALL))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(ink))
+            .child(icon("chevron-down", ink, 14.))
+            .child(label)
+            .child(tracked(&self.frame, "newest".into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .map(|button| activate_button(button, move |this, w, cx| this.jump_to_latest(composing, w, cx), cx))
+    }
+
+    pub(super) fn composer_link(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        label: &'static str,
+        action: ThreadAction,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .relative()
+            .tab_index(0)
+            .h(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(6.))
+            .gap(px(4.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(style::RADIUS_S))
+            .focus(style::button_focus(p))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .child(icon(glyph, p.muted, 12.))
+            .child(label)
+            .child(tracked(&self.frame, id.into(), false))
+            .map(|button| {
+                activate_button(
+                    button,
+                    move |this, w, cx| {
+                        this.focus_composer(w, cx);
+                        this.action(action.clone(), w, cx);
+                    },
+                    cx,
+                )
+            })
+    }
+
     pub(super) fn button(
         &self,
         id: impl Into<ElementId>,
@@ -388,13 +695,13 @@ impl AgentSurface {
             colors,
             strong,
         } = spec;
-        let click = action.clone();
         let control = control_id(&action);
         let in_thread = !matches!(&action, ThreadAction::ForkFolder(choice)
             if *choice != crate::agent::controller::FolderAction::Show)
             && !matches!(
                 action,
                 ThreadAction::FocusProject(_)
+                    | ThreadAction::CheckDelivery(_)
                     | ThreadAction::AddProject
                     | ThreadAction::ChangeView
                     | ThreadAction::CloneProject
@@ -437,7 +744,7 @@ impl AgentSurface {
                 FontWeight::MEDIUM
             })
             .focus(move |s| {
-                let s = s.border_color(rgb(colors.focus_border));
+                let s = s.border_dashed().border_color(rgb(colors.focus_border));
                 if let Some(bg) = colors.focus_bg {
                     s.bg(rgb(bg))
                 } else {
@@ -459,19 +766,11 @@ impl AgentSurface {
                     }
                 })
             })
-            .child(label)
+            .when(!label.is_empty(), |button| button.child(label))
             .child(self.control(control, in_thread))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if enabled {
-                    this.action(click.clone(), w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
-                    this.action(action.clone(), w, cx);
-                }
-            }))
+            .when(enabled, |button| {
+                activate_button(button, move |this, w, cx| this.action(action.clone(), w, cx), cx)
+            })
     }
 
     pub(super) fn folder_row(&self, spec: FolderRowSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -515,15 +814,15 @@ impl AgentSurface {
                         .bg(rgb(p.focus)),
                 )
             })
-            .focus(move |s| s.border_color(rgb(p.focus)))
+            .focus(style::button_focus(p))
             .hover(move |s| s.bg(rgb(fill)))
             .child(icon("folder", p.muted, 14.))
             .child(
                 div()
                     .min_w_0()
-                    .line_height(px(18.))
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::SMALL))
+                    .line_height(p.mono.px(18.))
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::SMALL))
                     .text_color(rgb(p.text))
                     .child(style::middle_ellipsis(&name, 108)),
             )
@@ -561,9 +860,17 @@ impl AgentSurface {
         let control = control_id(&action);
         div()
             .id(SharedString::from(control.clone()))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .tab_index(0)
             .relative()
             .max_w_full()
             .min_w_0()
+            .min_h(px(24.))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -571,16 +878,15 @@ impl AgentSurface {
             .py(px(2.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(style::hover_fill(p)))
-            .text_size(px(style::META))
+            .text_size(p.interface.px(style::META))
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
             .child(disclosure_icon(open, color))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
             .child(self.thread_control(control))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                this.action(action.clone(), w, cx);
-            }))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .map(|button| activate_button(button, move |this, w, cx| this.action(action.clone(), w, cx), cx))
     }
 
     fn toggle_sized(&self, spec: ToggleSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -593,7 +899,6 @@ impl AgentSurface {
             focus_composer,
         } = spec;
         let control = control_id(&action);
-        let key_action = action.clone();
         let aria = label.clone();
         let text = if stretch {
             div().flex_1().min_w_0().text_ellipsis().child(label)
@@ -616,7 +921,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
-            .focus(move |s| s.border_color(rgb(p.focus)))
+            .focus(style::button_focus(p))
             .text_size(px(style::SMALL))
             .text_color(rgb(color))
             .cursor_pointer()
@@ -625,29 +930,33 @@ impl AgentSurface {
             .child(text)
             .child(self.thread_control(control))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |this, _, w, cx| {
-                this.action(action.clone(), w, cx);
-                if focus_composer {
-                    this.focus_composer(w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                this.action(key_action.clone(), w, cx);
-            }))
+            .map(|button| {
+                activate_with_source(
+                    button,
+                    move |this, keyboard, w, cx| {
+                        this.action(action.clone(), w, cx);
+                        if focus_composer && !keyboard {
+                            this.focus_composer(w, cx);
+                        }
+                    },
+                    cx,
+                )
+            })
     }
 
     pub(super) fn live_tail_box(
         &self,
         state: &agent::AgentState,
-        key: &str,
-        scope: &str,
+        ids: (&str, &str),
+        log_size: Size<Pixels>,
         text: String,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         use std::hash::{Hash as _, Hasher as _};
+        let (key, scope) = ids;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        log_size.hash(&mut hasher);
         text.hash(&mut hasher);
         let fingerprint = hasher.finish();
         let tails = self.live_tails().clone();
@@ -673,33 +982,39 @@ impl AgentSurface {
         let tails_scroll = tails.clone();
         let key_scroll = key.to_string();
         let sel = self.selection_render_ctx(state, &handle, p, cx);
+        let log = div()
+            .id(SharedString::from(format!("tail-scroll:{key}")))
+            .w_full()
+            .max_h(log_size.height)
+            .overflow_y_scroll()
+            .role(Role::Log)
+            .aria_label("Command details")
+            .aria_value(text.clone())
+            .px(px(8.))
+            .bg(rgb(style::block_fill(p)))
+            .font(literal_font(p.mono))
+            .text_size(p.mono.px(style::META))
+            .line_height(px(LOG_LINE))
+            .text_color(rgb(p.muted))
+            .on_scroll(cx.listener(move |_, _, _, cx| {
+                let offset_y: f32 = scroll_handle.offset().y.into();
+                let max_y: f32 = scroll_handle.max_offset().y.into();
+                let now_pinned = super::super::reading::update_tail_pin(offset_y, max_y);
+                if let Some(entry) = tails_scroll.borrow_mut().get_mut(&key_scroll)
+                    && entry.pinned != now_pinned
+                {
+                    entry.pinned = now_pinned;
+                    cx.notify();
+                }
+            }))
+            .child(sel.selectable_plain(scope, text, ""));
         let mut box_col = div().w_full().flex().flex_col().gap(px(4.)).child(
             div()
-                .id(SharedString::from(format!("tail-scroll:{key}")))
                 .w_full()
-                .max_h(px(180.))
-                .overflow_y_scroll()
-                .track_scroll(&handle)
-                .px(px(8.))
-                .py(px(6.))
+                .py(px(LOG_INSET))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(style::block_fill(p)))
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::META))
-                .line_height(px(17.))
-                .text_color(rgb(p.muted))
-                .on_scroll(cx.listener(move |_, _, _, cx| {
-                    let offset_y: f32 = scroll_handle.offset().y.into();
-                    let max_y: f32 = scroll_handle.max_offset().y.into();
-                    let now_pinned = super::super::reading::update_tail_pin(offset_y, max_y);
-                    if let Some(entry) = tails_scroll.borrow_mut().get_mut(&key_scroll)
-                        && entry.pinned != now_pinned
-                    {
-                        entry.pinned = now_pinned;
-                        cx.notify();
-                    }
-                }))
-                .child(sel.selectable_plain(scope, text, "")),
+                .child(scroll_panel(log, handle.clone(), px(LOG_LINE), p)),
         );
         if !pinned {
             let control = format!("tail-live:{key}");
@@ -729,7 +1044,7 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_S))
                         .border_1()
                         .border_color(transparent_black())
-                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .focus(style::button_focus(p))
                         .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
                         .flex()
                         .items_center()

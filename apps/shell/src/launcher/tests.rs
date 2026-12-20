@@ -726,6 +726,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
             .handle_intent(AgentIntent::DraftChanged("A separate draft".into()));
     });
     cx.update(|cx| super::refresh_entries(&model, cx));
+    let display = crate::tests::change_primary_display(&mut win);
     win.simulate_input("project notes");
     win.simulate_keystrokes("shift-f10");
     handle
@@ -745,6 +746,10 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         assert_eq!(m.agent.state().draft_project().unwrap().id, "two");
         assert_eq!(m.agent.current_draft(), "A separate draft");
     });
+    let surface = model.read_with(cx, |m, _| m.agent_window.unwrap());
+    surface
+        .update(cx, |_, w, cx| assert_eq!(w.display(cx).unwrap().id(), display))
+        .unwrap();
     cx.update(|cx| toggle(model.clone(), cx));
     win.simulate_input("Books");
     win.run_until_parked();
@@ -856,6 +861,7 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
             );
         })
         .unwrap();
+    let display = crate::tests::change_primary_display(&mut win);
     win.simulate_input("@");
     win.simulate_keystrokes("ctrl-n ctrl-p ctrl-n");
     let tree = crowbar_ui::assert_window_tree(&mut win);
@@ -879,6 +885,10 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
         assert_eq!(m.agent.state().thread(), Some("b"));
         assert_eq!(m.launcher_history.usage, before);
     });
+    let surface = model.read_with(cx, |m, _| m.agent_window.unwrap());
+    surface
+        .update(cx, |_, w, cx| assert_eq!(w.display(cx).unwrap().id(), display))
+        .unwrap();
 }
 
 #[gpui::test]

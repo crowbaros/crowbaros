@@ -8,8 +8,9 @@ pub(crate) use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 
 use crate::launcher_client::LauncherClient;
 
-/// The narrowest the person can drag the drawer.
+/// The minimum width of a conversation in a split drawer.
 pub(crate) const MIN_WIDTH: f32 = 360.;
+const COMPACT_WIDTH: f32 = 340.;
 /// What the drawer always leaves of the display beside it.
 pub(crate) const ROOM_BESIDE: f32 = 120.;
 /// How far one press of the width keys moves the drawer's edge.
@@ -21,12 +22,13 @@ pub(crate) const WINDOW_MIN: (f32, f32) = (420., 480.);
 /// How wide the Agent's surface is on a display with no width set: about a
 /// third of it.
 pub(crate) fn agent_surface_width(display_width: f32) -> f32 {
-    (display_width / 3.).round()
+    (display_width / 3.).round().max(COMPACT_WIDTH).min(display_width)
 }
 
 /// The width nearest `width` the drawer may have on a display.
 pub(crate) fn clamp_width(display_width: f32, width: f32) -> f32 {
-    let least = MIN_WIDTH.min(display_width);
+    let smallest_saved = (f64::from(display_width) * DrawerPlace::MIN_FRACTION).ceil() as f32;
+    let least = MIN_WIDTH.max(smallest_saved).min(agent_surface_width(display_width));
     let most = (display_width - ROOM_BESIDE).max(least);
     width.round().clamp(least, most)
 }
@@ -225,6 +227,29 @@ mod tests {
         assert_eq!(agent_surface_width(1024.), 341.);
         assert_eq!(drawer_width(1280., None), 427.);
         assert_eq!(drawer_width(1280., Some(0.5)), 640.);
+    }
+
+    #[test]
+    fn a_reset_and_each_width_key_respect_the_drawers_actual_limits() {
+        for pixels in 1..=16_384 {
+            let display = pixels as f32;
+            let initial = drawer_width(display, None);
+            let min = clamp_width(display, 0.);
+            let max = clamp_width(display, display);
+            assert!((display.min(340.)..=display).contains(&initial), "{display}: {initial}");
+            assert_eq!(clamp_width(display, initial), initial);
+            assert_eq!(fraction_for(display, initial), None);
+            if min < max {
+                assert!(display - max >= ROOM_BESIDE);
+            }
+            for width in [min, initial, clamp_width(display, display / 2.), max] {
+                assert!(clamp_width(display, width - STEP) <= width);
+                assert!(clamp_width(display, width + STEP) >= width);
+                let saved = fraction_for(display, width);
+                assert!(saved.is_none_or(DrawerPlace::is_valid_fraction), "{display}: {width}");
+                assert_eq!(drawer_width(display, saved), width);
+            }
+        }
     }
 
     #[test]

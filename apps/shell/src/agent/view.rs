@@ -24,10 +24,6 @@ pub(crate) struct AgentViewSnapshot {
     /// shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mark_yolo: Option<ControlBounds>,
-    /// Last rendered width of the top bar (display width), used to compute
-    /// display-relative coordinates for `MarkOverlay`'s right-anchored stop button.
-    #[serde(skip)]
-    pub(crate) bar_width: f32,
     /// The list open above the message box, if one is.
     pub(crate) list: Option<ListSnapshot>,
     /// What the message box holds.

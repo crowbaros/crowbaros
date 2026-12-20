@@ -1562,6 +1562,7 @@ OPENCODE_STUB_CHECK = (
 
 
 DEBUGGING_TOOLS = ("strace", "gdb", "lsof", "lspci", "lsusb", "perf")
+FALLBACK_GLYPHS = [f"{ord(char):x}" for char in "灯台あ燈塔등대प्रकाशลม"]
 AGENT_CLI_TOOLS = ("gh", "curl", "jq", "fd", "unzip", "zip", "zstd", "patch", "rsync", "tree", "python3")
 COMMON_COMMANDS = ("clear", "tput", "reset", "ping", "traceroute", "man", "file", "mkfs.ext4", "e2fsck",
                    "iw", "ethtool", "xz", "unxz", "dig", "host", "nslookup", "wget", "killall", "pstree",
@@ -1832,6 +1833,11 @@ CHECKS = [
      "su - \"$u\" -c 'echo \"lang $LANG\"; locale 2>&1 >/dev/null | sed \"s/^/warn /\"; "
      "locale -a | sed \"s/^/has /\"'",
      lambda out: person_has_the_locale(out)),
+    ("desktop fonts cover Han, kana, Hangul, Devanagari and Thai text in regular and bold",
+     f"for code in {' '.join(FALLBACK_GLYPHS)}; do "
+     'if [ -n "$(fc-list -f 1 :charset=$code:weight=regular:index=0)" ] && '
+     '[ -n "$(fc-list -f 1 :charset=$code:weight=bold:index=0)" ]; then echo "$code"; fi; done',
+     lambda out: out.split() == FALLBACK_GLYPHS, "person"),
     # crowbar-compositor runs nothing else, so pgrep -u identifies the compositor; restarting leaves it locked.
     ("the compositor's service restarts",
      "c=crowbar-compositor; b=$(pgrep -u $c | xargs); sv restart $c >/dev/null; echo \"restart $?\"; "

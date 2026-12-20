@@ -318,7 +318,7 @@ fn a_waiting_request_in_another_project_closes_the_comparison_only_when_opened()
         json!({"reply":"changes","thread":"t-1","turn":1,"file":0,"diff":"-old\n+new"}),
     ));
     assert!(ctrl.render_snapshot().changes.is_none());
-    act(&mut ctrl, ThreadAction::BackFromRequest);
+    act(&mut ctrl, ThreadAction::BackFromVisit);
     ctrl.handle_event(resumed());
     assert_eq!(ctrl.state().thread(), Some("t-1"));
     assert_eq!(ctrl.current_draft(), "Keep the chapter");

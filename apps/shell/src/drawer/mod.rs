@@ -21,7 +21,7 @@ mod window;
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
 pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
-pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+pub(crate) use mark::{activity_mark, bar_mark_asset, render_mark_stop, render_root_sign};
 #[cfg(all(test, feature = "gallery"))]
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use render::quote_preview;
@@ -47,6 +47,47 @@ pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
 /// How wide the floating mark over a fullscreen window may grow: YOLO mode's
 /// state, the mark, and its Stop.
 pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
+
+fn open_from_mark(
+    model: &Entity<Model>,
+    mark: agent::Mark,
+    output: String,
+    width: f32,
+    display: Option<DisplayId>,
+    cx: &mut App,
+) {
+    let m = model.read(cx);
+    if m.snapshot.locked || m.agent.state().mark() != mark || m.agent.stopping() {
+        return;
+    }
+    let protected = !m.agent.state().ask_threads().is_empty();
+    let activity = if mark == agent::Mark::Done {
+        let results = rows::Activity::finished(m.agent.finished_away());
+        if results.finished.is_empty() {
+            return;
+        }
+        results
+    } else if protected || m.agent.has_marked_threads() {
+        rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads())
+    } else {
+        return;
+    };
+    if !protected
+        && let Some(handle) = agent_window(m)
+        && handle
+            .update(cx, |surface, _, cx| {
+                surface.busy_for_activity(cx) || surface.input.read(cx).has_context_menu()
+            })
+            .unwrap_or(false)
+    {
+        return;
+    }
+    window::open_at(model, output, width, display, cx, |surface, w, cx| {
+        if !protected {
+            surface.visit_activity(mark, &activity, w, cx);
+        }
+    });
+}
 
 fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types::ThreadSummary> {
     state.listed(true).filter(|_| state.connected())
@@ -283,6 +324,7 @@ struct PickerHarness {
     id: Option<String>,
     provider: Option<String>,
     show_current_settings: bool,
+    mode_focus: Option<(String, FocusHandle)>,
 }
 
 #[derive(Default)]
@@ -331,9 +373,6 @@ pub(crate) struct AgentSurface {
     pub(crate) act_chars: usize,
     /// The person's home, as of the frame being drawn, where Lever has said.
     pub(crate) home: Option<String>,
-    /// What the person answered a request with, by the act it was about, as
-    /// of the frame being drawn.
-    pub(crate) act_outcomes: std::collections::HashMap<String, String>,
     /// The names of the apps the requests in front ask to start, by their
     /// entries' IDs, as of the frame being drawn.
     pub(crate) app_names: std::collections::HashMap<String, String>,
@@ -396,8 +435,28 @@ impl AgentSurface {
         &mut self.scroll.list
     }
 
+    fn editing_thread_list(&self, window: &Window, cx: &App) -> bool {
+        self.rename_input.focus_handle(cx).is_focused(window) || self.filter_input.focus_handle(cx).is_focused(window)
+    }
+
+    fn browsing_threads(&self, window: &Window, cx: &App) -> bool {
+        self.editing_thread_list(window, cx) || self.navigation().sidebar_focused(window, cx)
+    }
+
+    fn return_to_thread(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll.composer_focused {
+            self.focus_composer(w, cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+    }
+
     fn list_scroll(&self) -> &ScrollHandle {
         &self.scroll.list.sidebar
+    }
+
+    fn decision_focus(&self) -> Option<&focus::DecisionFocus> {
+        self.scroll.decision.as_ref()
     }
 
     pub(crate) fn new(
@@ -416,6 +475,10 @@ impl AgentSurface {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
             composer.is_thread_input = true;
+            let agent = &model.read(cx).agent;
+            if agent.drawer_up() {
+                composer.set_text(agent.current_draft().to_owned(), cx);
+            }
             composer.check_spelling(ignored, cx);
             composer.set_suggestion(model.read(cx).agent.suggestion().map(str::to_owned), cx);
             composer
@@ -568,7 +631,6 @@ impl AgentSurface {
             reachable: true,
             act_chars: 40,
             home: None,
-            act_outcomes: Default::default(),
             app_names: Default::default(),
             unwrapped_code: Default::default(),
             copied_code: None,
@@ -725,6 +787,16 @@ impl AgentSurface {
         self.scroll.live_motion.shimmer_task.is_some()
     }
 
+    fn docked_ask<'a>(
+        &self,
+        controller: &'a agent::AgentRenderSnapshot,
+    ) -> Option<&'a std::sync::Arc<agent::PendingAskSnapshot>> {
+        controller.pending_ask.as_ref().filter(|_| {
+            !controller.confirm_promotion
+                && render::docked_ask_visible(self.picker_open, controller.share_menu.is_some())
+        })
+    }
+
     fn answering_ask(&self, thread: &str, cx: &App) -> Option<agent::PendingAskSnapshot> {
         self.answering_thread(thread, cx)
             .then(|| self.model.read(cx).agent.pending_ask())
@@ -736,8 +808,25 @@ impl AgentSurface {
         agent.composer_visible() && agent.state().connected() && agent.state().thread() == Some(thread)
     }
 
+    fn answering_question(&self, cx: &App) -> bool {
+        self.decision_focus().is_some_and(|focus| {
+            matches!(&focus.shown.kind, agent::PendingAskKind::Question(q) if !q.sending)
+                && self
+                    .answering_ask(&focus.shown.link.thread, cx)
+                    .is_some_and(|ask| focus.shown.same_request(&ask))
+        })
+    }
+
     fn cancel_question_auto_advance(&mut self) {
         self.question_advance_task = None;
+    }
+
+    fn jump_to_latest(&mut self, composing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_to_bottom = true;
+        if composing {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
     }
 
     /// Puts the header and Share menus away for something else that takes
@@ -795,31 +884,28 @@ impl AgentSurface {
         })
     }
 
-    pub(crate) fn schedule_question_auto_advance(
-        &mut self,
-        request_id: String,
-        question_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(owner) = self.model.read(cx).agent.state().thread().map(str::to_owned) else {
+    fn schedule_question_auto_advance(&mut self, cx: &mut Context<Self>) {
+        let Some(chosen) = self.model.read(cx).agent.pending_ask() else {
             return;
         };
+        if !matches!(&chosen.kind, agent::PendingAskKind::Question(q)
+            if !q.sending && !q.collapsed && !q.active_question.multi_select
+                && !q.selected_options.is_empty() && q.custom_answer.trim().is_empty())
+        {
+            return;
+        }
         self.question_advance_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             let _ = this.update(cx, |this, cx| {
-                let agent = &this.model.read(cx).agent;
-                let matches = this.answering_thread(&owner, cx)
-                    && agent.pending_question().is_some_and(|pq| {
-                        pq.request_id == request_id
-                            && pq.active_question.id == question_id
-                            && !pq.sending
-                            && !pq.collapsed
-                            && pq.custom_answer.trim().is_empty()
-                    });
-                if matches {
+                this.question_advance_task = None;
+                if this
+                    .answering_ask(&chosen.link.thread, cx)
+                    .is_some_and(|ask| chosen.same_request(&ask))
+                {
                     let effects = this.model.update(cx, |m, _| {
-                        m.agent
-                            .handle_intent(AgentIntent::QuestionAdvance { request: request_id })
+                        m.agent.handle_intent(AgentIntent::QuestionAdvance {
+                            request: chosen.link.request,
+                        })
                     });
                     this.apply_effects(effects, None, cx);
                 }
@@ -888,9 +974,11 @@ impl AgentSurface {
     }
 
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
-        let composer = window.map_or(self.scroll.composer_focused, |w| {
-            self.input.focus_handle(cx).is_focused(w)
-        });
+        let composer = window
+            .filter(|w| !self.browsing_threads(w, cx))
+            .map_or(self.scroll.composer_focused, |w| {
+                self.input.focus_handle(cx).is_focused(w)
+            });
         if let Some((thread, place)) = self.scroll.active.position(composer) {
             let effects = self.model.update(cx, |m, _| {
                 m.agent.handle_intent(AgentIntent::RememberPlace { thread, place })
@@ -908,11 +996,13 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::VisitActivity(_)
                 | ThreadAction::BackFromSide
                 | ThreadAction::Side { .. }
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
-                | ThreadAction::BackFromRequest
+                | ThreadAction::BackFromVisit
+                | ThreadAction::BackFromList
                 | ThreadAction::Fork { .. }
                 | ThreadAction::EditMessage { .. }
                 | ThreadAction::OpenOrigin { .. }
@@ -1075,13 +1165,24 @@ impl AgentSurface {
                         FocusTarget::Surface
                             if self.model.read(cx).agent.state().list_view()
                                 && (self.navigation().focused(window).is_some()
-                                    || self.filter_input.focus_handle(cx).is_focused(window)) => {}
+                                    || self.editing_thread_list(window, cx)) => {}
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::List => {
                             window.focus(&self.focus, cx);
                             let place = self.model.read(cx).agent.list_place();
                             self.navigation_mut().restore_position(place);
                             cx.notify();
+                        }
+                        FocusTarget::Request => {
+                            let ask = self.model.read(cx).agent.pending_ask();
+                            if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)))
+                            {
+                                let decision = focus::DecisionFocus::new(std::sync::Arc::new(ask), cx);
+                                window.focus(&decision.heading, cx);
+                                self.scroll.decision = Some(decision);
+                            } else {
+                                self.focus_composer(window, cx);
+                            }
                         }
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {
@@ -1173,7 +1274,7 @@ impl AgentSurface {
             self.project_search.update(cx, |input, cx| input.set_text("", cx));
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
-        let back = matches!(action, ThreadAction::BackFromRequest);
+        let back = matches!(action, ThreadAction::BackFromVisit);
         let scope = match &action {
             ThreadAction::FocusProject(id) => Some(id.clone()),
             _ => None,
@@ -1194,19 +1295,17 @@ impl AgentSurface {
 
     /// Sends a failed turn's message again, as the person would: the same
     /// words, sent as the thread's next message.
-    pub(crate) fn send_again(
-        &mut self,
-        message: String,
-        delegate: Option<crowbar_protocol::lever::TurnDelegate>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let agent = &self.model.read(cx).agent;
-        if agent.confirm_promotion() || agent.pending_question().is_some() || agent.has_staged_quotes() {
+    pub(crate) fn send_again(&mut self, thread: Option<&str>, turn: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let controller = self.model.read(cx).agent.render_snapshot();
+        let Some(last) = controller.state.turns().last() else {
+            return;
+        };
+        if thread != controller.state.thread() || turn != last.turn || !render::retry_available(&controller, last) {
             return;
         }
+        let message = last.message.clone();
         self.question_advance_task = None;
-        if let Some(delegate) = delegate {
+        if let Some(delegate) = last.delegate.clone() {
             self.dispatch_intent(
                 AgentIntent::Pick(agent::slash::Run::PickDelegate {
                     prefix: message,
@@ -1293,12 +1392,7 @@ impl AgentSurface {
                 };
                 self.action(action, window, cx);
             }
-            ProjectStep::Sources
-                if matches!(
-                    self.model.read(cx).agent.project().panel,
-                    agent::controller::ProjectPanel::Inspect(_)
-                ) =>
-            {
+            ProjectStep::Sources if project.from_projects && matches!(project.panel, ProjectPanel::Inspect(_)) => {
                 self.action(ThreadAction::AddProject, window, cx);
             }
             ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
@@ -1332,6 +1426,18 @@ impl AgentSurface {
         self.picker_harness.provider = Some(provider);
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
+    }
+
+    fn toggle_mode_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_picker(window, cx);
+        let state = self.model.read(cx).agent.state();
+        let mode = state.shown_mode().unwrap_or_else(|| "ask-first".into());
+        if self.picker_open && !state.mode_locked() && state.picker_modes().contains(&mode.as_str()) {
+            let focus = cx.focus_handle().tab_stop(true);
+            window.focus(&focus, cx);
+            self.picker_harness.show_current_settings = true;
+            self.picker_harness.mode_focus = Some((mode, focus));
+        }
     }
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.
@@ -1377,6 +1483,16 @@ impl AgentSurface {
 
     pub(crate) fn is_copied(&self, id: &str) -> bool {
         self.copied_code.as_deref() == Some(id)
+    }
+
+    fn copy_reply(&mut self, owner: &str, number: u64, feedback: &str, cx: &mut Context<Self>) {
+        let state = self.model.read(cx).agent.state();
+        if state.thread() == Some(owner)
+            && let Some(reply) = state.turns().iter().find(|turn| turn.turn == number)
+            && matches!(reply.state, agent::TurnState::Done)
+        {
+            self.copy_code(feedback.to_owned(), reply.answer.clone(), cx);
+        }
     }
 
     /// Puts a block of code on the clipboard as it was written, and says so
@@ -2451,26 +2567,67 @@ impl AgentSurface {
         }
     }
 
+    fn current_display(&self, window: &Window, cx: &App) -> Size<Pixels> {
+        let display = crate::ui::display_extent(window, cx);
+        let width = drawer_place::display_width_now(self.display_width, display.map(|s| s.width.into()));
+        let height = display
+            .map(|s| s.height.round())
+            .filter(|height| *height >= px(1.))
+            .unwrap_or_else(|| window.viewport_size().height);
+        size(px(width), height)
+    }
+
+    fn refit_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let display = self.current_display(window, cx);
+        if px(self.display_width) == display.width && window.viewport_size().height == display.height {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.display_width = this.current_display(window, cx).width.into();
+                this.resize_grab = None;
+                this.apply_drawer_place(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_drawer_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = drawer_place::drawer_width(self.display_width, self.model.read(cx).drawer_place.fraction);
+        self.resize_drawer(width, window, cx);
+        let model = self.model.clone();
+        cx.defer(move |cx| agent_surface_moved(&model, cx));
+    }
+
+    fn resize_drawer(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let target = size(px(width), self.current_display(window, cx).height);
+        if window.viewport_size() != target {
+            window.resize(target);
+        }
+        self.left = (self.display_width - width).max(0.);
+        cx.notify();
+    }
+
+    fn reset_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.display_width = self.current_display(window, cx).width.into();
+        self.model.update(cx, |m, _| m.drawer_place.fraction = None);
+        self.resize_drawer(drawer_place::agent_surface_width(self.display_width), window, cx);
+        self.keep_width(cx);
+    }
+
     /// Sets the drawer's width, as near `width` as its display allows.
     pub(crate) fn set_width(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         if self.popped {
             return;
         }
-        // Refresh display width from the window in case the output mode changed since summon.
-        self.display_width = drawer_place::display_width_now(
-            self.display_width,
-            window.display(cx).map(|display| display.bounds().size.width.into()),
-        );
+        self.display_width = self.current_display(window, cx).width.into();
         let width = drawer_place::clamp_width(self.display_width, width);
-        let viewport = window.viewport_size();
-        if (width - f32::from(viewport.width)).abs() < 0.5 {
+        if (width - f32::from(window.viewport_size().width)).abs() < 0.5 {
             return;
         }
-        window.resize(size(px(width), viewport.height));
-        self.left = (self.display_width - width).max(0.);
+        self.resize_drawer(width, window, cx);
         let fraction = drawer_place::fraction_for(self.display_width, width);
         self.model.update(cx, |m, _| m.drawer_place.fraction = fraction);
-        cx.notify();
     }
 
     /// The pointer moved while the person holds the drawer's edge: the edge
@@ -2568,9 +2725,17 @@ impl AgentSurface {
             return;
         }
         let model = self.model.clone();
+        let display = window.display(cx).map(|display| display.id());
+        let output = model
+            .read(cx)
+            .snapshot
+            .clients
+            .iter()
+            .find(|client| self.popped && client.class == agent::WINDOW_APP_ID && !client.output.is_empty())
+            .map_or(&self.output, |client| &client.output);
         let summon = compositor::Summon {
-            output: self.output.clone(),
-            width: self.display_width,
+            output: output.clone(),
+            width: self.current_display(window, cx).width.into(),
             keyboard: false,
         };
         self.put_away(window, cx);
@@ -2586,7 +2751,7 @@ impl AgentSurface {
                         }
                     });
                     if model.read(cx).agent_window.is_none() {
-                        show_agent_surface(&model, &summon, cx);
+                        show_agent_surface(&model, &summon, display, cx);
                     }
                     cx.refresh_windows();
                 });
@@ -2974,6 +3139,15 @@ mod tests {
             display_folder_path("/home/shared/team/app", Some("/home/person")),
             "/home/shared/team/app"
         );
+    }
+
+    #[test]
+    fn the_primary_drawer_button_uses_on_accent_ink_for_focus_in_every_theme() {
+        for theme in crowbar_theme::builtin_themes() {
+            let p = crate::theme::Palette::from_colors(&theme.colors);
+            let primary = super::render::button_colors(p, true);
+            assert_eq!(primary.focus_border, p.on_accent, "{}", theme.id);
+        }
     }
 
     #[test]

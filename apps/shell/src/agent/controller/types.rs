@@ -2,7 +2,7 @@
 mod drafts;
 mod navigation;
 
-pub(crate) use drafts::{DraftArchive, Submission};
+pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
 pub(crate) use navigation::{DrawerHistory, Selection};
 
 use serde::{Deserialize, Serialize};
@@ -195,6 +195,7 @@ pub(crate) enum ThreadAction {
     },
     List,
     New,
+    CheckDelivery(String),
     NewInProject(String),
     LauncherPrompt {
         text: String,
@@ -212,8 +213,10 @@ pub(crate) enum ThreadAction {
     },
     SetDestination(Option<String>),
     Open(String),
+    VisitActivity(String),
     OpenRequest(crowbar_protocol::lever::RequestLink),
-    BackFromRequest,
+    BackFromVisit,
+    BackFromList,
     OpenAssignment {
         thread: String,
         turn: u64,
@@ -828,6 +831,9 @@ pub(crate) struct PendingQuestionSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingAskKind {
+    QuestionPrompt {
+        prompt: String,
+    },
     Question(PendingQuestionSnapshot),
     Request {
         request: Request,
@@ -842,10 +848,16 @@ pub(crate) enum PendingAskKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingAskSnapshot {
-    pub(crate) id: String,
+    pub(crate) link: crowbar_protocol::lever::RequestLink,
     pub(crate) kind: PendingAskKind,
     pub(crate) collapsed: bool,
     pub(crate) pending_count: usize,
+}
+
+impl PendingAskSnapshot {
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        self.link == other.link && self.kind == other.kind
+    }
 }
 
 /// Which focusable element inside the Agent drawer should hold keyboard focus.
@@ -854,6 +866,7 @@ pub(crate) enum FocusTarget {
     Surface,
     List,
     Composer,
+    Request,
     ProjectName,
     ProjectRemote,
     ProjectFolder,
@@ -886,6 +899,7 @@ pub(crate) struct ReadingPlace {
 pub(crate) enum AgentIntent {
     DrawerOpened,
     DrawerClosed,
+    ThreadCovered(bool),
     ListShown,
     RememberList(ListPlace),
     RememberPlace {
@@ -893,6 +907,7 @@ pub(crate) enum AgentIntent {
         place: ReadingPlace,
     },
     TakeKeyboard,
+    BrowseCommands,
     DraftChanged(String),
     AcceptSuggestion(String),
     ProjectNameChanged(String),
