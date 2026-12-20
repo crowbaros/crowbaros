@@ -108,12 +108,16 @@ def launcher(stub, query, project, *, pointer=False, stage=None):
 def open_folder(stub, project, index, app, path, *, keyboard=False):
     session = stub.session
     before = {window['address'] for window in session.snapshot()['clients']}
+    target = f'project-{app}:{project}:{index}'
     if keyboard:
-        for _ in range(2 + 2 * index + (app == 'terminal')):
+        controls = sorted(session.agent_view()['controls'], key=lambda c: c['y'])
+        rows = [c['id'] for c in controls if c['id'].startswith(
+            ('project-source:', 'project-new-thread:', 'project-files:', 'project-terminal:', 'recover-folder:'))]
+        for _ in range(rows.index(target)):
             session.key('down')
         session.key('ret')
     else:
-        click(stub, f'project-{app}:{project}:{index}')
+        click(stub, target)
     expected = 'foot' if app == 'terminal' else 'com.crowbaros.Files'
 
     def started():

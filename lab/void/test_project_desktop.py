@@ -53,22 +53,46 @@ class ProjectDesktop(unittest.TestCase):
             body['messages'].append({'role': 'tool', 'content': 'Result'})
             self.assertIn('Result', stub_model.decide_response(script, body)['text'])
 
+    def folder_menu(self, recover=True):
+        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
+                'project-terminal:p-a:0']
+        if recover:
+            rows.append('recover-folder:' + projects.ATLAS)
+        rows.extend(['project-files:p-a:1', 'project-terminal:p-a:1', 'recover-folder:' + projects.MAPS])
+        controls = [{'id': name, 'y': y} for y, name in enumerate(rows)]
+        controls.insert(0, {'id': 'close', 'y': -1})
+        menu = {'drawer_up': True, 'inspected_project': 'p-a', 'controls': controls[::-1]}
+        self.session.agent_view.side_effect = [menu, {'drawer_up': False}, {'drawer_up': False}]
+
     def test_each_terminal_must_report_its_own_folder_and_take_the_keyboard(self):
-        for index, folder in enumerate([projects.ATLAS, projects.MAPS]):
-            with self.subTest(index=index):
+        for index, folder, steps in [(0, projects.ATLAS, 3), (1, projects.MAPS, 6)]:
+            with self.subTest(folder=folder):
                 self.session.key.reset_mock()
+                self.folder_menu()
                 before = {'clients': [{'address': 'existing', 'class': 'foot'}]}
                 started = {'clients': before['clients'] + [{'address': 'new', 'class': 'foot'}]}
                 focused = {'active': {'address': 'new'}}
                 self.session.snapshot.side_effect = [before, started, focused, focused] * 2
-                self.session.agent_view.return_value = {'drawer_up': False}
                 self.session.guest.ssh.return_value.stdout = folder + '\n'
                 self.assertEqual(projects.open_folder(self.stub, 'p-a', index, 'terminal', folder, keyboard=True), 'new')
-                self.assertEqual(self.session.key.call_args_list, [call('down')] * (3 + index * 2) + [call('ret')] * 2)
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * steps + [call('ret')] * 2)
                 self.session.type.assert_called_with(f'pwd > {projects.ROOT}/pwd-{index}')
+                self.session.agent_view.side_effect = None
+                self.session.agent_view.return_value = {'drawer_up': False}
                 self.session.guest.ssh.return_value.stdout = projects.BEACON + '\n'
                 with self.assertRaisesRegex(AssertionError, 'terminal runs in'):
                     projects.open_folder(self.stub, 'p-a', index, 'terminal', folder)
+
+    def test_keyboard_reaches_the_second_folder_with_or_without_a_recovery_action(self):
+        for recover in [False, True]:
+            with self.subTest(recover=recover):
+                self.session.key.reset_mock()
+                self.folder_menu(recover)
+                files = {'address': 'files', 'class': 'com.crowbaros.Files', 'title': 'Files — ' + projects.MAPS}
+                focused = {'active': files}
+                self.session.snapshot.side_effect = [{'clients': []}, {'clients': [files]}, focused, focused]
+                projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS, keyboard=True)
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * (4 + recover) + [call('ret')])
 
     def test_a_matching_title_on_an_old_or_agent_window_cannot_prove_a_personal_launch(self):
         for address, owner, title in [('old', None, projects.MAPS), ('new', 'agent', projects.MAPS),
