@@ -787,6 +787,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
     let preview_progress = timeline_fraction(view.scrub_at.unwrap_or_default(), duration);
     let timeline = div()
         .id("timeline")
+        .debug_selector(|| "Playback timeline".into())
         .relative()
         .role(Role::Slider)
         .aria_label("Playback position")
@@ -837,18 +838,26 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
             Some(
                 div()
                     .id(("chapter", i))
+                    .debug_selector(move || format!("Chapter tick {i}"))
                     .absolute()
+                    .top_0()
                     .left(relative(ratio))
+                    .ml(px(-2. * ratio))
                     .w(px(2.))
                     .h_full()
                     .bg(rgb(p.text)),
             )
         }))
         .when_some(preview, |timeline, image| {
+            let clearance = if state.subtitle.is_some() {
+                (0.15 * f32::from(w.viewport_size().height)).clamp(36., 180.)
+            } else {
+                36.
+            };
             timeline.child(
                 div()
                     .absolute()
-                    .bottom(px(36.))
+                    .bottom(px(clearance))
                     .left(relative(preview_progress))
                     .ml(px(-144. * preview_progress))
                     .w(px(144.))
@@ -1338,6 +1347,16 @@ pub(crate) mod tests {
             }
         };
         wait(win, |m| m.latest.image.is_some());
+        for height in [12., 32.] {
+            win.run_until_parked();
+            let line = win.debug_bounds("Playback timeline").unwrap();
+            let tick = win.debug_bounds("Chapter tick 1").unwrap();
+            assert_eq!(line.size.height, px(height));
+            assert_eq!(tick.origin.y, line.origin.y);
+            assert_eq!(tick.size.height, line.size.height);
+            assert!(tick.origin.x >= line.origin.x && tick.right() <= line.right());
+            win.simulate_mouse_move(line.center(), None, Default::default());
+        }
         win.simulate_keystrokes("tab");
         let expire = |win: &mut gpui::VisualTestContext| {
             win.run_until_parked();
