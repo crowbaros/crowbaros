@@ -309,13 +309,18 @@ impl FilesApp {
             .when(small, |d| d.p_1().gap_1())
             .bg(rgb(p.surface))
             .child(match saving {
-                Some(form) => form.field(pane, window, p, cx),
+                Some(form) => form.field(pane, window, p, cx).into_any_element(),
                 None => div()
+                    .id("picker-selection")
+                    .role(Role::Status)
+                    .aria_label(summary.clone())
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
+                    .text_ellipsis_middle()
                     .text_size(px(TEXT_BODY))
-                    .child(summary),
+                    .child(summary)
+                    .into_any_element(),
             })
             .when(
                 !small && saving.is_none() && enabled && count == 1 && !spec.directory,
@@ -356,7 +361,7 @@ impl FilesApp {
             .px_3()
             .rounded(px(7.))
             .max_w(px(240.))
-            .when(small, |b| b.max_w(px(70.)).px_1().flex_none())
+            .when(small, |b| b.max_w(window.viewport_size().width / 2.).px_1().flex_none())
             .truncate()
             .when(!enabled, |b| {
                 b.bg(rgb(p.surface))

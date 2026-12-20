@@ -411,6 +411,44 @@ fn a_picker_selects_all_visible_files_of_the_requested_kind_and_keeps_the_dialog
 }
 
 #[gpui::test]
+fn a_file_picker_keeps_the_whole_insert_path_label_on_a_short_display(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("Lighting plan for gallery 1.txt"), "a").unwrap();
+    let spec = Picker {
+        title: "Insert file paths".into(),
+        accept: "Insert path".into(),
+        directory: false,
+        multiple: true,
+        folder: None,
+        wayland_parent: None,
+        save_name: None,
+    };
+    let (_app, win) = picker_window(cx, d.path(), spec);
+    win.simulate_keystrokes("home");
+    let mut normal_width = None;
+    for width in [780., 425., 379., 320., 213.] {
+        win.simulate_resize(size(px(width), px(200.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let accept = tree.find(Role::Button, "Insert path").unwrap().bounds.unwrap();
+        let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+        let (scale, em) = win.update(|w, _| (f64::from(w.scale_factor()), f64::from(f32::from(w.rem_size()))));
+        let padding = em * if width < 380. { 0.5 } else { 1.5 };
+        let content = (accept.x1 - accept.x0) / scale - padding;
+        let needed = *normal_width.get_or_insert(content);
+        assert!(content + 1. >= needed, "{width}: {content} of {needed}");
+        assert!(cancel.x1 <= accept.x0 && accept.x1 <= f64::from(width) * scale);
+        let summary = tree
+            .find(Role::Status, "Lighting plan for gallery 1.txt")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(summary.x0 >= 0. && summary.x1 <= cancel.x0 && summary.x1 - summary.x0 >= 36. * scale);
+    }
+}
+
+#[gpui::test]
 fn an_attachment_picker_leaves_the_selection_and_both_actions_reachable_on_small_displays(
     cx: &mut gpui::TestAppContext,
 ) {
