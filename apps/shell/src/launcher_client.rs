@@ -1950,6 +1950,34 @@ mod tests {
     }
 
     #[test]
+    fn quick_settings_and_the_drawer_use_the_settings_desktop_entries_and_page_uris() {
+        use crowbar_protocol::settings::{SettingsApp, StudioSettingsPage};
+        let (client, asked) = answering(vec![line(json!({"ok":true})); 4]);
+        let (tx, rx) = crate::channel::channel();
+        for page in [None, Some(StudioSettingsPage::Appearance)] {
+            client.launch_studio_settings(page, CompositorClient::disconnected(), tx.clone());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::SettingsLaunch(Ok(())))));
+        }
+        for page in [None, Some("projects/books")] {
+            client.launch_lever_settings(page, CompositorClient::disconnected(), tx.clone());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::SettingsLaunch(Ok(())))));
+        }
+        let studio = SettingsApp::StudioSettings.desktop_path();
+        let lever = SettingsApp::LeverSettings.desktop_path();
+        let requests = asked.join().unwrap();
+        assert_eq!(requests[0].0, json!({"op":"launch","desktop":studio}));
+        assert_eq!(
+            requests[1].0,
+            json!({"op":"launch","desktop":studio,"args":["crowbar-studio-settings://appearance"]})
+        );
+        assert_eq!(requests[2].0, json!({"op":"launch","desktop":lever}));
+        assert_eq!(
+            requests[3].0,
+            json!({"op":"launch","desktop":lever,"args":["crowbar-lever-settings://projects/books"]})
+        );
+    }
+
+    #[test]
     fn lever_settings_is_launched_from_the_desktop_entry_named_after_the_app_id_fulcrum_knows_it_by() {
         let known: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),

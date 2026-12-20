@@ -3332,7 +3332,6 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         super::add_harbor(&paths);
-        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
         let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
         cx.run_until_parked();
         cx.update(|w, cx| {
