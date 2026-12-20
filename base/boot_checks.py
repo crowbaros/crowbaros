@@ -2417,7 +2417,8 @@ def murmuration_checks():
         ("the launcher and Fulcrum share a restricted idle invitation socket",
          "set -e; s=/run/crowbar-idle/socket; test -S \"$s\"; "
          "stat -c '%U %G %a' /run/crowbar-idle \"$s\"; "
-         "tr '\\0' '\\n' < /proc/$(pgrep -u crowbar-compositor)/cmdline | grep -FxA1 -- --idle-art-socket",
+         "p=$(pgrep -u crowbar-compositor -f '^(/usr/local/bin/)?crowbar-compositor( |$)'); "
+         "tr '\\0' '\\n' < \"/proc/$p/cmdline\" | grep -FxA1 -- --idle-art-socket",
          lambda out: out.splitlines() == [
              "root crowbar-compositor 750", "root crowbar-compositor 660",
              "--idle-art-socket", "/run/crowbar-idle/socket"]),

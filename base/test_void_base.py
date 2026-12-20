@@ -1676,6 +1676,12 @@ chroot() {
         self.assertNotIn(root[0], [name for name, *_ in boot_checks.boot_checks()])
         self.assertEqual(root[1], 'root')
         self.assertEqual(person[1], image.LAB_ACCOUNT['name'])
+        process = re.search(r"pgrep -u crowbar-compositor -f '([^']+)'", root[2])
+        self.assertIsNotNone(process)
+        for prefix in ['', '/usr/local/bin/']:
+            self.assertRegex(prefix + 'crowbar-compositor --backend tty', process[1])
+        self.assertNotRegex('helper crowbar-compositor --backend tty', process[1])
+        self.assertNotRegex('crowbar-compositor-helper', process[1])
         good = 'root crowbar-compositor 750\nroot crowbar-compositor 660\n--idle-art-socket\n/run/crowbar-idle/socket\n'
         self.assertTrue(root[3](good))
         self.assertFalse(root[3](good.replace('660', '666')))
