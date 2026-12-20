@@ -345,8 +345,12 @@ impl AgentController {
         self.composer.matches_paste_target(&self.state, target_key)
     }
 
-    pub(crate) fn track_files(&mut self, target_key: &str, reference: bool) -> std::sync::Arc<str> {
-        self.composer.track_files(target_key, reference)
+    pub(crate) fn track_files(&mut self, target_key: &str, source: FileIntake) -> std::sync::Arc<str> {
+        self.composer.track_files(target_key, source)
+    }
+
+    pub(crate) fn file_picker_open(&self) -> bool {
+        self.composer.file_picker_open()
     }
 
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot

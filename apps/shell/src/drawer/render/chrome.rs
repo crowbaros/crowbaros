@@ -2793,7 +2793,7 @@ impl AgentSurface {
         }
         let mut row = div().flex_none().flex().items_center().gap(px(2.));
         if show_attach {
-            let enabled = !self.is_file_picker_open();
+            let enabled = !self.model.read(cx).agent.file_picker_open();
             let hover_bg = if p.is_dark() {
                 style::mix(field_fill(p), p.text, 0.08)
             } else {
@@ -2840,7 +2840,9 @@ impl AgentSurface {
                                 })
                         })
                         .when(!enabled, |b| b.opacity(0.45))
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                        .when(enabled && self.attachment_tips_ready(), |b| {
+                            b.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                        })
                         .when(reference, |b| b.text_color(rgb(p.muted)).text_size(px(15.)).child("@"))
                         .when(!reference, |b| b.child(icon("paperclip", p.muted, 15.)))
                         .child(tracked(&self.frame, control.into(), false)),

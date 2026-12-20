@@ -228,7 +228,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) removals: u64,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
-    pub(crate) file_picker_open: bool,
+    pub(crate) picker_pointer: Option<Point<Pixels>>,
     _comment_sub: Subscription,
 }
 
@@ -261,7 +261,7 @@ impl QuoteSelection {
             removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
-            file_picker_open: false,
+            picker_pointer: None,
             _comment_sub: comment_sub,
         }
     }

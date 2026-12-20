@@ -175,8 +175,10 @@ impl Render for AgentSurface {
         self.prepare_shimmer_frame(cx);
         let model = self.model.read(cx);
         let active = &model.snapshot.active;
-        let behind_picker =
-            self.is_file_picker_open() && !self.popped && !active.address.is_empty() && active.output == self.output;
+        let behind_picker = model.agent.file_picker_open()
+            && !self.popped
+            && !active.address.is_empty()
+            && active.output == self.output;
         if previous.behind_file_picker != behind_picker {
             window.set_input_region(if behind_picker { Some(&[]) } else { None });
         }
@@ -1047,6 +1049,9 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
+            .when(!self.attachment_tips_ready(), |d| {
+                d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
+            })
             .on_action(cx.listener(|this, _: &Next, w, cx| this.tab_step(true, w, cx)))
             .on_action(cx.listener(|this, _: &Previous, w, cx| this.tab_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {

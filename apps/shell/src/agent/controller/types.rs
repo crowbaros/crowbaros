@@ -656,6 +656,13 @@ pub(crate) struct StagedDocument {
     pub(crate) size: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileIntake {
+    Paste,
+    Attach,
+    Reference,
+}
+
 #[derive(Default)]
 pub(crate) struct SkippedAtLimit {
     first: Option<String>,

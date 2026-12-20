@@ -439,6 +439,40 @@ fn the_docked_drawer_steps_aside_while_the_file_picker_has_the_keyboard(cx: &mut
 }
 
 #[gpui::test]
+fn closing_a_picker_under_the_pointer_does_not_cover_the_new_draft_with_a_tip(cx: &mut TestAppContext) {
+    for (button, tip) in [
+        ("attach-files", "Tip: Attach files"),
+        ("reference-files", "Tip: Insert file paths only"),
+    ] {
+        let (view, win) = composer(cx, 1);
+        let position = projects::control_bounds(&view, win, button).unwrap().center();
+        win.simulate_mouse_move(position, None, Default::default());
+        projects::show_tip(win);
+        assert!(win.debug_bounds(tip).is_some());
+        click_drawer_control(&view, win, button);
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                m.snapshot.active.address = "picker".into();
+                m.snapshot.active.output = "Virtual-1".into();
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+        assert!(win.debug_bounds("composer-surround").is_none());
+        win.simulate_path_prompt_response(|_| None);
+        win.run_until_parked();
+        win.simulate_mouse_move(position, None, Default::default());
+        projects::show_tip(win);
+        assert!(win.debug_bounds(tip).is_none(), "{button} on return");
+        win.simulate_mouse_move(gpui::point(px(8.), px(12.)), None, Default::default());
+        win.run_until_parked();
+        win.simulate_mouse_move(position, None, Default::default());
+        projects::show_tip(win);
+        assert!(win.debug_bounds(tip).is_some(), "{button} after moving");
+    }
+}
+
+#[gpui::test]
 fn a_new_save_warning_reaches_a_scrolled_tray_once(cx: &mut TestAppContext) {
     let (view, win) = composer(cx, MAX_SEND_DOCUMENTS);
     let area = win.debug_bounds("staged-material").unwrap();

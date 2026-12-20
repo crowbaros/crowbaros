@@ -6,8 +6,8 @@ use std::sync::{Arc, Weak};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument, StagedImage,
-    StagedQuote, Submission, UnsentThreadDraft,
+    AgentEffect, FileIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument,
+    StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -42,7 +42,7 @@ pub(super) struct Composer {
     /// they were staged on and the place each held, so they can be put back.
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
-    pending_files: Vec<(Weak<str>, &'static str)>,
+    pending_files: Vec<(Weak<str>, FileIntake)>,
     next_image_id: u64,
     next_document_id: u64,
     next_unsent_id: u64,
@@ -85,22 +85,27 @@ impl Composer {
         }
     }
 
-    pub(super) fn track_files(&mut self, key: &str, reference: bool) -> Arc<str> {
+    pub(super) fn track_files(&mut self, key: &str, source: FileIntake) -> Arc<str> {
         let target = Arc::<str>::from(key);
-        let status = if reference {
-            "Inserting paths…"
-        } else {
-            "Preparing files…"
-        };
         self.pending_files.retain(|(file, _)| file.strong_count() > 0);
-        self.pending_files.push((Arc::downgrade(&target), status));
+        self.pending_files.push((Arc::downgrade(&target), source));
         target
     }
 
-    pub(super) fn file_progress(&self, state: &AgentState) -> Option<&'static str> {
+    pub(super) fn file_picker_open(&self) -> bool {
         self.pending_files
             .iter()
-            .find_map(|(target, status)| self.matches_paste_target(state, &target.upgrade()?).then_some(*status))
+            .any(|(file, source)| *source != FileIntake::Paste && file.strong_count() > 0)
+    }
+
+    pub(super) fn file_progress(&self, state: &AgentState) -> Option<&'static str> {
+        self.pending_files.iter().find_map(|(target, source)| {
+            self.matches_paste_target(state, &target.upgrade()?)
+                .then_some(match source {
+                    FileIntake::Reference => "Inserting paths…",
+                    FileIntake::Paste | FileIntake::Attach => "Preparing files…",
+                })
+        })
     }
 
     pub(super) fn active_key(&self, state: &AgentState) -> String {

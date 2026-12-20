@@ -2188,7 +2188,9 @@ impl AgentSurface {
         task: Task<crate::composer_attachments::IntakeOutcome>,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.model.update(cx, |m, _| m.agent.track_files(&target_key, false));
+        let pending = self
+            .model
+            .update(cx, |m, _| m.agent.track_files(&target_key, agent::FileIntake::Paste));
         cx.notify();
         let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
         cx.spawn(async move |this, cx| {
@@ -2349,22 +2351,36 @@ impl AgentSurface {
         }
     }
 
-    pub(super) fn is_file_picker_open(&self) -> bool {
-        self.quotes.file_picker_open
+    fn attachment_tips_ready(&self) -> bool {
+        self.quotes.picker_pointer.is_none()
+    }
+
+    fn resume_attachment_tips(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.quotes.picker_pointer.is_some_and(|point| point != event.position) {
+            self.quotes.picker_pointer = None;
+            cx.notify();
+        }
     }
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.file_picker_open || !reference && !self.model.read(cx).agent.state().thread_options_available() {
+        let agent = &self.model.read(cx).agent;
+        if agent.file_picker_open() || !reference && !agent.state().thread_options_available() {
             return;
         }
-        self.quotes.file_picker_open = true;
+        let pointer = window.mouse_position();
+        let source = if reference {
+            agent::FileIntake::Reference
+        } else {
+            agent::FileIntake::Attach
+        };
         cx.notify();
 
-        let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
+        let (target_key, intake_ctx, pending) = self.model.update(cx, |m, _| {
+            let (key, intake) = m.agent.attachment_intake_context();
+            let pending = m.agent.track_files(&key, source);
+            (key, intake, pending)
+        });
         let launcher = self.model.read(cx).launcher_client.clone();
-        let pending = self
-            .model
-            .update(cx, |m, _| m.agent.track_files(&target_key, reference));
         let direct = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
         let picker = (!direct).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
@@ -2422,7 +2438,7 @@ impl AgentSurface {
                 .await;
             drop(pending);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.quotes.file_picker_open = false;
+                this.quotes.picker_pointer = Some(pointer);
                 if let Some(outcome) = outcome {
                     this.apply_intake_outcome(target_key.clone(), outcome, Some(window), cx);
                 }

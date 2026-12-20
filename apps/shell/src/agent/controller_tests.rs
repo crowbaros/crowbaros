@@ -7470,13 +7470,16 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
 #[test]
 fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
+    use super::FileIntake;
     for reference_first in [true, false] {
         let mut ctrl = controller_with_two_threads();
         ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
-        let elsewhere = ctrl.track_files("t-2", false);
+        let elsewhere = ctrl.track_files("t-2", FileIntake::Paste);
         assert_eq!(ctrl.render_snapshot().file_progress, None);
-        let first = ctrl.track_files("t-1", false);
-        let second = ctrl.track_files("t-1", true);
+        let first = ctrl.track_files("t-1", FileIntake::Paste);
+        assert!(!ctrl.file_picker_open());
+        let second = ctrl.track_files("t-1", FileIntake::Reference);
+        assert!(ctrl.file_picker_open());
         let (completed, pending, remaining) = if reference_first {
             (second, first, "Preparing files…")
         } else {
@@ -7484,6 +7487,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         };
         assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Preparing files…"));
         drop(completed);
+        assert_eq!(ctrl.file_picker_open(), !reference_first);
         let effects = ctrl.handle_intent(AgentIntent::Enter);
         assert!(
             !effects
@@ -7495,6 +7499,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         assert_eq!(snap.draft, "Keep this note");
         assert!(!snap.state.sending());
         drop(pending);
+        assert!(!ctrl.file_picker_open());
         assert!(ctrl.render_snapshot().file_progress.is_none());
         assert!(ctrl.render_snapshot().send_blocker().is_none());
         assert!(
@@ -7505,6 +7510,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         drop(elsewhere);
     }
 }
+
 #[test]
 fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
     use super::controller::{GlobalQuoteInput, QuoteTarget, StagedDocument, StagedImage};
