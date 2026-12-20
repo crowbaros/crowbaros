@@ -1029,10 +1029,48 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::time::{Duration, Instant};
+
+    pub(crate) fn in_player_session() -> bool {
+        let thread = std::thread::current();
+        let test = thread.name().expect("a named test");
+        if let Ok(child) = std::env::var("VIEWER_ISOLATED_PLAYER") {
+            assert_eq!(child, test);
+            return true;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut child = if std::env::var("CROWBAR_HOST_BUS_TESTS").as_deref() == Ok("1") {
+            let mut command = std::process::Command::new("/usr/bin/dbus-run-session");
+            command.arg("--").arg(exe);
+            command
+        } else {
+            std::process::Command::new(exe)
+        };
+        let result = child
+            .args(["--exact", test])
+            .env_clear()
+            .env("VIEWER_ISOLATED_PLAYER", test)
+            .env("LANG", "en_US.UTF-8")
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root.path())
+            .env("XDG_STATE_HOME", root.path())
+            .env("XDG_RUNTIME_DIR", root.path())
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .env("CROWBAR_ACTIONS_SOCKET", "")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        false
+    }
 
     #[gpui::test]
     fn a_broken_next_file_closes_playback_and_keeps_the_playlist(cx: &mut gpui::TestAppContext) {
@@ -1083,6 +1121,9 @@ mod tests {
 
     #[gpui::test]
     fn audio_seeks_to_its_bounds_ignores_markup_and_steps_to_the_next_file(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("recording.wav");
@@ -1155,38 +1196,10 @@ mod tests {
 
     #[gpui::test]
     fn playback_keys_and_end_advance_the_playlist(cx: &mut gpui::TestAppContext) {
-        use std::time::{Duration, Instant};
-        let root = tempfile::tempdir().unwrap();
-        if std::env::var_os("VIEWER_ISOLATED_PLAYER").is_none() {
-            let exe = std::env::current_exe().unwrap();
-            let mut child = if std::env::var("CROWBAR_HOST_BUS_TESTS").as_deref() == Ok("1") {
-                let mut command = std::process::Command::new("/usr/bin/dbus-run-session");
-                command.arg("--").arg(exe);
-                command
-            } else {
-                std::process::Command::new(exe)
-            };
-            assert!(
-                child
-                    .args([
-                        "--exact",
-                        "media_view::tests::playback_keys_and_end_advance_the_playlist"
-                    ])
-                    .env_clear()
-                    .env("VIEWER_ISOLATED_PLAYER", "1")
-                    .env("LANG", "en_US.UTF-8")
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("HOME", root.path())
-                    .env("XDG_STATE_HOME", root.path())
-                    .env("XDG_RUNTIME_DIR", root.path())
-                    .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
-                    .env("CROWBAR_ACTIONS_SOCKET", "")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+        if !in_player_session() {
             return;
         }
+        let root = tempfile::tempdir().unwrap();
         let first = crate::media::tests::fixture(root.path(), "mp4");
         let second = crate::media::tests::fixture(root.path(), "wav");
         let captioned = crate::media::tests::captioned_movie(root.path(), &first);

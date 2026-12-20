@@ -198,6 +198,9 @@ mod tests {
     fn a_failed_media_open_leaves_the_displayed_file_selected_and_a_playable_clip_can_be_trashed(
         cx: &mut gpui::TestAppContext,
     ) {
+        if !crate::media_view::tests::in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("poster.png");
@@ -239,6 +242,9 @@ mod tests {
 
     #[gpui::test]
     fn a_playback_failure_keeps_a_frozen_edit_but_leaves_no_delete_target(cx: &mut gpui::TestAppContext) {
+        if !crate::media_view::tests::in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let clip = media::tests::fixture(dir.path(), "mp4");
