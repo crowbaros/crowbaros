@@ -2444,9 +2444,14 @@ impl AgentSurface {
             agent::PendingAskKind::Question(pq) => Some(pq),
             _ => None,
         });
+        let menu = shown_list(
+            self.picker_open || controller.share_menu.is_some(),
+            controller.menu.as_ref(),
+        );
+        let list_open = self.picker_open || menu.is_some();
         let area = div()
             .when_else(
-                self.picker_open || tight,
+                list_open || tight,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )
@@ -2462,14 +2467,9 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(8.))
                 .when(!self.reachable, |d| d.opacity(0.6))
-                // Suppress the slash menu while the picker or share menu owns keyboard input.
-                .when_some(
-                    shown_list(
-                        self.picker_open || controller.share_menu.is_some(),
-                        controller.menu.as_ref(),
-                    ),
-                    |d, menu| d.child(self.list_panel(controller, menu, column, p, window, cx)),
-                )
+                .when_some(menu, |d, menu| {
+                    d.child(self.list_panel(controller, menu, column, p, window, cx))
+                })
                 .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))
                 })
@@ -2493,7 +2493,7 @@ impl AgentSurface {
                 .child(
                     div()
                         .w_full()
-                        .when(self.picker_open, gpui::Styled::flex_none)
+                        .when(list_open, gpui::Styled::flex_none)
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() {

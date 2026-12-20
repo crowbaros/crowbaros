@@ -710,7 +710,7 @@ impl AgentSurface {
                             .when(!direct, |r| {
                                 r.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
                             })
-                            .child(self.project_row_control(id))
+                            .child(self.visible_control(id))
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(move |this, _, w, cx| {

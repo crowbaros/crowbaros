@@ -1515,6 +1515,47 @@ fn a_short_new_thread_shows_the_heading_and_the_last_share_action() {
 }
 
 #[gpui::test]
+fn a_new_or_unsent_thread_opens_at_the_first_action_on_a_short_display(cx: &mut gpui::TestAppContext) {
+    use crate::agent::ThreadAction;
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(320.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let check = |win: &mut gpui::VisualTestContext, draft: &str| {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let row = win.debug_bounds("empty-commands").unwrap();
+        win.update(|w, cx| {
+            let drawer = view.read(cx);
+            let frame = drawer.frame.borrow();
+            let area = frame.thread_area.unwrap();
+            assert!(drawer.input.focus_handle(cx).is_focused(w));
+            assert_eq!(drawer.model.read(cx).agent.current_draft(), draft);
+            assert!(drawer.scroll.active.handle.max_offset().y > px(0.));
+            assert!(
+                row.top() >= area.top() && row.bottom() <= area.bottom(),
+                "{draft:?} {row:?} {area:?}"
+            );
+            assert_eq!(drawer.scroll.active.handle.offset().y, px(0.));
+        });
+    };
+    win.simulate_keystrokes("ctrl-n");
+    check(win, "");
+    win.simulate_input("Check the lights");
+    let key = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().active_unsent.unwrap()
+    });
+    win.simulate_keystrokes("ctrl-n");
+    check(win, "");
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::OpenDraft(key), w, cx)));
+    check(win, "Check the lights");
+}
+
+#[gpui::test]
 fn a_live_drawer_restores_the_current_draft_before_placeholder_changes(cx: &mut gpui::TestAppContext) {
     use crate::agent::AgentIntent;
     use gpui::{Focusable, px, size};
@@ -2185,6 +2226,375 @@ fn keyboard_picker_holding_a_key_only_toggles_current_settings_once(cx: &mut gpu
     focus_button(win, "Local");
     press_and_hold(win, "space");
     assert!(view.read_with(win, |v, _| v.picker_harness.provider.as_deref() == Some("local")));
+}
+
+#[gpui::test]
+fn a_clipped_command_description_is_readable_on_hover(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_input("/");
+    for width in [360., 700.] {
+        win.simulate_resize(size(px(width), px(760.)));
+        win.run_until_parked();
+        let row = projects::control_bounds(&view, win, "command:mode").unwrap();
+        let position = point(row.left() + px(128.), row.center().y);
+        win.simulate_mouse_move(position, None, Default::default());
+        projects::show_tip(win);
+        assert_eq!(
+            win.debug_bounds("Tip: Pick how much the Agent asks before it acts")
+                .is_some(),
+            width < 400.,
+            "{width}"
+        );
+        win.simulate_mouse_move(point(px(4.), px(7.)), None, Default::default());
+    }
+    let row = projects::control_bounds(&view, win, "command:mode").unwrap();
+    win.simulate_click(point(row.left() + px(128.), row.center().y), Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "/mode ");
+    });
+}
+
+#[gpui::test]
+fn a_catalog_refresh_cannot_substitute_full_access_for_a_visible_mode(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, MouseButton, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let offer = |modes: &[&str]| {
+        parse_agent_event(&json!({
+            "reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],
+            "modes":modes.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()
+        }))
+        .unwrap()
+    };
+    for input in ["enter", "tab", "click", "release", "repaint"] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(offer(&["ask-first", "plan", "full-access"]));
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(427.), px(780.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("/mode ");
+        win.run_until_parked();
+        win.simulate_keystrokes("down");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let position = projects::control_bounds(&view, win, "choice:plan").unwrap().center();
+        model.read_with(win, |m, _| {
+            let menu = m.agent.menu().unwrap();
+            assert_eq!(menu.items[m.agent.render_snapshot().highlight].id, "choice:plan");
+            assert!(m.agent.state().pending_mode().is_none());
+        });
+        if input == "release" {
+            win.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            win.run_until_parked();
+        }
+        model.update(win, |m, _| {
+            m.agent.handle_event(offer(&["ask-first", "full-access"]));
+            assert_eq!(m.agent.state().modes()[1].id, "full-access");
+        });
+        if matches!(input, "repaint" | "release") {
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+        }
+        match input {
+            "click" => win.simulate_click(position, Default::default()),
+            "release" => win.simulate_mouse_up(position, MouseButton::Left, Default::default()),
+            "repaint" => win.simulate_keystrokes("enter"),
+            key => win.simulate_keystrokes(key),
+        }
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().pending_mode(), None, "{input}");
+            assert_eq!(m.agent.current_draft(), "/mode ", "{input}");
+            assert!(m.agent.state().error().is_none());
+            let menu = m.agent.menu().unwrap();
+            let row = &menu.items[m.agent.render_snapshot().highlight];
+            assert_eq!(row.id, "choice:plan");
+            assert_eq!(row.refusal.as_deref(), Some("No longer available"));
+        });
+        win.simulate_keystrokes("down enter");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().pending_mode(), Some("full-access"));
+            assert!(m.agent.current_draft().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, MouseButton, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for input in ["click", "release", "enter", "tab", "after"] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,
+                    "turns":[{"turn":1,"message":"Check the list","state":"working"}]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(427.), px(if input == "enter" { 320. } else { 960. })));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("/");
+        win.run_until_parked();
+        let menu = model.read_with(win, |m, _| m.agent.menu().unwrap());
+        let stop = menu.items.iter().position(|item| item.id == "command:stop").unwrap();
+        for _ in 0..stop {
+            win.simulate_keystrokes("down");
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(model.read_with(win, |m, _| m.agent.render_snapshot().highlight), stop);
+        let bounds = projects::control_bounds(&view, win, "command:stop").unwrap();
+        let position = bounds.center();
+        if input == "release" {
+            win.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            win.run_until_parked();
+        }
+        model.update(win, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"event":"done","thread":"parent","turn":1})).unwrap());
+            assert!(!m.agent.state().can_stop());
+        });
+        if matches!(input, "after" | "release") {
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+        }
+        match input {
+            "click" => win.simulate_click(position, Default::default()),
+            "release" => win.simulate_mouse_up(position, MouseButton::Left, Default::default()),
+            "after" => {
+                model.read_with(win, |m, _| {
+                    let menu = m.agent.menu().unwrap();
+                    let item = &menu.items[m.agent.render_snapshot().highlight];
+                    assert_ne!(item.id, "command:archive");
+                    assert_ne!(item.id, "command:delete");
+                });
+            }
+            key => win.simulate_keystrokes(key),
+        }
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "/", "{input}");
+            assert!(!m.agent.state().is_busy(), "{input}");
+            assert!(!m.agent.confirm_delete());
+            assert_eq!(m.agent.state().thread(), Some("parent"));
+        });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(
+            projects::control_bounds(&view, win, "command:stop"),
+            Some(bounds),
+            "{input}"
+        );
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Button
+                    && node.label() == Some("/stop")
+                    && node.is_disabled()),
+            "{input}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_whole_command_list_is_reachable_with_the_wheel_and_arrow_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.simulate_input("/");
+    win.run_until_parked();
+    let menu = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap());
+    assert!(menu.items.len() > super::LIST_ROWS);
+    let first = &menu.items[0].id;
+    let last = &menu.items.last().unwrap().id;
+    let position = projects::control_bounds(&view, win, first).unwrap().center();
+    assert!(projects::control_bounds(&view, win, last).is_none());
+    visible_turns::wheel_at(win, position, -1000.);
+    assert!(
+        projects::control_bounds(&view, win, last).is_some(),
+        "wheel could not reveal {last}"
+    );
+    assert!(projects::control_bounds(&view, win, first).is_none());
+    assert!(projects::has(
+        win,
+        gpui::Role::Label,
+        &format!("{} commands", menu.items.len())
+    ));
+    win.simulate_keystrokes("down");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, &menu.items[1].id).is_some());
+    win.simulate_keystrokes("up up");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, last).is_some());
+    win.simulate_keystrokes("down");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, first).is_some());
+    for key in ["enter", "tab"] {
+        visible_turns::wheel_at(win, position, -1000.);
+        assert!(projects::control_bounds(&view, win, first).is_none());
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(
+                v.model.read(cx).agent.current_draft(),
+                "/",
+                "{key} took a hidden choice"
+            );
+        });
+        assert!(
+            projects::control_bounds(&view, win, first).is_some(),
+            "{key} did not reveal {first}"
+        );
+    }
+    win.simulate_keystrokes("enter");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "/model ");
+    });
+}
+
+#[gpui::test]
+fn a_small_drawer_keeps_the_active_slash_choice_and_input_above_its_bottom_edge(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    let modes = crowbar_protocol::lever::CANONICAL_MODES.map(|(id, name)| json!({"id":id, "name":name}));
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"work","supported":true,
+        "models":[{"id":"example","name":"Example"}],"modes":modes}),
+    );
+    for prefix in ["/mode ", "/", "/model "] {
+        win.simulate_input(prefix);
+        for height in [320., 384., 480., 720.] {
+            win.simulate_resize(size(px(360.), px(height)));
+            win.run_until_parked();
+            let count = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap().items.len());
+            assert!(count > 0);
+            for _ in 0..count {
+                win.update(gpui::Window::simulate_next_frame);
+                win.run_until_parked();
+                let input = win.debug_bounds("composer-surround").unwrap();
+                view.read_with(win, |v, cx| {
+                    let snapshot = v.model.read(cx).agent.render_snapshot();
+                    assert_eq!(snapshot.draft, prefix);
+                    let menu = snapshot.menu.unwrap();
+                    let name = &menu.items[snapshot.highlight].id;
+                    let frame = v.frame.borrow();
+                    let (_, item, _) = frame
+                        .controls
+                        .iter()
+                        .find(|(id, _, _)| id == name)
+                        .unwrap_or_else(|| panic!("missing {name} at {height}"));
+                    assert!(
+                        item.top() >= px(0.)
+                            && item.bottom() <= input.top()
+                            && item.size.height >= px(24.)
+                            && input.bottom() <= px(height),
+                        "{name} at {height}, {item:?} {input:?}"
+                    );
+                });
+                win.simulate_keystrokes("down");
+            }
+        }
+        win.simulate_keystrokes("escape ctrl-a backspace");
+    }
+}
+
+#[gpui::test]
+fn a_long_provider_rail_tracks_its_own_selection_when_the_keys_wrap(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(picker_instances(false));
+        });
+        w.refresh();
+    });
+    let models: Vec<_> = (0..24)
+        .map(|n| {
+            json!({"id":format!("p{n}/one"), "name":"One",
+        "provider":format!("p{n}"),"provider_name":format!("Provider {n}")})
+        })
+        .collect();
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"target-thread","instance":"target","model":"p0/one","turns":[]}),
+    );
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"target","supported":true,"models":models}),
+    );
+    win.simulate_resize(size(px(360.), px(360.)));
+    win.simulate_input("/model ");
+    win.run_until_parked();
+    let menu = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap());
+    assert_eq!(menu.rail.len(), 24);
+    for key in ["left", "right", "right", "left"] {
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let input = win.debug_bounds("composer-surround").unwrap();
+        view.read_with(win, |v, cx| {
+            let menu = v.model.read(cx).agent.menu().unwrap();
+            let provider = format!("provider:{}", menu.provider.unwrap());
+            let frame = v.frame.borrow();
+            for id in [&provider, &menu.items[0].id] {
+                let (_, bounds, _) = frame
+                    .controls
+                    .iter()
+                    .find(|(name, _, _)| name == id)
+                    .unwrap_or_else(|| panic!("missing {id} after {key}"));
+                assert!(
+                    bounds.top() >= px(0.) && bounds.bottom() <= input.top() && input.bottom() <= px(360.),
+                    "{id} at {bounds:?}"
+                );
+            }
+            assert!(
+                frame
+                    .controls
+                    .iter()
+                    .filter(|(id, _, _)| id.starts_with("provider:"))
+                    .count()
+                    < menu.rail.len()
+            );
+        });
+    }
 }
 
 #[gpui::test]

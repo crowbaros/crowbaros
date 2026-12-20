@@ -206,6 +206,13 @@ pub(crate) fn ago(now: i64, then: i64) -> String {
     }
 }
 
+pub(super) fn clipped_text(title: SharedString, tip: SharedString, p: Palette) -> InteractiveText {
+    let text = StyledText::new(title.clone());
+    let layout = text.layout().clone();
+    InteractiveText::new(tip.clone(), text)
+        .tooltip(move |_, _, cx| (layout.text() != title.as_ref()).then(|| cx.new(|_| Tip::new(tip.clone(), p)).into()))
+}
+
 /// The small label that says what an icon's control does.
 pub(crate) struct Tip {
     pub(crate) label: SharedString,

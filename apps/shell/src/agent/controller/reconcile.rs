@@ -65,7 +65,7 @@ impl AgentController {
         }
 
         self.slash_menu
-            .highlight_start_of(menu.as_ref(), &self.composer.current_draft);
+            .reconcile(menu.as_ref(), &self.composer.current_draft, &self.state);
 
         self.fetches.prefetch_offer(&mut self.state, effects);
 

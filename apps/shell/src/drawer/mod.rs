@@ -180,6 +180,7 @@ pub(super) enum ShimmerArea {
 #[derive(Default)]
 pub(crate) struct ControlFrame {
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
+    menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
     pub(crate) subagent_area: Option<Bounds<Pixels>>,
@@ -793,14 +794,33 @@ impl AgentSurface {
     ) -> Option<&'a std::sync::Arc<agent::PendingAskSnapshot>> {
         controller.pending_ask.as_ref().filter(|_| {
             !controller.confirm_promotion
-                && render::docked_ask_visible(self.picker_open, controller.share_menu.is_some())
+                && render::docked_ask_visible(
+                    self.picker_open,
+                    controller.share_menu.is_some() || controller.menu.is_some(),
+                )
         })
     }
 
     fn answering_ask(&self, thread: &str, cx: &App) -> Option<agent::PendingAskSnapshot> {
-        self.answering_thread(thread, cx)
-            .then(|| self.model.read(cx).agent.pending_ask())
-            .flatten()
+        let agent = &self.model.read(cx).agent;
+        if self.answering_thread(thread, cx)
+            && render::docked_ask_visible(self.picker_open, agent.share_menu_open() || agent.menu().is_some())
+        {
+            agent.pending_ask()
+        } else {
+            None
+        }
+    }
+
+    fn focus_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = self.model.read(cx).agent.pending_ask();
+        if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_))) {
+            let decision = focus::DecisionFocus::new(std::sync::Arc::new(ask), cx);
+            window.focus(&decision.heading, cx);
+            self.scroll.decision = Some(decision);
+        } else {
+            self.focus_composer(window, cx);
+        }
     }
 
     fn answering_thread(&self, thread: &str, cx: &App) -> bool {
@@ -1173,17 +1193,7 @@ impl AgentSurface {
                             self.navigation_mut().restore_position(place);
                             cx.notify();
                         }
-                        FocusTarget::Request => {
-                            let ask = self.model.read(cx).agent.pending_ask();
-                            if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)))
-                            {
-                                let decision = focus::DecisionFocus::new(std::sync::Arc::new(ask), cx);
-                                window.focus(&decision.heading, cx);
-                                self.scroll.decision = Some(decision);
-                            } else {
-                                self.focus_composer(window, cx);
-                            }
-                        }
+                        FocusTarget::Request => self.focus_request(window, cx),
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {
                             window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);
