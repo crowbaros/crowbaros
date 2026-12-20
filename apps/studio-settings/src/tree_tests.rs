@@ -3024,14 +3024,28 @@ pub(crate) mod tests {
             displays.find(Role::Tab, "Displays").and_then(|n| n.selected),
             Some(true)
         );
-        assert!(displays.find(Role::RadioButton, "Display DP-1").is_some());
-        assert!(displays.find(Role::RadioButton, "Display HDMI-A-1").is_some());
+        assert!(
+            displays
+                .find(Role::RadioButton, "Display Dell U2723QE · DP-1")
+                .is_some()
+        );
+        assert!(
+            displays
+                .find(Role::RadioButton, "Display Side Display · HDMI-A-1")
+                .is_some()
+        );
         assert!(displays.find(Role::Button, "Position: Left of HDMI-A-1").is_some());
-        assert!(displays.find(Role::Button, "Scale: 100%").is_some());
-        assert!(displays.find(Role::Button, "Resolution: 1920×1080 · 60 Hz").is_some());
+        assert_eq!(
+            displays.find(Role::SpinButton, "Scale").unwrap().numeric_value,
+            Some(100.)
+        );
+        assert!(displays.find(Role::Button, "Resolution: 1920×1080").is_some());
         super::displays::change_scale(cx, "150%");
         let displays_after = assert_window_tree(cx);
-        assert!(displays_after.find(Role::Button, "Scale: 150%").is_some());
+        assert_eq!(
+            displays_after.find(Role::SpinButton, "Scale").unwrap().numeric_value,
+            Some(150.)
+        );
         assert!(displays_after.find(Role::Button, "Apply changes").is_none());
         assert!(displays_after.find(Role::Button, "Refresh").is_some());
 

@@ -1,4 +1,4 @@
-use super::common::{fresh_click, tab_focus, toggled};
+use super::common::{device_name, fresh_click, tab_focus, toggled};
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, bind_activate, compact::signal};
 use gpui::{
@@ -34,7 +34,7 @@ pub(super) struct Field {
     name: &'static str,
     caption: &'static str,
     description: Option<&'static str>,
-    reselectable: bool,
+    device_names: bool,
     focus: FocusHandle,
 }
 
@@ -44,13 +44,13 @@ impl Field {
             name,
             caption: name,
             description: None,
-            reselectable: false,
+            device_names: false,
             focus: tab_focus(cx),
         }
     }
 
-    pub(super) fn reselectable(mut self) -> Self {
-        self.reselectable = true;
+    pub(super) fn device_names(mut self) -> Self {
+        self.device_names = true;
         self
     }
 
@@ -221,6 +221,14 @@ impl<'a> Rows<'a> {
         let selected = options.iter().position(|(_, chosen)| *chosen);
         let stacked = stacked(w);
         let label = format!("{name}: {value}");
+        let text = |value: String| {
+            let item = div().min_w_0();
+            if field.device_names {
+                item.child(device_name(value, p))
+            } else {
+                item.child(value)
+            }
+        };
         let pair = div()
             .flex()
             .flex_1()
@@ -230,7 +238,7 @@ impl<'a> Rows<'a> {
             .when(stacked, |d| d.flex_col().gap(px(1.)))
             .child(div().font_weight(p.interface.emphasis()).child(field.caption))
             .when(!stacked || !open || selected.is_none(), |d| {
-                d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
+                d.child(text(value).text_color(rgb(p.muted)))
             });
         let with_note = |group: Div| {
             group.when_some(field.description, |d, description| {
@@ -307,7 +315,6 @@ impl<'a> Rows<'a> {
             .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
         let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
-        let reselectable = field.reselectable;
         let entries = options.into_iter().enumerate().map(|(index, (label, chosen))| {
             let row = control(&list.items[index], p, w, enabled)
                 .role(gpui::Role::RadioButton)
@@ -321,12 +328,12 @@ impl<'a> Rows<'a> {
                         .child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
                 }))
                 .when_some(preview(index), |row, icon| row.child(icon.flex_none()))
-                .child(div().flex_1().min_w_0().child(label));
+                .child(text(label).flex_1());
             let apply = apply.clone();
             activate(row, enabled, cx, move |this, w, cx| {
                 if owner(this).close(w, cx) {
                     this.navigation.reveal = true;
-                    if !chosen || reselectable {
+                    if !chosen {
                         apply(this, index, cx);
                     }
                 }

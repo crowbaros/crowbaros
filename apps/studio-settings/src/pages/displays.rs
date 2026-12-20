@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! Displays page: resolution, refresh rate, scale, and multi-monitor layout via Fulcrum.
 
+mod scale;
+
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::displays::{
-    DisplayError, PartialApply, RelativeSide, SCALES, arrange_relative, dedup_sorted_modes, format_refresh,
-    format_scale, logical_size, project_diagram,
+    DisplayError, ModeChoices, PartialApply, RelativeSide, arrange_relative, format_refresh, format_scale,
+    logical_size, monitor_name, project_diagram, same_resolution,
 };
 use crate::fulcrum::FulcrumControl;
 use crate::layout::Layout;
 use crate::pages::choices::{self, Choices, Field};
 use crate::pages::common::{
-    PageAction, device_button, message_card, page_header, tab_focus, toggled, unavailable_card,
+    PageAction, device_button, device_name, message_card, page_header, reveal_group, tab_focus, toggled,
+    unavailable_card,
 };
 use crate::pages::{FooterMode, PageId, SettingsPage};
 use crate::theme::Palette;
@@ -55,7 +58,7 @@ pub(crate) struct PendingModeConfirm {
     pub(crate) id: u64,
     pub(crate) output_name: String,
     pub(crate) previous: DisplayMode,
-    pub(crate) applied: DisplayMode,
+    applied_label: String,
     pub(crate) seconds_left: u8,
 }
 
@@ -375,6 +378,13 @@ impl DisplaysState {
             attempted,
             result,
         } = outcome;
+        let mut offered = live
+            .iter()
+            .find(|o| o.name == output_name)
+            .map_or_default(|o| o.modes.clone());
+        offered.push(previous);
+        let applied_label = mode_label(applied_mode, &offered);
+        let status = format!("Keep {applied_label}? Reverting in {MODE_CONFIRM_SECS}s.");
         let arm_confirm = |this: &mut Self, output_name: String| -> u64 {
             this.next_confirm_id = this.next_confirm_id.wrapping_add(1);
             let id = this.next_confirm_id;
@@ -382,7 +392,7 @@ impl DisplaysState {
                 id,
                 output_name,
                 previous,
-                applied: applied_mode,
+                applied_label,
                 seconds_left: MODE_CONFIRM_SECS,
             });
             id
@@ -395,7 +405,6 @@ impl DisplaysState {
                         .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), "");
                     return Ok(None);
                 }
-                let status = format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
                 self.async_state
                     .finish_mutation_ok(DisplaysData::from_outputs(refreshed, previous_name), status);
                 Ok(Some(arm_confirm(self, output_name)))
@@ -416,8 +425,7 @@ impl DisplaysState {
                 };
                 let msg = self.settle_apply_error(failure, Some(&live), &attempted, previous_name);
                 if needs_rollback {
-                    self.async_state.status =
-                        format!("Keep {}? Reverting in {MODE_CONFIRM_SECS}s.", mode_label(applied_mode));
+                    self.async_state.status = status;
                     Ok(Some(arm_confirm(self, output_name)))
                 } else {
                     self.revert_mode_on_arrival = false;
@@ -430,7 +438,7 @@ impl DisplaysState {
     pub(crate) fn keep_mode(&mut self) -> bool {
         if self.mode_confirm.take().is_some() {
             self.async_state.error = None;
-            self.async_state.status = "Display resolution updated.".into();
+            self.async_state.status = "Display mode updated.".into();
             true
         } else {
             false
@@ -446,8 +454,7 @@ impl DisplaysState {
             confirm.seconds_left -= 1;
             self.async_state.status = format!(
                 "Keep {}? Reverting in {}s.",
-                mode_label(confirm.applied),
-                confirm.seconds_left
+                confirm.applied_label, confirm.seconds_left
             );
             Some(false)
         } else {
@@ -494,7 +501,7 @@ impl DisplaysState {
             Ok((applied, refreshed)) => {
                 self.async_state.finish_mutation_ok(
                     DisplaysData::from_outputs(refreshed, previous_name),
-                    "Display resolution reverted.",
+                    "Display mode reverted.",
                 );
                 Ok(applied)
             }
@@ -535,13 +542,12 @@ impl DisplaysState {
             if confirm.seconds_left == 0 {
                 format!(
                     "Could not revert {} — choose Revert to try again.",
-                    mode_label(confirm.applied)
+                    confirm.applied_label
                 )
             } else {
                 format!(
                     "Keep {}? Reverting in {}s.",
-                    mode_label(confirm.applied),
-                    confirm.seconds_left
+                    confirm.applied_label, confirm.seconds_left
                 )
             }
         } else if !self.async_state.status.is_empty() {
@@ -562,12 +568,14 @@ pub(crate) struct DisplaysPage {
     pub(crate) state: DisplaysState,
     fulcrum: Arc<dyn FulcrumControl>,
     display: Field,
-    scale: Field,
+    scale: scale::Scale,
     resolution: Field,
+    refresh_rate: Field,
+    return_to_refresh_rate: bool,
     position: Field,
     keep_focus: FocusHandle,
     revert_focus: FocusHandle,
-    focus_keep_pending: bool,
+    focus_revert_pending: bool,
     choices: Choices,
     _activation: Subscription,
 }
@@ -592,13 +600,15 @@ impl DisplaysPage {
         Self {
             state: DisplaysState::new(),
             fulcrum,
-            display: Field::new("Display", cx),
-            scale: Field::new("Scale", cx).reselectable(),
+            display: Field::new("Display", cx).device_names(),
+            scale: scale::Scale::new(cx),
             resolution: Field::new("Resolution", cx),
+            refresh_rate: Field::new("Refresh rate", cx),
+            return_to_refresh_rate: false,
             position: Field::new("Position", cx),
             keep_focus: tab_focus(cx),
             revert_focus: tab_focus(cx),
-            focus_keep_pending: false,
+            focus_revert_pending: false,
             choices: Choices::default(),
             _activation: activation,
         }
@@ -751,6 +761,7 @@ impl DisplaysPage {
             return;
         };
         let fulcrum = Arc::clone(&self.fulcrum);
+        self.return_to_refresh_rate = same_resolution(fallback_previous, mode);
         let target_name = output_name.clone();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
@@ -781,7 +792,9 @@ impl DisplaysPage {
                             log::info!("STUDIO event=display-mode-reverting-after-leave");
                             this.pages.displays.revert_mode(cx);
                         } else {
-                            this.pages.displays.focus_keep_pending = true;
+                            this.pages.displays.focus_revert_pending = true;
+                            this.navigation.reveal = true;
+                            this.navigation.browsing = false;
                             this.pages.displays.start_mode_countdown(id, cx);
                             log::info!("STUDIO event=display-mode-applied awaiting-confirm=true");
                         }
@@ -824,17 +837,16 @@ impl DisplaysPage {
         .detach();
     }
 
-    fn keep_mode(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+    fn keep_mode(&mut self, cx: &mut Context<Settings>) {
         if self.state.keep_mode() {
-            self.focus_keep_pending = false;
-            self.resolution.focus(window, cx);
+            self.focus_revert_pending = false;
             log::info!("STUDIO event=display-mode-kept");
             cx.notify();
         }
     }
 
     fn revert_mode(&mut self, cx: &mut Context<Settings>) {
-        self.focus_keep_pending = false;
+        self.focus_revert_pending = false;
         let Some((confirm, cached_live, previous_name)) = self.state.begin_revert_mode() else {
             return;
         };
@@ -859,6 +871,10 @@ impl DisplaysPage {
                         log::info!("STUDIO event=display-mode-reverted outputs={}", applied.join(","));
                     }
                     Err(msg) => {
+                        if this.pages.displays.state.mode_confirm.is_some() {
+                            this.pages.displays.focus_revert_pending = true;
+                            this.navigation.reveal = true;
+                        }
                         log::warn!("STUDIO event=display-mode-revert-failed {msg}");
                     }
                 }
@@ -883,21 +899,18 @@ impl DisplaysPage {
             } else {
                 format!(
                     "Could not revert {} for {} — choose Revert to try again.",
-                    mode_label(confirm.applied),
-                    confirm.output_name
+                    confirm.applied_label, confirm.output_name
                 )
             }
         } else if compact {
-            format!("Keep {}? ({}s)", mode_label(confirm.applied), confirm.seconds_left)
+            format!("{} · {}s", confirm.applied_label, confirm.seconds_left)
         } else {
             format!(
                 "Keep {} for {}? Reverting in {}s.",
-                mode_label(confirm.applied),
-                confirm.output_name,
-                confirm.seconds_left
+                confirm.applied_label, confirm.output_name, confirm.seconds_left
             )
         };
-        card(p)
+        let card = card(p)
             .border_color(rgb(p.focus))
             .p(px(if compact { 6. } else { 10. }))
             .gap(px(if compact { 4. } else { 8. }))
@@ -928,7 +941,7 @@ impl DisplaysPage {
                         },
                         window,
                         cx,
-                        |this, w, cx| this.pages.displays.keep_mode(w, cx),
+                        |this, _, cx| this.pages.displays.keep_mode(cx),
                     ))
                     .child(device_button(
                         PageAction {
@@ -943,7 +956,12 @@ impl DisplaysPage {
                         cx,
                         |this, _, cx| this.pages.displays.revert_mode(cx),
                     )),
-            )
+            );
+        reveal_group(
+            card,
+            self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window),
+            cx,
+        )
     }
 }
 
@@ -1010,6 +1028,7 @@ impl SettingsPage for DisplaysPage {
         };
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
+        self.choices.hide();
         let task = cx.background_executor().spawn(async move { fulcrum.fetch_outputs() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1073,7 +1092,11 @@ impl SettingsPage for DisplaysPage {
         }
         if self.state.mode_confirm.is_some() {
             self.revert_mode(cx);
-            self.resolution.focus(window, cx);
+            if self.return_to_refresh_rate {
+                self.refresh_rate.focus(window, cx);
+            } else {
+                self.resolution.focus(window, cx);
+            }
             return true;
         }
         false
@@ -1081,18 +1104,28 @@ impl SettingsPage for DisplaysPage {
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         self.choices.prepare(window);
-        if std::mem::take(&mut self.focus_keep_pending) && self.state.mode_confirm.is_some() {
-            window.focus(&self.keep_focus, cx);
+        if std::mem::take(&mut self.focus_revert_pending) && self.state.mode_confirm.is_some() {
+            self.focus_revert(window, cx);
             return;
         }
         let data = self.state.async_state.value();
         let count = data.map_or(0, |d| d.outputs.len());
-        let resolution_disabled =
-            data.is_none_or(|d| d.outputs.is_empty() || d.modes().iter().all(|mode| *mode == d.selected_mode()));
+        let (resolution_enabled, refresh_enabled) =
+            data.and_then(|d| d.outputs.get(d.selected))
+                .map_or((false, false), |output| {
+                    let current = OutputDraft::from_output(output).mode();
+                    let choices = ModeChoices::new(output);
+                    (
+                        choices.resolutions.iter().any(|&mode| !same_resolution(mode, current)),
+                        choices.refresh_rates.iter().any(|&mode| mode != current),
+                    )
+                });
         if self.state.mode_confirm.is_none()
             && (self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window))
         {
-            if !resolution_disabled {
+            if refresh_enabled && (self.return_to_refresh_rate || !resolution_enabled) {
+                self.refresh_rate.focus(window, cx);
+            } else if resolution_enabled {
                 self.resolution.focus(window, cx);
             } else {
                 window.focus(fallback, cx);
@@ -1101,7 +1134,8 @@ impl SettingsPage for DisplaysPage {
         }
         if count < 2 && (self.display.is_focused(window) || self.position.is_focused(window))
             || count == 0 && self.scale.is_focused(window)
-            || self.resolution.is_focused(window) && resolution_disabled
+            || self.resolution.is_focused(window) && !resolution_enabled
+            || self.refresh_rate.is_focused(window) && !refresh_enabled
         {
             window.focus(fallback, cx);
         }
@@ -1177,27 +1211,34 @@ impl SettingsPage for DisplaysPage {
                 ),
             );
         }
-        let current_mode = data.selected_mode();
-        let modes = data.modes();
-        let options = modes
+        let current = data.selected_mode();
+        let modes = ModeChoices::new(output);
+        let resolutions = modes
+            .resolutions
             .iter()
-            .map(|&mode| (mode_label(mode), current_mode == mode))
+            .map(|&mode| (modes.resolution_label(mode), same_resolution(mode, current)))
+            .collect::<Vec<_>>();
+        let rates = modes
+            .refresh_rates
+            .iter()
+            .map(|&mode| (format_refresh(mode, &modes.refresh_rates), current == mode))
             .collect::<Vec<_>>();
         controls = controls
+            .child(self.scale.render(data, controls_enabled, p, window, cx))
             .child(rows.row(
-                &self.scale,
-                format_scale(output.scale),
-                SCALES.map(|scale| (format_scale(scale), output.scale == scale)),
+                &self.resolution,
+                modes.resolution_label(current),
+                resolutions,
                 move |this, index, cx| {
-                    this.pages.displays.apply_scale(selected, SCALES[index], cx);
+                    this.pages.displays.apply_mode(selected, modes.resolutions[index], cx);
                 },
             ))
             .child(rows.row(
-                &self.resolution,
-                mode_label(current_mode),
-                options,
+                &self.refresh_rate,
+                format_refresh(current, &modes.refresh_rates),
+                rates,
                 move |this, index, cx| {
-                    this.pages.displays.apply_mode(selected, modes[index], cx);
+                    this.pages.displays.apply_mode(selected, modes.refresh_rates[index], cx);
                 },
             ));
         if many {
@@ -1210,22 +1251,17 @@ impl SettingsPage for DisplaysPage {
                 this.pages.displays.apply_position(RelativeSide::ALL[index], cx);
             }));
         }
-        page.child(controls).when(compact, |d| d.child(details(data, p)))
+        page.child(controls)
     }
 }
 
 impl DisplaysData {
     fn numbered(&self, index: usize) -> String {
-        format!("{} · {}", index + 1, self.outputs[index].name)
+        format!("{} · {}", index + 1, monitor_label(&self.outputs[index]))
     }
 
     fn selected_mode(&self) -> DisplayMode {
         OutputDraft::from_output(&self.outputs[self.selected]).mode()
-    }
-
-    fn modes(&self) -> Vec<DisplayMode> {
-        let output = &self.outputs[self.selected];
-        dedup_sorted_modes(&output.modes, self.selected_mode())
     }
 
     fn placements(&self) -> [(String, bool); 4] {
@@ -1245,85 +1281,87 @@ impl DisplaysData {
     }
 }
 
-fn mode_label(mode: DisplayMode) -> String {
-    format!("{}×{} · {}", mode.width, mode.height, format_refresh(mode.refresh))
+fn mode_label(mode: DisplayMode, modes: &[DisplayMode]) -> String {
+    format!("{}×{} · {}", mode.width, mode.height, format_refresh(mode, modes))
+}
+
+fn monitor_label(output: &OutputInfo) -> String {
+    let name = monitor_name(output);
+    if name == output.name {
+        output.name.clone()
+    } else {
+        format!("{name} · {}", output.name)
+    }
 }
 
 fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
     let compact = Layout::fit(window) == Layout::Compact;
     let output = &data.outputs[data.selected];
-    let value = format_scale(output.scale);
-    let mode = mode_label(data.selected_mode());
-    let title = format!("{}, {value}, {mode}", output.name);
+    let name = monitor_name(output);
+    let scale = format_scale(output.scale);
+    let mode = mode_label(data.selected_mode(), &output.modes);
+    let (width, height) = logical_size(output.width, output.height, output.scale);
+    let logical = format!("Logical size {width}×{height}");
+    let title = format!("{}, {scale}, {mode}, {logical}", monitor_label(output));
     let summary = div()
         .debug_selector(|| "Display summary".into())
         .flex()
         .flex_col()
         .min_w_0()
         .gap(px(1.))
-        .line_height(px(17.))
+        .line_height(px(if compact { 16. } else { 20. }))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .gap_x_2()
+                .items_center()
+                .child(
+                    device_name(name.to_owned(), p)
+                        .font_weight(p.interface.emphasis())
+                        .text_size(p.interface.px(TEXT_SECTION)),
+                )
+                .when(name != output.name, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(p.muted))
+                            .text_size(p.interface.px(TEXT_SUPPORTING))
+                            .child(output.name.clone()),
+                    )
+                }),
+        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_x_2()
-                .items_center()
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_weight(p.interface.emphasis())
-                        .text_size(p.interface.px(TEXT_SECTION))
-                        .child(output.name.clone()),
-                )
-                .when(compact, |d| {
-                    d.child(div().text_size(p.interface.px(TEXT_LABEL)).child(value))
-                }),
-        )
-        .when(compact, |d| {
-            d.child(
-                div()
-                    .text_size(p.interface.px(TEXT_LABEL))
-                    .text_color(rgb(p.muted))
-                    .child(mode),
-            )
-        })
-        .when(!compact, |d| d.child(details(data, p)));
-    let overview = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .min_w_0()
-        .child(summary)
-        .id("display-overview")
-        .role(Role::Group)
-        .aria_label(title)
-        .when(data.needs_refresh, |d| {
-            d.aria_description("Unverified display settings")
-        });
-    div().child(overview)
-}
-
-fn details(data: &DisplaysData, p: Palette) -> Div {
-    let output = &data.outputs[data.selected];
-    let (width, height) = logical_size(output.width, output.height, output.scale);
-    let mut fields = Vec::new();
-    if !output.identity.trim().is_empty() {
-        fields.push(output.identity.clone());
-    }
-    fields.push(format!("Logical size {width}×{height}"));
-    if data.outputs.len() > 1 {
-        fields.push(format!("Position ({}, {})", output.x, output.y));
-    }
-    let label = fields.join(" · ");
+                .text_size(p.interface.px(if compact { TEXT_SUPPORTING } else { TEXT_LABEL }))
+                .child(format!("{mode} · {scale}"))
+                .child(div().text_color(rgb(p.muted)).child(logical)),
+        );
     div().child(
         div()
-            .id("display-details")
+            .id("display-overview")
             .role(Role::Group)
-            .aria_label(label.clone())
+            .aria_label(title)
+            .when(data.needs_refresh, |d| {
+                d.aria_description("Unverified display settings")
+            })
             .min_w_0()
-            .text_size(p.interface.px(TEXT_SUPPORTING))
-            .text_color(rgb(p.muted))
-            .child(label),
+            .child(summary)
+            .when(data.outputs.len() > 1, |d| {
+                let position = format!("Position ({}, {})", output.x, output.y);
+                d.child(
+                    div()
+                        .id("display-details")
+                        .role(Role::Group)
+                        .aria_label(position.clone())
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
+                        .text_color(rgb(p.muted))
+                        .child(position),
+                )
+            }),
     )
 }
 
@@ -1349,7 +1387,7 @@ fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, 
                     let node = div()
                         .id(("display-node", index))
                         .role(Role::RadioButton)
-                        .aria_label(format!("Display {}", output.name))
+                        .aria_label(format!("Display {}", monitor_label(output)))
                         .aria_description(data.numbered(index))
                         .aria_toggled(toggled(selected))
                         .aria_disabled(!enabled)
@@ -1627,7 +1665,7 @@ mod tests {
         assert!(state.mode_confirm.is_none());
         assert_eq!(state.tick_mode_confirm(id2), None);
         assert_eq!(fake.fetch_outputs().unwrap()[0].width, 1280);
-        assert_eq!(state.footer_status(), "Display resolution updated.");
+        assert_eq!(state.footer_status(), "Display mode updated.");
     }
 
     #[test]

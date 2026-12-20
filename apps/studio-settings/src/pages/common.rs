@@ -54,6 +54,34 @@ pub(crate) fn page_action_button(
     )
 }
 
+pub(super) struct DeviceName(pub(super) String, pub(super) Palette);
+
+impl Render for DeviceName {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w((window.viewport_size().width - px(20.)).min(px(320.)))
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .shadow_md()
+            .bg(rgb(self.1.surface_elevated))
+            .text_color(rgb(self.1.text))
+            .text_size(self.1.interface.px(TEXT_SUPPORTING))
+            .line_height(px(16.))
+            .child(self.0.clone())
+    }
+}
+
+pub(super) fn device_name(name: String, p: Palette) -> Stateful<Div> {
+    div()
+        .id("device-name")
+        .min_w_0()
+        .truncate()
+        .text_ellipsis_middle()
+        .child(name.clone())
+        .tooltip(move |_, cx| cx.new(|_| DeviceName(name.clone(), p)).into())
+}
+
 pub(super) fn device_button(
     spec: PageAction<'_>,
     window: &Window,

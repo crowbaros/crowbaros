@@ -651,8 +651,8 @@ fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
     click_control(cx, Role::Tab, "Displays");
     for confirming in [true, false] {
         if confirming {
-            click_control(cx, Role::Button, "Resolution: 1920×1080 · 60 Hz");
-            click_control(cx, Role::RadioButton, "Resolution: 2560×1440 · 60 Hz");
+            click_control(cx, Role::Button, "Resolution: 1920×1080");
+            click_control(cx, Role::RadioButton, "Resolution: 2560×1440");
         } else {
             click_control(cx, Role::Button, "Revert");
             keypress(cx, "f5");

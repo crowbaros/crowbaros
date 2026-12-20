@@ -55,19 +55,24 @@ impl FulcrumControl for Monitors {
 }
 
 pub(super) fn change_scale(cx: &mut VisualTestContext, next: &str) {
-    click_control(cx, Role::Button, "Scale: 100%");
-    let target = format!("Scale: {next}");
-    for _ in 0..crate::displays::SCALES.len() {
-        if assert_window_tree(cx)
-            .find(Role::RadioButton, &target)
-            .and_then(|c| c.bounds)
-            .is_some()
-        {
-            break;
-        }
-        keypress(cx, "down");
-    }
-    click_control(cx, Role::RadioButton, &target);
+    click_control(cx, Role::Button, &format!("Set scale to {next}"));
+}
+
+fn assert_scale(cx: &mut VisualTestContext, percent: u16) {
+    let tree = assert_window_tree(cx);
+    let scale = tree.find(Role::SpinButton, "Scale").unwrap();
+    assert_eq!(scale.value, Some(format!("{percent}%")));
+    assert_eq!(scale.numeric_value, Some(f64::from(percent)));
+    assert_eq!(
+        tree.find(Role::Button, "Decrease scale").unwrap().disabled,
+        percent == 100
+    );
+    assert_eq!(
+        tree.find(Role::Button, "Increase scale").unwrap().disabled,
+        percent == 300
+    );
+    assert!(tree.find(Role::Button, "Keep").is_none());
+    assert!(tree.find(Role::RadioGroup, "Scale").is_none());
 }
 
 #[gpui::test]
@@ -85,14 +90,16 @@ fn scale_and_position_apply_immediately_in_five_percent_steps_with_refresh_foote
     assert!(tree.find(Role::Button, "Apply changes").is_none());
     assert!(tree.find(Role::Button, "Undo").is_none());
 
-    change_scale(cx, "115%");
+    for percent in [105, 110, 115] {
+        click_control(cx, Role::Button, "Increase scale");
+        assert_scale(cx, percent);
+    }
     assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 138);
     let after_scale = assert_window_tree(cx);
-    assert!(after_scale.find(Role::Button, "Scale: 115%").is_some());
     assert!(after_scale.find(Role::Button, "Refresh").is_some());
     assert!(after_scale.find(Role::Button, "Apply changes").is_none());
 
-    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::RadioButton, "Display Side Display · HDMI-A-1");
     click_control(cx, Role::Button, "Position: Right of DP-1");
     click_control(cx, Role::RadioButton, "Position: Below DP-1");
     let live = monitors.fetch_outputs().unwrap();
@@ -104,7 +111,153 @@ fn scale_and_position_apply_immediately_in_five_percent_steps_with_refresh_foote
 }
 
 #[gpui::test]
-fn resolution_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut TestAppContext) {
+fn scale_buttons_keyboard_and_presets_apply_immediately_and_stop_at_the_limits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let fulcrum = backends.fulcrum.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    assert_scale(cx, 100);
+    click_control(cx, Role::Button, "Decrease scale");
+    assert_scale(cx, 100);
+    click_control(cx, Role::Button, "Increase scale");
+    assert_scale(cx, 105);
+    click_control(cx, Role::Button, "Decrease scale");
+    assert_scale(cx, 100);
+    click_control(cx, Role::SpinButton, "Scale");
+    for (key, percent) in [
+        ("left", 100),
+        ("right", 105),
+        ("right", 110),
+        ("left", 105),
+        ("end", 300),
+        ("right", 300),
+        ("left", 295),
+        ("home", 100),
+    ] {
+        keypress(cx, key);
+        focused(cx, Role::SpinButton, "Scale");
+        assert_scale(cx, percent);
+        assert_eq!(fulcrum.fetch_outputs().unwrap()[0].scale, i32::from(percent) * 6 / 5);
+    }
+    for percent in [125, 150, 200, 100] {
+        let label = format!("{percent}%");
+        change_scale(cx, &label);
+        assert_scale(cx, percent);
+        let tree = assert_window_tree(cx);
+        let preset = tree.find(Role::Button, &format!("Set scale to {label}")).unwrap();
+        assert_eq!(preset.toggled, Some(Toggled::True));
+        assert_eq!(fulcrum.fetch_outputs().unwrap()[0].scale, i32::from(percent) * 6 / 5);
+    }
+    change_scale(cx, "150%");
+    visible(
+        cx,
+        Role::Group,
+        "Dell U2723QE · DP-1, 150%, 1920×1080 · 60 Hz, Logical size 1280×720",
+    );
+}
+
+#[gpui::test]
+fn identical_monitor_names_lead_the_summary_and_both_selectors_with_distinct_connectors(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs[0].identity = "CRB Studio 27 SN0042".into();
+    outputs[1].identity = "CRB Studio 27 SN0042 HDMI-A-1".into();
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    visible(
+        cx,
+        Role::Group,
+        "Studio 27 · DP-1, 100%, 1920×1080 · 60 Hz, Logical size 1920×1080",
+    );
+    click_control(cx, Role::Button, "Display: 1 · Studio 27 · DP-1");
+    focused(cx, Role::RadioButton, "Display: 1 · Studio 27 · DP-1");
+    click_control(cx, Role::RadioButton, "Display: 2 · Studio 27 · HDMI-A-1");
+    visible(
+        cx,
+        Role::Group,
+        "Studio 27 · HDMI-A-1, 100%, 1920×1080 · 60 Hz, Logical size 1920×1080",
+    );
+    click_control(cx, Role::RadioButton, "Display Studio 27 · DP-1");
+    focused(cx, Role::Button, "Display: 1 · Studio 27 · DP-1");
+    let tree = assert_window_tree(cx);
+    assert!(tree.controls.iter().all(|c| !c.name.contains("SN0042")));
+}
+
+#[gpui::test]
+fn resolution_chooses_the_fastest_exact_mode_and_refresh_lists_only_the_selected_size(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    let mode = |width, height, refresh| DisplayMode { width, height, refresh };
+    outputs[0].modes = vec![
+        mode(1920, 1080, 60_000),
+        mode(1920, 1080, 59_940),
+        mode(1920, 1080, 60_000),
+        mode(1920, 1080, 75_000),
+        mode(2560, 1440, 59_951),
+        mode(2560, 1440, 119_991),
+    ];
+    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let live = || OutputDraft::from_output(&monitors.fetch_outputs().unwrap()[0]).mode();
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    let initial = "Resolution: 1920×1080";
+    let next = "Resolution: 2560×1440";
+    let choices = |cx: &mut VisualTestContext| {
+        let mut names = assert_window_tree(cx)
+            .controls
+            .into_iter()
+            .filter(|c| c.role == Role::RadioButton)
+            .map(|c| c.name)
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    click_control(cx, Role::Button, initial);
+    assert_eq!(choices(cx), [initial, next]);
+    focused(cx, Role::RadioButton, initial);
+    keypress(cx, "enter");
+    assert_eq!(live(), mode(1920, 1080, 60_000));
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
+    click_control(cx, Role::Button, "Refresh rate: 60 Hz");
+    assert_eq!(
+        choices(cx),
+        ["Refresh rate: 59.94 Hz", "Refresh rate: 60 Hz", "Refresh rate: 75 Hz"]
+    );
+    keypress(cx, "escape");
+    click_control(cx, Role::Button, initial);
+    click_control(cx, Role::RadioButton, next);
+    assert_eq!(live(), mode(2560, 1440, 119_991));
+    focused(cx, Role::Button, "Revert");
+    assert!(assert_window_tree(cx).find(Role::SpinButton, "Scale").unwrap().disabled);
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Keep");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, next);
+    assert_eq!(live(), mode(2560, 1440, 119_991));
+    click_control(cx, Role::Button, "Refresh rate: 120 Hz");
+    assert_eq!(choices(cx), ["Refresh rate: 120 Hz", "Refresh rate: 60 Hz"]);
+    click_control(cx, Role::RadioButton, "Refresh rate: 60 Hz");
+    assert_eq!(live(), mode(2560, 1440, 59_951));
+    focused(cx, Role::Button, "Revert");
+    keypress(cx, "space");
+    assert_eq!(live(), mode(2560, 1440, 119_991));
+    focused(cx, Role::Button, "Refresh rate: 120 Hz");
+}
+
+#[gpui::test]
+fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);
     let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
@@ -121,8 +274,8 @@ fn resolution_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut T
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
 
-    let initial = "Resolution: 1920×1080 · 60 Hz";
-    let slower = "Resolution: 1920×1080 · 59.94 Hz";
+    let initial = "Refresh rate: 60 Hz";
+    let slower = "Refresh rate: 59.94 Hz";
     click_control(cx, Role::Button, initial);
     click_control(cx, Role::RadioButton, slower);
 
@@ -132,7 +285,8 @@ fn resolution_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut T
     assert!(tree.find(Role::Button, "Revert").is_some());
     assert!(tree.find(Role::Button, "Refresh").unwrap().disabled);
 
-    click_control(cx, Role::Button, "Revert");
+    focused(cx, Role::Button, "Revert");
+    keypress(cx, "enter");
     assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 60_000);
     let reverted = assert_window_tree(cx);
     assert!(reverted.find(Role::Button, "Keep").is_none());
@@ -190,8 +344,8 @@ fn closely_spaced_rates_are_distinct_and_the_active_mode_is_still_available(cx: 
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    let current = "Resolution: 1920×1080 · 59.951 Hz";
-    let other = "Resolution: 1920×1080 · 59.949 Hz";
+    let current = "Refresh rate: 59.951 Hz";
+    let other = "Refresh rate: 59.949 Hz";
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, current).is_some());
     click_control(cx, Role::Button, current);
@@ -217,6 +371,7 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
     outputs[0].identity = "LongDisplayNameWithNoSpacesToUseForALineBreak".into();
     outputs[0].refresh = 119_880;
     outputs[0].scale = 360;
+    outputs[1].x = 640;
     backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -237,6 +392,7 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
             "Display",
             "Scale",
             "Resolution",
+            "Refresh rate",
             "Position",
         ] {
             let bounds = cx.debug_bounds(name).unwrap();
@@ -246,28 +402,80 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
             );
         }
     }
-    resize(cx, 213., 133.);
-    keypress(cx, "tab");
-    for name in ["Display", "Scale", "Resolution", "Position"] {
-        keypress(cx, "tab");
-        let bounds = cx.debug_bounds(name).unwrap();
+    let in_view = |cx: &mut VisualTestContext, role, name: &str| {
+        focused(cx, role, name);
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(role, name).unwrap().bounds.unwrap();
         let viewport = scroll.bounds();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        let to_pixels = |v: gpui::Pixels| f64::from(f32::from(v)) * scale;
         assert!(
-            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+            bounds.x0 >= to_pixels(viewport.left())
+                && bounds.x1 <= to_pixels(viewport.right() - gpui::px(16.))
+                && bounds.y0 >= to_pixels(viewport.top())
+                && bounds.y1 <= to_pixels(viewport.bottom())
+                && bounds.height() >= 21. * scale,
             "{name}: {bounds:?} in {viewport:?}"
         );
-    }
-    resize(cx, 980., 720.);
-    click_control(cx, Role::Button, "Resolution: 1920×1080 · 119.88 Hz");
-    click_control(cx, Role::RadioButton, "Resolution: 2560×1440 · 60 Hz");
-    for width in [209., 213., 356.] {
+    };
+
+    let display = "Display: 1 · LongDisplayNameWithNoSpacesToUseForALineBreak · Virtual-1";
+    for width in [209., 213., 284., 356.] {
         resize(cx, width, 133.);
-        let tree = assert_window_tree(cx);
-        assert!(tree.find(Role::Button, "Keep").is_some());
-        assert!(tree.find(Role::Button, "Revert").is_some());
+        keypress(cx, "ctrl-l");
+        keypress(cx, "escape");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Full screen");
+        for (role, name) in [
+            (Role::Button, display),
+            (Role::Button, "Decrease scale"),
+            (Role::SpinButton, "Scale"),
+            (Role::Button, "Increase scale"),
+            (Role::Button, "Set scale to 100%"),
+            (Role::Button, "Set scale to 125%"),
+            (Role::Button, "Set scale to 150%"),
+            (Role::Button, "Set scale to 200%"),
+            (Role::Button, "Resolution: 1920×1080"),
+            (Role::Button, "Refresh rate: 120 Hz"),
+            (Role::Button, "Position: Left of HDMI-A-1"),
+        ] {
+            keypress(cx, "tab");
+            in_view(cx, role, name);
+            if name == display {
+                keypress(cx, "enter");
+                in_view(cx, Role::RadioButton, display);
+                keypress(cx, "end");
+                in_view(cx, Role::RadioButton, "Display: 2 · Side Display · HDMI-A-1");
+                keypress(cx, "escape");
+                in_view(cx, role, name);
+            }
+        }
+        keypress(cx, "shift-tab");
+        keypress(cx, "enter");
+        in_view(cx, Role::RadioButton, "Refresh rate: 120 Hz");
+        keypress(cx, "end");
+        in_view(cx, Role::RadioButton, "Refresh rate: 60 Hz");
+        keypress(cx, "escape");
+        keypress(cx, "shift-tab");
+        keypress(cx, "enter");
+        in_view(cx, Role::RadioButton, "Resolution: 1920×1080");
+        keypress(cx, "home");
+        in_view(cx, Role::RadioButton, "Resolution: 2560×1440");
+        if width < 213. {
+            click_control(cx, Role::RadioButton, "Resolution: 2560×1440");
+        } else {
+            keypress(cx, "enter");
+        }
+        in_view(cx, Role::Button, "Revert");
+        visible(cx, Role::Button, "Keep");
         visible(cx, Role::Status, "Keep mode?");
+        keypress(cx, "shift-tab");
+        in_view(cx, Role::Button, "Keep");
+        keypress(cx, "tab");
+        in_view(cx, Role::Button, "Revert");
+        keypress(cx, "space");
+        in_view(cx, Role::Button, "Resolution: 1920×1080");
     }
-    click_control(cx, Role::Button, "Revert");
     visible(cx, Role::Button, "Refresh");
 }
 
@@ -287,18 +495,24 @@ fn a_single_mode_can_be_chosen_when_the_current_resolution_is_missing(cx: &mut T
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::Button, "Scale: 100%");
-    keypress(cx, "escape");
+    change_scale(cx, "200%");
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Resolution: 0×0 · Default");
+    focused(cx, Role::Button, "Resolution: 0×0");
     keypress(cx, "space");
-    let mode = "Resolution: 1920×1080 · 60 Hz";
+    let mode = "Resolution: 1920×1080";
     focused(cx, Role::RadioButton, mode);
     keypress(cx, "enter");
     assert_eq!(monitors.fetch_outputs().unwrap()[0].width, 1920);
     visible(cx, Role::Button, "Keep");
     click_control(cx, Role::Button, "Keep");
     visible(cx, Role::Group, mode);
+    visible(cx, Role::Group, "Refresh rate: 60 Hz");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Refresh rate: 60 Hz")
+            .is_none()
+    );
+    focused(cx, Role::Button, "Refresh");
 }
 
 #[gpui::test]
@@ -316,7 +530,7 @@ fn fractional_scale_keeps_adjacent_displays_checked_without_moving_them(cx: &mut
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::RadioButton, "Display Side Display · HDMI-A-1");
     let right = "Position: Right of DP-1";
     visible(cx, Role::Button, right);
     click_control(cx, Role::Button, right);
@@ -346,12 +560,12 @@ fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestA
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    visible(cx, Role::RadioButton, "Display DP-1");
+    visible(cx, Role::RadioButton, "Display Dell U2723QE · DP-1");
     monitors.0.lock().unwrap().remove(0);
     keypress(cx, "f5");
     for (screen, position) in [
-        ("Display DP-2", "Position: Right of HDMI-A-1"),
-        ("Display HDMI-A-1", "Position: Left of DP-2"),
+        ("Display Right Display · DP-2", "Position: Right of HDMI-A-1"),
+        ("Display Side Display · HDMI-A-1", "Position: Left of DP-2"),
     ] {
         click_control(cx, Role::RadioButton, screen);
         visible(cx, Role::Button, position);
@@ -383,24 +597,23 @@ fn external_scale_changes_refresh_on_reentry_and_reselecting_stale_scale_applies
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    visible(cx, Role::Button, "Scale: 100%");
+    assert_scale(cx, 100);
 
     monitors.0.lock().unwrap()[0].scale = 156;
     monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 156).0;
     click_control(cx, Role::Tab, "About");
     click_control(cx, Role::Tab, "Displays");
-    visible(cx, Role::Button, "Scale: 130%");
+    assert_scale(cx, 130);
 
     monitors.0.lock().unwrap()[0].scale = 168;
     monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 168).0;
-    click_control(cx, Role::Button, "Scale: 130%");
-    click_control(cx, Role::RadioButton, "Scale: 130%");
+    click_control(cx, Role::SpinButton, "Scale");
     assert_eq!(monitors.fetch_outputs().unwrap()[0].scale, 156);
-    visible(cx, Role::Button, "Scale: 130%");
+    assert_scale(cx, 130);
 
     monitors.0.lock().unwrap()[0].scale = 240;
     monitors.0.lock().unwrap()[1].x = crate::displays::logical_size(1920, 1080, 240).0;
-    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::RadioButton, "Display Side Display · HDMI-A-1");
     click_control(cx, Role::Button, "Position: Right of DP-1");
     click_control(cx, Role::RadioButton, "Position: Below DP-1");
     let live = monitors.fetch_outputs().unwrap();
@@ -473,8 +686,8 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
 
-    let initial = "Resolution: 1920×1080 · 60 Hz";
-    let slower = "Resolution: 1920×1080 · 59.94 Hz";
+    let initial = "Refresh rate: 60 Hz";
+    let slower = "Refresh rate: 59.94 Hz";
 
     click_control(cx, Role::Button, initial);
     flaky.fail_next_reread.store(true, Ordering::SeqCst);

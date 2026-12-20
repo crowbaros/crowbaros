@@ -307,7 +307,7 @@ A switch row pairs its semibold name and explanation with On/Off text and a swit
 
 The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
-On [Displays](apps/studio-settings/README.md#displays), a single display needs only the Scale and Resolution rows. A compact summary keeps the connector, scale, resolution and refresh rate together. Compare the draft with the active values of the settings that changed. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
+On [Displays](apps/studio-settings/README.md#displays), lead with the monitor name and keep the connector beside it. Show scale, resolution, refresh rate and logical desktop size together. Give Scale a stepper and preset buttons that wrap in narrow windows. Show Resolution and Refresh rate separately, with a chevron only where a choice exists. Start a mode confirmation on **Revert**. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
 
 On [Network](apps/studio-settings/README.md#network), lead with the connected interface and let long addresses wrap. Give each Wi-Fi network one row with a chevron, its status, security type and signal strength. Put the details below the name in narrow windows. Show actions for one network at a time. Keep its name in view with the actions or the passphrase field when they fit.
 
