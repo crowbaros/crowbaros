@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! Client of the display messages on Fulcrum's settings bridge (`outputs` and
-//! `configure_output`).
+//! Client of the display messages on Fulcrum's settings bridge.
 //!
 //! These are library functions for a caller that already knows the bridge's
 //! socket, such as Studio Settings' Displays page. No action in the catalog
 //! reads or changes displays.
 
 use crate::fulcrum::{FulcrumError, exchange_at};
-use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, ReplyKind, Request};
-pub use crowbar_protocol::settings_bridge::{DisplayMode, OutputInfo};
+use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, Reply, ReplyKind, Request, TrialOutput};
+pub use crowbar_protocol::settings_bridge::{DisplayMode, OutputInfo, OutputTrial};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
 const MAX_ACK_REPLY: usize = 4096;
@@ -125,6 +124,56 @@ pub fn fetch_outputs(socket: &Path) -> Result<Vec<OutputInfo>, FulcrumError> {
     )?)
 }
 
+/// Shows a mode until Fulcrum's deadline without saving it to the layout.
+pub fn trial_output(socket: &Path, name: &str, mode: DisplayMode) -> Result<OutputTrial, FulcrumError> {
+    let request = Request::TrialOutput(TrialOutput {
+        name: name.to_owned(),
+        width: i64::from(mode.width),
+        height: i64::from(mode.height),
+        refresh: i64::from(mode.refresh),
+    });
+    let reply = exchange_at(socket, &json!(request), MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
+    match serde_json::from_value(reply) {
+        Ok(Reply::OutputTrial(trial)) if trial.name == name && trial.deadline_ns > 0 => Ok(trial),
+        _ => Err(FulcrumError::Failed(
+            "Missing or invalid display trial deadline.".into(),
+        )),
+    }
+}
+
+/// Time left on the same monotonic clock Fulcrum used to start the trial.
+pub fn trial_remaining(trial: &OutputTrial) -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let deadline = Duration::from_nanos(u64::try_from(trial.deadline_ns).unwrap_or_default());
+    deadline.saturating_sub(Duration::try_from(now).unwrap_or(Duration::MAX))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputDecision {
+    Keep,
+    Revert,
+}
+
+/// Keeps or cancels the exact display trial Fulcrum acknowledged.
+pub fn decide_output(socket: &Path, trial: &OutputTrial, decision: OutputDecision) -> Result<(), FulcrumError> {
+    let request = match decision {
+        OutputDecision::Keep => Request::ConfirmOutput(trial.clone()),
+        OutputDecision::Revert => Request::RevertOutput(trial.clone()),
+    };
+    acknowledge(socket, &json!(request), &trial.name)
+}
+
+fn acknowledge(socket: &Path, request: &Value, name: &str) -> Result<(), FulcrumError> {
+    let reply = exchange_at(socket, request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
+    if ReplyKind::of(&reply) == Some(ReplyKind::Ok) {
+        Ok(())
+    } else {
+        Err(FulcrumError::Failed(format!(
+            "Unexpected reply while configuring {name}."
+        )))
+    }
+}
+
 /// Why [`apply_outputs`] stopped: the names of the displays it configured
 /// before the request that failed, and how that request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,17 +190,7 @@ pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft])
     let mut applied = Vec::new();
     for (output, draft) in live.iter().zip(drafts.iter()) {
         if let Some(request) = draft.to_configure_request(output) {
-            let acked = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED).and_then(|reply| {
-                if ReplyKind::of(&reply) == Some(ReplyKind::Ok) {
-                    Ok(())
-                } else {
-                    Err(FulcrumError::Failed(format!(
-                        "Unexpected reply while configuring {}.",
-                        output.name
-                    )))
-                }
-            });
-            if let Err(error) = acked {
+            if let Err(error) = acknowledge(socket, &request, &output.name) {
                 return Err(ApplyStopped { applied, error });
             }
             applied.push(output.name.clone());
@@ -195,7 +234,14 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for reply in [contract!("outputs.reply"), contract!("configure_output.reply")] {
+            for reply in [
+                contract!("outputs.reply"),
+                contract!("configure_output.reply"),
+                contract!("trial_output.reply"),
+                contract!("confirm_output.reply"),
+                contract!("trial_output.reply"),
+                contract!("revert_output.reply"),
+            ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(stream.try_clone().unwrap())
@@ -249,9 +295,22 @@ mod tests {
         ];
         assert_eq!(apply_outputs(&path, &outputs, &drafts), Ok(vec!["DP-1".to_string()]));
 
+        for decision in [OutputDecision::Keep, OutputDecision::Revert] {
+            let trial = trial_output(&path, "DP-1", mode(1920, 1080, 59_951)).unwrap();
+            assert_eq!(trial.name, "DP-1");
+            assert_eq!(trial.deadline_ns, 15_000_000_000);
+            decide_output(&path, &trial, decision).unwrap();
+        }
         assert_eq!(
             server.join().unwrap(),
-            [contract!("outputs.request"), contract!("configure_output.request")]
+            [
+                contract!("outputs.request"),
+                contract!("configure_output.request"),
+                contract!("trial_output.request"),
+                contract!("confirm_output.request"),
+                contract!("trial_output.request"),
+                contract!("revert_output.request"),
+            ]
         );
         let _ = std::fs::remove_file(&path);
     }

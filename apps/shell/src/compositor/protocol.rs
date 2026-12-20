@@ -1066,7 +1066,7 @@ pub(crate) trait Adapter: Send + Sync {
     /// Lists connected displays and their modes, positions, and scales.
     fn outputs(&self) -> Result<serde_json::Value>;
     /// Applies a display's mode, position, or scale.
-    fn configure_output(&self, request: serde_json::Value) -> Result<()>;
+    fn configure_output(&self, request: serde_json::Value) -> Result<serde_json::Value>;
     /// Reads live input settings from the compositor.
     fn input_config(&self) -> Result<serde_json::Value>;
     /// Applies keyboard/pointer input settings live to the compositor.

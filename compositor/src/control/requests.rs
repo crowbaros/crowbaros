@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use super::{error_reply, ok_reply};
 use crate::{
@@ -12,6 +15,8 @@ use crate::{
         workspaces::WORKSPACES,
     },
 };
+
+mod displays;
 
 impl State {
     /// A request on the unlock authority's connection: `lock` or `unlock`.
@@ -244,6 +249,11 @@ impl State {
             "configure_output" => only(&["name", "width", "height", "refresh", "x", "y", "scale"], &request)
                 .and_then(|()| self.configure_output(&request))
                 .map(|()| ok_reply()),
+            "trial_output" => only(&["name", "width", "height", "refresh"], &request)
+                .and_then(|()| self.trial_output(&request, Duration::from_secs(15))),
+            "confirm_output" | "revert_output" => only(&["name", "deadline_ns"], &request)
+                .and_then(|()| self.decide_output_trial(&request, op == "confirm_output"))
+                .map(|()| ok_reply()),
             "input_config" => only(&[], &request).map(|()| self.input_config_reply()),
             "configure_input" => only(
                 &[
@@ -415,77 +425,6 @@ impl State {
         format!("{{\"reply\":\"outputs\",\"outputs\":[{}]}}", outputs.join(","))
     }
 
-    /// Sets what a request names of an output's mode, place, and scale, and
-    /// keeps the output's whole placement for its monitor.
-    fn configure_output(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
-        let name = match request.get("name") {
-            Some(Value::String(name)) => name.clone(),
-            _ => return Err("an output is named by its name".into()),
-        };
-        let mut fields = request.clone();
-        fields.remove("name");
-        let wanted = crate::layout::placement_of(&fields)?;
-        let Some(output) = self.outputs.iter().find(|output| output.name == name) else {
-            return Err(format!("no output {name:?}"));
-        };
-        let number = output.number;
-        if let Some(scale) = wanted.scale_120
-            && !crate::model::output::valid_scale_120(scale)
-        {
-            return Err(format!("a scale is from 120 to 360 in steps of 6, not {scale}"));
-        }
-        if let Some((width, height, refresh)) = wanted.mode {
-            let known = output
-                .modes
-                .iter()
-                .find(|(w, h, r)| (*w, *h) == (width, height) && (refresh == 0 || *r == refresh))
-                .copied()
-                .ok_or_else(|| format!("{name} has no mode {width}x{height} at {refresh} mHz"))?;
-            if known != (output.size.0, output.size.1, output.refresh) {
-                self.switch_output_mode(number, known)?;
-            }
-        }
-        if let Some(scale) = wanted.scale_120 {
-            self.set_output_scale(number, scale)?;
-        }
-        if let Some(position) = wanted.position {
-            self.set_output_position(number, position);
-        }
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
-            return Ok(());
-        };
-        self.layout.clear_pending(number);
-        self.layout.set(&output.identity, output.into());
-        Ok(())
-    }
-
-    fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) -> Result<(), String> {
-        let Some(mut backend) = self.backend.take() else {
-            return Err("no backend to show the mode".into());
-        };
-        let result = backend.set_mode(self, number, mode);
-        if self.backend.is_none() {
-            self.backend = Some(backend);
-        }
-        result
-    }
-
-    pub(crate) fn retry_initial_mode(&mut self, number: u64, failed: (i32, i32, i32), fallbacks: &[(i32, i32, i32)]) {
-        if !self
-            .outputs
-            .iter()
-            .any(|output| output.number == number && output.mode() == failed)
-        {
-            return;
-        }
-        for &fallback in fallbacks {
-            match self.switch_output_mode(number, fallback) {
-                Ok(()) => break,
-                Err(error) => crate::log::warning!("could not light a fallback mode: {error}"),
-            }
-        }
-    }
-
     fn input_config_reply(&self) -> String {
         let cfg = self.input_config();
         format!(
@@ -646,14 +585,14 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, time::Duration};
 
     use crate::{
         State,
         backend::headless::Headless,
         control::ok_reply,
         json::{Value, parse_object},
-        model::seat::InputConfig,
+        model::{redraw::monotonic_ns, seat::InputConfig},
     };
 
     macro_rules! fixture {
@@ -790,6 +729,32 @@ mod tests {
                     ("scale", Value::Number(180)),
                 ],
             ),
+            (
+                fixture!("trial_output.request"),
+                vec![
+                    ("op", text("trial_output")),
+                    ("name", text("DP-1")),
+                    ("width", Value::Number(1920)),
+                    ("height", Value::Number(1080)),
+                    ("refresh", Value::Number(59_951)),
+                ],
+            ),
+            (
+                fixture!("confirm_output.request"),
+                vec![
+                    ("op", text("confirm_output")),
+                    ("name", text("DP-1")),
+                    ("deadline_ns", Value::Number(15_000_000_000)),
+                ],
+            ),
+            (
+                fixture!("revert_output.request"),
+                vec![
+                    ("op", text("revert_output")),
+                    ("name", text("DP-1")),
+                    ("deadline_ns", Value::Number(15_000_000_000)),
+                ],
+            ),
             (fixture!("input_config.request"), vec![("op", text("input_config"))]),
             (
                 fixture!("configure_input.request"),
@@ -847,6 +812,94 @@ mod tests {
             ),
             ("DP-1", (1920, 1080), 59_951, (2560, 1080), 180)
         );
+    }
+
+    #[test]
+    fn only_the_deadline_fulcrum_issued_can_finish_its_trial() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let identity = state.outputs()[0].identity.clone();
+        let mut stale = String::new();
+        for (request, reply, keep) in [
+            (
+                fixture!("revert_output.request"),
+                fixture!("revert_output.reply"),
+                false,
+            ),
+            (
+                fixture!("confirm_output.request"),
+                fixture!("confirm_output.reply"),
+                true,
+            ),
+        ] {
+            let before = monotonic_ns();
+            let trial = state.control_request(0, fixture!("trial_output.request"));
+            let after = monotonic_ns();
+            let pending = state.outputs()[0].trial.as_ref().unwrap();
+            let timer = pending.timer;
+            let deadline = pending.deadline_ns;
+            assert!((before + 15_000_000_000..=after + 15_000_000_000).contains(&deadline));
+            let issued = |json: &str| json.replace("15000000000", &deadline.to_string());
+            assert_eq!(json(&trial), json(&issued(fixture!("trial_output.reply"))));
+            assert_eq!(state.outputs()[0].mode(), (1920, 1080, 59_951));
+            assert_eq!(state.saved_mode(&identity), None);
+            assert!(state.timer_is_set(timer));
+            if !stale.is_empty() {
+                assert!(state.control_request(0, &stale).contains("error"));
+                assert_eq!(
+                    state.control_request(0, &stale.replace("confirm_output", "revert_output")),
+                    ok_reply()
+                );
+                state.output_trial_expired(number);
+                assert!(state.timer_is_set(timer));
+                assert_eq!(state.saved_mode(&identity), None);
+            }
+            let result = state.control_request(0, &issued(request));
+            assert_eq!(json(&result), json(reply));
+            assert!(!state.timer_is_set(timer));
+            assert!(!state.output_trial_active());
+            assert_eq!(state.saved_mode(&identity), keep.then_some((1920, 1080, 59_951)));
+            stale = issued(fixture!("confirm_output.request"));
+        }
+    }
+
+    #[test]
+    fn the_event_loop_reverts_an_expired_trial_and_refuses_a_late_confirmation() {
+        let mut state = desk_with_two_displays();
+        let before = state.outputs()[0].mode();
+        let request = parse_object(fixture!("trial_output.request")).unwrap();
+        state.trial_output(&request, Duration::ZERO).unwrap();
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+        let decision = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        assert!(state.control_request(0, &decision).contains("error"));
+        state.turn(Some(Duration::ZERO)).unwrap();
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.outputs()[1].position, (2560, 0));
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[test]
+    fn failed_reverts_remain_protected_and_retry_until_the_backend_can_restore_the_mode() {
+        let mut state = desk_with_two_displays();
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let deadline = pending.deadline_ns.to_string();
+        let first_timer = pending.timer;
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        let backend = state.backend.take();
+        assert!(state.control_request(0, &revert).contains("error"));
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        assert!(!state.timer_is_set(first_timer));
+        assert!(state.timer_is_set(retry));
+        state.backend = backend;
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert!(!state.timer_is_set(retry));
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
     }
 
     #[test]

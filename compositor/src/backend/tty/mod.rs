@@ -703,6 +703,12 @@ impl Backend for Tty {
         }
     }
 
+    fn mode_ready(&self, output: u64) -> bool {
+        self.monitors
+            .iter()
+            .any(|monitor| monitor.output == output && !monitor.needs_modeset)
+    }
+
     /// Shows a monitor in another of its modes: new buffers of its size,
     /// set with the next frame's commit. A mode the kernel would refuse is an
     /// error, and the monitor keeps the mode it shows.

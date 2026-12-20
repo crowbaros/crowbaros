@@ -59,6 +59,11 @@ pub trait Backend {
         Err("this backend shows each output in one mode".into())
     }
 
+    /// Whether the backend has committed the requested mode to the display.
+    fn mode_ready(&self, _output: u64) -> bool {
+        true
+    }
+
     /// Renders an offscreen capture scene using this backend's GPU renderer
     /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
     /// no GPU renderer is active or rendering fails.

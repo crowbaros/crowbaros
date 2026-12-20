@@ -1,4 +1,13 @@
-use crate::model::ids::ClientId;
+use crate::{event_loop::TimerId, model::ids::ClientId};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModeTrial {
+    pub(crate) previous: (i32, i32, i32),
+    pub(crate) positions: Vec<(u64, (i32, i32))>,
+    pub(crate) deadline_ns: u64,
+    pub(crate) timer: TimerId,
+    pub(crate) reverting: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Output {
@@ -20,6 +29,7 @@ pub struct Output {
     pub scale_120: u32,
     pub(crate) physical_mm: (u32, u32),
     pub(crate) scale_explicit: bool,
+    pub(crate) trial: Option<ModeTrial>,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,
     pub global: u32,

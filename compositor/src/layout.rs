@@ -123,6 +123,16 @@ impl Layout {
         self.flush();
     }
 
+    pub(crate) fn confirm(&mut self, identity: &str, placement: Placement) -> std::io::Result<()> {
+        let before = self.monitors.clone();
+        self.stage(identity, placement);
+        if let Err(error) = self.save() {
+            self.monitors = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Writes the current layout to disk, logging any error.
     pub(crate) fn flush(&self) {
         if let Err(error) = self.save() {

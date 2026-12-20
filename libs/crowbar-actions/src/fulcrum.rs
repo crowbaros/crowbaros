@@ -198,7 +198,10 @@ pub fn exchange_at(
 fn unreadable(field: Field, settings: &str) -> FulcrumError {
     let fault = match field.kind {
         FieldKind::OutputName | FieldKind::LayoutName => "Missing",
-        FieldKind::WholeNumber | FieldKind::NonNegativeInteger | FieldKind::Boolean => "Invalid",
+        FieldKind::WholeNumber
+        | FieldKind::RequiredWholeNumber
+        | FieldKind::NonNegativeInteger
+        | FieldKind::Boolean => "Invalid",
     };
     FulcrumError::Failed(format!("{fault} {} in Fulcrum {settings} reply.", field.name))
 }

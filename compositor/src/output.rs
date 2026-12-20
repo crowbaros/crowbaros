@@ -61,6 +61,7 @@ impl State {
             scale_120: SCALE_ONE,
             physical_mm: (0, 0),
             scale_explicit: false,
+            trial: None,
             scale: 1,
             global,
             redraw: crate::model::redraw::Redraw::Idle,
@@ -81,6 +82,10 @@ impl State {
         let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
         };
+        if self.outputs[index].trial.is_some() {
+            self.layout.clear_pending(number);
+            self.finish_output_trial(number, true);
+        }
         let pending = self.layout.take_pending();
         let mut flushed_removed = false;
         for id in pending {
@@ -202,6 +207,28 @@ impl State {
                 output.set_scale(scale, false);
             }
         });
+        self.finish_output_trial(number, true);
+    }
+
+    pub(crate) fn output_trial_active(&self) -> bool {
+        self.outputs.iter().any(|output| output.trial.is_some())
+    }
+
+    pub(crate) fn finish_output_trial(&mut self, number: u64, restore_positions: bool) {
+        let Some(trial) = self
+            .outputs
+            .iter_mut()
+            .find(|output| output.number == number)
+            .and_then(|output| output.trial.take())
+        else {
+            return;
+        };
+        self.cancel_timer(trial.timer);
+        if restore_positions {
+            for (other, position) in trial.positions {
+                self.set_output_position(other, position);
+            }
+        }
     }
 
     /// Takes the modes an output's monitor offers now: width, height, and
@@ -246,7 +273,7 @@ impl State {
         let placement = self.layout.get(&key).cloned().unwrap_or_default();
         let mut kept = false;
         if let Some(scale) = placement.scale_120 {
-            match self.set_output_scale(number, scale) {
+            match self.apply_output_scale(number, scale, true) {
                 Ok(()) => kept = true,
                 Err(error) => crate::log::warning!("the layout's scale was not taken: {error}"),
             }
@@ -332,7 +359,11 @@ impl State {
         }
         let mut staged = false;
         for number in pending {
-            let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+            let Some(output) = self
+                .outputs
+                .iter()
+                .find(|output| output.number == number && output.trial.is_none())
+            else {
                 continue;
             };
             self.layout.stage(&output.identity, output.into());
@@ -376,6 +407,9 @@ impl State {
     /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 6 (5%).
     /// The desktop it covers changes as a resize's does.
     pub fn set_output_scale(&mut self, number: u64, scale_120: u32) -> Result<(), String> {
+        if self.output_trial_active() {
+            return Err("confirm or revert the display mode first".into());
+        }
         self.apply_output_scale(number, scale_120, true)
     }
 

@@ -148,7 +148,7 @@ impl CompositorClient {
                 scale: Some(i64::from(scale_120)),
             },
         ))?;
-        self.adapter()?.configure_output(request)
+        self.adapter()?.configure_output(request).map(drop)
     }
 
     pub(crate) fn revoke_share(
