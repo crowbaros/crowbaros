@@ -9,6 +9,7 @@ use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, T
 use crate::drawer::style::Layout;
 
 mod asks;
+mod attachments;
 mod changes;
 mod forks;
 mod generated_image;
@@ -10815,94 +10816,6 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.render_snapshot().staged_delegate.unwrap().model, "lamp-0");
             assert_eq!(m.agent.current_draft(), "Review ");
-        });
-    }
-}
-
-fn staged_review_target(
-    cx: &mut gpui::TestAppContext,
-    width: f32,
-) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
-    use crate::agent::{AgentIntent, slash::Run};
-    use crowbar_protocol::lever::TurnDelegate;
-    use gpui::{Focusable, px, size};
-    cx.update(crate::ui::bind_keys);
-    cx.update(crate::composer::bind);
-    let model = new_thread_before_inventory(cx);
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
-    win.simulate_resize(size(px(width), px(480.)));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    win.simulate_input("Review ");
-    win.run_until_parked();
-    win.update(|w, cx| {
-        view.update(cx, |v, cx| {
-            v.dispatch_intent(
-                AgentIntent::Pick(Run::PickDelegate {
-                    prefix: "Review ".into(),
-                    delegate: TurnDelegate {
-                        instance: "work".into(),
-                        name: "Claude Code".into(),
-                        model: "claude-collection-04-long-name".into(),
-                        effort: "high".into(),
-                    },
-                }),
-                w,
-                cx,
-            );
-        });
-    });
-    win.run_until_parked();
-    (view, win)
-}
-
-#[gpui::test]
-fn the_staged_delegate_keeps_effort_and_remove_visible_with_a_long_model(cx: &mut gpui::TestAppContext) {
-    use gpui::{px, size};
-    let (view, win) = staged_review_target(cx, 427.);
-    for width in [360., 427., 320.] {
-        win.simulate_resize(size(px(width), px(480.)));
-        win.run_until_parked();
-        let composer = win.debug_bounds("composer-surround").unwrap();
-        let remove = projects::control_bounds(&view, win, "remove-staged-delegate").unwrap();
-        assert!(
-            remove.size.width >= px(22.) && remove.right() <= composer.right(),
-            "{remove:?} {composer:?}"
-        );
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        assert!(
-            tree.nodes
-                .iter()
-                .any(|(_, n)| n.label().or_else(|| n.value()) == Some("high"))
-        );
-        assert!(
-            tree.nodes
-                .iter()
-                .any(|(_, n)| n.label()
-                    == Some("Delegation target: Claude Code · claude-collection-04-long-name · high"))
-        );
-    }
-}
-
-#[gpui::test]
-fn removing_a_delegate_returns_the_next_keystroke_to_the_draft(cx: &mut gpui::TestAppContext) {
-    for (width, key) in [(427., None), (360., None), (360., Some("space")), (360., Some("enter"))] {
-        let (view, win) = staged_review_target(cx, width);
-        if let Some(key) = key {
-            focus_button(win, "Remove delegate target");
-            press_and_hold(win, key);
-        } else {
-            let remove = projects::control_bounds(&view, win, "remove-staged-delegate").unwrap();
-            win.simulate_click(remove.center(), Default::default());
-        }
-        win.run_until_parked();
-        win.simulate_input("this");
-        win.run_until_parked();
-        view.read_with(win, |v, cx| {
-            let ctrl = &v.model.read(cx).agent;
-            assert!(ctrl.render_snapshot().staged_delegate.is_none());
-            assert_eq!(ctrl.current_draft(), "Review this", "{key:?}");
-            assert!(!ctrl.state().sending());
         });
     }
 }

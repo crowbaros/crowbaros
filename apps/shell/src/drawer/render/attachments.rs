@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    super::focus::reveal_on_focus,
+    quotes::{TRAY_INSET, tray_height, tray_stack},
+    turn::field_fill,
+    *,
+};
+use crowbar_protocol::lever::TurnDelegate;
+
+fn has_material(controller: &AgentRenderSnapshot) -> bool {
+    !controller.staged_images.is_empty()
+        || !controller.staged_documents.is_empty()
+        || controller.staged_delegate.is_some()
+        || controller.attachment_notice.is_some()
+        || !controller.staged_quotes.is_empty()
+        || controller.removed_quotes > 0
+        || controller.draft_save_failed
+}
+
+fn compact_limit(height: f32) -> f32 {
+    (height - 320.).clamp(34., 100.)
+}
+
+pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window) -> Pixels {
+    let height = window.viewport_size().height;
+    if has_material(controller)
+        && controller
+            .pending_ask
+            .as_ref()
+            .is_some_and(|a| !matches!(a.kind, agent::PendingAskKind::Question(_)))
+    {
+        height - px(compact_limit(height.into()) + 6.)
+    } else {
+        height
+    }
+}
+
+struct Tray<'a, 'view> {
+    surface: &'a AgentSurface,
+    scroll: ScrollHandle,
+    palette: Palette,
+    window: &'a mut Window,
+    cx: &'a mut Context<'view, AgentSurface>,
+}
+
+impl Tray<'_, '_> {
+    fn action(
+        &mut self,
+        id: String,
+        label: String,
+        activate: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .relative()
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .child(self.surface.visible_control(id));
+        let button = reveal_on_focus(button, &[&self.scroll], self.window, self.cx);
+        activate_once(button, activate, self.cx)
+    }
+
+    fn remove(&mut self, id: String, label: String, intent: AgentIntent) -> Stateful<Div> {
+        let p = self.palette;
+        let clear = intent == AgentIntent::ClearAttachments;
+        self.action(id, label.clone(), move |this, w, cx| {
+            this.dispatch_intent(intent.clone(), w, cx);
+            this.focus_composer(w, cx);
+        })
+        .flex_none()
+        .h(px(26.))
+        .justify_center()
+        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
+        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+        .when_else(
+            clear,
+            |b| {
+                b.px(px(6.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.text))
+                    .child("Clear files")
+            },
+            |b| b.w(px(26.)).child(icon("close", p.muted, 12.)),
+        )
+    }
+
+    fn delegate(&mut self, delegate: &TurnDelegate) -> Stateful<Div> {
+        let p = self.palette;
+        let full = delegate.label();
+        div()
+            .id("staged-delegate")
+            .role(Role::Group)
+            .aria_label(format!("Delegation target: {full}"))
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .pl(px(8.))
+            .pr(px(3.))
+            .py(px(5.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::mix(p.surface, p.focus, 0.12)))
+            .border_1()
+            .border_color(rgb(style::mix(p.line, p.focus, 0.45)))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(p.interface.px(style::META))
+                            .line_height(px(15.))
+                            .text_color(rgb(p.muted))
+                            .child(icon("robot", p.focus, 13.).flex_none())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(p.focus))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Delegate"),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().text_ellipsis_middle().child(
+                                style::clipped_text(
+                                    delegate.harness_label().to_string().into(),
+                                    full.clone().into(),
+                                    p,
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .id("delegate-effort")
+                                    .role(Role::Label)
+                                    .aria_label(delegate.effort.clone())
+                                    .max_w(relative(0.28))
+                                    .flex_none()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child(delegate.effort.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("delegate-model")
+                            .debug_selector(|| "staged-delegate-model".into())
+                            .role(Role::Label)
+                            .aria_label(delegate.model.clone())
+                            .w_full()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.text))
+                            .child(style::clipped_text(delegate.model.clone().into(), full.into(), p)),
+                    ),
+            )
+            .child(self.remove(
+                "remove-staged-delegate".into(),
+                "Remove delegate target".into(),
+                AgentIntent::RemoveStagedDelegate,
+            ))
+    }
+
+    fn file(
+        &self,
+        open: Stateful<Div>,
+        glyph: &'static str,
+        name: String,
+        size: Option<String>,
+        remove: Stateful<Div>,
+    ) -> Div {
+        let p = self.palette;
+        div()
+            .w_full()
+            .flex_none()
+            .min_w_0()
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.surface))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pr(px(3.))
+            .child(
+                open.flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(icon(glyph, p.muted, 14.).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .text_size(p.interface.px(style::SMALL))
+                            .text_color(rgb(p.text))
+                            .child(name),
+                    )
+                    .when_some(size, |d, sz| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(p.interface.px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(sz),
+                        )
+                    }),
+            )
+            .child(remove)
+    }
+
+    fn append_files(&mut self, rows: &mut Vec<AnyElement>, controller: &AgentRenderSnapshot) {
+        let p = self.palette;
+        let total = controller.staged_images.len() + controller.staged_documents.len();
+        if total > 1 {
+            rows.push(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(5.))
+                    .text_size(p.interface.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{total} files"))
+                    .child(self.remove(
+                        "clear-attachments".into(),
+                        "Clear attachments".into(),
+                        AgentIntent::ClearAttachments,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let images = Rc::new(controller.staged_images.clone());
+        for (index, img) in images.iter().enumerate() {
+            let list = images.clone();
+            let name = img
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("image.png")
+                .to_string();
+            let title = format!("{} · {} × {}", name, img.width, img.height);
+            let open = self
+                .action(
+                    format!("preview-image:{}", img.id),
+                    format!("Preview {name}"),
+                    move |this, w, cx| {
+                        this.open_lightbox_staged_list(&list, index, w, cx);
+                    },
+                )
+                .aria_description(title.clone())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into());
+            let remove = self.remove(
+                format!("remove-image:{}", img.id),
+                format!("Remove {name}"),
+                AgentIntent::RemoveStagedImage(img.id),
+            );
+            rows.push(self.file(open, "image", name, None, remove).into_any_element());
+        }
+        for doc in &controller.staged_documents {
+            let path = doc.path.clone();
+            let size = doc.size.map(crate::composer_attachments::format_byte_size);
+            let title = size.as_ref().map_or_else(|| path.clone(), |s| format!("{path} · {s}"));
+            let open = self
+                .action(
+                    format!("open-document:{}", doc.id),
+                    format!("Open {}", doc.name),
+                    move |this, w, cx| {
+                        this.dispatch_intent(AgentIntent::OpenDocument(path.clone()), w, cx);
+                    },
+                )
+                .aria_description(title.clone())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into());
+            let remove = self.remove(
+                format!("remove-document:{}", doc.id),
+                format!("Remove {}", doc.name),
+                AgentIntent::RemoveStagedDocument(doc.id),
+            );
+            rows.push(
+                self.file(open, "file", doc.name.clone(), size, remove)
+                    .into_any_element(),
+            );
+        }
+    }
+}
+
+fn warning(id: &'static str, role: Role, message: &str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(message.to_owned())
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(4.))
+        .min_h(px(24.))
+        .child(icon("alert", p.warning(), 13.).flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(px(16.))
+                .text_color(rgb(p.text))
+                .child(message.to_owned()),
+        )
+}
+
+impl AgentSurface {
+    pub(super) fn staged_material(
+        &self,
+        controller: &AgentRenderSnapshot,
+        width: f32,
+        constrained: bool,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let storage = controller.draft_save_failed.then(|| {
+            warning(
+                "draft-storage",
+                Role::Alert,
+                "Drafts could not be saved. Keep the shell open and check local storage.",
+                p,
+            )
+        });
+        if !has_material(controller) {
+            return None;
+        }
+        let height = f32::from(window.viewport_size().height);
+        let mut tray = Tray {
+            surface: self,
+            scroll: self.quote_tray_scroll(),
+            palette: p,
+            window,
+            cx,
+        };
+        let previous = tray.window.use_state(tray.cx, |_, _| std::cell::Cell::new(None));
+        let key = controller
+            .state
+            .thread()
+            .or(controller.active_unsent.as_deref())
+            .map(str::to_owned);
+        let notice = controller.attachment_notice.clone();
+        let save_failed = controller.draft_save_failed;
+        let old = previous
+            .read(tray.cx)
+            .replace(Some((key.clone(), notice.clone(), save_failed)));
+        if old.is_none_or(|(draft, prior, failed)| {
+            draft != key || (save_failed && !failed) || (notice.is_some() && prior != notice)
+        }) {
+            tray.scroll.set_offset(Point::default());
+        }
+        let mut rows = Vec::new();
+        rows.extend(storage.map(IntoElement::into_any_element));
+        if let Some(notice) = &controller.attachment_notice {
+            rows.push(
+                warning("attachment-notice", Role::Status, notice, p)
+                    .child(tray.remove(
+                        "dismiss-attachment-notice".into(),
+                        "Dismiss attachment notice".into(),
+                        AgentIntent::DismissAttachmentNotice,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(delegate) = &controller.staged_delegate {
+            rows.push(tray.delegate(delegate).into_any_element());
+        }
+        self.staged_quote_rows(&mut rows, controller, width, p, tray.cx);
+        tray.append_files(&mut rows, controller);
+        let limit = if controller.staged_quotes.is_empty() {
+            188.
+        } else {
+            tray_height(height, self.quote_editing_id().is_some())
+        };
+        let tallest = if constrained {
+            compact_limit(height)
+        } else {
+            (height - 232.).clamp(34., limit)
+        };
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .pt(px(6.))
+                .pl(px(TRAY_INSET))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(tray_stack(tallest, &tray.scroll).pr(px(TRAY_INSET + 4.)).children(rows))
+                        .child(controls::overflow(tray.scroll, field_fill(p), p, false)),
+                ),
+        )
+    }
+}

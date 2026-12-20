@@ -778,8 +778,16 @@ historical behavior evidence, not a current Fedora workflow.
   search for one. Pick a skill to insert its name into the message. The
   `@` button inserts quoted file paths. The paperclip attaches file
   contents. Tab to either button and press Enter or Space to choose
-  files. Canceling returns to the draft. A path alone leaves it to the
-  harness to request or read the file under the thread's access rules.
+  files. The docked drawer steps aside while the picker is active.
+  Canceling returns to the draft. A path alone leaves it to the harness
+  to request or read the file under the thread's access rules.
+- Quotes, attached files and the selected delegate scroll together above
+  the message. Tab or Shift+Tab to a file to open it or to its remove
+  button to leave it out. Enter and Space activate the focused button.
+  **Clear files** removes the images and documents. The text, quotes and
+  delegate stay in the draft. Removing a file returns the keyboard to
+  the message. If a file was skipped, you can dismiss that notice.
+  A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
   and reset times for the instance. `/compact` summarizes the context while

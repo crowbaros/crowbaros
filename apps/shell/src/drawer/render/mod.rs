@@ -40,6 +40,7 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
 }
 
 mod asks;
+mod attachments;
 mod beside;
 mod changes;
 mod chrome;
@@ -171,7 +172,21 @@ impl Render for AgentSurface {
         self.clear_selection_frame_for_render();
         let previous = self.frame.take();
         self.prepare_shimmer_frame(cx);
-        if !self.model.read(cx).agent.drawer_up() {
+        let model = self.model.read(cx);
+        let active = &model.snapshot.active;
+        let behind_picker =
+            self.is_file_picker_open() && !self.popped && !active.address.is_empty() && active.output == self.output;
+        if previous.behind_file_picker != behind_picker {
+            window.set_input_region(if behind_picker { Some(&[]) } else { None });
+        }
+        if behind_picker {
+            self.frame.borrow_mut().behind_file_picker = true;
+            if let Ok(mut view) = model.agent_view.lock() {
+                view.controls.clear();
+                view.list = None;
+            }
+        }
+        if behind_picker || !model.agent.drawer_up() {
             return div().size_full();
         }
         let header_keys = self

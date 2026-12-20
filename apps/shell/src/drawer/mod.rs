@@ -179,6 +179,7 @@ pub(super) enum ShimmerArea {
 /// so the control socket can say where each is.
 #[derive(Default)]
 pub(crate) struct ControlFrame {
+    behind_file_picker: bool,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,

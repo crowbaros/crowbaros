@@ -57,7 +57,7 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
 pub(crate) const TRAY_ROWS: usize = 4;
 const ROW_HEIGHT: f32 = 48.;
 const TILE: f32 = 40.;
-const TRAY_INSET: f32 = 8.;
+pub(super) const TRAY_INSET: f32 = 8.;
 const OPEN_MARGIN: f32 = 4.;
 const OPEN_INSET: f32 = 8.;
 const PICTURE_GAP: f32 = 6.;
@@ -156,7 +156,8 @@ pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32,
 /// The list of staged quotes: it stops growing at `tallest` and scrolls.
 pub(crate) fn tray_stack(tallest: f32, scroll: &ScrollHandle) -> Stateful<Div> {
     div()
-        .id("staged-quotes-stack")
+        .id("staged-material")
+        .debug_selector(|| "staged-material".into())
         .w_full()
         .max_h(px(tallest))
         .overflow_y_scroll()
@@ -588,18 +589,18 @@ impl AgentSurface {
     /// The staged quotes, at the top of the message box: one row each, the
     /// newest few when there are many, and the one being edited opened where
     /// it sits.
-    pub(super) fn staged_quotes_strip(
+    pub(super) fn staged_quote_rows(
         &self,
+        rows: &mut Vec<AnyElement>,
         controller: &AgentRenderSnapshot,
         width: f32,
         p: Palette,
-        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) {
         let staged = &controller.staged_quotes;
         let removed = controller.removed_quotes;
         if staged.is_empty() && removed == 0 {
-            return None;
+            return;
         }
         let count = staged.len();
         let editing = self.quote_editing_id();
@@ -607,70 +608,9 @@ impl AgentSurface {
         let shown = tray_window(count, self.quote_tray_unfolded(), editing_place);
         let earlier = shown.start;
         let folds = count > TRAY_ROWS && editing_place.is_none_or(|place| place >= count - TRAY_ROWS);
-        let tallest = tray_height(window.viewport_size().height.into(), editing.is_some());
-        let scroll = self.quote_tray_scroll();
-        let scrolled = scroll.offset().y;
-        let scrolls_on = scroll.max_offset().y + scrolled;
-        let ground = field_fill(p);
-
-        let mut stack = tray_stack(tallest, &scroll);
-        for (place, quote) in staged[shown].iter().enumerate() {
-            stack = stack.child(if editing == Some(quote.id) {
-                self.open_quote_card(quote, width - 2. * (TRAY_INSET + OPEN_MARGIN), p, cx)
-                    .into_any_element()
-            } else {
-                self.staged_quote_row(quote, place, p, cx).into_any_element()
-            });
-        }
-        let fade = |from_top: bool| {
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .h(px(16.))
-                .when(from_top, |d| {
-                    d.top_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgb(ground), 0.),
-                        linear_color_stop(rgba(ground << 8), 1.),
-                    ))
-                })
-                .when(!from_top, |d| {
-                    d.bottom_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(ground << 8), 0.),
-                        linear_color_stop(rgb(ground), 1.),
-                    ))
-                })
-        };
-        let list = div()
-            .relative()
-            .w_full()
-            .child(stack)
-            .when(scrolled < px(-1.), |list| list.child(fade(true)))
-            .when(scrolls_on > px(1.), |list| list.child(fade(false)))
-            .when_some(
-                scroll_thumb(
-                    scroll.bounds().size.height.into(),
-                    scroll.max_offset().y.into(),
-                    scrolled.into(),
-                ),
-                |list, (top, height)| {
-                    list.child(
-                        div()
-                            .absolute()
-                            .right(px(-5.))
-                            .top(px(top))
-                            .w(px(3.))
-                            .h(px(height))
-                            .rounded_full()
-                            .bg(rgb(tray_fill(p, 0.28))),
-                    )
-                },
-            );
-
         let header = (count > 1).then(|| {
             div()
+                .flex_none()
                 .w_full()
                 .h(px(20.))
                 .pl(px(4.))
@@ -739,6 +679,7 @@ impl AgentSurface {
         let removals = self.quote_removals();
         let undo = (removed > 0).then(|| {
             div()
+                .flex_none()
                 .relative()
                 .w_full()
                 .h(px(style::CONTROL))
@@ -789,19 +730,16 @@ impl AgentSurface {
                 )
         });
 
-        Some(
-            div()
-                .w_full()
-                .px(px(TRAY_INSET))
-                .pt(px(8.))
-                .pb(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .children(header)
-                .when(count > 0, |tray| tray.child(list))
-                .children(undo),
-        )
+        rows.extend(header.map(IntoElement::into_any_element));
+        for quote in &staged[shown] {
+            rows.push(if editing == Some(quote.id) {
+                self.open_quote_card(quote, width - 2. * (TRAY_INSET + OPEN_MARGIN), p, cx)
+                    .into_any_element()
+            } else {
+                self.staged_quote_row(quote, rows.len(), p, cx).into_any_element()
+            });
+        }
+        rows.extend(undo.map(IntoElement::into_any_element));
     }
 
     /// The square at the head of a staged quote's row: its first picture, or
@@ -889,7 +827,7 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(format!("staged-quote-{q_id}")))
-            .child(self.control(format!("staged-quote:{q_id}"), false))
+            .child(self.visible_control(format!("staged-quote:{q_id}")))
             .map(tray_row_frame)
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
