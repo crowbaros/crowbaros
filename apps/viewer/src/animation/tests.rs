@@ -8,6 +8,19 @@ use image::codecs::gif::{GifEncoder, Repeat};
 use proptest::prelude::*;
 use std::io::{Cursor, Write};
 
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+fn webp(pairs: usize) -> Vec<u8> {
+    let pixel = PixelRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    regions::animated_webp((1, 1), &[(pixel, RED, 2), (pixel, BLUE, 2)].repeat(pairs))
+}
+
 fn from_bytes(bytes: &[u8], kind: Kind, limits: image::Limits) -> Result<Option<(Animation, Vec<u8>)>, String> {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(bytes).unwrap();
@@ -40,14 +53,8 @@ fn limits() -> image::Limits {
 
 #[test]
 fn long_animations_keep_their_full_frame_count_and_duration() {
-    let gif = gif(&[([255, 0, 0, 255], 50), ([0, 0, 255, 255], 50)].repeat(1_001), 1, 1);
-    let pair = include_bytes!("../testdata/two-frames.webp");
-    let start = pair.windows(4).position(|chunk| chunk == b"ANMF").unwrap();
-    let mut webp = pair[..start].to_vec();
-    webp.extend_from_slice(&pair[start..].repeat(1_001));
-    let size = u32::try_from(webp.len() - 8).unwrap();
-    webp[4..8].copy_from_slice(&size.to_le_bytes());
-    for (bytes, duration) in [(gif, "100.10 s"), (webp, "1301.30 s")] {
+    let gif = gif(&[(RED, 50), (BLUE, 50)].repeat(1_001), 1, 1);
+    for (bytes, duration) in [(gif, "100.10 s"), (webp(1_001), "200.20 s")] {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(&bytes).unwrap();
         let image = crate::image_document::load_image(file.path()).unwrap();
@@ -56,9 +63,9 @@ fn long_animations_keep_their_full_frame_count_and_duration() {
         assert!(image.metadata.contains(&("Duration".into(), duration.into())));
         let animation = image.animation.unwrap();
         assert_eq!(animation.stream.lock().unwrap().next, Some(1));
-        assert!(image.rgba[0] > 200 && image.rgba[2] < 100);
+        assert_eq!(image.rgba, RED);
         let (last, pixels) = animation.frame(2_001, Arc::default()).unwrap();
-        assert!(pixels[2] > 200 && pixels[0] < 100);
+        assert_eq!(pixels, BLUE);
         let stream = last.stream.lock().unwrap();
         assert_eq!(stream.next, Some(2_002));
         assert_eq!(stream.history.len(), HISTORY_FRAMES);
@@ -80,23 +87,20 @@ fn long_animations_keep_their_full_frame_count_and_duration() {
 
 #[test]
 fn the_first_frames_open_before_unreadable_animation_tails() {
-    let mut gif = gif(&[([255, 0, 0, 255], 50), ([0, 0, 255, 255], 50)].repeat(1200), 1, 1);
+    let mut gif = gif(&[(RED, 50), (BLUE, 50)].repeat(1200), 1, 1);
     gif.pop();
     gif.extend_from_slice(b"\x2c\0");
-    let pair = include_bytes!("../testdata/two-frames.webp");
-    let start = pair.windows(4).position(|chunk| chunk == b"ANMF").unwrap();
-    let mut webp = pair[..start].to_vec();
-    webp.extend_from_slice(&pair[start..].repeat(1200));
+    let mut webp = webp(1200);
     webp.extend_from_slice(b"ANMF\0\0\0\0");
     let size = u32::try_from(webp.len() - 8).unwrap();
     webp[4..8].copy_from_slice(&size.to_le_bytes());
     for (kind, bytes) in [(Kind::Gif, gif), (Kind::WebP, webp)] {
         let (animation, first) = from_bytes(&bytes, kind, limits()).unwrap().unwrap();
-        assert!(first[0] > 200);
+        assert_eq!(first, RED);
         let (_, second) = animation.frame(1, Arc::default()).unwrap();
-        assert!(second[2] > 200);
+        assert_eq!(second, BLUE);
         let (last, pixels) = animation.frame(2399, Arc::default()).unwrap();
-        assert!(pixels[2] > 200);
+        assert_eq!(pixels, BLUE);
         let mut playback = Playback::start(last.summary, true);
         playback.show(&last);
         assert!(playback.tick(playback.serial()));
@@ -147,6 +151,7 @@ fn both_webp_frames_keep_their_distinct_pixels() {
     let bytes = include_bytes!("../testdata/two-frames.webp");
     let (animation, first) = from_bytes(bytes, Kind::WebP, limits()).unwrap().unwrap();
     assert_eq!(animation.summary.dimensions, (320, 180));
+    assert_eq!(animation.summary.duration, Duration::from_millis(1300));
     assert_eq!(animation.summary.count, 2);
     assert_eq!(animation.stream.lock().unwrap().next, Some(1));
     let (next, second) = animation.frame(1, Arc::default()).unwrap();

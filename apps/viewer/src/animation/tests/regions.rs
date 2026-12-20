@@ -38,8 +38,6 @@ const CORNER: PixelRect = PixelRect {
     width: 1,
     height: 1,
 };
-const RED: [u8; 4] = [255, 0, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 fn corner_gif() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -219,27 +217,83 @@ fn a_large_encoded_patch_uses_the_bounded_picture_reader_for_an_overview_and_a_n
     assert_eq!(&crop[(1, 0)].0, &RED);
 }
 
+fn over(foreground: [u8; 4], background: [u8; 4]) -> [u8; 4] {
+    let front = f64::from(foreground[3]);
+    if front == 0.0 {
+        return background;
+    }
+    let back = (f64::from(background[3]) * (1.0 - front / 255.0)).round();
+    let mut result = [0; 4];
+    for i in 0..3 {
+        let light = front * f64::from(foreground[i]) + back * f64::from(background[i]);
+        result[i] = (light / (front + back)) as u8;
+    }
+    result[3] = (front + back) as u8;
+    result
+}
+
+fn check_compositing(frames: &[([u8; 4], u8, bool)]) {
+    let region = crate::large_image::full((4, 2));
+    let patches = frames
+        .iter()
+        .map(|&(color, flags, right)| {
+            (
+                PixelRect {
+                    x: if right { 2 } else { 0 },
+                    width: 2,
+                    ..region
+                },
+                color,
+                flags,
+            )
+        })
+        .collect::<Vec<_>>();
+    let bytes = animated_webp((4, 2), &patches);
+    let (animation, _) = from_bytes(&bytes, Kind::WebP, limits()).unwrap().unwrap();
+    let mut halves = [[0; 4]; 2];
+    let mut reference = patches.clone();
+    for (index, &(color, flags, right)) in frames.iter().enumerate() {
+        let side = usize::from(right);
+        if halves[side][3] == 0 && color[3] != 0 {
+            reference[index].2 |= 2;
+        }
+        halves[side] = if flags & 2 == 0 {
+            over(color, halves[side])
+        } else {
+            color
+        };
+        let expected = image::RgbaImage::from_fn(4, 2, |x, _| image::Rgba(halves[(x / 2) as usize]));
+        let (frame, pixels) = animation.frame(index, Arc::default()).unwrap();
+        assert_eq!(&pixels, expected.as_raw());
+        assert_eq!(frame.region(region, (4, 2), Arc::default()).unwrap(), expected);
+        if flags & 1 != 0 {
+            halves[side] = [0; 4];
+        }
+    }
+    use image::AnimationDecoder;
+    let native = image::codecs::webp::WebPDecoder::new(Cursor::new(animated_webp((4, 2), &reference)))
+        .unwrap()
+        .into_frames()
+        .collect_frames()
+        .unwrap();
+    assert_eq!(native.len(), frames.len());
+    for (index, expected) in native.iter().enumerate() {
+        let (_, pixels) = animation.frame(index, Arc::default()).unwrap();
+        assert_eq!(&pixels, expected.buffer().as_raw());
+    }
+}
+
+#[test]
+fn the_faintest_visible_pixel_over_transparency_keeps_its_color() {
+    check_compositing(&[([0, 255, 0, 1], 0, false), ([0; 4], 0, false)]);
+}
+
 proptest! {
     #[test]
     fn webp_regions_match_native_compositing_with_offsets_blending_and_disposal(
         frames in proptest::collection::vec((any::<[u8; 4]>(), 0u8..4, any::<bool>()), 2..8),
     ) {
-        let region = PixelRect {x: 0, y: 0, width: 4, height: 2};
-        let patches = frames.iter().map(|&(color,flags,right)| (
-            PixelRect { x: if right { 2 } else { 0 }, width: 2, ..region },
-            color, flags,
-        )).collect::<Vec<_>>();
-        let bytes = animated_webp((4, 2), &patches);
-        use image::AnimationDecoder;
-        let reference = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes)).unwrap()
-            .into_frames().collect_frames().unwrap();
-        let (animation, _) = from_bytes(&bytes, Kind::WebP, limits()).unwrap().unwrap();
-        for (index, expected) in reference.iter().enumerate() {
-            let (frame, pixels) = animation.frame(index, Arc::default()).unwrap();
-            prop_assert_eq!(&pixels, expected.buffer().as_raw());
-            let crop = frame.region(region, (4, 2), Arc::default()).unwrap();
-            prop_assert_eq!(&crop, expected.buffer());
-        }
+        check_compositing(&frames);
     }
 
     #[test]

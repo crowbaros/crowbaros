@@ -4,19 +4,6 @@ use super::*;
 use crate::image_document::load_image;
 use std::io::{Seek, SeekFrom};
 
-const RED: [u8; 4] = [255, 0, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
-
-fn webp(pairs: usize) -> Vec<u8> {
-    let pixel = PixelRect {
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-    };
-    regions::animated_webp((1, 1), &[(pixel, RED, 2), (pixel, BLUE, 2)].repeat(pairs))
-}
-
 #[test]
 fn the_frame_totals_are_exact_only_after_the_end_is_known() {
     let gif = gif(&[(RED, 100), (BLUE, 100)].repeat(1025), 1, 1);
