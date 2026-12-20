@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use super::{
-    super::focus::{reveal_picker_row, track_picker_focus_with},
+    super::focus::{reveal_picker_row, track_picker_focus, track_picker_focus_with},
     tray::Tray,
     turn::field_fill,
 };
@@ -625,7 +625,7 @@ impl Tray<'_, '_> {
                     )
                     .into_any_element()
             } else {
-                self.staged_quote_row(quote, index + 1).into_any_element()
+                self.staged_quote_row(quote, index + 1, height).into_any_element()
             });
         }
     }
@@ -743,7 +743,7 @@ impl Tray<'_, '_> {
         )
     }
 
-    fn staged_quote_row(&mut self, quote: &agent::StagedQuote, number: usize) -> Div {
+    fn staged_quote_row(&mut self, quote: &agent::StagedQuote, number: usize, height: f32) -> Div {
         let p = self.palette;
         let q_id = quote.id;
         let q_edit = quote.clone();
@@ -812,7 +812,7 @@ impl Tray<'_, '_> {
             )
             .child(icon("pencil", p.muted, 14.).flex_none());
         let remove = self
-            .action(
+            .button(
                 format!("staged-quote-remove-{q_id}"),
                 format!("Remove quote {number}"),
                 move |this, w, cx| {
@@ -826,15 +826,23 @@ impl Tray<'_, '_> {
             .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove quote", p)).into())
             .child(icon("close", p.muted, 12.));
+        let (remove, focus) = track_picker_focus(remove, self.window, self.cx);
+        let show_row = height >= 80.;
         div()
             .flex_none()
             .w_full()
             .flex()
+            .relative()
+            .when(focus.reveal && show_row, |d| {
+                d.child(reveal_picker_row(&[&self.scroll]))
+            })
             .items_center()
             .gap(px(2.))
             .pr(px(3.))
             .child(edit)
-            .child(remove)
+            .child(remove.when(focus.reveal && !show_row, |d| {
+                d.child(reveal_picker_row(&[&self.scroll]))
+            }))
     }
 }
 
@@ -908,7 +916,8 @@ impl AgentSurface {
             .as_ref()
             .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
         let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
-        let beside = words.is_empty()
+        let beside = height >= 100.
+            && words.is_empty()
             && matches!(quote.images.as_slice(), [image]
                 if picture_size(image.width, image.height, 96.).0 + 8. + 144. <= width - 2. * OPEN_INSET);
         let removable = picture_removable(quote);
@@ -1013,7 +1022,9 @@ impl AgentSurface {
             .flex_col()
             .max_h(px(height - 4.))
             .relative()
-            .when(reveal, |d| d.child(reveal_picker_row(&[&self.quote_tray_scroll()])))
+            .when(reveal, |d| {
+                d.child(reveal_picker_row(&[&self.quote_tray_scroll()]).bottom(px(-8. - style::CONTROL)))
+            })
             .px(px(10.))
             .py(px(if height < 48. { 1. } else { 7. }))
             .min_h(px(36_f32.min(height - 4.)))

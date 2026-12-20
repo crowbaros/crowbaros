@@ -541,6 +541,11 @@ fn editing_a_staged_passage_keeps_the_comment_in_sight(cx: &mut TestAppContext) 
             area.top() <= field.top() && area.bottom() >= field.bottom(),
             "{height} {field:?} {area:?}"
         );
+        let save = win.debug_bounds("staged-quote-open-save").unwrap();
+        assert!(
+            save.top() >= field.bottom() && save.bottom() <= area.bottom(),
+            "{height} {save:?} {area:?}"
+        );
         let more = "\nTake a second look at this section.".repeat(11);
         win.simulate_input(&more);
         win.update(gpui::Window::simulate_next_frame);
@@ -561,6 +566,22 @@ fn editing_a_staged_passage_keeps_the_comment_in_sight(cx: &mut TestAppContext) 
             assert!(!snap.state.sending());
         });
     }
+}
+
+#[gpui::test]
+fn reaching_remove_on_a_quote_shows_which_comment_would_go_with_it(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    click_drawer_control(&view, win, "dismiss-attachment-notice");
+    let ids = passages(&view, win, 6);
+    win.simulate_resize(size(px(360.), px(320.)));
+    win.run_until_parked();
+    assert_eq!(focus_button(win, "Remove quote 6"), 1);
+    let row = projects::control_bounds(&view, win, &format!("staged-quote:{}", ids[5])).unwrap();
+    let area = win.debug_bounds("staged-material").unwrap();
+    assert!(
+        row.top() >= area.top() && row.bottom() <= area.bottom() && row.size.height >= px(48.),
+        "{row:?} {area:?}"
+    );
 }
 
 #[gpui::test]
