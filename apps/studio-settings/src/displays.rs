@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT
 #[cfg(test)]
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
-#[cfg(test)]
-use crowbar_actions::displays::OutputInfo;
-use crowbar_actions::displays::{DisplayMode, OutputDraft};
+use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
+use std::cmp::Reverse;
 #[cfg(test)]
 use std::path::Path;
 
-/// Fractional scales Fulcrum accepts, in 120ths (100% through 300% in 5% steps).
-pub(crate) const SCALES: [i32; 41] = [
-    120, 126, 132, 138, 144, 150, 156, 162, 168, 174, 180, 186, 192, 198, 204, 210, 216, 222, 228, 234, 240, 246, 252,
-    258, 264, 270, 276, 282, 288, 294, 300, 306, 312, 318, 324, 330, 336, 342, 348, 354, 360,
-];
+pub(crate) const MIN_SCALE: i32 = 120;
+pub(crate) const MAX_SCALE: i32 = 360;
+pub(crate) const SCALE_STEP: i32 = 6;
+pub(crate) const SCALE_PRESETS: [i32; 4] = [MIN_SCALE, 150, 180, 240];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RelativeSide {
@@ -76,16 +74,54 @@ impl DisplayError {
     }
 }
 
-pub(crate) fn format_scale(scale_120: i32) -> String {
-    let pct = ((i64::from(scale_120) * 100) + 60) / 120;
-    format!("{pct}%")
+pub(crate) fn scale_percent(scale_120: i32) -> i64 {
+    (i64::from(scale_120) * 100 + 60) / 120
 }
 
-pub(crate) fn format_refresh(mhz: i32) -> String {
-    if mhz <= 0 {
+pub(crate) fn format_scale(scale_120: i32) -> String {
+    format!("{}%", scale_percent(scale_120))
+}
+
+pub(crate) fn monitor_name(output: &OutputInfo) -> &str {
+    let identity = output.identity.trim();
+    let identity = identity
+        .strip_suffix(output.name.as_str())
+        .and_then(|s| s.strip_suffix(' '))
+        .map_or(identity, str::trim_end);
+    if identity.is_empty() || identity == output.name {
+        return &output.name;
+    }
+    if let Some((title, _)) = identity.rsplit_once(' ')
+        && let Some((maker, model)) = title.split_once(' ')
+        && maker.len() == 3
+        && maker.bytes().all(|ch| ch.is_ascii_uppercase())
+        && !model.trim().is_empty()
+    {
+        let model = model.trim();
+        if model.len() == 4 && model.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+            return title.trim_end();
+        }
+        return model;
+    }
+    identity
+}
+
+pub(crate) fn same_resolution(a: DisplayMode, b: DisplayMode) -> bool {
+    a.width == b.width && a.height == b.height
+}
+
+pub(crate) fn format_refresh(mode: DisplayMode, modes: &[DisplayMode]) -> String {
+    if mode.refresh <= 0 {
         return "Default".into();
     }
-    format!("{} Hz", f64::from(mhz) / 1000.0)
+    let hz = |mhz: i32| (i64::from(mhz) + 500) / 1000;
+    if modes.iter().any(|&other| {
+        same_resolution(mode, other) && other != mode && other.refresh > 0 && hz(other.refresh) == hz(mode.refresh)
+    }) {
+        format!("{} Hz", f64::from(mode.refresh) / 1000.)
+    } else {
+        format!("{} Hz", hz(mode.refresh))
+    }
 }
 
 pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
@@ -94,25 +130,60 @@ pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32
     (logical(width), logical(height))
 }
 
-pub(crate) fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<DisplayMode> {
-    let mut list: Vec<DisplayMode> = Vec::with_capacity(modes.len() + 1);
-    for &mode in modes {
-        if mode.width > 0 && mode.height > 0 && !list.contains(&mode) {
-            list.push(mode);
+pub(crate) struct ModeChoices {
+    pub(crate) resolutions: Vec<DisplayMode>,
+    pub(crate) refresh_rates: Vec<DisplayMode>,
+}
+
+impl ModeChoices {
+    pub(crate) fn new(output: &OutputInfo) -> Self {
+        let current = OutputDraft::from_output(output).mode();
+        let mut modes: Vec<_> = output
+            .modes
+            .iter()
+            .copied()
+            .chain([current])
+            .filter(|m| m.width > 0 && m.height > 0 && m.refresh >= 0)
+            .collect();
+        modes.sort_unstable_by_key(|m| Reverse((i64::from(m.width) * i64::from(m.height), m.width, m.refresh)));
+        modes.dedup();
+        let refresh_rates = modes.iter().copied().filter(|&m| same_resolution(m, current)).collect();
+        modes.dedup_by_key(|m| (m.width, m.height));
+        Self {
+            resolutions: modes,
+            refresh_rates,
         }
     }
-    if current.width > 0 && current.height > 0 && !list.contains(&current) {
-        list.push(current);
+
+    pub(crate) fn resolution_label(&self, mode: DisplayMode) -> String {
+        let (width, height) = (mode.width, mode.height);
+        let label = format!("{width}×{height}");
+        if width <= 0
+            || height <= 0
+            || self
+                .resolutions
+                .iter()
+                .all(|other| i64::from(width) * i64::from(other.height) == i64::from(height) * i64::from(other.width))
+        {
+            return label;
+        }
+        let (mut a, mut b) = (width, height);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let ratio = match (width / a, height / a) {
+            (8, 5) => (16, 10),
+            (5, 8) => (10, 16),
+            (64, 27) | (43, 18) => (21, 9),
+            (27, 64) | (18, 43) => (9, 21),
+            other => other,
+        };
+        if ratio.0.max(ratio.1) > 32 || ratio.0.min(ratio.1) > 16 {
+            label
+        } else {
+            format!("{label} · {}:{}", ratio.0, ratio.1)
+        }
     }
-    list.sort_by(|a, b| {
-        let area_a = i64::from(a.width) * i64::from(a.height);
-        let area_b = i64::from(b.width) * i64::from(b.height);
-        area_b
-            .cmp(&area_a)
-            .then_with(|| b.width.cmp(&a.width))
-            .then_with(|| b.refresh.cmp(&a.refresh))
-    });
-    list
 }
 
 fn origin(drafts: &[OutputDraft]) -> (i32, i32) {
@@ -241,27 +312,60 @@ mod tests {
     }
 
     #[test]
-    fn scale_and_refresh_formatting_is_human_readable() {
-        assert_eq!(SCALES.len(), 41);
-        assert_eq!(SCALES[0], 120);
-        assert_eq!(SCALES[40], 360);
-        assert!(SCALES.windows(2).all(|pair| pair[1] - pair[0] == 6));
-        assert_eq!(format_scale(120), "100%");
-        assert_eq!(format_scale(126), "105%");
-        assert_eq!(format_scale(132), "110%");
-        assert_eq!(format_scale(150), "125%");
-        assert_eq!(format_scale(156), "130%");
-        assert_eq!(format_scale(162), "135%");
-        assert_eq!(format_scale(180), "150%");
-        assert_eq!(format_scale(240), "200%");
-        assert_eq!(format_scale(360), "300%");
+    fn each_step_adds_five_percent_and_the_presets_land_on_a_step() {
+        let steps = (MIN_SCALE..=MAX_SCALE).step_by(SCALE_STEP as usize);
+        assert_eq!(steps.clone().count(), 41);
+        for (scale, percent) in steps.clone().zip((100..=300).step_by(5)) {
+            assert_eq!(format_scale(scale), format!("{percent}%"));
+        }
+        for preset in SCALE_PRESETS {
+            assert!(steps.clone().any(|scale| scale == preset));
+        }
+    }
 
-        assert_eq!(format_refresh(60000), "60 Hz");
-        assert_eq!(format_refresh(120000), "120 Hz");
-        assert_eq!(format_refresh(59950), "59.95 Hz");
-        assert_eq!(format_refresh(59951), "59.951 Hz");
-        assert_eq!(format_refresh(59900), "59.9 Hz");
-        assert_eq!(format_refresh(0), "Default");
+    fn mode(width: i32, height: i32, refresh: i32) -> DisplayMode {
+        DisplayMode { width, height, refresh }
+    }
+
+    #[test]
+    fn whole_hertz_unless_distinct_rates_at_the_same_resolution_would_read_the_same() {
+        let active = |refresh| mode(1920, 1080, refresh);
+        for (rate, label) in [
+            (0, "Default"),
+            (29_970, "30 Hz"),
+            (59_951, "60 Hz"),
+            (119_991, "120 Hz"),
+        ] {
+            let modes = [active(rate), active(rate), mode(1280, 720, rate + 1)];
+            assert_eq!(format_refresh(active(rate), &modes), label);
+        }
+        let rates = [60_000, 59_940, 59_991, 119_991].map(active);
+        assert_eq!(
+            rates.map(|m| format_refresh(m, &rates)),
+            ["60 Hz", "59.94 Hz", "59.991 Hz", "120 Hz"]
+        );
+        let rates: Vec<_> = (59_500..60_500).map(active).collect();
+        let labels: std::collections::HashSet<_> = rates.iter().map(|&m| format_refresh(m, &rates)).collect();
+        assert_eq!(labels.len(), rates.len());
+    }
+
+    #[test]
+    fn monitor_names_use_the_edid_model_or_an_existing_name_and_fall_back_to_the_connector() {
+        let mut output = sample_output("HDMI-A-2", 1920, 1080, 0, 0, 120);
+        for (identity, name) in [
+            ("CRB Studio 27 SN0042", "Studio 27"),
+            ("CRB Studio 27 SN0042 HDMI-A-2", "Studio 27"),
+            ("  DEL DELL U2723QE 0  ", "DELL U2723QE"),
+            ("BOE 08d4 0", "BOE 08d4"),
+            ("CRB 1234 777 HDMI-A-2", "CRB 1234"),
+            ("Dell U2723QE", "Dell U2723QE"),
+            ("Virtual Display", "Virtual Display"),
+            ("HDMI-A-2", "HDMI-A-2"),
+            ("  ", "HDMI-A-2"),
+        ] {
+            output.identity = identity.into();
+            assert_eq!(monitor_name(&output), name);
+        }
     }
 
     #[test]
@@ -277,60 +381,59 @@ mod tests {
     }
 
     #[test]
-    fn dedup_sorted_modes_orders_by_area_then_refresh_and_keeps_current() {
-        let modes = vec![
-            DisplayMode {
-                width: 1280,
-                height: 720,
-                refresh: 60000,
-            },
-            DisplayMode {
-                width: 1920,
-                height: 1080,
-                refresh: 60000,
-            },
-            DisplayMode {
-                width: 1920,
-                height: 1080,
-                refresh: 120000,
-            },
-            DisplayMode {
-                width: 1920,
-                height: 1080,
-                refresh: 60000,
-            },
+    fn each_size_offers_its_fastest_exact_mode_and_only_the_active_size_lists_rates() {
+        let mut output = sample_output("DP-1", 1920, 1080, 0, 0, 120);
+        output.modes = vec![
+            mode(0, 720, 60_000),
+            mode(1280, 720, 60_000),
+            mode(2560, 1440, 59_951),
+            mode(1920, 1080, 59_940),
+            mode(2560, 1440, 119_991),
+            mode(1920, 1080, 59_940),
+            mode(1920, 1080, 120_000),
         ];
-        let current = DisplayMode {
-            width: 1600,
-            height: 900,
-            refresh: 60000,
-        };
-        let sorted = dedup_sorted_modes(&modes, current);
-        assert_eq!(
-            sorted,
-            vec![
-                DisplayMode {
-                    width: 1920,
-                    height: 1080,
-                    refresh: 120000,
-                },
-                DisplayMode {
-                    width: 1920,
-                    height: 1080,
-                    refresh: 60000,
-                },
-                DisplayMode {
-                    width: 1600,
-                    height: 900,
-                    refresh: 60000,
-                },
-                DisplayMode {
-                    width: 1280,
-                    height: 720,
-                    refresh: 60000,
-                },
-            ]
-        );
+        for _ in 0..output.modes.len() {
+            output.modes.rotate_left(1);
+            let choices = ModeChoices::new(&output);
+            assert_eq!(
+                choices.resolutions,
+                [
+                    mode(2560, 1440, 119_991),
+                    mode(1920, 1080, 120_000),
+                    mode(1280, 720, 60_000),
+                ]
+            );
+            assert_eq!(
+                choices.refresh_rates,
+                [
+                    mode(1920, 1080, 120_000),
+                    mode(1920, 1080, 60_000),
+                    mode(1920, 1080, 59_940),
+                ]
+            );
+            assert_eq!(choices.resolution_label(choices.resolutions[0]), "2560×1440");
+        }
+        output.modes.push(mode(6144, 2560, 60_000));
+        output.modes.push(mode(1366, 768, 60_000));
+        let choices = ModeChoices::new(&output);
+        assert_eq!(choices.resolution_label(choices.resolutions[0]), "6144×2560 · 12:5");
+        assert_eq!(choices.resolution_label(choices.resolutions[1]), "2560×1440 · 16:9");
+        assert_eq!(choices.resolution_label(mode(1366, 768, 60_000)), "1366×768");
+        assert_eq!(choices.resolution_label(mode(1440, 900, 60_000)), "1440×900 · 16:10");
+        assert_eq!(choices.resolution_label(mode(900, 1440, 60_000)), "900×1440 · 10:16");
+        assert_eq!(choices.resolution_label(mode(3440, 1440, 60_000)), "3440×1440 · 21:9");
+        assert_eq!(choices.resolution_label(mode(5120, 2160, 60_000)), "5120×2160 · 21:9");
+        assert_eq!(choices.resolution_label(mode(1080, 2560, 60_000)), "1080×2560 · 9:21");
+        assert_eq!(choices.resolution_label(mode(1360, 768, 60_000)), "1360×768");
+    }
+
+    #[test]
+    fn a_current_size_missing_from_the_list_stays_selectable_and_is_the_only_source_of_its_rate() {
+        let mut output = sample_output("DP-1", 1280, 720, 0, 0, 120);
+        output.modes = vec![mode(1600, 900, 59_991)];
+        let choices = ModeChoices::new(&output);
+        assert_eq!(choices.resolutions, [mode(1600, 900, 59_991), mode(1280, 720, 60_000)]);
+        assert_eq!(choices.refresh_rates, [mode(1280, 720, 60_000)]);
     }
 
     #[test]

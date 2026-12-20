@@ -207,11 +207,11 @@ Use the person's [interface and monospace choices](apps/studio-settings/README.m
 
 Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
 
-In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. Use **Expand** and **Exit** on the narrowest screens.
+In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. During a display mode change, reserve that row for the countdown, **Keep** and **Revert**. Use **Expand** and **Exit** on the narrowest screens.
 
 Keep the header and actions outside the scrolling content. Give keyboard focus room between them. Let the wheel and thumb move away from the focused item. The theme gallery uses one to five equal columns, 8px between tiles and 16px between rows. Show one to three rows and up to three wallpapers. In a narrow space, put the sample beside the name and the paging arrows beside search. Keep the query and first match together when they fit.
 
-Show the page name once in compact windows. Give each system page one **Refresh** action in the footer. Disable it while reading and show progress alongside it. A display draft puts **Undo** and **Apply** in its place. Leave room for a scrollbar at the right edge of long pages.
+Show the page name once in compact windows. Give each system page one **Refresh** action in the footer. Disable it while reading and show progress alongside it. Leave room for a scrollbar at the right edge of long pages.
 
 **The Stable Actions Rule.** Keep the status and save/recovery actions reachable while the settings content scrolls.
 
@@ -307,7 +307,7 @@ A switch row pairs its semibold name and explanation with On/Off text and a swit
 
 The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
-On [Displays](apps/studio-settings/README.md#displays), a single display needs only the Scale and Resolution rows. A compact summary keeps the connector, scale, resolution and refresh rate together. Compare the draft with the active values of the settings that changed. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
+On [Displays](apps/studio-settings/README.md#displays), lead with the monitor name and keep the connector beside it. Show scale, resolution, refresh rate and logical desktop size together. Give Scale a stepper and preset buttons that wrap in narrow windows. Show Resolution and Refresh rate separately, with a chevron only where a choice exists. Start a mode confirmation on **Revert**. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
 
 On [Network](apps/studio-settings/README.md#network), lead with the connected interface and let long addresses wrap. Give each Wi-Fi network one row with a chevron, its status, security type and signal strength. Put the details below the name in narrow windows. Show actions for one network at a time. Keep its name in view with the actions or the passphrase field when they fit.
 

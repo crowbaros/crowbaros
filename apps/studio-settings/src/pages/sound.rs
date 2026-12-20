@@ -6,7 +6,7 @@ mod slider;
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::layout::Layout;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{DeviceName, message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{PageId, SettingsPage, choices};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
@@ -86,24 +86,6 @@ impl Target {
             .endpoints(snapshot)
             .iter()
             .find(|ep| ep.id == self.id && ep.name == self.name)
-    }
-}
-
-struct DeviceName(String, Palette);
-
-impl Render for DeviceName {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w((window.viewport_size().width - px(20.)).min(px(320.)))
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
-            .shadow_md()
-            .bg(rgb(self.1.surface_elevated))
-            .text_color(rgb(self.1.text))
-            .text_size(self.1.interface.px(TEXT_SUPPORTING))
-            .line_height(px(16.))
-            .child(self.0.clone())
     }
 }
 

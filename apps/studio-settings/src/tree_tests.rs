@@ -631,6 +631,90 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn only_a_floating_window_that_no_longer_fits_maximizes_on_display_shrink() {
+        let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(980.), px(720.)));
+        let floating = gpui::WindowBounds::Windowed(bounds);
+        let wide = size(px(1280.), px(960.));
+        let small = size(px(427.), px(320.));
+        for decorations in [
+            gpui::Decorations::Server,
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
+        ] {
+            let maximize = |window, from, to| crate::maximize_on_shrink(window, decorations, from, to);
+            assert!(maximize(floating, wide, small));
+            assert!(maximize(floating, wide, size(px(1280.), px(720.))));
+            assert!(!maximize(floating, wide, size(px(1219.), px(914.))));
+            assert!(maximize(floating, wide, size(px(1024.), px(768.))));
+            let large =
+                gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::Point::default(), size(px(1100.), px(870.))));
+            assert!(!maximize(large, wide, size(px(1219.), px(914.))));
+            assert!(maximize(large, wide, small));
+            assert!(!maximize(floating, small, small));
+            assert!(!maximize(floating, small, wide));
+            for window in [
+                gpui::WindowBounds::Fullscreen(bounds),
+                gpui::WindowBounds::Maximized(bounds),
+            ] {
+                assert!(!maximize(window, wide, small));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn opening_displays_checks_a_shrink_observed_on_another_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(crate::opening_size());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let current = crate::display_size(window, cx).unwrap();
+                let larger = size(current.width + px(640.), current.height + px(360.));
+                this.display_size = Some(larger);
+                this.fit_display(window, cx);
+                assert_eq!(this.display_size, Some(larger));
+                this.select_page(PageId::Displays, window, cx);
+                assert_eq!(this.display_size, Some(current));
+            });
+        });
+    }
+
+    #[test]
+    fn a_snapped_window_stays_in_its_tile_when_the_desktop_shrinks() {
+        let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(636.), px(854.)));
+        let window = gpui::WindowBounds::Windowed(bounds);
+        let wide = size(px(1280.), px(960.));
+        for (tile, desktop) in [
+            (size(px(605.), px(808.)), size(px(1219.), px(914.))),
+            (size(px(209.), px(214.)), size(px(427.), px(320.))),
+        ] {
+            let resized = gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::Point::default(), tile));
+            assert!(!crate::maximize_on_shrink(
+                resized,
+                gpui::Decorations::Server,
+                wide,
+                desktop
+            ));
+        }
+        for left in [true, false] {
+            let tiling = gpui::Tiling {
+                top: true,
+                bottom: true,
+                left,
+                right: !left,
+            };
+            let decorations = gpui::Decorations::Client { tiling };
+            for next in [size(px(1219.), px(914.)), size(px(640.), px(480.))] {
+                assert!(!crate::maximize_on_shrink(window, decorations, wide, next));
+            }
+        }
+    }
+
     #[gpui::test]
     fn the_gallery_and_all_switches_fit_above_save_on_a_short_display(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -3024,14 +3108,28 @@ pub(crate) mod tests {
             displays.find(Role::Tab, "Displays").and_then(|n| n.selected),
             Some(true)
         );
-        assert!(displays.find(Role::RadioButton, "Display DP-1").is_some());
-        assert!(displays.find(Role::RadioButton, "Display HDMI-A-1").is_some());
+        assert!(
+            displays
+                .find(Role::RadioButton, "Display Dell U2723QE · DP-1")
+                .is_some()
+        );
+        assert!(
+            displays
+                .find(Role::RadioButton, "Display Side Display · HDMI-A-1")
+                .is_some()
+        );
         assert!(displays.find(Role::Button, "Position: Left of HDMI-A-1").is_some());
-        assert!(displays.find(Role::Button, "Scale: 100%").is_some());
-        assert!(displays.find(Role::Button, "Resolution: 1920×1080 · 60 Hz").is_some());
+        assert_eq!(
+            displays.find(Role::SpinButton, "Scale").unwrap().numeric_value,
+            Some(100.)
+        );
+        assert!(displays.find(Role::Button, "Resolution: 1920×1080").is_some());
         super::displays::change_scale(cx, "150%");
         let displays_after = assert_window_tree(cx);
-        assert!(displays_after.find(Role::Button, "Scale: 150%").is_some());
+        assert_eq!(
+            displays_after.find(Role::SpinButton, "Scale").unwrap().numeric_value,
+            Some(150.)
+        );
         assert!(displays_after.find(Role::Button, "Apply changes").is_none());
         assert!(displays_after.find(Role::Button, "Refresh").is_some());
 

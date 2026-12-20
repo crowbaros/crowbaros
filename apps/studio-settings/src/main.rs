@@ -64,6 +64,7 @@ actions!(
 pub(crate) struct Settings {
     root: FocusHandle,
     navigation: Navigation,
+    display_size: Option<gpui::Size<gpui::Pixels>>,
     window_controls_focus: WindowControlFocus,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     reload_focus: FocusHandle,
@@ -83,6 +84,8 @@ pub(crate) struct Settings {
 impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
+        cx.observe_window_bounds(window, Self::fit_display).detach();
+        cx.observe_window_display(window, Self::fit_display).detach();
         let handle = window.window_handle();
         cx.observe_keystrokes(move |this, event, w, _| {
             if event.action.is_some() && w.window_handle() == handle {
@@ -148,6 +151,7 @@ impl Settings {
         Self {
             root: cx.focus_handle(),
             navigation: Navigation::new(cx),
+            display_size: display_size(window, cx),
             window_controls_focus: WindowControlFocus::new(cx),
             sidebar_focus: std::array::from_fn(|_| tab_focus(cx)),
             reload_focus: tab_focus(cx),
@@ -235,6 +239,7 @@ impl Settings {
         }
         self.page = next;
         self.navigation.panel = None;
+        self.fit_display(window, cx);
         window.focus(self.page_focus(window), cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
@@ -340,6 +345,20 @@ impl Settings {
 }
 
 impl Settings {
+    fn fit_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != PageId::Displays {
+            return;
+        }
+        let Some(size) = display_size(window, cx) else { return };
+        let previous = self.display_size.replace(size);
+        self.navigation.reveal |= !self.navigation.browsing;
+        if previous
+            .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))
+        {
+            window.zoom_window();
+        }
+    }
+
     fn window_frame(
         &self,
         layout: Layout,
@@ -531,6 +550,11 @@ impl Render for Settings {
             return frame.child(self.confirm_compact(p, window, cx));
         }
         if layout == Layout::SingleRow {
+            if self.page == PageId::Displays
+                && let Some(prompt) = self.pages.displays.single_row_confirmation(p, window, cx)
+            {
+                return frame.child(prompt);
+            }
             return frame.child(self.frame_top(p, window, cx));
         }
         if self.navigation.panel == Some(Panel::Error)
@@ -611,7 +635,9 @@ impl Render for Settings {
         } else {
             0.
         };
-        let vertical_inset = if compact {
+        let vertical_inset = if self.page == PageId::Displays && Layout::single_line_controls(window) {
+            2.
+        } else if compact {
             6.
         } else if self.page != PageId::Appearance {
             24.
@@ -944,6 +970,39 @@ fn bind_settings_keys(cx: &mut App) {
     ]);
 }
 
+fn display_size(window: &Window, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
+    let display = window.display(cx)?;
+    Some(display.physical_size().map_or_else(
+        || display.visible_bounds().size,
+        |size| size.to_pixels(window.scale_factor()),
+    ))
+}
+
+fn opening_size() -> gpui::Size<gpui::Pixels> {
+    size(px(980.), px(720.))
+}
+
+fn has_opening_room(window: gpui::Size<gpui::Pixels>, display: gpui::Size<gpui::Pixels>) -> bool {
+    display.width >= window.width + px(96.) && display.height >= window.height + px(128.)
+}
+
+fn maximize_on_shrink(
+    window: WindowBounds,
+    decorations: gpui::Decorations,
+    before: gpui::Size<gpui::Pixels>,
+    after: gpui::Size<gpui::Pixels>,
+) -> bool {
+    let WindowBounds::Windowed(bounds) = window else {
+        return false;
+    };
+    if matches!(decorations, gpui::Decorations::Client { tiling } if tiling.is_tiled()) {
+        return false;
+    }
+    let lost_room = bounds.size == opening_size() && !has_opening_room(bounds.size, after);
+    let too_large = bounds.size.width >= after.width || bounds.size.height >= after.height;
+    (after.width < before.width || after.height < before.height) && (lost_room || too_large)
+}
+
 fn opening_bounds(
     bounds: Bounds<gpui::Pixels>,
     primary: Option<gpui::Size<gpui::Pixels>>,
@@ -954,9 +1013,7 @@ fn opening_bounds(
         _ => None,
     });
     match screen {
-        Some(size) if size.width < bounds.size.width + px(96.) || size.height < bounds.size.height + px(128.) => {
-            WindowBounds::Maximized(bounds)
-        }
+        Some(size) if !has_opening_room(bounds.size, size) => WindowBounds::Maximized(bounds),
         _ => WindowBounds::Windowed(bounds),
     }
 }
@@ -982,7 +1039,7 @@ fn main() -> std::process::ExitCode {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
         bind_settings_keys(cx);
-        let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+        let bounds = Bounds::centered(None, opening_size(), cx);
         let primary = cx.primary_display().map(|display| display.visible_bounds().size);
         let displays = cx
             .displays()

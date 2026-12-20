@@ -573,43 +573,61 @@ leaves the last known settings in view.
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 **Up** and **Down** move a line at a time, including in single-line
 text fields. **Home** and **End** go to the top and bottom. In a text
-field, Home and End move the cursor. On a [volume bar](#sound), the
-arrow keys, Home and End adjust the level. Tab reveals the focused
-control. Scrolling it out of view moves focus to the page so Enter
-cannot activate it.
+field, Home and End move the cursor. On a [volume bar](#sound) or the
+[display scale control](#displays), the arrow keys, Home and End adjust
+the value. Tab reveals the focused control. Scrolling it out of view moves
+focus to the page so Enter cannot activate it.
 
 ## Displays
 
-**Scale** (100%–300% in 5% steps) and **Resolution** show the live settings for
-the selected display. Resolution includes the refresh rate. A row with a chevron
-offers other choices. In a small window, press **Home** with the lists closed to
-see the display, scale, resolution and refresh rate together.
+The summary shows the monitor name and connector, resolution, refresh
+rate, scale and logical desktop size. On a small screen, press **Home**
+outside a list or the scale control to see the summary. Hover over a
+shortened name to read it in full.
 
 With more than one display, click a screen on the map or open **Display**
-and choose a connector. The list pairs each connector with its screen
-number, even if the map is too small to show the number. **Position** places
-the selected screen to the left, right, above or below the named screen. If a
-screen disconnects, choosing the current position leaves the remaining
-screens in place.
+and choose a monitor. The list shows each screen’s number and connector
+so you can tell identical monitors apart. **Position** places the selected
+screen to the left, right, above or below the named screen. If a screen
+disconnects, choosing the current position leaves the remaining screens
+in place.
+
+**Scale** and **Position** take effect immediately. Click **−** or **+** to
+change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
+Click the percentage or Tab to it to use the keyboard. **Left** or **Down**
+lowers the scale one step. **Right** or **Up** raises it one step.
+**Home** sets 100% and **End** sets 300%. A check mark identifies the
+active preset. The logical size shows how much space the desktop has at
+that scale.
+
+If the desktop shrinks too far for a floating window, Settings maximizes
+to keep the controls in reach. Snapped windows stay in place. On the
+smallest displays, use **Full screen** or **F11** to see the page.
+
+**Resolution** lists each size once, largest first. Where the shapes
+differ, short aspect ratios help you choose. Changing size selects its
+highest refresh rate. **Refresh rate** lists the rates available at that
+size. Settings shows decimals only when two rates would otherwise read
+the same. A single rate appears as a fixed value.
 
 Tab to a row with a chevron and press Enter or Space. Up and Down move
 the focus ring. Home and End move to the first and last choices. The
 check mark stays on the current choice. Click or press Enter or Space
 to choose, or press Escape to cancel.
 
-**Scale** and **Position** apply immediately in real time and persist right away
-with no Apply button. **Resolution** also applies immediately and shows an
-inline 15-second **Keep** / **Revert** countdown; if not confirmed (or if you
-press Escape, switch pages, or close Settings), the previous mode is restored
-automatically.
+Changing the resolution or refresh rate starts a 15-second countdown.
+**Revert** has focus so pressing Enter or Space restores the previous mode
+even if the screen goes dark. Choose **Keep** to accept the new mode.
+Settings also restores the previous mode if you press Escape, switch
+pages, close Settings or let the countdown end.
 
 If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
 the status and includes the result of the last display operation.
 
-| Display summary | Browsing the scale list | Compact 300% layout |
+| Scale at 300% | Refresh rates for one size | Confirming a resolution |
 | --- | --- | --- |
-| ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing the Displays page in a compact window at 300% scale](docs/assets/displays-draft.webp) |
+| ![Scale stepper and presets at 300% with a 640×480 logical desktop](docs/assets/display-scales.webp) | ![Refresh rate choices distinguish 60, 59.991 and 59.94 Hz](docs/assets/displays-refresh.webp) | ![Revert has keyboard focus during the countdown](docs/assets/displays-revert.webp) |
 
 ## Network
 

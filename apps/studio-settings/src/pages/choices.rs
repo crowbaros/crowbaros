@@ -1,4 +1,4 @@
-use super::common::{fresh_click, tab_focus, toggled};
+use super::common::{device_name, fresh_click, tab_focus, toggled};
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, bind_activate, compact::signal};
 use gpui::{
@@ -34,7 +34,7 @@ pub(super) struct Field {
     name: &'static str,
     caption: &'static str,
     description: Option<&'static str>,
-    reselectable: bool,
+    device_names: bool,
     focus: FocusHandle,
 }
 
@@ -44,13 +44,13 @@ impl Field {
             name,
             caption: name,
             description: None,
-            reselectable: false,
+            device_names: false,
             focus: tab_focus(cx),
         }
     }
 
-    pub(super) fn reselectable(mut self) -> Self {
-        self.reselectable = true;
+    pub(super) fn device_names(mut self) -> Self {
+        self.device_names = true;
         self
     }
 
@@ -123,6 +123,7 @@ impl Choices {
     ) -> Rows<'a> {
         Rows {
             choices: self,
+            single_line: false,
             location: None,
             owner,
             enabled,
@@ -135,6 +136,7 @@ impl Choices {
 
 pub(super) struct Rows<'a> {
     choices: &'a Choices,
+    single_line: bool,
     location: Option<(&'a ScrollHandle, &'a FocusHandle)>,
     owner: Owner,
     enabled: bool,
@@ -182,6 +184,11 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
 }
 
 impl<'a> Rows<'a> {
+    pub(super) fn single_line(mut self, single_line: bool) -> Self {
+        self.single_line = single_line;
+        self
+    }
+
     pub(super) fn within(mut self, scroll: &'a ScrollHandle, reader: &'a FocusHandle) -> Self {
         self.location = Some((scroll, reader));
         self
@@ -219,8 +226,25 @@ impl<'a> Rows<'a> {
         let options = options.into_iter().collect::<Vec<_>>();
         let count = options.len();
         let selected = options.iter().position(|(_, chosen)| *chosen);
-        let stacked = stacked(w);
+        let stacked = stacked(w) && !self.single_line;
+        let caption_above = self.single_line && w.viewport_size().width < px(296.);
+        let button = |focus: &FocusHandle| {
+            control(focus, p, w, enabled).when(self.single_line, |row| {
+                row.min_h(px(24.))
+                    .py_0()
+                    .line_height(px(16.))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+            })
+        };
         let label = format!("{name}: {value}");
+        let text = |value: String| {
+            let item = div().min_w_0();
+            if field.device_names {
+                item.child(device_name(value, p))
+            } else {
+                item.child(value)
+            }
+        };
         let pair = div()
             .flex()
             .flex_1()
@@ -228,9 +252,11 @@ impl<'a> Rows<'a> {
             .justify_between()
             .gap(px(8.))
             .when(stacked, |d| d.flex_col().gap(px(1.)))
-            .child(div().font_weight(p.interface.emphasis()).child(field.caption))
+            .when(!caption_above, |d| {
+                d.child(div().font_weight(p.interface.emphasis()).child(field.caption))
+            })
             .when(!stacked || !open || selected.is_none(), |d| {
-                d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
+                d.child(text(value).text_color(rgb(p.muted)))
             });
         let with_note = |group: Div| {
             group.when_some(field.description, |d, description| {
@@ -244,7 +270,15 @@ impl<'a> Rows<'a> {
                 )
             })
         };
-        let group = div().flex().flex_col().min_w_0();
+        let group = div().flex().flex_col().min_w_0().when(caption_above, |d| {
+            d.child(
+                div()
+                    .px(px(9.))
+                    .font_weight(p.interface.emphasis())
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .child(field.caption),
+            )
+        });
         if options.iter().all(|(_, chosen)| *chosen) {
             let group = group
                 .debug_selector(move || name.into())
@@ -270,7 +304,7 @@ impl<'a> Rows<'a> {
             );
         }
         let focus = field.focus.clone();
-        let main = control(&focus, p, w, enabled)
+        let main = button(&focus)
             .debug_selector(move || name.into())
             .role(gpui::Role::Button)
             .aria_label(label)
@@ -304,12 +338,11 @@ impl<'a> Rows<'a> {
         });
         let group = group
             .child(trigger)
-            .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
+            .on_children_prepainted(move |children, _, _| position.set(children[usize::from(caption_above)].top()));
         let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
-        let reselectable = field.reselectable;
         let entries = options.into_iter().enumerate().map(|(index, (label, chosen))| {
-            let row = control(&list.items[index], p, w, enabled)
+            let row = button(&list.items[index])
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{name}: {label}"))
                 .aria_toggled(toggled(chosen))
@@ -321,12 +354,12 @@ impl<'a> Rows<'a> {
                         .child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
                 }))
                 .when_some(preview(index), |row, icon| row.child(icon.flex_none()))
-                .child(div().flex_1().min_w_0().child(label));
+                .child(text(label).flex_1());
             let apply = apply.clone();
             activate(row, enabled, cx, move |this, w, cx| {
                 if owner(this).close(w, cx) {
                     this.navigation.reveal = true;
-                    if !chosen || reselectable {
+                    if !chosen {
                         apply(this, index, cx);
                     }
                 }
