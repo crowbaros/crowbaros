@@ -1483,6 +1483,9 @@ impl AgentController {
         self.show_thread(thread, request.is_some(), effects);
         self.in_hand.before_visit = previous;
         let focus = if request.is_some() {
+            if self.menu().is_some() {
+                self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+            }
             FocusTarget::Request
         } else {
             self.in_hand.focus(&self.state)

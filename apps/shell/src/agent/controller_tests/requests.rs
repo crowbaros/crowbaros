@@ -201,6 +201,27 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
 }
 
 #[test]
+fn opening_a_request_puts_away_the_command_list_and_keeps_the_slash_draft() {
+    let mut ctrl = controller_with_two_threads();
+    let key = RequestLink {
+        share: true,
+        ..link("second")
+    };
+    ctrl.handle_event(threads(std::slice::from_ref(&key)));
+    act(&mut ctrl, ThreadAction::Open("second".into()));
+    ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"second","turns":[]})).unwrap());
+    ctrl.handle_intent(AgentIntent::DraftChanged("/mod".into()));
+    assert!(ctrl.menu().is_some());
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    let opened = ctrl.handle_event(source(&key));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Request)));
+    assert_eq!(ctrl.pending_ask().unwrap().link, key);
+    assert_eq!(ctrl.current_draft(), "/mod");
+    assert!(ctrl.menu().is_none());
+}
+
+#[test]
 fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
     let mut ctrl = controller_with_two_threads();
     let key = link("second");

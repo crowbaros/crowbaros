@@ -31,8 +31,8 @@ pub(super) const LIST_ROWS: usize = 10;
 
 /// Single source of truth for whether the docked ask panel is currently visible
 /// (used by both rendering and `Alt+digit` / bare-digit shortcut dispatch).
-pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bool {
-    !picker_open && !share_menu_open
+pub(crate) fn docked_ask_visible(picker_open: bool, menu_open: bool) -> bool {
+    !picker_open && !menu_open
 }
 
 fn disclosure_icon(expanded: bool, color: u32) -> Svg {
@@ -1457,14 +1457,10 @@ impl Render for AgentSurface {
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && this.accepts_request_keys(w, cx)
-                    && let (share_open, Some(ask)) = {
-                        let agent = &this.model.read(cx).agent;
-                        (agent.share_menu_open(), agent.pending_ask())
-                    }
-                    && shown_ask
-                        .as_ref()
-                        .is_some_and(|shown| shown.same_request(&ask) && shown.collapsed == ask.collapsed)
-                    && docked_ask_visible(this.picker_open, share_open)
+                    && let Some(shown) = shown_ask.as_ref()
+                    && let Some(ask) = this.answering_ask(&shown.link.thread, cx)
+                    && shown.same_request(&ask)
+                    && shown.collapsed == ask.collapsed
                     && (f32::from(w.viewport_size().width) >= style::WIDE_FROM
                         || this.model.read(cx).agent.open_subagent_showing().is_none_or(|sub_id| {
                             this.model

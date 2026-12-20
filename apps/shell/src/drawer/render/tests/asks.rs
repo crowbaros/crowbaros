@@ -2532,3 +2532,117 @@ fn high_display_scale_keeps_the_command_choices_and_followup_inside_the_drawer(c
         }
     }
 }
+
+#[gpui::test]
+fn a_permission_arriving_over_a_slash_list_keeps_the_menu_and_composer_usable(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, deliver};
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for height in [320., 384., 480., 720., 960.] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&monitoring_thread(json!([]))).unwrap());
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(360.), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("/");
+        win.run_until_parked();
+        let first = model.read_with(win, |m, _| m.agent.menu().unwrap().items[0].id.clone());
+        assert!(control_bounds(&view, win, &first).is_some());
+        let request = json!({"event":"request","thread":"parent","turn":1,"request":"ask","kind":"command",
+            "state":"waiting","title":"Run a command","detail":"git diff --stat",
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}]});
+        deliver(&view, win, request);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let input = win.debug_bounds("composer-surround").unwrap();
+        assert!(model.read_with(win, |m, _| m.agent.menu().is_some()
+            && m.agent.state().waiting()
+            && m.agent.current_draft() == "/"));
+        let command = control_bounds(&view, win, &first);
+        assert!(
+            command.is_some_and(|b| b.top() >= px(0.) && b.bottom() <= input.top() && b.size.height >= px(24.))
+                && input.bottom() <= px(height),
+            "{height}: {command:?} and {input:?}"
+        );
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        let review = control_bounds(&view, win, "menu-review-request").unwrap();
+        assert!(review.top() >= px(0.) && review.bottom() <= command.unwrap().top() && review.size.height >= px(24.));
+        assert!(control_bounds(&view, win, "answer:ask:once").is_none());
+        win.simulate_keystrokes("alt-1");
+        assert!(
+            model.read_with(win, |m, _| m.agent.state().turns()[0].requests[0].sending.is_none()
+                && m.agent.current_draft() == "/")
+        );
+        win.simulate_keystrokes("escape");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.menu().is_none()
+            && m.agent.current_draft() == "/"
+            && m.agent.state().waiting()));
+        for control in ["answer:ask:once", "answer:ask:no", "stop", "send"] {
+            let bounds = control_bounds(&view, win, control).unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(height),
+                "{height}: {control} {bounds:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn opening_a_slash_menu_over_a_permission_cannot_answer_it_even_before_repaint(cx: &mut TestAppContext) {
+    use super::projects::control_bounds;
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for activation in ["shortcut", "click", "review", "keyboard"] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&monitoring_thread(json!([{
+                    "request":"ask","kind":"command","state":"waiting","detail":"printf HARBOR",
+                    "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]
+                }])))
+                .unwrap(),
+            );
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(427.), px(864.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let allow = control_bounds(&view, win, "answer:ask:once").unwrap().center();
+        if matches!(activation, "shortcut" | "click") {
+            model.update(win, |m, _| {
+                m.agent.handle_intent(AgentIntent::DraftChanged("/".into()));
+            });
+            if activation == "shortcut" {
+                win.simulate_keystrokes("alt-1");
+            } else {
+                win.simulate_click(allow, Default::default());
+            }
+        } else {
+            win.simulate_input("/");
+            win.run_until_parked();
+            assert!(control_bounds(&view, win, "answer:ask:once").is_none());
+            if activation == "review" {
+                super::click_drawer_control(&view, win, "menu-review-request");
+            } else {
+                super::focus_button(win, "Review waiting request");
+                super::press_and_hold(win, "enter");
+            }
+            win.update(|w, cx| assert!(view.read(cx).decision_focus().unwrap().heading.is_focused(w)));
+            assert!(control_bounds(&view, win, "answer:ask:once").is_some());
+        }
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "/");
+            assert!(m.agent.state().turns()[0].requests[0].sending.is_none(), "{activation}");
+        });
+    }
+}

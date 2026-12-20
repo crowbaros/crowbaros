@@ -146,6 +146,62 @@ impl Choices {
 }
 
 impl AgentSurface {
+    fn menu_review_request(
+        &self,
+        shown: &Arc<agent::PendingAskSnapshot>,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let shown = shown.clone();
+        let ink = crowbar_theme::ensure_contrast(p.warning(), style::hover_fill(p), 4.5);
+        let button = div()
+            .id("menu-review-request")
+            .role(Role::Button)
+            .aria_label("Review waiting request")
+            .aria_description("Close the list without answering the request")
+            .tab_index(0)
+            .relative()
+            .flex_none()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(7.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .text_color(rgb(ink))
+            .text_size(p.interface.px(style::SMALL))
+            .child(div().flex_1().min_w_0().truncate().child("Request waiting"))
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Review"))
+            .child(p.icon(crowbar_ui::Icon::ArrowDown, ink, 13.))
+            .child(tracked(&self.frame, "menu-review-request".into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default());
+        activate_once(
+            button,
+            move |this, w, cx| {
+                let agent = &this.model.read(cx).agent;
+                if this.reachable
+                    && this.answering_thread(&shown.link.thread, cx)
+                    && agent.menu().is_some()
+                    && agent.pending_ask().is_some_and(|ask| shown.same_request(&ask))
+                {
+                    this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                    if let Some(ask) = this.answering_ask(&shown.link.thread, cx) {
+                        if ask.collapsed {
+                            this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+                        }
+                        this.focus_request(w, cx);
+                    }
+                }
+            },
+            cx,
+        )
+    }
+
     pub(in super::super) fn list_panel(
         &self,
         controller: &AgentRenderSnapshot,
@@ -160,6 +216,13 @@ impl AgentSurface {
         let short = window.viewport_size().height < px(560.);
         let compact = chrome::short_display(window);
         let state = &controller.state;
+        let waiting = controller.pending_ask.as_ref().filter(|ask| {
+            matches!(
+                ask.kind,
+                agent::PendingAskKind::Request { sending: None, .. }
+                    | agent::PendingAskKind::Share { sending: None, .. }
+            )
+        });
         let summarize = modes && (short || state.configured_access(state.active_instance()));
         let choices = Choices {
             menu: menu.clone(),
@@ -178,6 +241,7 @@ impl AgentSurface {
         let (items, providers, previous, requested) = scrolling.read(cx);
         let identity = (
             window.viewport_size(),
+            waiting.is_some(),
             menu.kind,
             menu.provider.clone(),
             menu.items.len(),
@@ -296,6 +360,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(4.))
+            .when_some(waiting, |d, ask| d.child(self.menu_review_request(ask, p, cx)))
             .when_some(menu.title.clone().filter(|_| !compact), |d, title| {
                 d.child(
                     div()
