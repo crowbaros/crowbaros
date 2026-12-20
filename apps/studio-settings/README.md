@@ -248,9 +248,25 @@ then reapply those edits.
 ### Typography
 
 Choose **Customize → Typography…** or press **Ctrl+Shift+T** on
-Appearance. Pick a **Font pair** to try two families together. The pair
-keeps the size and weight you chose for each. You can also choose the
-two families separately.
+Appearance. **Text size** sets the size of body text in pixels. Headings,
+captions and technical text keep their proportion to it. The buttons,
+rows and fields that hold text grow with it. Spacing, icons and borders
+stay as they are. The size is yours alone: it belongs to no theme and
+stays through every theme change and **Reset theme**. It is separate
+from the [scale](#displays) of each display, which also sizes
+pictures, icons and spacing.
+
+Click **−** or **+** to move one stop through 11, 12, 13, 14, 15, 16,
+18 and 20 px. The default is 13 px. Click the size or Tab to it to use
+the keyboard. **Left** or **Down** makes text one stop smaller.
+**Right** or **Up** makes it one stop larger. **Home** sets 11 px and
+**End** sets 20 px. **−** is unavailable at 11 px and **+** at 20 px.
+Settings shows each step at once. At the largest sizes a window
+smaller than 800 × 640 scrolls to reach every control.
+
+Pick a **Font pair** to try two families together. The pair keeps the
+weight you chose for each. You can also choose the two families
+separately.
 
 | Pair | Interface | Monospace |
 | --- | --- | --- |
@@ -279,27 +295,29 @@ for installed fonts when it starts.
 
 ![Two independent font choices and their bundled fallbacks in Nullkeel Dark](docs/assets/typography.webp)
 
-Choose **Small**, **Medium** or **Large** and **Regular**, **Semibold**
-or **Bold** for each font. Tab to a row, press Enter or Space and use
-the arrows to browse. Press Enter to choose or Escape to cancel. In a
-narrow window, Tab also visits each sample. Escape from a closed row
-returns to theme details.
+Choose **Regular**, **Semibold** or **Bold** for each font. Tab to a
+row, press Enter or Space and use the arrows to browse. Press Enter to
+choose or Escape to cancel. In a narrow window, Tab also visits each
+sample. Escape from a closed row returns to theme details.
 
-**Lock** keeps that family, size and weight across themes. While locked,
+**Lock** keeps that family and weight across themes. While locked,
 the rows edit the selected theme's choice underneath. Turn off the lock
 to use it. **Use default** clears just that theme's settings for one
 font. With **Desktop preview**, the shell and participating apps
-show the fonts as you edit. **Save changes** keeps the choices.
-**Undo** discards the whole draft. If another app saves a conflicting
-font, compare the saved and draft values, note the edits you need,
-then undo and reapply them. Unrelated edits follow the saved settings.
+show the text size and fonts as you edit. **Save changes** keeps the
+choices. **Undo** discards the whole draft. If another app saves a
+conflicting font, compare the saved and draft values, note the edits
+you need, then undo and reapply them. If the text size changed
+elsewhere after you stepped it, Save names the text size and keeps
+your draft: undo to see the saved size, then step again. Unrelated
+edits follow the saved settings.
 
 | Interface at 300% | Monospace at 300% |
 | --- | --- |
 | ![The focused Manrope sample names the missing Source Sans 3 family](docs/assets/font-interface.webp) | ![The focused IBM Plex Mono sample shows similar characters and names the missing Source Code Pro family](docs/assets/font-monospace.webp) |
 
 The [command line](../../libs/crowbar-actions/README.md#typography)
-offers the same font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+offers the same text size and font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 clears all font choices and locks.
 
 ### Icons
@@ -465,6 +483,9 @@ Shared font choices, Studio Mode, high contrast and reduced motion also
 appear there. Restore and Undo name any changes to the two access
 switches [before you confirm](docs/assets/contrast-restore.webp).
 When a font differs, each card shows its own choice and source.
+When the text size differs, each card shows its own size. The revision
+that changed it reads **Text size · 13 px → 16 px**. Restore and Undo
+name the text size they bring back before you confirm.
 The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
 source is unavailable, history cannot load or live updates are unavailable.
@@ -896,6 +917,8 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |
 | Ctrl+Alt+W | Follow the theme wallpaper again |
 | Enter / Space | Activate the focused control |
+| Arrow keys on [Text size](#typography) | Make text one stop smaller or larger |
+| Home / End on Text size | Set 11 px or 20 px |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
 | Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Icons](#icons), [Input or Power](#input-and-power) list | Browse choices without applying them |
