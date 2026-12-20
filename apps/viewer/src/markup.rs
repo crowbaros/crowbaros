@@ -300,6 +300,45 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(crate) fn create_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(Document::Image(_, _, opened))) = (self.path.clone(), &self.document) else {
+            return;
+        };
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
+        if self.view.quarter_turns != 0
+            || self.playback.is_some()
+            || opened.is_none()
+            || !handoff::theme_studio_accepts(&path)
+        {
+            self.save_picture(true, w, cx);
+            return;
+        }
+        let opened = *opened;
+        self.busy = true;
+        self.status = "Opening Theme Studio…".into();
+        let task = cx
+            .background_executor()
+            .spawn(async move { handoff::open_in_theme_studio(&path, opened) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Ok(()) => {
+                        eprintln!("VIEWER theme-studio=opened");
+                        s.report("Opened picture in Theme Studio.", cx);
+                    }
+                    Err(error) => s.report(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn save_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.save_picture(false, w, cx);
     }
