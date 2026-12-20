@@ -189,6 +189,7 @@ def viewer_images(session, directory):
     log = '/tmp/viewer-image.log'
     window = open_document(session, 'Viewer', directory + '/sample.png', log)
     media_library(session, False)
+    session.check('Images leave media controls free', default_apps.player_absent(session))
     gold = (221, 163, 74)
     blue = (74, 163, 221)
 
@@ -219,6 +220,7 @@ def viewer_pdf(session, directory):
     log = '/tmp/viewer-pdf.log'
     window = open_document(session, 'Viewer', directory + '/sample.pdf', log)
     media_library(session, False)
+    session.check('PDFs leave media controls free', default_apps.player_absent(session))
 
     def logged(*events):
         lines = session.run('cat ' + log).splitlines()
@@ -754,6 +756,14 @@ def viewer_playback(session, directory):
     session.capture('viewer-player-08-volume')
     session.tap('down')
     session.wait('Down lowers the playing stream', lambda: abs(float(property_value('Volume')) - 1.45) < 0.01)
+    set_volume(0.65)
+    session.tap('down')
+    session.wait('The stream can play below normal volume', lambda: abs(float(property_value('Volume')) - 0.6) < 0.01)
+    session.tap('spc')
+    session.wait('The quiet clip plays', lambda: 'Playing' in property_value('PlaybackStatus') and position() > 3500)
+    session.check('Volume survives audio output startup', abs(float(property_value('Volume')) - 0.6) < 0.01)
+    session.tap('spc')
+    session.wait('The quiet clip pauses', lambda: 'Paused' in property_value('PlaybackStatus'))
     set_volume(1.0)
     session.check('Playback controls keep focus on the clip', focused(session, 'Viewer', 'Chapters.mkv') == window)
     close_document(session, 'Viewer', 'q')

@@ -132,7 +132,7 @@ pub(crate) struct State {
     pub(crate) speed: f64,
     pub(crate) audio: Option<i64>,
     pub(crate) subtitle: Option<i64>,
-    pub(crate) subtitle_failed: bool,
+    pub(crate) subtitle_failures: u64,
 }
 
 impl State {
@@ -308,7 +308,11 @@ impl Player {
             match event.id {
                 0 => return Ok(()),
                 1 | 7 | 24 => return Err("Media playback stopped unexpectedly.".into()),
-                5 if event.key == ADD_SUBTITLE => state.subtitle_failed = event.error < 0,
+                5 if event.key == ADD_SUBTITLE => {
+                    if event.error < 0 {
+                        state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
+                    }
+                }
                 5 if event.key == OUTPUT_CHANGE => {
                     if event.error < 0 && state.channel_volume.take().is_some() {
                         state.update_volume();

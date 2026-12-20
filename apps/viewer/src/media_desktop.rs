@@ -210,8 +210,13 @@ fn hold_inhibitor<G>(playing: Receiver<bool>, mut acquire: impl FnMut() -> Optio
         }
         if !active {
             guard = None;
-        } else if guard.is_none() {
-            guard = acquire();
+        } else {
+            while guard.is_none() && playing.is_empty() && !playing.is_closed() {
+                guard = acquire();
+                if guard.is_none() {
+                    thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
         }
     }
 }
@@ -396,6 +401,28 @@ mod tests {
         assert!(event());
         drop(activity);
         assert!(!event());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_temporary_inhibitor_failure_recovers_during_the_same_track() {
+        let (mut activity, _player, _signals, playing) = MediaActivity::channels("fixture", false, false);
+        let (events, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut attempts = 0;
+            hold_inhibitor(playing, || {
+                attempts += 1;
+                events.send(true).unwrap();
+                (attempts == 2).then(|| Guard(events.clone()))
+            });
+        });
+        let event = || observed.recv_timeout(Duration::from_secs(3)).unwrap();
+        activity.update("fixture", 600_000, 0, false, false, 100.);
+        assert!(event());
+        assert!(event());
+        activity.update("fixture", 600_000, 3_000, true, false, 100.);
+        assert!(!event());
+        drop(activity);
         worker.join().unwrap();
     }
 

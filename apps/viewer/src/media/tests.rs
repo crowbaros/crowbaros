@@ -395,6 +395,22 @@ pub(crate) fn captioned_movie(root: &Path, video: &Path) -> PathBuf {
 }
 
 #[test]
+fn each_unreadable_subtitle_reports_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let (player, rx) = Playback::start(fixture(root.path(), "mp4")).unwrap();
+    until(&rx, |u| u.state.paused);
+    for count in 1..=2 {
+        let unreadable = crate::playback_state::SubtitleFile {
+            file: Arc::new(fs::File::open(root.path()).unwrap()),
+            demuxer: "srt",
+            language: None,
+        };
+        player.send(Control::AddSubtitle(unreadable)).unwrap();
+        until(&rx, |u| u.state.subtitle_failures == count);
+    }
+}
+
+#[test]
 fn embedded_and_sibling_subtitles_select_once_and_can_be_disabled() {
     let root = tempfile::tempdir().unwrap();
     let movie = captioned_movie(root.path(), &fixture(root.path(), "mp4"));
@@ -435,7 +451,11 @@ fn embedded_and_sibling_subtitles_select_once_and_can_be_disabled() {
         for (index, subtitle) in subtitles.iter().enumerate() {
             player.send(Control::AddSubtitle(subtitle.clone())).unwrap();
             until(&rx, |u| {
-                assert!(!u.state.subtitle_failed, "{} subtitle load failed", subtitle.demuxer);
+                assert_eq!(
+                    u.state.subtitle_failures, 0,
+                    "{} subtitle load failed",
+                    subtitle.demuxer
+                );
                 u.state.subtitle == Some(index as i64 + 2)
             });
         }

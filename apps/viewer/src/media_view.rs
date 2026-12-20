@@ -432,15 +432,25 @@ pub(crate) fn open(
                             {
                                 cx.drop_image(old, None);
                             }
-                            if latest.state.subtitle_failed && !media.latest.state.subtitle_failed {
-                                view.status = "Could not load this subtitle file.".into();
-                            }
+                            let before = media.latest.state;
+                            let state = latest.state;
                             media.latest = latest;
                             if media.pending_resume.is_some_and(|target| media.position() >= target) {
                                 media.pending_resume = None;
                             }
                             media.sync_desktop();
                             media.persist(false);
+                            if state.subtitle_failures != before.subtitle_failures {
+                                view.report("Could not load this subtitle file.", cx);
+                            } else if before.muted != state.muted || (before.volume - state.volume).abs() >= 0.01 {
+                                if state.muted {
+                                    view.flash("Muted", cx);
+                                } else {
+                                    view.flash(format!("Volume {:.0}%", state.volume), cx);
+                                }
+                            } else if (before.speed - state.speed).abs() >= 0.001 {
+                                view.flash(format!("Speed {:.2}×", state.speed), cx);
+                            }
                             true
                         }
                         Err(error) => {
@@ -512,13 +522,12 @@ pub(crate) fn mute(view: &mut Viewer, cx: &mut Context<Viewer>) {
 pub(crate) fn loop_playback(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if let Some(Document::Media(media)) = &mut view.document {
         let enabled = !media.loop_enabled;
-        let _ = media.control(Control::SetLoop(enabled));
-        view.status = if enabled {
-            "Looping enabled."
-        } else {
-            "Looping disabled."
-        }
-        .into();
+        let message = match media.control(Control::SetLoop(enabled)) {
+            Ok(()) if enabled => "Looping enabled.".into(),
+            Ok(()) => "Looping disabled.".into(),
+            Err(error) => error,
+        };
+        view.report(message, cx);
         cx.notify();
     }
 }
@@ -532,11 +541,11 @@ pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
             Some((command, language)) => (command, language, media.subtitle_index + 1),
             None => (Control::SubtitleTrack(None), None, 0),
         };
-        match media.control(command) {
+        let message = match media.control(command) {
             Ok(()) => {
                 media.subtitle_index = index;
                 media.preferences.subtitle_language = language;
-                view.status = if index == 0 {
+                if index == 0 {
                     "Subtitles off.".into()
                 } else {
                     format!(
@@ -547,10 +556,11 @@ pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
                             .as_deref()
                             .unwrap_or("Unknown language")
                     )
-                };
+                }
             }
-            Err(error) => view.status = error,
-        }
+            Err(error) => error,
+        };
+        view.report(message, cx);
         cx.notify();
     }
 }
@@ -562,7 +572,7 @@ pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
             return;
         }
         let index = (media.audio_index + 1) % count;
-        match media.control(Control::AudioTrack(Some(index as u32 + 1))) {
+        let message = match media.control(Control::AudioTrack(Some(index as u32 + 1))) {
             Ok(()) => {
                 media.audio_index = index;
                 media.preferences.audio_language = media
@@ -574,7 +584,7 @@ pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
                     .and_then(media_worker::Info::stream_language)
                     .and_then(playback_state::language_code);
                 media.choose_subtitles(playback_state::desktop_language().as_deref());
-                view.status = format!(
+                format!(
                     "Audio {} · {}",
                     index + 1,
                     media
@@ -582,10 +592,11 @@ pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
                         .audio_language
                         .as_deref()
                         .unwrap_or("Unknown language")
-                );
+                )
             }
-            Err(error) => view.status = error,
-        }
+            Err(error) => error,
+        };
+        view.report(message, cx);
         cx.notify();
     }
 }
@@ -702,7 +713,11 @@ fn clock(ms: u64) -> String {
 
 fn scrub_position(x: f32, width: f32, duration: u64) -> u64 {
     let ratio = (x / width.max(1.)).clamp(0., 1.);
-    (duration as f32 * ratio).round() as u64
+    (duration as f64 * f64::from(ratio)).round() as u64
+}
+
+fn timeline_fraction(at: u64, duration: u64) -> f32 {
+    at.min(duration) as f32 / duration.max(1) as f32
 }
 
 pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context<Viewer>) -> AnyElement {
@@ -720,6 +735,15 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .flex()
         .items_center()
         .justify_center()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                s.focus.focus(w, cx);
+                if e.click_count == 2 {
+                    s.toggle_fullscreen(w, cx);
+                }
+            }),
+        )
         .child(if let Some(image) = &media.latest.image {
             img(image.clone())
                 .size_full()
@@ -733,11 +757,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .into_any_element()
         });
     let duration = info.duration().unwrap_or_default();
-    let progress = if duration == 0 {
-        0.
-    } else {
-        (media.position() as f32 / duration as f32).clamp(0., 1.)
-    };
+    let progress = timeline_fraction(media.position(), duration);
     let preview = view.scrub_at.and_then(|at| {
         media
             .strip
@@ -758,7 +778,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         ))
     };
     let click = locate.clone();
-    let preview_progress = view.scrub_at.unwrap_or_default() as f32 / duration.max(1) as f32;
+    let preview_progress = timeline_fraction(view.scrub_at.unwrap_or_default(), duration);
     let timeline = div()
         .id("timeline")
         .relative()
@@ -807,7 +827,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .child(div().h_full().w(relative(progress)).bg(rgb(p.accent)))
         .children(info.chapters.iter().enumerate().filter_map(|(i, chapter)| {
             let at = milliseconds(chapter.start_time.parse().ok()?)?;
-            let ratio = if duration == 0 { 0. } else { at as f32 / duration as f32 };
+            let ratio = timeline_fraction(at, duration);
             Some(
                 div()
                     .id(("chapter", i))
@@ -1289,6 +1309,71 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn quiet_playback_confirms_levels_and_double_clicks_the_video(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let video = crate::media::tests::fixture(root.path(), "mp4");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(video), w, cx));
+        let wait = |win: &mut gpui::VisualTestContext, matches: fn(&Media) -> bool| {
+            let start = Instant::now();
+            loop {
+                win.run_until_parked();
+                if win
+                    .update(|_, cx| matches!(&viewer.read(cx).document, Some(Document::Media(media)) if matches(media)))
+                {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(8));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(win, |m| m.latest.image.is_some());
+        win.simulate_keystrokes("tab");
+        let expire = |win: &mut gpui::VisualTestContext| {
+            win.run_until_parked();
+            win.executor().advance_clock(quiet::HUD_DURATION);
+            win.run_until_parked();
+            win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), None));
+        };
+        expire(win);
+        let message = |win: &mut gpui::VisualTestContext, key: &str, ready: fn(&Media) -> bool, text: &str| {
+            win.simulate_keystrokes(key);
+            wait(win, ready);
+            win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), Some(text)));
+            assert!(crowbar_ui::assert_window_tree(win).find(Role::Status, text).is_some());
+            expire(win);
+        };
+        message(win, "down", |m| m.latest.state.volume < 100., "Volume 95%");
+        message(win, "]", |m| m.latest.state.speed > 1., "Speed 1.25×");
+        message(win, "m", |m| m.latest.state.muted, "Muted");
+        message(win, "m", |m| !m.latest.state.muted, "Volume 95%");
+        message(win, "r", |m| m.loop_enabled, "Looping enabled.");
+        message(win, "r", |m| !m.loop_enabled, "Looping disabled.");
+        let position = win.update(|w, _| gpui::Bounds::new(gpui::Point::default(), w.viewport_size()).center());
+        for fullscreen in [true, false] {
+            win.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                click_count: 2,
+                modifiers: Default::default(),
+                first_mouse: false,
+            });
+            win.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                click_count: 2,
+                modifiers: Default::default(),
+            });
+            win.run_until_parked();
+            win.update(|w, _| assert_eq!(w.is_fullscreen(), fullscreen));
+        }
+    }
+
+    #[gpui::test]
     fn playback_keys_and_end_advance_the_playlist(cx: &mut gpui::TestAppContext) {
         if !in_player_session() {
             return;
@@ -1436,6 +1521,22 @@ pub(crate) mod tests {
             let path = s.path.as_ref().unwrap();
             assert_eq!(PlaybackState::open(path).resume_ms(302_000), None);
         });
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn chapter_and_preview_markers_stay_on_the_timeline(at in 0..=u64::MAX, duration in 0..=u64::MAX) {
+            proptest::prop_assert!((0.0..=1.0).contains(&timeline_fraction(at, duration)));
+        }
+
+        #[test]
+        fn scrub_time_stays_on_the_track(duration in 1..=9_000_000_000_000_u64, percent in -200..=200_i32) {
+            let at = scrub_position(percent as f32, 100., duration);
+            proptest::prop_assert!(at <= duration);
+            if percent >= 100 {
+                proptest::prop_assert_eq!(at, duration);
+            }
+        }
     }
 
     #[test]
