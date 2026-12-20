@@ -370,7 +370,7 @@ mod tests {
         file.write_all(b"\0\0\0\x01free").unwrap();
         file.write_all(&free.to_be_bytes()).unwrap();
         file.set_len(length).unwrap();
-        let original = crate::handoff::Fingerprint::read(&video);
+        let original = crate::fingerprint::Fingerprint::read(&video);
         let Report::Media { duration_ms, .. } = info(&video).unwrap() else {
             panic!("Expected a movie");
         };
@@ -379,7 +379,7 @@ mod tests {
         let request = json!({"frame":{"path":video,"at":"1.5","output":output}});
         execute(serde_json::from_value(request).unwrap()).unwrap();
         assert!(image::open(output).unwrap().to_rgb8()[(0, 0)][2] > 220);
-        assert_eq!(crate::handoff::Fingerprint::read(&video), original);
+        assert_eq!(crate::fingerprint::Fingerprint::read(&video), original);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::vips;
 
 pub(crate) use geometry::project;
 
-use crate::handoff::Fingerprint;
+use crate::fingerprint::Fingerprint;
 use crowbar_markup::PixelRect;
 use image::{DynamicImage, RgbaImage, metadata::Orientation};
 use std::{

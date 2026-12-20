@@ -44,7 +44,7 @@ impl Raster {
     }
 }
 pub(crate) enum Document {
-    Image(Arc<LoadedImage>, Option<handoff::Fingerprint>),
+    Image(Arc<LoadedImage>, Option<fingerprint::Fingerprint>),
     Pdf(Arc<PdfDocument>),
     Media(Box<media_view::Media>),
 }
@@ -1723,6 +1723,51 @@ impl Viewer {
             self.panel_selection(cx)
         };
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
+    }
+
+    pub(crate) fn retain_details(&mut self) {
+        let images = if self.markup.is_some() || self.grid.visible {
+            Vec::new()
+        } else if let Some(session) = &self.lightbox {
+            session.visible_images()
+        } else {
+            self.raster.iter().map(|r| r.image.id).collect()
+        };
+        self.details.retain(images, &mut self.retired);
+    }
+
+    pub(crate) fn picture_pixels(&self, raster: &Raster, cx: &Context<Self>) -> AnyElement {
+        self.details.pixels(raster, cx)
+    }
+
+    pub(crate) fn visible_raster(&self) -> Option<&Raster> {
+        if let Some(session) = &self.lightbox {
+            return Some(&session.selected().raster);
+        }
+        match self.document.as_ref()? {
+            Document::Pdf(_) => self.pages.get(&self.page),
+            Document::Image(..) => self.raster.as_ref(),
+            Document::Media(_) => None,
+        }
+    }
+
+    pub(crate) fn output_raster(&self) -> Option<Raster> {
+        let mut raster = self.visible_raster()?.clone();
+        if self.lightbox.is_none()
+            && let Some(Document::Pdf(doc)) = &self.document
+            && let Some(&points) = self.page_sizes.get(&self.page)
+        {
+            let width = self.pdf_page_placement(self.page).page_w;
+            let scale = self.window_scale_factor;
+            if pdf_document::needs_viewport_tiles(points, width, scale) {
+                let dpi = pdf_document::viewport_dpi(points, width, scale);
+                let size = pdf_document::page_pixel_size(points, dpi);
+                if size.0 > raster.width && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE {
+                    raster.original = Some(large_image::Original::page(doc.clone(), self.page, dpi, size));
+                }
+            }
+        }
+        Some(raster)
     }
 
     pub(crate) fn displayed_photo(&self) -> Option<(Arc<LoadedImage>, usize, u8)> {

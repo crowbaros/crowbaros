@@ -56,9 +56,9 @@ impl Loaded {
                 None,
             )
         } else {
-            let before = handoff::Fingerprint::read(path);
+            let before = fingerprint::Fingerprint::read(path);
             let loaded = Arc::new(image_document::load_image_until(path, cancelled)?);
-            let opened = before.filter(|before| handoff::Fingerprint::read(path) == Some(*before));
+            let opened = before.filter(|before| fingerprint::Fingerprint::read(path) == Some(*before));
             let playback = loaded
                 .animation
                 .as_ref()

@@ -1121,7 +1121,7 @@ pub(crate) mod tests {
     fn large_pdf_opens_with_text_bookmarks_a_preview_and_native_detail() {
         let file = fixture_with_large_scan();
         assert!(file.as_file().metadata().unwrap().len() > 64 << 20);
-        let original = crate::handoff::Fingerprint::read(file.path());
+        let original = crate::fingerprint::Fingerprint::read(file.path());
         let doc = PdfDocument::open(file.path()).unwrap();
         assert_eq!(doc.page_count(), 2);
         assert_eq!(doc.outline().unwrap()[0].page, Some(1));
@@ -1134,7 +1134,7 @@ pub(crate) mod tests {
             let gray = if index / 16 < 8 { 0 } else { 255 };
             assert_eq!(pixel, [gray, gray, gray, 255], "pixel {index}");
         }
-        assert_eq!(crate::handoff::Fingerprint::read(file.path()), original);
+        assert_eq!(crate::fingerprint::Fingerprint::read(file.path()), original);
     }
 
     pub(crate) fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {

@@ -100,30 +100,30 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct Details(BTreeMap<ImageId, Entry>);
+pub(super) struct Details {
+    visible: Vec<ImageId>,
+    entries: BTreeMap<ImageId, Entry>,
+}
 
-impl Viewer {
-    pub(crate) fn retain_details(&mut self) {
-        let visible = self.lightbox.as_ref().map(crate::lightbox::Lightbox::visible_images);
-        let current = self.raster.as_ref().map(|r| r.image.id);
-        self.details.0.retain(|id, entry| {
-            let keep = self.markup.is_none()
-                && !self.grid.visible
-                && visible.as_ref().map_or(Some(*id) == current, |ids| ids.contains(id));
+impl Details {
+    pub(super) fn retain(&mut self, visible: Vec<ImageId>, retired: &mut Vec<Arc<RenderImage>>) {
+        self.visible = visible;
+        self.entries.retain(|id, entry| {
+            let keep = self.visible.contains(id);
             if !keep && let Some(image) = entry.image.take() {
-                self.retired.push(image);
+                retired.push(image);
             }
             keep
         });
     }
 
-    pub(crate) fn picture_pixels(&self, raster: &Raster, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn pixels(&self, raster: &Raster, cx: &Context<Viewer>) -> AnyElement {
         let overview = raster.image.clone();
         let Some(source) = raster.original.clone() else {
             return img(overview).size_full().into_any_element();
         };
-        let existing = self.details.0.get(&overview.id).map(|e| (e.request, e.image.clone()));
-        let count = self.lightbox.as_ref().map_or(1, |s| s.visible_images().len()).max(1) as u64;
+        let existing = self.entries.get(&overview.id).map(|e| (e.request, e.image.clone()));
+        let count = self.visible.len().max(1) as u64;
         let preview = (raster.width, raster.height);
         let native = source.dimensions();
         let view = cx.weak_entity();
@@ -154,7 +154,7 @@ impl Viewer {
                 let _ = w.paint_image(bounds, pixels, px(0.).into(), image, 0, false);
                 if existing.map(|(shown, _)| shown) != request {
                     cx.defer(move |cx| {
-                        let _ = view.update(cx, |v, cx| v.request_detail(key, source, request, cx));
+                        let _ = view.update(cx, |v, cx| v.details.request(key, source, request, &mut v.retired, cx));
                     });
                 }
             },
@@ -163,16 +163,26 @@ impl Viewer {
         .into_any_element()
     }
 
-    fn request_detail(&mut self, key: ImageId, source: Original, request: Option<Request>, cx: &mut Context<Self>) {
-        if let Some(entry) = self.details.0.remove(&key)
+    fn request(
+        &mut self,
+        key: ImageId,
+        source: Original,
+        request: Option<Request>,
+        retired: &mut Vec<Arc<RenderImage>>,
+        cx: &mut Context<Viewer>,
+    ) {
+        if !self.visible.contains(&key) {
+            return;
+        }
+        if let Some(entry) = self.entries.remove(&key)
             && let Some(image) = entry.image
         {
-            self.retire_image(image);
+            retired.push(image);
         }
         let Some(request) = request else { return };
         let job = Job::default();
         let cancelled = job.token();
-        self.details.0.insert(
+        self.entries.insert(
             key,
             Entry {
                 request,
@@ -199,7 +209,9 @@ impl Viewer {
                 return;
             }
             let _ = this.update(cx, |s, cx| {
-                let Some(entry) = s.details.0.get_mut(&key) else { return };
+                let Some(entry) = s.details.entries.get_mut(&key) else {
+                    return;
+                };
                 if !Arc::ptr_eq(&entry.job.token(), &cancelled) {
                     return;
                 }

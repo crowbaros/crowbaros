@@ -235,7 +235,7 @@ impl Lightbox {
                 let task = cx.background_executor().spawn(async move {
                     let pixels = item.raster.pixels()?;
                     if matches!(command, Command::Theme) {
-                        let fingerprint = handoff::Fingerprint::read(&item.path);
+                        let fingerprint = fingerprint::Fingerprint::read(&item.path);
                         if fingerprint.is_none()
                             || item.revision == Some("Previous")
                             || !image_document::load_image(&item.path).is_ok_and(|original| {

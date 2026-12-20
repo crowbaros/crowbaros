@@ -156,8 +156,8 @@ fn publish(path: &Path, write: impl FnOnce(&File) -> Result<(), String>) -> Resu
     let saved = output.persist_noclobber(target.path()).map_err(|e| e.to_string())?;
     let _ = crowbar_fs::sync_parent_dir(target.path());
     let result = FileTarget::inspect(target.path()).map_err(|e| e.to_string())?;
-    if crate::handoff::Fingerprint::read(result.path())
-        != Some(crate::handoff::Fingerprint::of(
+    if crate::fingerprint::Fingerprint::read(result.path())
+        != Some(crate::fingerprint::Fingerprint::of(
             &saved.metadata().map_err(|e| e.to_string())?,
         ))
     {

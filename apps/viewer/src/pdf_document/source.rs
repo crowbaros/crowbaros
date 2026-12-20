@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::io_error;
-use crate::handoff::Fingerprint;
+use crate::fingerprint::Fingerprint;
 use std::{
     fs::File,
     io::{self, Read},

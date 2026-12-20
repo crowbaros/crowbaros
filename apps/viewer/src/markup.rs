@@ -122,36 +122,6 @@ impl Markup {
 }
 
 impl Viewer {
-    pub(crate) fn visible_raster(&self) -> Option<&Raster> {
-        if let Some(session) = &self.lightbox {
-            return Some(&session.selected().raster);
-        }
-        match self.document.as_ref()? {
-            Document::Pdf(_) => self.pages.get(&self.page),
-            Document::Image(..) => self.raster.as_ref(),
-            Document::Media(_) => None,
-        }
-    }
-
-    fn output_raster(&self) -> Option<Raster> {
-        let mut raster = self.visible_raster()?.clone();
-        if self.lightbox.is_none()
-            && let Some(Document::Pdf(doc)) = &self.document
-            && let Some(&points) = self.page_sizes.get(&self.page)
-        {
-            let width = self.pdf_page_placement(self.page).page_w;
-            let scale = self.window_scale_factor;
-            if pdf_document::needs_viewport_tiles(points, width, scale) {
-                let dpi = pdf_document::viewport_dpi(points, width, scale);
-                let size = pdf_document::page_pixel_size(points, dpi);
-                if size.0 > raster.width && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE {
-                    raster.original = Some(large_image::Original::page(doc.clone(), self.page, dpi, size));
-                }
-            }
-        }
-        Some(raster)
-    }
-
     fn visual_source(&self) -> Result<QuoteRequest, String> {
         if let Some(session) = &self.lightbox {
             return session.request();

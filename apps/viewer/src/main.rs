@@ -3,6 +3,7 @@ mod animation;
 mod app;
 mod child;
 mod file_kind;
+mod fingerprint;
 mod handoff;
 mod headless;
 mod image_document;
