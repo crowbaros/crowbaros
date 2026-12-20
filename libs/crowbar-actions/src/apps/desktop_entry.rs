@@ -209,13 +209,48 @@ fn localized(fields: &BTreeMap<&str, &str>, key: &str, locale: &str) -> String {
         .unwrap_or_default()
 }
 
+fn action_exec(exec: &str, path: &Path) -> Option<String> {
+    let mut expanded = String::with_capacity(exec.len());
+    let mut location = None;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            expanded.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'k' => {
+                let uri = location.get_or_insert_with(|| {
+                    format!("file://{}", crowbar_fs::percent_encode_path(path).replace('%', "%%"))
+                });
+                expanded.push_str(uri);
+                if expanded.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
+                    return None;
+                }
+            }
+            code => {
+                expanded.push('%');
+                expanded.push(code);
+            }
+        }
+    }
+    (expanded.len() as u64 <= MAX_DESKTOP_ENTRY_BYTES).then_some(expanded)
+}
+
 /// A single-action application entry for GIO, using the parent application's
 /// field codes and launch settings. Only a declared action of a visible app
 /// can supply its command.
-pub fn action_entry(text: &str, id: &str, locale: &str, runs_try_exec: impl Fn(&str) -> bool) -> Option<String> {
-    let app = parse_desktop_entry_with(String::new(), PathBuf::new(), text, locale, runs_try_exec)?;
+pub fn action_entry(
+    path: &Path,
+    text: &str,
+    id: &str,
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let app = parse_desktop_entry_with(String::new(), path.to_owned(), text, locale, runs_try_exec)?;
     let action = app.actions.iter().find(|a| a.id == id)?;
-    let mut entry = format!("[Desktop Entry]\nType=Application\nExec={}\n", action.exec);
+    let exec = action_exec(&action.exec, path)?;
+    let mut entry = format!("[Desktop Entry]\nType=Application\nExec={exec}\n");
     for (key, value) in main_group_pairs(text) {
         if matches!(key, "Name" | "Icon" | "Terminal" | "Path" | "StartupNotify") || key.starts_with("Name[") {
             entry.push_str(key);
@@ -515,6 +550,16 @@ mod tests {
             assert_eq!(main_group_pairs(text).collect::<Vec<_>>(), *pairs, "{class}: {text:?}");
             assert_eq!(accepts_links(text), *takes_links, "{class}: {text:?}");
         }
+    }
+
+    #[test]
+    fn action_locations_are_bounded_and_only_expand_unescaped_field_codes() {
+        let path = Path::new("/apps/100% new.desktop");
+        assert_eq!(
+            action_exec("app %%k %%%%k %%%k %i %c", path).unwrap(),
+            "app %%k %%%%k %%file:///apps/100%%25%%20new.desktop %i %c"
+        );
+        assert!(action_exec(&"%k".repeat(8192), path).is_none());
     }
 
     #[test]

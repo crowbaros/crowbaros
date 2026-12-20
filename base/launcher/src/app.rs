@@ -70,9 +70,13 @@ pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result
     let data = crowbar_fs::read_regular_bounded(entry, MAX_DESKTOP_ENTRY_BYTES).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(&data).map_err(|_| "Desktop entry is not valid UTF-8")?;
     let locale = system_locale(Path::new(LOCALE));
-    let action = action_entry(text, id, locale.split('.').next().unwrap_or_default(), |program| {
-        try_exec_runs(program, app_path(person).as_ref(), Some(&person.dir))
-    })
+    let action = action_entry(
+        entry,
+        text,
+        id,
+        locale.split('.').next().unwrap_or_default(),
+        |program| try_exec_runs(program, app_path(person).as_ref(), Some(&person.dir)),
+    )
     .ok_or("Desktop action unavailable")?;
     let fd = rustix::fs::memfd_create("action.desktop", rustix::fs::MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?;
     let mut file = File::from(fd);
@@ -169,6 +173,23 @@ mod tests {
             dir: home.into(),
             shell: "/bin/bash".into(),
         }
+    }
+
+    #[test]
+    fn desktop_actions_keep_the_original_entry_location_and_literal_percent_codes() {
+        let home = TempDir::new().unwrap();
+        let entry = home.path().join("Éditor 100% \"draft\".desktop");
+        let text = "[Desktop Entry]\nType=Application\nName=Edit\nExec=false\nActions=inspect;\n[Desktop Action inspect]\nName=Inspect\nExec=/usr/bin/echo %%k %k %c\n";
+        std::fs::write(&entry, text).unwrap();
+        let result = action_command(&entry, "inspect", &person(home.path()))
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("%k file://{} Edit\n", crowbar_fs::percent_encode_path(&entry))
+        );
     }
 
     #[test]

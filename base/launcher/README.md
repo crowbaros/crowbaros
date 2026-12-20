@@ -38,8 +38,9 @@ The shell can send `{"op":"launch_action","desktop":"<abs .desktop path>","actio
 Base reads the entry again within the 64 KiB limit and checks visibility,
 `TryExec` and membership in `Actions=`. It gives GIO an anonymous in-memory
 desktop entry containing the selected action’s `Exec` and the parent’s
-name, icon and launch options. GIO handles quoting and field codes. The
-request accepts no command or extra arguments.
+name, icon and launch options. The `%k` field names the original entry
+as a local file URI. GIO handles quoting and the remaining field codes.
+The request accepts no command or extra arguments.
 
 Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
 (`args` optional, defaulting to `[]`, at most 64 non-empty NUL-free file paths
