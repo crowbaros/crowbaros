@@ -187,6 +187,17 @@ pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [C
     ]
 }
 
+pub(super) fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
+    let first = device.dumb_buffer_in(width, height, format)?;
+    match device.dumb_buffer_in(width, height, format) {
+        Ok(second) => Ok([first, second]),
+        Err(error) => {
+            device.destroy(first);
+            Err(error)
+        }
+    }
+}
+
 pub(super) fn release(device: &Device, buffers: Buffers) {
     match buffers {
         Buffers::Dumb([first, second]) => {
@@ -308,6 +319,7 @@ impl Tty {
                 super::cancel_pending_commit(&mut self.fences, state, source);
             }
             self.turn_off(&monitor);
+            self.device.destroy_blob(monitor.mode_blob);
             state.remove_output(monitor.output);
             release(&self.device, monitor.buffers);
             if let Some(retired) = monitor.retired {
@@ -462,10 +474,14 @@ impl Tty {
                 if let Some(Err(error)) = other {
                     log::warning!("the GPU cannot draw {}, so the CPU does: {error}", connector.name());
                 }
-                Buffers::Dumb([
-                    self.device.dumb_buffer(width, height)?,
-                    self.device.dumb_buffer(width, height)?,
-                ])
+                Buffers::Dumb(dumb_pair(&self.device, width, height, FORMAT_XRGB8888)?)
+            }
+        };
+        let mode_blob = match self.device.mode_blob(&mode) {
+            Ok(blob) => blob,
+            Err(error) => {
+                release(&self.device, buffers);
+                return Err(error);
             }
         };
         let cursor = match (cursor, &buffers) {
@@ -478,7 +494,6 @@ impl Tty {
             },
             _ => None,
         };
-        let mode_blob = self.device.mode_blob(&mode)?;
         let name = connector.name();
         let refresh = mode.refresh_millihertz();
         let output = state.add_output(&name, (width as i32, height as i32), refresh);
@@ -529,10 +544,7 @@ impl Tty {
             dst: [find("CRTC_X")?, find("CRTC_Y")?, find("CRTC_W")?, find("CRTC_H")?],
             hotspot: find("HOTSPOT_X").and_then(|x| Ok([x, find("HOTSPOT_Y")?])).ok(),
             size,
-            buffers: [
-                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
-                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
-            ],
+            buffers: dumb_pair(&self.device, size.0, size.1, FORMAT_ARGB8888)?,
             front: 0,
             showing: None,
         })
@@ -610,14 +622,23 @@ fn initial_modes(modes: &[ModeInfo], picked: ModeInfo) -> Vec<ModeInfo> {
 
 impl Monitor {
     pub(super) fn modeset_failed(&self, state: &State, error: &io::Error) {
-        if !self.needs_modeset || error.kind() == io::ErrorKind::PermissionDenied || self.initial_fallbacks.is_empty() {
+        if !self.needs_modeset || error.kind() == io::ErrorKind::PermissionDenied {
             return;
         }
         let output = self.output;
+        let deadline = state
+            .outputs()
+            .iter()
+            .find(|o| o.number == output)
+            .and_then(|o| o.trial.as_ref())
+            .map(|trial| trial.deadline_ns);
+        if deadline.is_none() && self.initial_fallbacks.is_empty() {
+            return;
+        }
         let failed = mode_triple(&self.mode);
         let fallbacks = self.initial_fallbacks.clone();
         state.remote().send(Box::new(move |state| {
-            state.retry_initial_mode(output, failed, &fallbacks)
+            state.recover_failed_modeset(output, failed, deadline, &fallbacks);
         }));
     }
 }

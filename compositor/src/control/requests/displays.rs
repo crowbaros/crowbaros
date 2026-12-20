@@ -202,12 +202,26 @@ impl State {
         result
     }
 
-    pub(crate) fn retry_initial_mode(&mut self, number: u64, failed: (i32, i32, i32), fallbacks: &[(i32, i32, i32)]) {
-        if !self
-            .outputs
-            .iter()
-            .any(|output| output.number == number && output.mode() == failed)
+    pub(crate) fn recover_failed_modeset(
+        &mut self,
+        number: u64,
+        failed: (i32, i32, i32),
+        deadline: Option<u64>,
+        fallbacks: &[(i32, i32, i32)],
+    ) {
+        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+            return;
+        };
+        if output.mode() != failed
+            || output.trial.as_ref().map(|trial| trial.deadline_ns) != deadline
+            || self.backend.as_ref().is_none_or(|backend| backend.mode_ready(number))
         {
+            return;
+        }
+        if deadline.is_some() {
+            if let Err(error) = self.revert_output_trial(number) {
+                crate::log::warning!("could not revert the refused display mode: {error}");
+            }
             return;
         }
         for &fallback in fallbacks {

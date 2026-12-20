@@ -902,16 +902,60 @@ mod tests {
         assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
     }
 
+    struct DeferredDisplay;
+
+    impl crate::state::Backend for DeferredDisplay {
+        fn draw(&mut self, _: &State, _: u64) -> crate::state::Drawn {
+            crate::state::Drawn::Nothing
+        }
+
+        fn set_mode(&mut self, state: &mut State, output: u64, mode: (i32, i32, i32)) -> Result<(), String> {
+            state.set_output_mode(output, mode);
+            Ok(())
+        }
+
+        fn mode_ready(&self, _: u64) -> bool {
+            false
+        }
+    }
+
     #[test]
     fn a_failed_initial_modeset_falls_back_once_without_saving_a_choice() {
         let mut state = desk_with_two_displays();
         let number = state.outputs()[0].number;
         let failed = state.outputs()[0].mode();
         let fallback = (1920, 1080, 59_951);
-        state.retry_initial_mode(number, failed, &[fallback]);
+        state.recover_failed_modeset(number, failed, None, &[fallback]);
+        assert_eq!(state.outputs()[0].mode(), failed);
+        state.set_backend(DeferredDisplay);
+        state.recover_failed_modeset(number, failed, None, &[fallback]);
         assert_eq!(state.outputs()[0].mode(), fallback);
-        state.retry_initial_mode(number, failed, &[failed]);
+        state.recover_failed_modeset(number, failed, None, &[failed]);
         assert_eq!(state.outputs()[0].mode(), fallback);
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+    }
+
+    #[test]
+    fn a_refused_frame_cannot_be_kept_and_only_its_own_failure_can_revert_the_trial() {
+        let mut state = desk_with_two_displays();
+        state.set_backend(DeferredDisplay);
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let deadline = pending.deadline_ns;
+        let timer = pending.timer;
+        let applied = state.outputs()[0].mode();
+        let confirm = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        assert!(state.control_request(0, &confirm).contains("error"));
+        for stale in [None, Some(deadline - 1)] {
+            state.recover_failed_modeset(number, applied, stale, &[before]);
+            assert_eq!(state.outputs()[0].mode(), applied);
+            assert!(state.timer_is_set(timer));
+        }
+        state.recover_failed_modeset(number, applied, Some(deadline), &[]);
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.timer_is_set(timer));
         assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
     }
 

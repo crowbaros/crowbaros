@@ -731,14 +731,10 @@ impl Backend for Tty {
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
         let buffers = match self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height)) {
             Some(Ok(buffers)) => Buffers::Gpu(buffers),
-            _ => Buffers::Dumb([
-                self.device
-                    .dumb_buffer(width, height)
+            _ => Buffers::Dumb(
+                drm::dumb_pair(&self.device, width, height, fulcrum_sys::drm::FORMAT_XRGB8888)
                     .map_err(|error| error.to_string())?,
-                self.device
-                    .dumb_buffer(width, height)
-                    .map_err(|error| error.to_string())?,
-            ]),
+            ),
         };
         let blob = match self.device.mode_blob(&mode) {
             Ok(blob) => blob,
