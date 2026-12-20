@@ -71,7 +71,7 @@ fn check_files(presentation: &Presentation) -> Result<(), ActionError> {
         Presentation::Jump(_) => return Ok(()),
     };
     for path in paths {
-        crowbar_fs::open_regular_nonblock(Path::new(path), Some(256 << 30))
+        crowbar_fs::open_regular_nonblock(Path::new(path), None)
             .map_err(|e| ActionError::invalid_input(format!("Cannot open Viewer file: {e}")))?;
     }
     Ok(())
@@ -327,6 +327,31 @@ mod tests {
             page: Some(2),
             highlight: Some("search phrase".into()),
             at: None,
+        }
+    }
+
+    #[test]
+    fn large_regular_files_pass_the_open_and_compare_checks_but_special_files_do_not() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len((256 << 30) + 1).unwrap();
+        for (path, regular) in [(file.path(), true), (Path::new("/dev/null"), false)] {
+            let path = path.to_str().unwrap().to_string();
+            let open = Presentation::Open(OpenArgs {
+                paths: vec![path.clone()],
+                page: None,
+                at: Some("0".into()),
+                target: None,
+            });
+            let compare = Presentation::Compare(CompareArgs {
+                paths: vec![file.path().to_str().unwrap().to_string(), path],
+                mode: Mode::Grid,
+                thread: None,
+                target: None,
+            });
+            for request in [open, compare] {
+                validate_presentation(&request).unwrap();
+                assert_eq!(check_files(&request).is_ok(), regular);
+            }
         }
     }
 

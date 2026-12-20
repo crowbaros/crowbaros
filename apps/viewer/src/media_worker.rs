@@ -13,7 +13,6 @@ use std::{
 
 const FORMATS: &str = "mov,matroska,avi,mpeg,mpegts,asf,ogg,flac,wav,aac,mp3,opus,aiff";
 const INPUT: &str = "/proc/self/fd/0";
-const MAX_INPUT: u64 = 256 << 30;
 const MAX_FRAME: u64 = 161 << 20;
 const QUOTE_EDGE: u32 = 1920;
 
@@ -265,8 +264,8 @@ fn run_command(program: &str, args: &[&str], file: &File, limit: u64, read: Read
 impl Source {
     pub(crate) fn open(path: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
         let target = crowbar_fs::FileTarget::inspect(path).map_err(|error| error.to_string())?;
-        let (file, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_INPUT))
-            .map_err(|e| format!("Choose a regular media file up to 256 GiB. {e}"))?;
+        let (file, _) =
+            crowbar_fs::open_regular_nonblock(path, None).map_err(|e| format!("Choose a regular media file. {e}"))?;
         let args = [
             "-of",
             "json",
