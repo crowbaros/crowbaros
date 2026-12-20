@@ -1449,7 +1449,8 @@ frames and shell immediately.
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
 It clears style overrides, personal accents, fonts, icons, cursors and
-their locks, turns off Studio Mode and pauses appearance rules. It
+their locks, returns the text size to 13 px, turns off Studio Mode and
+pauses appearance rules. It
 keeps high contrast and reduced motion. If high contrast is on, its
 colors and frame border apply to the embedded desktop too. Personal
 themes and their files stay in place. A trial ends and a draft started
