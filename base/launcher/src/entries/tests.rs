@@ -1479,3 +1479,26 @@ fn concurrent_requests_cap_in_flight_icon_workers_at_four() {
     let peak = CAP_PEAK.load(Ordering::Acquire);
     assert!((1..=4).contains(&peak), "peak concurrent icon workers was {peak}");
 }
+
+#[test]
+fn desktop_action_icons_follow_app_icons_within_the_reply_limit() {
+    let home = Fixture::new();
+    let action = "Actions=first;\n[Desktop Action first]\nName=First\nIcon=a-action\nExec=viewer --first\n";
+    home.entry("viewer.desktop", &format!("Icon=viewer\n{action}"));
+    home.write("pixmaps/a-action.svg", RED_SVG);
+    home.write("pixmaps/viewer.svg", RED_SVG);
+    let reply = home.reply();
+    assert_eq!(centre(&pixels(&reply, "a-action")), [255, 0, 0, 255]);
+    for n in 1..MAX_ICONS {
+        home.write(
+            &format!("system/applications/s{n:03}.desktop"),
+            format!("[Desktop Entry]\nIcon=z{n:03}\n"),
+        );
+        home.write(&format!("pixmaps/z{n:03}.svg"), RED_SVG);
+    }
+    let reply = home.reply();
+    let icons = reply["icons"].as_object().unwrap();
+    assert_eq!(icons.len(), MAX_ICONS);
+    assert!(icons.contains_key("viewer"));
+    assert!(!icons.contains_key("a-action"));
+}

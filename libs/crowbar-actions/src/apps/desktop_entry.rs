@@ -247,6 +247,7 @@ pub fn action_entry(
     locale: &str,
     runs_try_exec: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
     let app = parse_desktop_entry_with(String::new(), path.to_owned(), text, locale, runs_try_exec)?;
     let action = app.actions.iter().find(|a| a.id == id)?;
     let exec = action_exec(&action.exec, path)?;
@@ -573,6 +574,17 @@ mod tests {
         assert_eq!(actions[0].name, "Fenêtre privée");
         assert_eq!(actions[1].id, "new-window");
         assert_eq!(actions[1].icon_name, "window");
+    }
+
+    #[test]
+    fn a_localized_action_visible_in_the_catalog_remains_available_to_base() {
+        let text = "[Desktop Entry]\nType=Application\nName=Browser\nExec=browser\nActions=preview;\n[Desktop Action preview]\nName[fr_CA]=Aperçu\nExec=browser --preview\n";
+        for locale in ["fr_CA", "fr_CA.UTF-8", "fr_CA@variant", "fr_CA.UTF-8@variant"] {
+            assert!(
+                action_entry(Path::new("/a.desktop"), text, "preview", locale, |_| true).is_some(),
+                "{locale}"
+            );
+        }
     }
 
     #[test]

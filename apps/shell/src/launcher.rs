@@ -114,6 +114,9 @@ impl Launcher {
             .map(|item| item.id.clone());
         if let Some(items) = items {
             self.items = items;
+            if let Some(menu) = &mut self.menu {
+                menu.refresh_window(&self.items);
+            }
         }
         self.rank(cx);
         if let Some(id) = selected

@@ -304,7 +304,7 @@ historical behavior evidence, not a current Fedora workflow.
   shows no results.
 - Search for a window by its title, application name or window class.
   Enter switches to that window, restoring it if minimized. Search for
-  **Workspace 1** through **Workspace 9** or an Agent workspace by its
+  **Workspace 1** through **Workspace 9** or an Agent's workspace by its
   thread title or project to switch there directly.
 - Up and Down or Ctrl+P and Ctrl+N move through results. The wheel scrolls
   and Page Up and Page Down move by the number of visible rows. Enter on

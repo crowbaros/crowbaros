@@ -70,13 +70,9 @@ pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result
     let data = crowbar_fs::read_regular_bounded(entry, MAX_DESKTOP_ENTRY_BYTES).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(&data).map_err(|_| "Desktop entry is not valid UTF-8")?;
     let locale = system_locale(Path::new(LOCALE));
-    let action = action_entry(
-        entry,
-        text,
-        id,
-        locale.split('.').next().unwrap_or_default(),
-        |program| try_exec_runs(program, app_path(person).as_ref(), Some(&person.dir)),
-    )
+    let action = action_entry(entry, text, id, &locale, |program| {
+        try_exec_runs(program, app_path(person).as_ref(), Some(&person.dir))
+    })
     .ok_or("Desktop action unavailable")?;
     let fd = rustix::fs::memfd_create("action.desktop", rustix::fs::MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?;
     let mut file = File::from(fd);

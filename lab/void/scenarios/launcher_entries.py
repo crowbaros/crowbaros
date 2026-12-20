@@ -116,7 +116,8 @@ def _in_theme(session, theme):
 
 def _close_entry(session):
     session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
-    session.wait('the entry\'s window closes', lambda: _client(session) is None)
+    session.wait("the entry's windows close", lambda: not any(
+        c['class'] in (APP_ID, APP_ID + '.Extra') for c in session.snapshot()['clients']))
 
 
 def _calculation(session, client):

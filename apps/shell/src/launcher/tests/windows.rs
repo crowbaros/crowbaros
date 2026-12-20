@@ -227,6 +227,15 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
         });
         cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
         search(&mut win, query);
+        if expected["action"] == "new-window" && query == "Editor" {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(tree.find(gpui::Role::MenuItem, "Open new window").is_some());
+            assert!(tree.find(gpui::Role::MenuItem, "New Window").is_none());
+            assert!(tree.find(gpui::Role::MenuItem, "New Incognito Window").is_some());
+            win.simulate_keystrokes("escape");
+        }
         if query == "incognito" {
             assert_eq!(
                 handle
@@ -283,4 +292,87 @@ fn the_settings_sheet_copies_the_selected_page_uri_without_launching(cx: &mut Te
         assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()
             && m.launcher_history.usage.entries().is_empty()));
     }
+}
+
+#[gpui::test]
+fn window_actions_follow_the_same_window_when_its_title_no_longer_matches(cx: &mut TestAppContext) {
+    for (keys, request) in [
+        ("enter", r#"{"op":"focus_window","id":"0x2"}"#),
+        ("down enter", r#"{"op":"close_window","id":"0x2"}"#),
+        ("up enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        install(&model, cx);
+        search(&mut win, "#notes");
+        win.simulate_keystrokes("tab");
+        let mut snapshot = desktop();
+        snapshot.clients[1].title = "Outline".into();
+        snapshot.clients[0].title = "Other notes".into();
+        cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+        assert_eq!(
+            handle
+                .read_with(cx, |v, _| v.menu.as_ref().unwrap().name.clone())
+                .unwrap(),
+            "Outline"
+        );
+        let (adapter, peer) = scripted(vec![(request, &[r#"{"reply":"ok"}"#])]);
+        model.update(cx, |m, _| {
+            m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+        });
+        win.simulate_keystrokes(keys);
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+        model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+        peer.join().unwrap();
+    }
+}
+
+#[gpui::test]
+fn space_at_the_action_filter_limit_cannot_activate_the_selection(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    model.update(cx, |m, _| {
+        m.apps[0].actions.push(crowbar_actions::apps::DesktopAction {
+            id: "custom".into(),
+            name: "a".repeat(256),
+            exec: "writer --custom".into(),
+            icon_name: String::new(),
+        })
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    search(&mut win, "Editor");
+    win.simulate_keystrokes("tab");
+    win.simulate_keystrokes("a ".repeat(256).trim_end());
+    assert_eq!(
+        handle
+            .read_with(cx, |v, _| v.menu.as_ref().unwrap().matches.len())
+            .unwrap(),
+        1
+    );
+    win.simulate_keystrokes("space");
+    assert!(
+        handle
+            .read_with(cx, |v, _| v
+                .menu
+                .as_ref()
+                .is_some_and(|sheet| sheet.filter.len() == 256)
+                && !v.busy)
+            .unwrap()
+    );
+}
+
+#[gpui::test]
+fn the_last_personal_window_wins_after_focus_leaves_the_app(cx: &mut TestAppContext) {
+    let (model, _, _) = opened(cx);
+    install(&model, cx);
+    model.update(cx, |m, _| {
+        let mut snapshot = desktop();
+        for index in [1, 0, 1] {
+            let chosen = snapshot.clients[index].clone();
+            snapshot.active = chosen.clone();
+            m.update_snapshot(snapshot.clone());
+            snapshot.active = snapshot.clients[2].clone();
+            m.update_snapshot(snapshot.clone());
+            assert_eq!(m.recent_window(&m.apps[0]).unwrap().address, chosen.address);
+        }
+    });
 }

@@ -17,6 +17,7 @@ pub(super) enum Action {
     Keep,
     Remove,
     Full,
+    Focus,
     Close,
     Move(i32),
     Folder(Option<FolderLaunch>),
@@ -32,6 +33,7 @@ impl Action {
             Self::Keep => "Keep in Dock",
             Self::Remove => "Remove from Dock",
             Self::Full => "Dock is full",
+            Self::Focus => "Focus window",
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
             Self::Folder(_) => "Open folder in Files",
@@ -57,17 +59,18 @@ impl Action {
                     "Open"
                 };
                 let mut actions = vec![Self::Primary(primary), Self::New];
-                actions.extend(app.actions.iter().map(|a| Self::Desktop(a.id.clone(), a.name.clone())));
+                actions.extend(
+                    app.actions
+                        .iter()
+                        .filter(|a| a.id != "new-window")
+                        .map(|a| Self::Desktop(a.id.clone(), a.name.clone())),
+                );
                 if pinnable(app) {
                     actions.push(Self::dock(item, m));
                 }
                 actions
             }
-            ItemKind::Window { .. } => vec![
-                Self::Primary("Focus window"),
-                Self::Close,
-                Self::Move(m.snapshot.workspace),
-            ],
+            ItemKind::Window { .. } => vec![Self::Focus, Self::Close, Self::Move(m.snapshot.workspace)],
             ItemKind::Project { primary, identity, .. } => vec![
                 Self::Primary("Open project in Agent"),
                 Self::Folder(identity.clone().map(|identity| FolderLaunch {
@@ -109,6 +112,18 @@ impl Sheet {
         }
     }
 
+    fn window<'a>(&self, items: &'a [LauncherItem]) -> Option<&'a LauncherItem> {
+        items.iter().find(|item| item.id == self.id && item.kind == self.kind)
+    }
+
+    pub(super) fn refresh_window(&mut self, items: &[LauncherItem]) {
+        if matches!(self.kind, ItemKind::Window { .. }) {
+            self.name = self
+                .window(items)
+                .map_or_else(|| "Window closed".into(), |item| item.title.clone());
+        }
+    }
+
     pub(super) fn action(&self, index: usize) -> Option<&Action> {
         self.actions.get(*self.matches.get(index)?)
     }
@@ -130,7 +145,12 @@ impl Sheet {
     }
 
     pub(super) fn enabled(&self, action: &Action, launcher: &Launcher, cx: &App) -> bool {
-        let Some(item) = launcher.selected_item() else {
+        let target = if matches!(self.kind, ItemKind::Window { .. }) {
+            self.window(&launcher.items)
+        } else {
+            launcher.selected_item()
+        };
+        let Some(item) = target else {
             return false;
         };
         if item.id != self.id || item.title != self.name || item.kind != self.kind {
@@ -140,7 +160,12 @@ impl Sheet {
         match action {
             Action::Full | Action::Folder(None) => false,
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
-            Action::Move(workspace) => *workspace > 0 && *workspace == m.snapshot.workspace,
+            Action::Move(workspace) => {
+                *workspace > 0
+                    && *workspace == m.snapshot.workspace
+                    && matches!(&item.kind, ItemKind::Window { address, .. }
+                    if m.snapshot.clients.iter().any(|c| c.address == *address && c.workspace.id != *workspace))
+            }
             Action::Folder(Some(folder)) => matches!(&item.kind, ItemKind::Project { id, .. }
                 if m.agent.project().get(id).is_some_and(|p| p.primary == folder.path
                     && p.folder_identities.get(&p.primary) == Some(&folder.identity))),
@@ -249,7 +274,10 @@ impl Launcher {
                 }
                 return;
             }
-            "space" if !menu.filter.is_empty() && menu.filter.len() < 256 => {
+            "space" if !menu.filter.is_empty() => {
+                if menu.filter.len() == 256 {
+                    return;
+                }
                 menu.filter.push(' ');
             }
             "enter" | "space" if !event.is_held && !mods.shift => {
@@ -307,6 +335,10 @@ impl Launcher {
             return;
         };
         let id = menu.id.clone();
+        let window = match &menu.kind {
+            ItemKind::Window { address, .. } => Some(address.clone()),
+            _ => None,
+        };
         self.close_menu(w, cx);
         match action {
             Action::Primary(_) => self.open(w, cx),
@@ -318,13 +350,12 @@ impl Launcher {
             Action::Remove => unpin_app(&self.model, &id, cx),
             Action::New => self.launch_new(cx),
             Action::Desktop(action, _) => self.launch_action(id, action, cx),
-            Action::Close | Action::Move(_) => {
-                let Some(ItemKind::Window { address, .. }) = self.selected_item().map(|item| &item.kind) else {
-                    return;
-                };
-                let address = address.clone();
+            Action::Focus | Action::Close | Action::Move(_) => {
+                let Some(address) = window else { return };
                 self.close(w, cx);
-                if matches!(action, Action::Move(_)) {
+                if action == Action::Focus {
+                    self.model.read(cx).compositor.focus_window(address);
+                } else if matches!(action, Action::Move(_)) {
                     let model = self.model.read(cx);
                     model
                         .compositor
