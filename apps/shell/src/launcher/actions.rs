@@ -154,9 +154,14 @@ impl Sheet {
 
     pub(super) fn refresh_window(&mut self, items: &[LauncherItem]) {
         if matches!(self.kind, ItemKind::Window { .. }) {
-            self.name = self
-                .window(items)
-                .map_or_else(|| "Window closed".into(), |item| item.title.clone());
+            let name = self.window(items).map_or("Window closed", |item| item.title.as_str());
+            if name != self.name {
+                self.name = name.to_owned();
+                if let Some(Action::About(label)) = self.actions.last_mut() {
+                    *label = format!("Ask Agent about {name}…");
+                    self.refilter();
+                }
+            }
         }
     }
 
@@ -213,11 +218,7 @@ impl Sheet {
         let actions = themes.commands(item).map(Action::Theme);
         if self.actions != actions {
             self.actions = actions.into();
-            let selected = self.matches.get(self.selected).copied();
-            self.filter();
-            if let Some(index) = selected.and_then(|i| self.matches.iter().position(|&n| n == i)) {
-                self.selected = index;
-            }
+            self.refilter();
         }
     }
 
@@ -237,6 +238,14 @@ impl Sheet {
             self.matches = (0..actions.len()).collect();
             self.actions = actions;
             self.selected = 0;
+        }
+    }
+
+    fn refilter(&mut self) {
+        let selected = self.matches.get(self.selected).copied();
+        self.filter();
+        if let Some(index) = selected.and_then(|i| self.matches.iter().position(|&n| n == i)) {
+            self.selected = index;
         }
     }
 
@@ -474,6 +483,10 @@ impl Launcher {
             }
             return;
         }
+        let name = match &menu.kind {
+            ItemKind::Setting(page) => page.breadcrumb.to_owned(),
+            _ => menu.name.clone(),
+        };
         let id = menu.id.clone();
         let window = match &menu.kind {
             ItemKind::Window { address, .. } => Some(address.clone()),
@@ -489,11 +502,6 @@ impl Launcher {
             Action::Theme(command) => self.theme_action(command, w, cx),
             Action::Draft => self.ask_agent(false, w, cx),
             Action::About(_) => {
-                let Some(item) = self.selected_item() else { return };
-                let name = match &item.kind {
-                    ItemKind::Setting(page) => page.breadcrumb,
-                    _ => &item.title,
-                };
                 let text = format!("Tell me about {name}");
                 self.open_agent_action(crate::agent::ThreadAction::LauncherPrompt { text, send: false }, w, cx);
             }

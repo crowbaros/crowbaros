@@ -318,7 +318,7 @@ fn window_actions_follow_the_same_window_when_its_title_no_longer_matches(cx: &m
     for (keys, request) in [
         ("enter", r#"{"op":"focus_window","id":"0x2"}"#),
         ("down enter", r#"{"op":"close_window","id":"0x2"}"#),
-        ("up enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
+        ("down down enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
     ] {
         let (model, handle, mut win) = opened(cx);
         install(&model, cx);
@@ -343,6 +343,29 @@ fn window_actions_follow_the_same_window_when_its_title_no_longer_matches(cx: &m
         model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
         peer.join().unwrap();
     }
+}
+
+#[gpui::test]
+fn asking_about_a_renamed_window_uses_its_live_title_and_never_shares_it(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    install(&model, cx);
+    search(&mut win, "#notes");
+    win.simulate_keystrokes("tab a b o u t");
+    let mut snapshot = desktop();
+    snapshot.clients[1].title = "Outline".into();
+    snapshot.clients[0].title = "Other notes".into();
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(gpui::Role::MenuItem, "Ask Agent about Outline…").is_some());
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Tell me about Outline");
+        assert!(!m.agent.state().sending());
+        assert!(!m.agent.has_staged_quotes());
+        assert_eq!(m.agent.current_visual_share(), crate::agent::VisualShareMode::Off);
+    });
 }
 
 #[gpui::test]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-mod commands;
 mod agent;
+mod commands;
 mod windows;
 pub(super) use agent::Status;
 
