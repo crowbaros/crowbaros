@@ -84,14 +84,14 @@ impl SaveForm {
             .min_w_0()
             .items_center()
             .gap_2()
-            .text_size(px(13.))
+            .text_size(p.interface.px(13.))
             .when(w.viewport_size().width >= px(380.), |d| d.child(label))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .h(px(32.))
+                    .h(p.grow(32.))
                     .items_center()
                     .px_2()
                     .bg(rgb(p.canvas))
@@ -125,7 +125,7 @@ impl SaveForm {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(p.interface.px(13.))
                         .when(narrow, |d| d.flex_none().w_full().child("Replace existing file?"))
                         .when(!narrow, |d| d.child(label)),
                 )
@@ -140,9 +140,9 @@ impl SaveForm {
                         ButtonVariant::Danger,
                         !self.checking,
                     )
-                    .h(px(32.))
+                    .h(p.grow(32.))
                     .px_3()
-                    .when(narrow, |d| d.h(px(28.)).px_2())
+                    .when(narrow, |d| d.h(p.grow(28.)).px_2())
                     .rounded(px(7.))
                     .on_click(cx.listener(|app, _, _, cx| app.check_destination(true, cx))),
                 )
@@ -151,7 +151,7 @@ impl SaveForm {
                         button("picker-back", None, "Go back", p, w, ButtonVariant::Secondary, true),
                         p,
                     )
-                    .when(narrow, |d| d.h(px(28.)))
+                    .when(narrow, |d| d.h(p.grow(28.)))
                     .on_click(cx.listener(|app, _, w, cx| app.cancel_picker(w, cx))),
                 ),
         )
@@ -296,7 +296,7 @@ impl FilesApp {
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .child(summary),
             })
             .when(saving.is_none() && enabled && count == 1 && !spec.directory, |d| {
@@ -332,10 +332,10 @@ impl FilesApp {
                 ButtonVariant::Primary,
                 enabled,
             )
-            .h(px(32.))
+            .h(p.grow(32.))
             .px_3()
             .rounded(px(7.))
-            .max_w(px(240.))
+            .max_w(p.grow(240.))
             .when(small, |b| b.max_w(px(70.)).px_1().flex_none())
             .truncate()
             .when(!enabled, |b| {

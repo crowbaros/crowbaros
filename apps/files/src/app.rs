@@ -84,20 +84,7 @@ impl FilesApp {
         window.focus(&focus, cx);
         window.set_window_title("Files");
 
-        let palette = watch_user_palette(cx, |this, next_palette, cx| {
-            this.palette = next_palette;
-            this.prompt_input.update(cx, |i, cx| {
-                i.palette = next_palette;
-                cx.notify();
-            });
-            if let Some(form) = &this.save_form {
-                form.name.update(cx, |i, cx| {
-                    i.palette = next_palette;
-                    cx.notify();
-                });
-            }
-            cx.notify();
-        });
+        let palette = watch_user_palette(cx, Self::set_palette);
 
         let wallpaper = crowbar_ui::watch_user_wallpaper(cx, |this, source, cx| {
             this.wallpaper = source;
@@ -1366,6 +1353,21 @@ impl FilesApp {
         self.sync_title(window);
         self.release_images_off_screen(window, cx);
         self.palette
+    }
+
+    pub(crate) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        self.prompt_input.update(cx, |input, cx| {
+            input.palette = palette;
+            cx.notify();
+        });
+        if let Some(form) = &self.save_form {
+            form.name.update(cx, |input, cx| {
+                input.palette = palette;
+                cx.notify();
+            });
+        }
+        cx.notify();
     }
 
     pub(crate) fn root_element(&self, p: UiPalette, window: &Window, cx: &mut Context<Self>) -> Div {
