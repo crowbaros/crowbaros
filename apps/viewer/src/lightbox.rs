@@ -249,10 +249,10 @@ impl Lightbox {
                     let pixels = item.raster.pixels()?;
                     if matches!(command, Command::Theme) {
                         let fingerprint = handoff::Fingerprint::read(&item.path);
-                        if !handoff::theme_studio_accepts(&item.path)
-                            || item.revision == Some("Previous")
+                        if item.revision == Some("Previous")
                             || !image_document::load_image(&item.path).is_ok_and(|original| {
-                                (original.width, original.height) == pixels.dimensions()
+                                handoff::accepts_original(&item.path, &original)
+                                    && (original.width, original.height) == pixels.dimensions()
                                     && original.rgba == *pixels.as_raw()
                             })
                         {
@@ -267,6 +267,7 @@ impl Lightbox {
                             rgba: pixels.into_raw(),
                             metadata: Vec::new(),
                             animation: None,
+                            native_format: None,
                         };
                         wallpaper::change(shown.ok_or("Wallpaper settings unavailable.")?, Some((&image, 0, 0)))?;
                         Ok(Some("Picture pinned across themes."))
