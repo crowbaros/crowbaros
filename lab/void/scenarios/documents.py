@@ -544,6 +544,12 @@ def preview_pair(body, previous, current):
             and pixels(0, 430, current) < 60 and pixels(510, 876, previous) < 60)
 
 
+def portrait_fits(body, blue, caption_y):
+    width, height = color_size(body, blue)
+    return (width >= 48 and abs(height - width * 1.6) < 20
+            and not any(bytes(blue) * 12 in row for row in body[caption_y:]))
+
+
 def viewer_folder(session, directory):
     person, _ = session.person()
     folder = directory + '/Roll'
@@ -576,6 +582,8 @@ for src, dest in (('sample.png', '01.png'), ('sibling.png', '02.png'), ('sample.
     grid = capture('Roll', '01-grid', tiles)
     session.key('ctrl', 'equal')
     larger = capture('Roll', '02-bigger', tiles, grid)
+    session.check('The portrait fits above its filename at both grid sizes',
+                  portrait_fits(grid, blue, 204) and portrait_fits(larger, blue, 260))
     session.check('Enlarging grid tiles grows the portrait preview',
                   color_size(larger, blue)[0] > color_size(grid, blue)[0] + 8)
     session.key('ctrl', 'minus')

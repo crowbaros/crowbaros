@@ -274,10 +274,7 @@ impl Viewer {
                             name.clone()
                         };
                         let content = if let Some(image) = images.get(&i) {
-                            img(image.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element()
+                            render::preview_image(image.clone()).into_any_element()
                         } else {
                             let label = match browser::kind(&paths[i]) {
                                 browser::Kind::Audio => "Audio",
@@ -316,7 +313,7 @@ impl Viewer {
                                 .on_click(move |_, _, cx| {
                                     let _ = viewer.update(cx, |s, cx| s.open_tile(i, cx));
                                 })
-                                .child(div().flex_1().min_h_0().w_full().child(content))
+                                .child(render::preview_slot().child(content))
                                 .child(div().w_full().truncate().child(caption))
                                 .when(i == selected, |d| {
                                     d.child(

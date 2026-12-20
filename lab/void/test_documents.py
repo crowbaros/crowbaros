@@ -174,6 +174,15 @@ class DocumentChecks(unittest.TestCase):
             self.assertIsNone(documents.gold_band([bytes(1) + row] * 301))
         self.assertIsNone(documents.gold_band([(gold + bytes(3)) * 45] * 301))
 
+    def test_a_portrait_preview_must_fit_above_its_caption_without_cropping(self):
+        blue = (74, 163, 221)
+        row = bytes(blue) * 80
+        blank = bytes(len(row))
+        self.assertTrue(documents.portrait_fits([row] * 128 + [blank] * 20, blue, 129))
+        self.assertFalse(documents.portrait_fits([row] * 128, blue, 120))
+        self.assertFalse(documents.portrait_fits([row] * 70, blue, 129))
+        self.assertFalse(documents.portrait_fits([blank] * 128, blue, 129))
+
     def test_comparison_needs_both_renderings_in_order(self):
         gold, blue = (221, 163, 74), (74, 163, 221)
         for left, right in ((gold, blue), (blue, gold), (blue, blue), (gold, gold)):

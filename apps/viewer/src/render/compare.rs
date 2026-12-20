@@ -71,13 +71,7 @@ impl Viewer {
                         .items_center()
                         .gap_2()
                         .child(div().text_color(rgb(p.muted)).child(label))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .child(img(r.image.clone()).size_full().object_fit(ObjectFit::Contain)),
-                        )
+                        .child(preview_slot().child(preview_image(r.image.clone())))
                 }))
                 .into_any_element(),
         )

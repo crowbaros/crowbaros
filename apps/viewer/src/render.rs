@@ -5,6 +5,18 @@ use super::*;
 use crowbar_ui::{ButtonLabel, Icon};
 use std::{cell::Cell, rc::Rc};
 
+pub(crate) fn preview_slot() -> gpui::Div {
+    div().relative().flex_1().min_h_0().w_full().overflow_hidden()
+}
+
+pub(crate) fn preview_image(image: Arc<RenderImage>) -> impl IntoElement {
+    img(image)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+}
+
 fn pointer_to_pdf_points(
     position: Point<Pixels>,
     bounds: Bounds<Pixels>,
