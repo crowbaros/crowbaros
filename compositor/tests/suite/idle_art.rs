@@ -10,9 +10,17 @@ use std::{
 use crate::common::{Compositor, contract::Contract, control::Control, keys_heard};
 use crowbar_compositor::{InputSource, State, lock::LOCKED_BACKGROUND};
 use crowbar_probe::Client;
+use fulcrum_sys::libinput::{Gesture, GestureKind};
 use fulcrum_wire::{
     ObjectId,
-    protocol::{idle_inhibit_unstable_v1::zwp_idle_inhibit_manager_v1, xdg_shell::xdg_toplevel},
+    protocol::{
+        idle_inhibit_unstable_v1::zwp_idle_inhibit_manager_v1,
+        pointer_gestures_unstable_v1::{
+            zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1, zwp_pointer_gestures_v1,
+        },
+        wayland::wl_seat,
+        xdg_shell::xdg_toplevel,
+    },
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -108,6 +116,40 @@ fn desktop(compositor: &Compositor) -> (Client, u32) {
     keys_heard(&mut app);
     assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
     (app, window.surface)
+}
+
+fn gesture_client(compositor: &Compositor, kind: GestureKind) -> (Client, u32) {
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    app.open_toplevel("Work", "murmuration", (200, 100), BACKGROUND)
+        .unwrap();
+    compositor.pointer(64, 64);
+    app.take_pointer_events().unwrap();
+    let gestures = app.bind(zwp_pointer_gestures_v1::NAME, 1).unwrap();
+    let seat = app.bind(wl_seat::NAME, 7).unwrap();
+    let pointer = app.new_id("wl_pointer");
+    app.request(seat, wl_seat::Request::GetPointer { id: pointer }).unwrap();
+    app.take_pointer_events().unwrap();
+    let gesture = app.new_id(match kind {
+        GestureKind::Pinch => zwp_pointer_gesture_pinch_v1::NAME,
+        GestureKind::Swipe => zwp_pointer_gesture_swipe_v1::NAME,
+    });
+    app.request(
+        gestures,
+        match kind {
+            GestureKind::Pinch => zwp_pointer_gestures_v1::Request::GetPinchGesture {
+                id: gesture,
+                pointer: ObjectId(pointer.0),
+            },
+            GestureKind::Swipe => zwp_pointer_gestures_v1::Request::GetSwipeGesture {
+                id: gesture,
+                pointer: ObjectId(pointer.0),
+            },
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    (app, gesture.0)
 }
 
 #[test]
@@ -360,5 +402,28 @@ fn waking_by_click_or_scroll_does_not_act_on_the_window_beneath() {
         assert!(!heard(&mut app), "scroll={scroll} modifier={modifier}");
         compositor.with(action);
         assert!(heard(&mut app));
+    }
+}
+
+#[test]
+fn waking_by_touchpad_gesture_consumes_the_begin_event() {
+    for kind in [GestureKind::Pinch, GestureKind::Swipe] {
+        let compositor = Compositor::start();
+        let (mut app, gesture) = gesture_client(&compositor, kind);
+        let listener = listen(&compositor);
+        let (permission, _player) = shown(&compositor, &listener);
+
+        compositor.with(move |state| {
+            state.pointer_gesture(10, Gesture::Begin { kind, fingers: 2 });
+        });
+        app.roundtrip().unwrap();
+        assert!(app.take_event(gesture, "begin").is_none(), "{kind:?}");
+        ended(permission);
+
+        compositor.with(move |state| {
+            state.pointer_gesture(11, Gesture::Begin { kind, fingers: 2 });
+        });
+        app.roundtrip().unwrap();
+        assert!(app.take_event(gesture, "begin").is_some(), "{kind:?}");
     }
 }
