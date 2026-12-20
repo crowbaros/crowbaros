@@ -23,7 +23,7 @@ pub(super) fn directory() -> Result<PathBuf, String> {
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join(".local/share"))
         })
-        .map(|p| p.join("crowbaros-viewer/signatures"))
+        .map(|p| p.join(crowbar_actions::viewer::VIEWER_PROGRAM).join("signatures"))
         .ok_or_else(|| "Cannot locate the signature library.".into())
 }
 

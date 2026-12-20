@@ -1068,7 +1068,7 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 5. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 6. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 
@@ -1114,7 +1114,7 @@ or `invalid_request`. From version 3, a close that is not refused answers
 
 | Request | What it does |
 | --- | --- |
-| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, plus a version-4 `window_minimized` event (0 or 1) when bound at version 4 or newer, then `done` with the workspace that shows. Never what a window holds |
+| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, plus a version-4 `window_minimized` event (0 or 1) when bound at version 4 or newer. Version 6 also sends `window_owned` for windows of the same peer process and thread, without disclosing process IDs. Fulcrum ends the list with `done` with the workspace that shows. Never what a window holds |
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
 | `move_window(window, workspace)` | Moves a window to a workspace, keeping its minimized state. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard, as the shell's `focus_window` does |

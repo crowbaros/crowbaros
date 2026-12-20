@@ -103,7 +103,7 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
     request_launch(socket, &request)
 }
 
-pub(super) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(), ActionError> {
+pub(crate) fn validate_launch_size(request: &PersonRequest) -> Result<(), ActionError> {
     let encoded_len = serde_json::to_vec(request)
         .map_err(|e| ActionError::internal(e.to_string()))?
         .len()
@@ -113,6 +113,11 @@ pub(super) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(
             "Launch request exceeds the {MAX_LAUNCH_REQUEST_BYTES}-byte launcher limit."
         )));
     }
+    Ok(())
+}
+
+pub(crate) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(), ActionError> {
+    validate_launch_size(request)?;
     let reply: Value = line_exchange_with_timeouts(
         socket,
         request,
@@ -237,7 +242,7 @@ pub(super) fn start_for(caller: &Caller, requested: Option<StartFor>) -> Result<
     Ok(started_for)
 }
 
-pub(super) fn notify_start(caller: &Caller, windows: &dyn windows::WindowsPort) -> Result<(), ActionError> {
+pub(crate) fn notify_start(caller: &Caller, windows: &dyn windows::WindowsPort) -> Result<(), ActionError> {
     if let Caller::Thread { .. } = caller {
         match windows.perform(&WindowOp::StartingApp)? {
             windows::Answer::Done(()) => {}

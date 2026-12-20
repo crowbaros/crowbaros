@@ -174,6 +174,32 @@ impl std::fmt::Display for Bypass {
 /// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
+        surface: "Viewer",
+        actions: &[
+            "ViewerInfo",
+            "ViewerFrame",
+            "ViewerPage",
+            "ViewerText",
+            "ViewerOpen",
+            "ViewerCompare",
+            "ViewerJump",
+        ],
+        required_calls: &[
+            (
+                "apps/viewer/src/headless.rs",
+                &["crowbar_actions::viewer::validate_read"],
+            ),
+            (
+                "apps/shell/src/drawer/render/viewer.rs",
+                &["crowbar_actions::viewer::inspect"],
+            ),
+            ("base/launcher/src/main.rs", &["crowbar_actions::viewer::launch_person"]),
+        ],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["Command::new(\"crowbaros-viewer\")"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Transfer",
         actions: &["TransferStatus", "TransferSet", "TransferDevices", "TransferSend"],
         required_calls: &[],

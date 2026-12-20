@@ -159,6 +159,10 @@ impl AgentSurface {
                             agent::TimelineItem::TaskGroup(group) => {
                                 record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
                             }
+                            agent::TimelineItem::InspectViewer(id, presentation) => {
+                                record =
+                                    record.child(surface.viewer_offer(id, presentation, &reading.handle, p, w, cx));
+                            }
                             agent::TimelineItem::GeneratedImage(card) => {
                                 record = record.child(surface.generated_image(
                                     surface.connected_thread(&parent),

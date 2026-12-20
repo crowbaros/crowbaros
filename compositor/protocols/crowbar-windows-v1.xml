@@ -54,9 +54,11 @@
     owned by the caller process and thread, and keeps its output awake until
     the returned operation is destroyed. It accepts no window, surface or
     process identifier from the caller.
+
+    Version 6 identifies the listing process's own windows.
   </description>
 
-  <interface name="crowbar_windows_v1" version="5">
+  <interface name="crowbar_windows_v1" version="6">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -160,7 +162,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="5">
+  <interface name="crowbar_windows_list_v1" version="6">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -205,12 +207,21 @@
       <arg name="minimized" type="uint"/>
     </event>
 
+    <event name="window_owned" since="6">
+      <description summary="the listing process owns this window">
+        Sent after window when the listing client and the window have
+        the same kernel peer PID and belong to the same thread or both
+        belong to the person. No PID is sent.
+      </description>
+      <arg name="id" type="string"/>
+    </event>
+
     <request name="destroy" type="destructor">
       <description summary="destroy the list object"/>
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="5">
+  <interface name="crowbar_windows_op_v1" version="6">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.

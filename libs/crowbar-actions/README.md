@@ -649,6 +649,60 @@ running, opens its window where that copy runs, whatever socket the thread's
 `gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
 own for this reason.
 
+## Viewer
+
+Use `crowbar describe` to discover the same actions Lever exposes as
+`viewer_info`, `viewer_frame`, `viewer_page`, `viewer_text`, `viewer_open`,
+`viewer_compare` and `viewer_jump`. Command-line paths resolve from the
+working directory. Give absolute paths with `--input` and through the tools.
+
+```sh
+crowbar viewer info file.pdf --json
+crowbar viewer frame clip.mp4 --at 12.5 -o frame.png --json
+crowbar viewer page file.pdf --page 2 --dpi 144 --region 10,30,400,90 -o crop.png --json
+crowbar viewer text file.pdf --search "table of contents" --json
+crowbar viewer open file.pdf --page 2 --json
+crowbar viewer compare before.png after.png --mode onion --json
+crowbar viewer jump 0x2 --page 2 --highlight "table of contents" --json
+```
+
+The first four commands run without a display. `info` reports image
+dimensions, animation and metadata, PDF page count, metadata and outline,
+or media streams, chapters and timing. Unknown times, including an
+unavailable resume position, are null. Times in reports use milliseconds.
+Give `--at` in seconds or `[HH:]MM:SS` with up to six fractional digits.
+
+Frame and page write a new PNG and return its path, width and height.
+Existing entries, including symlinks, stay untouched. Pages start at 1.
+The default is 144 dpi and the range is 36 to 432. A region is
+`x,y,width,height` in rendered pixels from the top left, up to 4096 pixels
+per side. Text returns pages with words or matches with boxes in PDF
+points from the displayed top left. Use `--page` to read one page or
+`--search` to query the document. Narrow the request if the result exceeds
+255 KiB. In JSON, use `path`, `output`, a string for `at` and a four-integer
+array for `region`.
+
+Open takes one folder or a list of files in order. Choose a page or media
+time. Compare takes two files in `side-by-side` (the default), `swipe` or
+`onion` mode. Use `grid` for 2–12 files. The `--thread` quote destination
+defaults to the calling thread and a thread may name only itself. Jump
+takes a Viewer ID from `crowbar windows list` and a time or page. A page
+can carry a highlight query or `x,y,width,height` in PDF points from the
+displayed top left. A query highlights matching words on that page. A
+rectangle also works on a scan. A missing match or out-of-bounds rectangle
+leaves the page alone. A media jump pauses at the requested time. Jump
+preserves keyboard focus, window placement and minimized state.
+
+A person's command goes through Base's launcher. Inside a thread, open
+and compare default to `--for agent`. Use `--for person` to offer inspection.
+Jump follows the window's workspace. A thread targeting the person gets
+`status: offered` and an `inspect` request. Lever records **Inspect in Viewer**
+when it receives this result from its tool call. Running the CLI alone
+returns the offer without recording a card. Only a click or keyboard
+activation sends the card to the launcher. A launch reports `started`
+and an acknowledged jump reports `jumped`. A jump card expires when its
+Viewer window closes. A new window with the same ID needs a new card.
+
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`,
@@ -656,13 +710,16 @@ own for this reason.
 ([`src/windows/`](src/windows/mod.rs)) each make one request on Fulcrum's
 private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
-with a small blocking client on `fulcrum-wire` that connects, reads the
-registry, binds `crowbar_windows_v1` at the highest version both speak (4
-today; `starting_app`, which [`apps start`](#apps) sends, needs 2;
-`windows close` answers need 3; `windows minimize` and `windows unminimize`
-need 4, while `windows list` also works on versions 1 to 3 and reads
-`window_minimized` from version 4), sends the request, and reads Fulcrum's
-answer, all within 4 seconds. A socket that does not offer the protocol is
+with a small blocking client on `fulcrum-wire`. It connects, reads the registry,
+binds the highest version both speak, sends the request and reads Fulcrum's
+answer within 4 seconds. `windows list` works from version 1.
+[`apps start`](#apps) needs version 2 for `starting_app`, and `windows close`
+answers need version 3. Version 4 supports minimizing and restoring windows
+and reports `window_minimized`. Version 5 adds `inhibit_idle` for playback.
+Version 6 identifies the caller's own windows by peer process and thread.
+Viewer uses this to address jumps without
+guessing by title or focus. The public window list remains unchanged.
+A socket that does not offer the protocol is
 `unavailable`.
 
 **The door.** Who calls decides which socket the call goes to:

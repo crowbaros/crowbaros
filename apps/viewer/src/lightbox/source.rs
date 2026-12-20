@@ -2,7 +2,7 @@
 use super::*;
 use std::{ffi::OsString, sync::atomic::AtomicBool};
 
-pub(super) const LIMIT: usize = 12;
+pub(super) use crowbar_actions::viewer::MAX_VARIANTS as LIMIT;
 const PIXEL_BUDGET: u64 = 2 * image_document::MAX_PIXELS;
 
 pub(crate) struct Launch {

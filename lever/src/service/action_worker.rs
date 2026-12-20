@@ -24,7 +24,15 @@ pub(super) fn refresh_actions_catalog(actions: &mut ActionCatalog, harnesses: &m
     changed
 }
 
+pub(super) struct ViewerOffer {
+    pub(super) thread: String,
+    pub(super) turn: u64,
+    pub(super) peer: u64,
+    pub(super) presentation: crowbar_protocol::viewer::Presentation,
+}
+
 struct PendingActionEntry {
+    viewer: bool,
     req_id: u64,
     thread_id: String,
     turn: Option<u64>,
@@ -149,6 +157,7 @@ impl PendingActions {
         self.active.insert(
             peer_id,
             PendingActionEntry {
+                viewer: action.thing == "viewer" && matches!(action.act.as_str(), "open" | "compare" | "jump"),
                 req_id,
                 thread_id: thread_id.clone(),
                 turn,
@@ -194,12 +203,26 @@ impl PendingActions {
             .is_some_and(|wake| self.image_launches.start(peer, request, file, wake))
     }
 
-    pub(super) fn drain_replies(&mut self) -> Vec<PeerReply> {
+    pub(super) fn drain_replies(&mut self) -> (Vec<PeerReply>, Vec<ViewerOffer>) {
+        let mut offers = Vec::new();
         self.drain_wake();
         let mut replies = self.image_launches.drain_replies();
         while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
-            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
-                self.active.remove(&peer_id);
+            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
+                && let Some(entry) = self.active.remove(&peer_id)
+            {
+                if ok
+                    && entry.viewer
+                    && let Some(turn) = entry.turn
+                    && let Ok(crowbar_protocol::viewer::Presented::Offered { inspect }) = serde_json::from_str(&text)
+                {
+                    offers.push(ViewerOffer {
+                        thread: entry.thread_id,
+                        turn,
+                        peer: peer_id,
+                        presentation: inspect,
+                    });
+                }
                 replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(ok, text, None),
@@ -207,7 +230,7 @@ impl PendingActions {
                 });
             }
         }
-        replies
+        (replies, offers)
     }
 
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {

@@ -7,6 +7,7 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
+use crowbar_actions::{ActionError, viewer::JumpRequest};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -14,6 +15,8 @@ pub(crate) struct Media {
     activity: MediaActivity,
     playback: Playback,
     latest: Update,
+    jump_serial: u64,
+    pending_jump: Option<JumpRequest>,
     strip: Option<Vec<(u64, Arc<RenderImage>)>>,
     state_store: playback_state::Writer,
     sibling_subtitles: Vec<SubtitleFile>,
@@ -80,6 +83,25 @@ impl Media {
             at: self.latest.state.position?,
             reader: self.playback.frames.clone(),
         })
+    }
+
+    pub(crate) fn jump(&mut self, seconds: f64, request: JumpRequest) {
+        let Some(ms) =
+            milliseconds(seconds).filter(|&ms| self.latest.source.info.duration().is_none_or(|end| ms <= end))
+        else {
+            request.finish(Err(ActionError::invalid_input(
+                "The requested time is past the end of this file.",
+            )));
+            return;
+        };
+        let serial = self.jump_serial + 1;
+        match self.control(Control::Jump { ms, serial }) {
+            Ok(()) => {
+                self.jump_serial = serial;
+                self.pending_jump = Some(request);
+            }
+            Err(error) => request.finish(Err(ActionError::unavailable(error))),
+        }
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -179,10 +201,17 @@ impl Media {
 
     pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
         self.playback.send(command.clone())?;
+        if command.supersedes_jump()
+            && let Some(request) = self.pending_jump.take()
+        {
+            request.finish(Err(ActionError::conflict(
+                "Another playback command interrupted the jump.",
+            )));
+        }
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) => {
+            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } => {
                 self.stopped = false;
                 self.pending_resume = None;
             }
@@ -335,6 +364,7 @@ pub(crate) fn open(
     view: &mut Viewer,
     path: PathBuf,
     autoplay: bool,
+    start: Option<u64>,
     finish: impl FnOnce(&mut Viewer, Result<(), String>, &mut Context<Viewer>) + 'static,
     cx: &mut Context<Viewer>,
 ) {
@@ -381,6 +411,16 @@ pub(crate) fn open(
                 finish(view, Err(error), cx);
                 return None;
             }
+            if let Some(ms) = start {
+                if latest.source.info.duration().is_some_and(|end| ms > end) {
+                    finish(view, Err("The requested time is past the end of this file.".into()), cx);
+                    return None;
+                }
+                if let Err(error) = playback.send(Control::Seek(ms)) {
+                    finish(view, Err(error), cx);
+                    return None;
+                }
+            }
             let previous_player = if let Some(Document::Media(current)) = &view.document {
                 state_store.continuing(&current.state_store, current.checkpoint(), &current.preferences);
                 Some(current.activity.clone())
@@ -409,11 +449,13 @@ pub(crate) fn open(
             let mut media = Media {
                 playback,
                 latest,
+                jump_serial: 0,
+                pending_jump: None,
                 strip: None,
                 state_store: state_store.writer(),
                 sibling_subtitles,
                 last_saved: 0,
-                pending_resume: None,
+                pending_resume: start,
                 restoring_volume: preferences.volume.is_some(),
                 stopped: false,
                 loop_enabled: false,
@@ -427,7 +469,9 @@ pub(crate) fn open(
             if let Some(volume) = media.preferences.volume {
                 let _ = media.playback.send(Control::SetVolume(volume));
             }
-            if let Some(position) = resume {
+            if start.is_none()
+                && let Some(position) = resume
+            {
                 media.resume(position);
             }
             media.choose_tracks();
@@ -470,6 +514,11 @@ pub(crate) fn open(
                                 media.activity.seeked();
                             }
                             media.persist(false);
+                            if media.latest.completed_jump == media.jump_serial
+                                && let Some(request) = media.pending_jump.take()
+                            {
+                                request.finish(Ok(()));
+                            }
                             if state.subtitle_failures != before.subtitle_failures {
                                 view.report("Could not load this subtitle file.", cx);
                             } else if before.muted != state.muted || volume_changed {
@@ -1248,7 +1297,7 @@ pub(crate) mod tests {
         win.update(|_, cx| {
             viewer.update(cx, |s, cx| {
                 assert!(matches!(s.document, Some(Document::Media(_))));
-                open(s, second.clone(), false, |_, result, _| result.unwrap(), cx);
+                open(s, second.clone(), false, None, |_, result, _| result.unwrap(), cx);
                 s.playback_failed("Playback stopped.".into(), cx);
             });
         });
@@ -1401,6 +1450,7 @@ pub(crate) mod tests {
                 let actual = media.latest.state;
                 let mut next = Update {
                     source: media.latest.source.clone(),
+                    completed_jump: media.latest.completed_jump,
                     state: actual,
                     image: None,
                 };
@@ -1852,6 +1902,150 @@ pub(crate) mod tests {
             proptest::prop_assert!(at <= duration);
             if percent >= 100 {
                 proptest::prop_assert_eq!(at, duration);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn viewer_startup_seeks_the_paused_video_to_the_requested_frame(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let video = media::tests::fixture(root.path(), "mp4");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.open_at(vec![video], location(&["--at".into(), "1.5".into()]).unwrap(), cx);
+            viewer
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            win.run_until_parked();
+            let reached = win.update(|_, cx| {
+                let viewer = viewer.read(cx);
+                let Some(Document::Media(media)) = &viewer.document else {
+                    assert!(viewer.busy, "{}", viewer.status);
+                    return false;
+                };
+                media.latest.state.paused
+                    && (1450..=1550).contains(&media.position())
+                    && media
+                        .latest
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.as_bytes(0).unwrap()[0] > 200)
+            });
+            if reached {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn live_jump_pauses_and_acknowledges_the_open_media_at_the_cited_time(cx: &mut gpui::TestAppContext) {
+        use crate::jump::tests::{attach, exchange};
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(init);
+        for extension in ["mp4", "wav"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let path = media::tests::fixture(root, extension);
+            let (viewer, win) = cx.add_window_view(|w, cx| {
+                attach(root, "0xf", cx);
+                Viewer::new(Some(path), w, cx)
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while viewer.read_with(win, |s, _| s.busy) {
+                win.run_until_parked();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            win.simulate_keystrokes("space");
+            let focus = win.update(|w, cx| w.focused(cx).unwrap());
+            for (at, ms, channel) in [("00:01.5", 1500, 0), ("0.5", 500, 2)] {
+                if ms == 500 {
+                    win.update(|_, cx| {
+                        viewer.update(cx, |s, _| {
+                            let Some(Document::Media(media)) = &mut s.document else {
+                                panic!()
+                            };
+                            media.handle_desktop_command(DesktopCommand::Stop);
+                        });
+                    });
+                    while !viewer.read_with(win, |s, _| {
+                        matches!(&s.document, Some(Document::Media(media)) if media.stopped && media.position() == 0)
+                    }) {
+                        win.run_until_parked();
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                exchange(win, root, "0xf", None, None, Some(at)).unwrap();
+                win.update(|w, cx| {
+                    let Some(Document::Media(media)) = &viewer.read(cx).document else {
+                        panic!()
+                    };
+                    assert!(media.latest.state.paused);
+                    assert!(!media.stopped);
+                    assert_eq!(media.checkpoint(), media.position());
+                    assert!(media.position().abs_diff(ms) <= 50, "sought to {}", media.position());
+                    if extension == "mp4" {
+                        assert!(media.latest.image.as_ref().unwrap().as_bytes(0).unwrap()[channel] > 200);
+                    } else {
+                        assert!(media.latest.image.is_none());
+                    }
+                    assert!(focus.is_focused(w));
+                });
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            let _server = crowbar_actions::viewer::JumpServer::listen(
+                root,
+                None,
+                || Ok(Some(("0xe".into(), 1))),
+                move |request| tx.try_send(request).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            viewer.update(win, |_, cx| {
+                cx.spawn(async move |this, cx| {
+                    let request = rx.recv().await.unwrap();
+                    this.update(cx, |view, _| {
+                        let Some(Document::Media(media)) = &mut view.document else {
+                            panic!()
+                        };
+                        media.jump(1.5, request);
+                        media.handle_desktop_command(DesktopCommand::Stop);
+                    })
+                    .unwrap();
+                })
+                .detach();
+            });
+            let stopped = exchange(win, root, "0xe", None, None, Some("1.5"));
+            assert_eq!(stopped.unwrap_err().kind, crowbar_actions::ErrorKind::Conflict);
+            exchange(win, root, "0xf", None, None, Some("1.518")).unwrap();
+            viewer.read_with(win, |view, _| {
+                let Some(Document::Media(media)) = &view.document else {
+                    panic!()
+                };
+                assert!(media.latest.state.paused && !media.stopped);
+                assert!(
+                    media.position().abs_diff(1_518) <= 100,
+                    "sought to {}",
+                    media.position()
+                );
+            });
+            for (page, at) in [(Some(1), None), (None, Some("4"))] {
+                assert_eq!(
+                    exchange(win, root, "0xf", page, None, at).unwrap_err().kind,
+                    crowbar_actions::ErrorKind::InvalidInput
+                );
             }
         }
     }

@@ -298,10 +298,17 @@ pub struct FolderLaunch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    InspectViewer {
+        presentation: crate::viewer::Presentation,
+    },
     /// Try, keep or drop a selection owned by the shell.
-    ThemeTrial { command: TrialCommand },
+    ThemeTrial {
+        command: TrialCommand,
+    },
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
-    CustomizeTheme { trial_id: String },
+    CustomizeTheme {
+        trial_id: String,
+    },
     /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
     /// Ask for the named artwork from the reviewed catalog entry. Replies with [`ThemePicture`].
@@ -330,7 +337,10 @@ pub enum Request {
         background: Option<String>,
     },
     /// Choose a named background only while this design is in use. Replies with [`ThemeApplied`].
-    SetBackground { id: String, background: String },
+    SetBackground {
+        id: String,
+        background: String,
+    },
     /// Release only the picture shown for the current design. Replies with [`ThemeApplied`].
     FollowThemeWallpaper {
         id: String,
@@ -347,11 +357,15 @@ pub enum Request {
     /// Receive a [`SpellingSnapshot`] on connection and after each change.
     WatchSpelling {},
     /// Change only the personal dictionary. Replies with [`Done`].
-    ChangeSpelling { edit: SpellingEdit },
+    ChangeSpelling {
+        edit: SpellingEdit,
+    },
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
-    WallpaperPixels { revision: String },
+    WallpaperPixels {
+        revision: String,
+    },
     /// The person's saved Input preferences. Replies with
     /// [`SavedPreferences`].
     InputPreferences {},
@@ -371,7 +385,9 @@ pub enum Request {
         popped: bool,
     },
     /// Save the widths inside the Agent's surface. Replies with [`Done`].
-    SaveDrawerColumns { columns: crate::lever::DrawerColumns },
+    SaveDrawerColumns {
+        columns: crate::lever::DrawerColumns,
+    },
     /// Clone as the person. Closing the write half cancels pending work. Replies with [`GitCloneReply`] after publication.
     CloneRepository {
         #[serde(deserialize_with = "object")]
@@ -502,7 +518,9 @@ pub enum Request {
     TransferStatus {},
     /// Set the person's Transfer discoverability state through the launcher.
     /// Replies with [`TransferStatus`].
-    SetTransferDiscoverable { discoverable: bool },
+    SetTransferDiscoverable {
+        discoverable: bool,
+    },
 }
 
 /// One request on the person's socket. `op` names it, and a field it does
@@ -513,8 +531,13 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonRequest {
+    InspectViewer {
+        presentation: crate::viewer::Presentation,
+    },
     /// Try, keep, inspect or cancel a desktop appearance.
-    ThemeTrial { command: TrialCommand },
+    ThemeTrial {
+        command: TrialCommand,
+    },
     /// Receive the current trial palette and its changes on this connection.
     WatchThemeTrial {},
     /// Start the app of a desktop entry, as the person. Replies with
@@ -1122,7 +1145,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 46;
+    const REQUEST_VARIANTS: usize = 47;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1172,6 +1195,7 @@ mod tests {
             Request::SetTransferDiscoverable { .. } => 43,
             Request::LauncherUsage {} => 44,
             Request::RecordLauncherUse { .. } => 45,
+            Request::InspectViewer { .. } => 46,
         }
     }
 
@@ -1188,6 +1212,20 @@ mod tests {
 
     fn requests_and_their_lines() -> Vec<(Request, Value)> {
         vec![
+            (
+                Request::InspectViewer {
+                    presentation: crate::viewer::Presentation::Jump(crate::viewer::BoundJump {
+                        instance: [7; 32],
+                        citation: crate::viewer::JumpArgs {
+                            window: "0x1".into(),
+                            page: Some(1),
+                            highlight: None,
+                            at: None,
+                        },
+                    }),
+                },
+                json!({"op":"inspect_viewer","presentation":{"jump":{"instance":vec![7;32],"citation":{"window":"0x1","page":1,"at":null,"highlight":null}}}}),
+            ),
             (
                 Request::OpenFolder {
                     folder: selected_folder(),
@@ -1435,6 +1473,20 @@ mod tests {
     fn person_requests_and_their_lines() -> Vec<(PersonRequest, Value)> {
         vec![
             (
+                PersonRequest::InspectViewer {
+                    presentation: crate::viewer::Presentation::Jump(crate::viewer::BoundJump {
+                        instance: [7; 32],
+                        citation: crate::viewer::JumpArgs {
+                            window: "0x1".into(),
+                            page: Some(1),
+                            highlight: None,
+                            at: None,
+                        },
+                    }),
+                },
+                json!({"op":"inspect_viewer","presentation":{"jump":{"instance":vec![7;32],"citation":{"window":"0x1","page":1,"at":null,"highlight":null}}}}),
+            ),
+            (
                 PersonRequest::OpenFolder {
                     folder: selected_folder(),
                 },
@@ -1504,6 +1556,7 @@ mod tests {
             let of_the_same_name = match request {
                 PersonRequest::ThemeTrial { command } => Request::ThemeTrial { command },
                 PersonRequest::WatchThemeTrial {} => continue,
+                PersonRequest::InspectViewer { presentation } => Request::InspectViewer { presentation },
                 PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
                 PersonRequest::OpenFolder { folder } => Request::OpenFolder { folder },
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
@@ -1736,6 +1789,7 @@ mod tests {
                 matches!(
                     request,
                     Request::Launch { .. }
+                        | Request::InspectViewer { .. }
                         | Request::OpenFolder { .. }
                         | Request::SaveDrawerPlace { .. }
                         | Request::ThemeTrial { .. }

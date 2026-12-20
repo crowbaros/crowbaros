@@ -28,6 +28,7 @@ mod catalog;
 mod desktop_entry;
 mod folder;
 mod launch;
+pub(crate) use launch::{notify_start, request_launch, validate_launch_size};
 mod output;
 mod terminal;
 #[cfg(test)]

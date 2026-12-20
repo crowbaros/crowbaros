@@ -103,7 +103,7 @@ impl Markup {
     }
 }
 
-fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<crowbar_fs::FileTarget, String> {
+pub(crate) fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<crowbar_fs::FileTarget, String> {
     if !path.is_absolute() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
         return Err("Choose a new name ending in .png.".into());
     }

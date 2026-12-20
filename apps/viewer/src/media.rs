@@ -27,22 +27,48 @@ pub(crate) enum Control {
     AudioTrack(Option<u32>),
     SubtitleTrack(Option<u32>),
     AddSubtitle(crate::playback_state::SubtitleFile),
+    Jump { ms: u64, serial: u64 },
+}
+
+impl Control {
+    pub(crate) fn supersedes_jump(&self) -> bool {
+        matches!(
+            self,
+            Self::Seek(_) | Self::Relative(_) | Self::FrameStep(_) | Self::Jump { .. } | Self::Pause(false)
+        )
+    }
 }
 
 pub(crate) struct Update {
     pub(crate) source: Arc<Source>,
     pub(crate) state: State,
+    pub(crate) completed_jump: u64,
     pub(crate) image: Option<Arc<gpui::RenderImage>>,
 }
 
 impl Update {
-    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>) -> Self {
+    fn reached(&self, before: u64, target: u64) -> bool {
+        self.state.paused
+            && self.state.restarts != before
+            && self
+                .state
+                .position
+                .and_then(crate::media_worker::milliseconds)
+                .is_some_and(|at| at.abs_diff(target) <= self.source.info.seek_tolerance_ms())
+    }
+
+    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>, completed_jump: u64) -> Self {
         if state.ended
             && let Some(end) = source.info.duration()
         {
             state.position = Some(end as f64 / 1000.);
         }
-        Self { source, state, image }
+        Self {
+            source,
+            state,
+            image,
+            completed_jump,
+        }
     }
 }
 
@@ -232,18 +258,23 @@ fn play(
     let mut image = None;
     let mut seek = None;
     let mut deferred = None;
+    let mut pending_jump = None;
+    let mut completed_jump = 0;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
         let previous = state;
         player.events(&mut state)?;
         while let Some(cmd) = deferred.take().or_else(|| commands.try_recv().ok()) {
+            if cmd.supersedes_jump() {
+                pending_jump = None;
+            }
             if matches!(cmd, Control::FrameStep(_))
                 && seek.is_some_and(|(before, until)| before == state.restarts && Instant::now() < until)
             {
                 deferred = Some(cmd);
                 break;
             }
-            if matches!(cmd, Control::Seek(_) | Control::Relative(_)) {
+            if matches!(cmd, Control::Seek(_) | Control::Relative(_) | Control::Jump { .. }) {
                 seek = Some((state.restarts, Instant::now() + Duration::from_secs(2)));
             }
             match cmd {
@@ -261,6 +292,11 @@ fn play(
                     state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
                 }
                 Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
+                Control::Jump { ms, serial } => {
+                    player.pause(true)?;
+                    player.seek(ms)?;
+                    pending_jump = Some((serial, state.restarts, ms));
+                }
             }
         }
         player.events(&mut state)?;
@@ -272,12 +308,18 @@ fn play(
         }
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
             deadline = None;
-            if changed
-                && tx
-                    .force_send(Ok(Update::new(source.clone(), state, image.clone())))
-                    .is_err()
-            {
-                break;
+            if changed {
+                let mut update = Update::new(source.clone(), state, image.clone(), completed_jump);
+                if let Some((serial, before, target)) = pending_jump
+                    && update.reached(before, target)
+                {
+                    pending_jump = None;
+                    completed_jump = serial;
+                    update.completed_jump = serial;
+                }
+                if tx.force_send(Ok(update)).is_err() {
+                    break;
+                }
             }
             if let Some((before, until)) = seek
                 && deferred.is_some()

@@ -31,6 +31,7 @@ pub mod spelling;
 pub mod theme;
 pub mod transfer;
 pub mod vendor_apps;
+pub mod viewer;
 pub mod watch;
 pub mod windows;
 pub mod wpctl;

@@ -146,3 +146,82 @@ fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place
         }
     }
 }
+
+#[gpui::test]
+fn viewer_offer_is_a_single_keyboard_target_and_arrival_keeps_composer_focus(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent = connected_controller();
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("thread".into())));
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"thread","title":"Proof",
+                "turns":[{"turn":1,"state":"working","message":"Check a page."}]
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(920.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    use super::super::viewer::Launch;
+    let launch = std::rc::Rc::new(std::cell::OnceCell::new());
+    let _state = win.update(|_, cx| {
+        let launch = launch.clone();
+        cx.observe_new::<Launch>(move |_, _, cx| {
+            let _ = launch.set(cx.entity());
+        })
+    });
+    model.update(win, |m, cx| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event":"act","thread":"thread","turn":1,"act":"card",
+                "kind":crowbar_protocol::viewer::INSPECT,"title":"Inspect in Viewer",
+                "state":"done","at":0,"detail":json!({"jump":{"citation":{"window":"0x2","page":4},"instance":vec![7;32]}}).to_string()
+            }))
+            .unwrap(),
+        );
+        cx.notify();
+    });
+    view.update(win, |_, cx| cx.notify());
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    let label = "Inspect in Viewer, Window 0x2 · Page 4";
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .count(),
+        1
+    );
+    focus_button(win, label);
+    let launch = launch.get().unwrap();
+    launch.update(win, |state, cx| {
+        *state = Launch::Opening;
+        cx.notify();
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some(label) && node.is_disabled())
+    );
+    win.update(|_, cx| {
+        cx.on_action(|_: &crate::ui::SendMessage, _| panic!("Enter escaped the opening Viewer card"));
+    });
+    let _keys = win.update(|_, cx| {
+        cx.observe_keystrokes(|event, _, _| {
+            assert_ne!(event.keystroke.key, "space", "Space escaped the opening Viewer card");
+        })
+    });
+    win.simulate_keystrokes("enter space");
+    win.update(|_, cx| assert!(matches!(launch.read(cx), Launch::Opening)));
+}

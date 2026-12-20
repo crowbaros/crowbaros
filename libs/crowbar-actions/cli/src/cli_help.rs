@@ -20,6 +20,18 @@ pub(crate) fn usage() -> String {
 pub(crate) fn action_help(id: ActionId) -> String {
     let desc = descriptor_for(id);
     match id {
+        ActionId::ViewerInfo
+        | ActionId::ViewerFrame
+        | ActionId::ViewerPage
+        | ActionId::ViewerText
+        | ActionId::ViewerOpen
+        | ActionId::ViewerCompare
+        | ActionId::ViewerJump => format!(
+            "Usage: crowbar viewer {0} {1} [--json]\n       crowbar viewer {0} --input <json|-> [--json]\n\n{2}\n",
+            id.act(),
+            crowbar_actions::describe::viewer_usage(id),
+            desc.description
+        ),
         ActionId::GitClone => format!(
             "Usage: crowbar git clone <remote> <destination> [--json]\n       crowbar git clone --input <json|-> [--json]\n\n{}\n",
             desc.description
