@@ -357,7 +357,7 @@ mod tests {
         line::write_json_line(&mut client, &serde_json::json!({"window":"0x1", "page":1})).unwrap();
         let request = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         request.check_deadline().unwrap();
-        drop(client);
+        client.shutdown(std::net::Shutdown::Both).unwrap();
         assert_eq!(request.check_deadline().unwrap_err().kind, ErrorKind::Unavailable);
     }
 
