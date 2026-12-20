@@ -420,8 +420,8 @@ mod tests {
             proptest::prop_assert!((100.0..=150.).contains(&gain));
             proptest::prop_assert!(channel >= 100. || gain <= 100.);
             let (absent, fallback) = stream_levels(value, false);
-            proptest::prop_assert_eq!(absent, 100.);
-            proptest::prop_assert_eq!(fallback, value.clamp(0., 150.));
+            proptest::prop_assert_eq!(absent.to_bits(), 100_f64.to_bits());
+            proptest::prop_assert_eq!(fallback.to_bits(), value.clamp(0., 150.).to_bits());
             proptest::prop_assert!((channel * gain / 100. - value.clamp(0., 150.)).abs() < 1e-10);
         }
     }

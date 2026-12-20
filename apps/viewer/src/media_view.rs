@@ -167,7 +167,10 @@ impl Media {
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) => self.pending_resume = None,
+            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) => {
+                self.stopped = false;
+                self.pending_resume = None;
+            }
             Control::SetVolume(volume) => self.preferences.volume = Some(volume),
             _ => {}
         }
@@ -1304,7 +1307,7 @@ pub(crate) mod tests {
                     panic!()
                 };
                 media.resume(151_000);
-            })
+            });
         });
         let saved = PlaybackState::open(&path);
         assert_eq!(saved.resume_ms(302_000), Some(151_000));
@@ -1464,6 +1467,14 @@ pub(crate) mod tests {
                 assert!(Instant::now() < deadline, "Stop must publish Stopped");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            check(win, "4", |media| media.position().abs_diff(1_200) < 80);
+            win.update(|_, cx| {
+                let Some(Document::Media(media)) = &viewer.read(cx).document else {
+                    panic!()
+                };
+                assert!(media.latest.state.paused && !media.stopped);
+                assert_eq!(media.checkpoint(), media.position());
+            });
             let owner = observer.get_name_owner(name.try_into().unwrap()).unwrap();
             proxy.call::<_, _, ()>("Next", &()).unwrap();
             check(win, "", |media| media.title.ends_with("wav"));
