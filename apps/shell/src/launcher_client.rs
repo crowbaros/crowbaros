@@ -54,7 +54,8 @@ pub(crate) enum Event {
     FolderLaunch(u64, Result<(), String>),
 }
 
-pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
+#[cfg(test)]
+use crowbar_protocol::launcher::LEVER_SETTINGS_DESKTOP;
 /// Base's desktop entry for Theme Studio.
 pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
@@ -619,6 +620,39 @@ impl LauncherClient {
         });
     }
 
+    pub(crate) fn launch_settings_from_search(
+        &self,
+        page: &'static crowbar_protocol::settings::SettingsPageEntry,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+        choice: usage::Choice,
+    ) {
+        self.launch_desktop_async(
+            PathBuf::from(page.app.desktop_path()),
+            vec![page.uri.to_owned()],
+            compositor,
+            tx,
+            move |result| Event::Launch(result.map(|()| Some(choice))),
+        );
+    }
+
+    /// Opens Studio Settings through the launcher service, optionally targeting a page.
+    pub(crate) fn launch_studio_settings(
+        &self,
+        page: Option<crowbar_protocol::settings::StudioSettingsPage>,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+    ) {
+        let args = page.map_or_default(|p| vec![p.uri().to_owned()]);
+        self.launch_desktop_async(
+            PathBuf::from(crowbar_protocol::settings::SettingsApp::StudioSettings.desktop_path()),
+            args,
+            compositor,
+            tx,
+            Event::SettingsLaunch,
+        );
+    }
+
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
     pub(crate) fn launch_agent_sign_in(&self, instance: Option<&str>, compositor: CompositorClient, tx: Sender<Event>) {
         self.launch_desktop_async(
@@ -632,9 +666,10 @@ impl LauncherClient {
 
     /// Opens Lever Settings through the launcher service, optionally targeting a page.
     pub(crate) fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender<Event>) {
-        let args = page.map_or_default(|p| vec![format!("crowbar-lever-settings://{p}")]);
+        let prefix = crowbar_protocol::settings::SettingsApp::LeverSettings.uri_prefix();
+        let args = page.map_or_default(|p| vec![format!("{prefix}{p}")]);
         self.launch_desktop_async(
-            PathBuf::from(LEVER_SETTINGS_DESKTOP),
+            PathBuf::from(crowbar_protocol::settings::SettingsApp::LeverSettings.desktop_path()),
             args,
             compositor,
             tx,

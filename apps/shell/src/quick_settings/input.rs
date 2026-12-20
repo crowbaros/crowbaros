@@ -4,7 +4,7 @@ use crate::{
     compositor::CompositorClient,
     events::Event,
     launcher_client::LauncherClient,
-    model::{Model, Popover, activate_app},
+    model::{Model, Popover},
     quick_status::{
         AudioQuickState, BluetoothQuickState, BrightnessState, DISPLAY_SCALE_MAX_120, DISPLAY_SCALE_MIN_120,
         DisplayScaleQuickState, OsdKind, QuickStatus, TransferQuickState, WifiQuickState, step_display_scale_120,
@@ -350,8 +350,12 @@ impl QuickSettingsPopover {
             Control::Bluetooth => self.change(Change::Bluetooth(!status.bluetooth.powered), cx),
             Control::Transfer => self.change(Change::Transfer(!status.transfer.discoverable), cx),
             Control::Settings => {
+                let (launcher, compositor, tx) = {
+                    let m = model.read(cx);
+                    (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
+                };
                 self.close(window, cx);
-                activate_app(&model, "com.crowbaros.StudioSettings.desktop", cx);
+                launcher.launch_studio_settings(None, compositor, tx);
             }
             Control::Lock => {
                 let compositor = model.read(cx).compositor.clone();

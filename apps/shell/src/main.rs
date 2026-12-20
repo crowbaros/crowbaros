@@ -90,7 +90,15 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::BackgroundSwitcher => appearance::switcher::open_backgrounds(model.clone(), cx),
             Event::AppearanceSettings => {
                 close_active_popover(model, cx);
-                model::launch_app(model, "com.crowbaros.StudioSettings.desktop", cx);
+                let (launcher, compositor, tx) = {
+                    let m = model.read(cx);
+                    (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
+                };
+                launcher.launch_studio_settings(
+                    Some(crowbar_protocol::settings::StudioSettingsPage::Appearance),
+                    compositor,
+                    tx,
+                );
             }
             Event::ResetAppearance => {
                 close_active_popover(model, cx);

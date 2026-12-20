@@ -20,6 +20,7 @@ pub(super) enum ItemKind {
     App(Box<AppEntry>),
     Project { id: String, primary: String, icon: Icon },
     Screenshot,
+    Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     WaitingThread(String),
 }
 
@@ -28,6 +29,7 @@ impl ItemKind {
         match self {
             Self::App(_) => Domain::App,
             Self::Screenshot => Domain::Command,
+            Self::Setting(_) => Domain::Setting,
             Self::Project { .. } | Self::WaitingThread(_) => Domain::Agent,
         }
     }
@@ -36,6 +38,7 @@ impl ItemKind {
         match self {
             Self::App(_) => "App",
             Self::Screenshot => "Command",
+            Self::Setting(_) => "Setting",
             Self::Project { .. } => "Project",
             Self::WaitingThread(_) => "Waiting",
         }
@@ -45,6 +48,7 @@ impl ItemKind {
         match self {
             Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
             Self::Screenshot => Icon::Display,
+            Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Project { icon, .. } => *icon,
             Self::WaitingThread(_) => Icon::PanelRight,
         }
@@ -112,7 +116,7 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
-const PROVIDERS: &[Provider] = &[projects, commands, waiting];
+const PROVIDERS: &[Provider] = &[projects, commands, settings, waiting];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     let mut items: Vec<_> = apps.into_iter().map(LauncherItem::desktop).collect();
@@ -148,6 +152,18 @@ fn commands(_: &Model, items: &mut Vec<LauncherItem>) {
         "print screen capture annotate redact snip",
         ItemKind::Screenshot,
     ));
+}
+
+fn settings(_: &Model, items: &mut Vec<LauncherItem>) {
+    items.extend(super::settings::pages().iter().map(|entry| {
+        LauncherItem::new(
+            entry.uri.to_owned(),
+            entry.title.to_owned(),
+            entry.subtitle(),
+            &entry.aliases_text(),
+            ItemKind::Setting(entry),
+        )
+    }));
 }
 
 fn waiting(model: &Model, items: &mut Vec<LauncherItem>) {

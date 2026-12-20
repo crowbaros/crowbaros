@@ -102,7 +102,7 @@ fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpu
     use gpui::{MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, VisualTestContext, point, px};
 
     let apps = (0..9)
-        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Item {i}")))
         .collect();
     let model = test_model(apps, cx);
     cx.update(|cx| toggle(model.clone(), cx));
@@ -110,7 +110,7 @@ fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpu
     let mut window = VisualTestContext::from_window(*handle, cx);
     window.simulate_resize(gpui::size(px(800.), px(600.)));
     window.run_until_parked();
-    window.simulate_input("App");
+    window.simulate_input("Item");
     window.run_until_parked();
     let position = point(px(400.), px(130.));
     window.simulate_mouse_move(position, None, Default::default());
@@ -149,7 +149,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
 
     let apps = (0..14)
-        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Item {i}")))
         .collect();
     let model = test_model(apps, cx);
     cx.update(|cx| toggle(model.clone(), cx));
@@ -157,7 +157,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     let mut window = VisualTestContext::from_window(*handle, cx);
     window.simulate_resize(gpui::size(px(800.), px(600.)));
     window.run_until_parked();
-    window.simulate_input("App");
+    window.simulate_input("Item");
     window.run_until_parked();
     let position = window.update(|w, _| point(w.viewport_size().width / 2., px(130.)));
     window.simulate_mouse_move(position, None, Default::default());
@@ -189,7 +189,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     cx.update(|cx| {
         handle
             .update(cx, |view, _, cx| {
-                view.input.update(cx, |input, cx| input.set_text("App 1", cx));
+                view.input.update(cx, |input, cx| input.set_text("Item 1", cx));
             })
             .unwrap();
     });
@@ -266,7 +266,7 @@ fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui:
                     view.query.clone(),
                     view.input.read(cx).text().to_string(),
                     view.selected,
-                    view.items.len(),
+                    view.items.iter().filter(|item| item.app().is_some()).count(),
                 )
             })
             .unwrap()
@@ -275,7 +275,7 @@ fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui:
     assert_eq!(query, "");
     assert_eq!(input_text, "");
     assert_eq!(selected, 0);
-    assert_eq!(app_count, 4);
+    assert_eq!(app_count, 3);
 }
 
 #[gpui::test]
@@ -401,15 +401,15 @@ fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppCo
     win.simulate_keystrokes("pagedown");
     assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 8);
     win.simulate_keystrokes("pagedown");
-    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 11);
+    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 13);
     win.simulate_resize(gpui::size(gpui::px(384.), gpui::px(244.)));
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    let selected = tree.find(gpui::Role::ListBoxOption, "App 11").unwrap();
+    let selected = tree.find(gpui::Role::ListBoxOption, "Default Apps").unwrap();
     assert_eq!(selected.selected, Some(true));
     assert!(!selected.hidden && selected.bounds.is_some());
     win.simulate_keystrokes("pageup");
-    assert!(handle.read_with(cx, |v, _| v.selected < 11 && v.selected > 6).unwrap());
+    assert!(handle.read_with(cx, |v, _| v.selected < 13 && v.selected > 6).unwrap());
 }
 
 fn control_center(win: &mut gpui::VisualTestContext, role: gpui::Role, label: &str) -> gpui::Point<gpui::Pixels> {
@@ -874,4 +874,68 @@ fn a_late_home_update_selects_the_best_result_until_the_person_moves(cx: &mut gp
     win.simulate_input("App");
     win.simulate_keystrokes("ctrl-a backspace");
     assert_eq!(select("2.desktop", cx), "2.desktop");
+}
+
+#[gpui::test]
+fn settings_deep_link_launches_canonical_uri_even_when_settings_window_is_already_open(cx: &mut gpui::TestAppContext) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let sock_dir = std::path::PathBuf::from("/tmp").join(format!("cb-shell-settings-dl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sock_dir);
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    let sock = sock_dir.join("launcher.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+
+    let (req_tx, req_rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let _ = req_tx.send(req);
+        let _ = (&stream).write_all(b"{\"ok\":true}\n");
+    });
+
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.launcher_client = LauncherClient::with_socket(sock.clone());
+        m.snapshot.clients.push(crate::compositor::Client {
+            address: "0x77".into(),
+            class: "com.crowbaros.StudioSettings".into(),
+            title: "Studio Settings".into(),
+            workspace: crate::compositor::Workspace { id: 1 },
+            ..Default::default()
+        });
+    });
+
+    win.simulate_input("refresh rate");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    let displays = tree.find(gpui::Role::ListBoxOption, "Displays").unwrap();
+    assert_eq!(displays.selected, Some(true));
+    handle
+        .read_with(cx, |view, _| {
+            let item = view.selected_item().unwrap();
+            assert_eq!(item.title, "Displays");
+            assert!(item.subtitle.starts_with("Studio Settings › Displays · "));
+            assert_eq!(item.kind.label(), "Setting");
+        })
+        .unwrap();
+
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+
+    let received = req_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    assert_eq!(received["op"], "launch");
+    assert_eq!(received["desktop"], crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP);
+    assert_eq!(
+        received["args"],
+        serde_json::json!(["crowbar-studio-settings://displays"])
+    );
+
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&sock_dir);
 }
