@@ -815,6 +815,17 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_and_an_explicit_scale_reshape_the_desktop_only_once() {
+        let mut state = desk_with_two_displays();
+        let side = state.outputs()[1].number;
+        state.set_output_position(side, (2200, 1440));
+        let request = r#"{"op":"configure_output","name":"DP-1","width":1920,"height":1080,"scale":180}"#;
+        assert_eq!(state.control_request(0, request), ok_reply());
+        assert_eq!(state.outputs()[0].logical_size(), (1280, 720));
+        assert_eq!(state.outputs()[1].position, (2200, 1440));
+    }
+
+    #[test]
     fn only_the_deadline_fulcrum_issued_can_finish_its_trial() {
         let mut state = desk_with_two_displays();
         let number = state.outputs()[0].number;
@@ -909,8 +920,7 @@ mod tests {
             crate::state::Drawn::Nothing
         }
 
-        fn set_mode(&mut self, state: &mut State, output: u64, mode: (i32, i32, i32)) -> Result<(), String> {
-            state.set_output_mode(output, mode);
+        fn set_mode(&mut self, _: &mut State, _: u64, _: (i32, i32, i32)) -> Result<(), String> {
             Ok(())
         }
 

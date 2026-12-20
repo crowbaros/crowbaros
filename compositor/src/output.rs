@@ -190,21 +190,22 @@ impl State {
 
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
-    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
-        let automatic = self
-            .outputs
-            .iter()
-            .find(|output| output.number == number && !output.scale_explicit)
-            .map(|output| crate::default_scale::default_scale_120((mode.0, mode.1), output.physical_mm));
-        if let Some(scale) = automatic {
+    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32), requested_scale: Option<u32>) {
+        let scale = requested_scale.or_else(|| {
+            self.outputs
+                .iter()
+                .find(|output| output.number == number && !output.scale_explicit)
+                .map(|output| crate::default_scale::default_scale_120((mode.0, mode.1), output.physical_mm))
+        });
+        if let Some(scale) = scale {
             self.load_cursors_for_scale(scale);
         }
         self.reset_output_pacing(number);
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;
-            if let Some(scale) = automatic {
-                output.set_scale(scale, false);
+            if let Some(scale) = scale {
+                output.set_scale(scale, requested_scale.is_some());
             }
         });
         self.finish_output_trial(number, true);

@@ -56,9 +56,8 @@ impl State {
         if let Some(mode) = wanted.mode
             && mode != output.mode()
         {
-            self.switch_output_mode(number, mode)?;
-        }
-        if let Some(scale) = wanted.scale_120 {
+            self.switch_output_mode(number, mode, wanted.scale_120)?;
+        } else if let Some(scale) = wanted.scale_120 {
             self.set_output_scale(number, scale)?;
         }
         if let Some(position) = wanted.position {
@@ -89,7 +88,7 @@ impl State {
         let previous = output.mode();
         let positions = self.outputs.iter().map(|o| (o.number, o.position)).collect();
         self.flush_pending_layout_persist();
-        self.switch_output_mode(number, mode)?;
+        self.switch_output_mode(number, mode, None)?;
         let deadline_ns = monotonic_ns().saturating_add(duration.as_nanos() as u64);
         let timer = self.set_timer(Instant::now() + duration, TimerKey::OutputTrial(number));
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
@@ -178,7 +177,7 @@ impl State {
         };
         let previous = trial.previous;
         let timer = trial.timer;
-        if let Err(error) = self.switch_output_mode(number, previous) {
+        if let Err(error) = self.switch_output_mode(number, previous, None) {
             self.cancel_timer(timer);
             let retry = self.set_timer(Instant::now() + Duration::from_secs(1), TimerKey::OutputTrial(number));
             if let Some(trial) = self
@@ -197,7 +196,7 @@ impl State {
         Ok(())
     }
 
-    fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) -> Result<(), String> {
+    fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32), scale: Option<u32>) -> Result<(), String> {
         let Some(mut backend) = self.backend.take() else {
             return Err("no backend to show the mode".into());
         };
@@ -205,7 +204,9 @@ impl State {
         if self.backend.is_none() {
             self.backend = Some(backend);
         }
-        result
+        result?;
+        self.set_output_mode(number, mode, scale);
+        Ok(())
     }
 
     pub(crate) fn recover_failed_modeset(
@@ -231,7 +232,7 @@ impl State {
             return;
         }
         for &fallback in fallbacks {
-            match self.switch_output_mode(number, fallback) {
+            match self.switch_output_mode(number, fallback, None) {
                 Ok(()) => break,
                 Err(error) => crate::log::warning!("could not light a fallback mode: {error}"),
             }

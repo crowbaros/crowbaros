@@ -514,7 +514,7 @@ mod tests {
         state.frame_shown_at(output, shown_now_flip(2), true);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
-        state.set_output_mode(output, (1280, 720, 12_000));
+        state.set_output_mode(output, (1280, 720, 12_000), None);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
     }
 
@@ -551,7 +551,7 @@ mod tests {
         state.run_due_draws();
         assert_eq!(state.outputs()[0].flipping, Some(1));
 
-        state.set_output_mode(output, (1280, 720, 12_000));
+        state.set_output_mode(output, (1280, 720, 12_000), None);
         state.frame_shown_at(output, shown_now_flip(1), true);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
         state.run_due_draws();

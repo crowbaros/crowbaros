@@ -80,14 +80,13 @@ impl Vblank {
 }
 
 impl Backend for Vblank {
-    fn set_mode(&mut self, state: &mut State, output: u64, mode: (i32, i32, i32)) -> Result<(), String> {
+    fn set_mode(&mut self, _: &mut State, _: u64, mode: (i32, i32, i32)) -> Result<(), String> {
         let period_ns = output_period_ns(mode.2);
         let arm_ns = monotonic_ns();
         arm_periodic(&self.timer, arm_ns, period_ns).map_err(|err| err.to_string())?;
         self.arm_ns = arm_ns;
         self.period_ns = period_ns;
         self.ticks = 0;
-        state.set_output_mode(output, mode);
         Ok(())
     }
 

@@ -788,7 +788,6 @@ impl Backend for Tty {
             monitor.name,
             wanted.2
         );
-        state.set_output_mode(output, wanted);
         Ok(())
     }
 
