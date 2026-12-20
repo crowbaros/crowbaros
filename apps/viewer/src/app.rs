@@ -1388,7 +1388,9 @@ impl Viewer {
             return;
         }
         let loaded = loaded.clone();
-        let frame = self.playback.map_or(0, animation::Playback::frame);
+        let target = self
+            .playback
+            .map_or(animation::Target::Index(0), animation::Playback::target);
         let revision = self.playback.map(animation::Playback::frame_revision);
         let turns = self.view.quarter_turns;
         let generation = self.generation;
@@ -1396,7 +1398,8 @@ impl Viewer {
         let cancelled = work.token();
         self.frame_job = Some(FrameJob { work, rotating });
         let task = cx.background_executor().spawn(async move {
-            let loaded = loaded.at_frame(frame, cancelled.clone())?;
+            let loaded = loaded.at_frame(target, cancelled.clone())?;
+            let frame = loaded.animation.as_ref().map_or(0, |animation| animation.index);
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Animation reading was cancelled.".to_owned());
             }
@@ -1411,7 +1414,7 @@ impl Viewer {
                 }
                 let Some(job) = s.frame_job.take() else { return };
                 if job.work.cancelled() {
-                    if job.rotating || s.playback.is_some_and(|p| p.frame() != p.displayed()) {
+                    if job.rotating || s.playback.is_some_and(animation::Playback::pending) {
                         s.present_frame(job.rotating, cx);
                     } else {
                         s.schedule_frame(cx);
@@ -1428,11 +1431,16 @@ impl Viewer {
                 }
                 match result {
                     Ok((loaded, raster)) => {
+                        if let (Some(playback), Some(animation)) = (&mut s.playback, &loaded.animation) {
+                            let stepped = matches!(playback.target(), animation::Target::Step(_));
+                            playback.show(animation);
+                            if stepped {
+                                let status = playback.position(playback.displayed());
+                                s.flash(format!("Frame {status}"), cx);
+                            }
+                        }
                         if let Some(Document::Image(current, _)) = &mut s.document {
                             *current = loaded;
-                        }
-                        if let Some(playback) = &mut s.playback {
-                            playback.presented();
                         }
                         if let Some(old) = s.raster.replace(raster) {
                             s.retire_image(old.image);
@@ -1673,7 +1681,7 @@ impl Viewer {
             if playback.playing() {
                 "Playing".to_owned()
             } else {
-                format!("Paused · frame {} / {}", playback.frame() + 1, playback.count())
+                format!("Paused · frame {}", playback.position(playback.frame()))
             },
             cx,
         );
@@ -1695,7 +1703,9 @@ impl Viewer {
         };
         playback.step(forward);
         let playback = *playback;
-        self.flash(format!("Frame {} / {}", playback.frame() + 1, playback.count()), cx);
+        if let animation::Target::Index(index) = playback.target() {
+            self.flash(format!("Frame {}", playback.position(index)), cx);
+        }
         self.present_frame(false, cx);
         cx.notify();
     }

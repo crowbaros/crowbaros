@@ -25,17 +25,26 @@ fn delay(centiseconds: u16) -> Duration {
     frame_delay((u32::from(centiseconds) * 10, 1))
 }
 
-pub(super) fn inspect(input: &Input) -> Result<Summary, String> {
-    let mut frames = reader(input.clone(), true)?;
-    let repeats = match frames.repeat() {
-        Repeat::Finite(n) => Some(u32::from(n)),
-        Repeat::Infinite => None,
-    };
-    let mut summary = Summary::new((u32::from(frames.width()), u32::from(frames.height())), repeats);
-    while let Some(frame) = frames.next_frame_info().map_err(decode_error)? {
-        summary.add(delay(frame.delay))?;
+pub(super) struct Headers(Decoder<Input>);
+
+impl Headers {
+    pub(super) fn open(input: &Input) -> Result<(Summary, Self), String> {
+        let frames = reader(input.clone(), true)?;
+        let repeats = match frames.repeat() {
+            Repeat::Finite(n) => Some(u32::from(n)),
+            Repeat::Infinite => None,
+        };
+        let dimensions = (u32::from(frames.width()), u32::from(frames.height()));
+        Ok((Summary::new(dimensions, repeats), Self(frames)))
     }
-    Ok(summary)
+
+    pub(super) fn next_delay(&mut self) -> Result<Option<Duration>, String> {
+        Ok(self
+            .0
+            .next_frame_info()
+            .map_err(decode_error)?
+            .map(|frame| delay(frame.delay)))
+    }
 }
 
 impl Gif {

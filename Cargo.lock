@@ -2006,7 +2006,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
- "image-webp",
  "kamadak-exif",
  "libc",
  "libloading",

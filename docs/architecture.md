@@ -892,6 +892,12 @@ writing a full-resolution copy or reducing the pixels for Quote. A single
 stream has 512 MiB for the encoded rows. Larger crops use successive
 streams. Rotated or spliced regions can request strips separately.
 
+GIF and animated WebP have separate cursors for frame headers and pixels.
+Opening reads up to 2,048 frame headers for files up to 256 KiB and two
+for larger files. Playback reads ahead by one frame. A backward step
+from the start finds the end on demand. Header reads and frame decoding
+share the operation's cancellation flag, file checks and time limit.
+
 PDF workers read a copy-on-write snapshot when available, a private
 copy for files up to 8 MiB otherwise, or a pinned descriptor with a
 version check around each read. Poppler uses `pdftoppm` for ordinary

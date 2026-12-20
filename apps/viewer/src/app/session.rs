@@ -62,7 +62,7 @@ impl Loaded {
             let playback = loaded
                 .animation
                 .as_ref()
-                .map(|a| animation::Playback::new(a.summary.count, motion(), a.summary.repeats));
+                .map(|a| animation::Playback::start(a.summary, motion()));
             let raster = Raster::photo(&loaded, 0, turns);
             (
                 Document::Image(loaded, opened),

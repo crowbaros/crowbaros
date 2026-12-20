@@ -45,8 +45,9 @@ or **High contrast** is on in Studio Settings. Then they open paused on the
 first frame. Reduced motion starts on. `Space` plays or pauses.
 An animation with a fixed number of plays stops on its last frame.
 Press `Space` to replay it. `.` and `,` pause and step one frame forward
-or back, wrapping at either end. The
-footer shows the frame, and the frame stays as you rotate, copy or pin it.
+or back, wrapping at either end. The footer shows the current frame.
+For long animations, an ellipsis stands in for the total until Viewer
+reaches the end. The frame stays as you rotate, copy or pin it.
 Markup and area selection pause the animation on the frame in view.
 Scroll vertically or pinch to zoom a picture around the pointer.
 Drag to pan. On a PDF, Ctrl+wheel and a pinch zoom around the
@@ -395,8 +396,10 @@ and libvips. The libvips worker uses one thread, up to 1 GiB of address
 space, 15 CPU seconds and 20 seconds elapsed per operation. A decoder
 that cannot meet its limits reports an error.
 
-GIF and animated WebP play from a stream. The recent frame history
-holds at most eight frames and 8 MiB. Stepping back beyond that history
+GIF and animated WebP play from a stream. Viewer reads a limited number
+of frame headers at open and continues counting as you play or step.
+File information shows the count and duration once both are known.
+The recent frame history holds at most eight frames and 8 MiB. Stepping back beyond that history
 can require decoding again from the start. Delays under 20 ms play at
 100 ms. SVG drawings use a bounded document after skipping comments,
 with up to 4 MiB of content, 20,000 nodes, 200,000 path segments and

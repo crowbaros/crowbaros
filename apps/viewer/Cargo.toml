@@ -21,7 +21,6 @@ gif = { version = "0.14", default-features = false, features = ["std"] }
 sha2 = { workspace = true }
 zbus = { workspace = true, features = ["blocking-api"] }
 image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
-image-webp = "=0.2.5"
 png.workspace = true
 xml = { package = "xml-rs", version = "0.8.29" }
 rustix = { workspace = true, features = ["fs"] }

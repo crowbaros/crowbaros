@@ -74,7 +74,7 @@ fn solid_lossless(width: u32, height: u32, [r, g, b, a]: [u8; 4]) -> Vec<u8> {
     encoded
 }
 
-fn animated_webp((width, height): (u32, u32), patches: &[(PixelRect, [u8; 4], u8)]) -> Vec<u8> {
+pub(super) fn animated_webp((width, height): (u32, u32), patches: &[(PixelRect, [u8; 4], u8)]) -> Vec<u8> {
     let mut bytes = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0".to_vec();
     for side in [width, height] {
         bytes.extend_from_slice(&(side - 1).to_le_bytes()[..3]);
@@ -199,11 +199,15 @@ proptest! {
             color, flags,
         )).collect::<Vec<_>>();
         let bytes = animated_webp((4, 2), &patches);
+        use image::AnimationDecoder;
+        let reference = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes)).unwrap()
+            .into_frames().collect_frames().unwrap();
         let (animation, _) = from_bytes(&bytes, Kind::WebP, limits()).unwrap().unwrap();
-        for index in 0..frames.len() {
-            let (frame, expected) = animation.frame(index, Arc::default()).unwrap();
+        for (index, expected) in reference.iter().enumerate() {
+            let (frame, pixels) = animation.frame(index, Arc::default()).unwrap();
+            prop_assert_eq!(&pixels, expected.buffer().as_raw());
             let crop = frame.region(region, (4, 2), Arc::default()).unwrap();
-            prop_assert_eq!(crop.into_raw(), expected);
+            prop_assert_eq!(&crop, expected.buffer());
         }
     }
 

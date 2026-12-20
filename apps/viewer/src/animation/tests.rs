@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod lazy;
 mod regions;
 
 use super::*;
@@ -78,27 +79,31 @@ fn long_animations_keep_their_full_frame_count_and_duration() {
 }
 
 #[test]
-fn an_animation_can_start_after_a_large_skippable_chunk() {
-    use std::io::{Seek, SeekFrom};
+fn the_first_frames_open_before_unreadable_animation_tails() {
+    let mut gif = gif(&[([255, 0, 0, 255], 50), ([0, 0, 255, 255], 50)].repeat(1200), 1, 1);
+    gif.pop();
+    gif.extend_from_slice(b"\x2c\0");
     let pair = include_bytes!("../testdata/two-frames.webp");
-    let start = pair.windows(4).position(|chunk| chunk == b"ANIM").unwrap();
-    let padding = 65u32 << 20;
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(&pair[..4]).unwrap();
-    file.write_all(&(padding + u32::try_from(pair.len()).unwrap()).to_le_bytes())
-        .unwrap();
-    file.write_all(&pair[8..start]).unwrap();
-    file.write_all(b"JUNK").unwrap();
-    file.write_all(&padding.to_le_bytes()).unwrap();
-    file.seek(SeekFrom::Current(i64::from(padding))).unwrap();
-    file.write_all(&pair[start..]).unwrap();
-    let image = crate::image_document::load_image(file.path()).unwrap();
-    assert!(image.animation.is_some());
-    assert!(image.rgba[0] > 200);
-    assert!(image.metadata.contains(&(
-        "File size".into(),
-        format!("{} bytes", file.as_file().metadata().unwrap().len())
-    )));
+    let start = pair.windows(4).position(|chunk| chunk == b"ANMF").unwrap();
+    let mut webp = pair[..start].to_vec();
+    webp.extend_from_slice(&pair[start..].repeat(1200));
+    webp.extend_from_slice(b"ANMF\0\0\0\0");
+    let size = u32::try_from(webp.len() - 8).unwrap();
+    webp[4..8].copy_from_slice(&size.to_le_bytes());
+    for (kind, bytes) in [(Kind::Gif, gif), (Kind::WebP, webp)] {
+        let (animation, first) = from_bytes(&bytes, kind, limits()).unwrap().unwrap();
+        assert!(first[0] > 200);
+        let (_, second) = animation.frame(1, Arc::default()).unwrap();
+        assert!(second[2] > 200);
+        let (last, pixels) = animation.frame(2399, Arc::default()).unwrap();
+        assert!(pixels[2] > 200);
+        let mut playback = Playback::start(last.summary, true);
+        playback.show(&last);
+        assert!(playback.tick(playback.serial()));
+        assert!(last.frame(playback.target(), Arc::default()).is_err());
+        assert!(animation.frame(2400, Arc::default()).is_err());
+        assert_eq!(animation.frame(0, Arc::default()).unwrap().1, first);
+    }
 }
 
 #[test]
@@ -368,7 +373,7 @@ proptest! {
                     }
                 }
             }
-            prop_assert!(playback.frame() < playback.count());
+            prop_assert!(playback.frame() < playback.count);
             if step == 1 || step == 2 {
                 prop_assert!(!playback.playing(), "stepping pauses");
             }

@@ -286,23 +286,41 @@ impl LoadedImage {
         }
     }
 
-    pub(crate) fn at_frame(self: Arc<Self>, index: usize, cancelled: Arc<AtomicBool>) -> Result<Arc<Self>, String> {
+    pub(crate) fn at_frame(
+        self: Arc<Self>,
+        target: impl Into<crate::animation::Target>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Arc<Self>, String> {
         let Some(animation) = &self.animation else {
             return Ok(self);
         };
-        if animation.index == index {
+        let target = target.into();
+        if target == crate::animation::Target::Index(animation.index) {
             return Ok(self);
         }
-        let (animation, rgba) = animation.frame(index, cancelled)?;
+        let complete = animation.summary.complete;
+        let (animation, rgba) = animation.frame(target, cancelled)?;
+        let mut metadata = self.metadata.clone();
+        if !complete {
+            animation_metadata(&animation, &mut metadata);
+        }
         Ok(Arc::new(Self {
             original: crate::large_image::Original::animation(&animation),
             native_format: self.native_format,
             width: self.width,
             height: self.height,
-            metadata: self.metadata.clone(),
+            metadata,
             rgba,
             animation: Some(animation),
         }))
+    }
+}
+
+fn animation_metadata(animation: &crate::animation::Animation, metadata: &mut Vec<(String, String)>) {
+    let summary = animation.summary;
+    if summary.complete {
+        metadata.push(("Frames".into(), summary.count.to_string()));
+        metadata.push(("Duration".into(), format!("{:.2} s", summary.duration.as_secs_f64())));
     }
 }
 
@@ -333,7 +351,7 @@ fn load_animation(
     if summary.dimensions != dimensions {
         return Err("The image changed while opening.".into());
     }
-    let metadata = vec![
+    let mut metadata = vec![
         ("Dimensions".into(), format!("{} × {}", dimensions.0, dimensions.1)),
         (
             "Format".into(),
@@ -344,10 +362,9 @@ fn load_animation(
             }
             .into(),
         ),
-        ("Frames".into(), summary.count.to_string()),
-        ("Duration".into(), format!("{:.2} s", summary.duration.as_secs_f64())),
         ("File size".into(), format!("{file_bytes} bytes")),
     ];
+    animation_metadata(&animation, &mut metadata);
     Ok(Some(LoadedImage {
         original: crate::large_image::Original::animation(&animation),
         native_format: Some(format),
