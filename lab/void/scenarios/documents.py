@@ -440,6 +440,10 @@ def gold_band(body):
     return (64 + match.start() // 3, len(match.group()) // 3)
 
 
+def landscape_preview(pixels):
+    return pixels.count(bytes((221, 163, 74))) > 300 and pixels.count(bytes((74, 163, 221))) > 1500
+
+
 def viewer_quiet(session, directory):
     person, _ = session.person()
     path = directory + '/landscape.png'
@@ -501,7 +505,8 @@ Path({path!r}).write_bytes(bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', he
         session.wait('Viewer opens the picture in Theme Studio',
                      lambda: (active := session.snapshot()['active']).get('class') == 'com.crowbaros.ThemeStudio'
                      and active.get('title') == 'Untitled — Theme Studio')
-        session.capture('viewer-' + theme + '-quiet-10-design')
+        session.wait('The new theme includes the striped wallpaper', lambda: landscape_preview(
+            session.region('viewer-' + theme + '-quiet-10-design', 295, 472, 310, 150)))
         session.key('ctrl', 'q')
         session.tap('tab')
         session.tap('ret')

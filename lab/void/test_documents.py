@@ -150,6 +150,13 @@ class DocumentChecks(unittest.TestCase):
         quiet.assert_called_once_with(self.session, '/tmp/with space')
         return checks
 
+    def test_the_theme_preview_needs_both_bands_of_the_wallpaper(self):
+        stripe = bytes((221, 163, 74)) * 416
+        sky = bytes((74, 163, 221)) * 2274
+        self.assertTrue(documents.landscape_preview(stripe + sky))
+        for incomplete in (b'', stripe, sky, stripe + sky[:30], stripe[:30] + sky):
+            self.assertFalse(documents.landscape_preview(incomplete))
+
     def test_stripe_measurement_is_pixel_aligned_and_ignores_isolated_gold(self):
         gold = bytes((221, 163, 74))
         for padding in (0, 1, 31, 455):
