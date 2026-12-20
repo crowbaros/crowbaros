@@ -45,11 +45,11 @@ pub(crate) fn exchange(
             )
         });
         let deadline = Instant::now() + Duration::from_secs(8);
-        while !client.is_finished() {
+        while !client.is_finished() && Instant::now() < deadline {
             win.run_until_parked();
-            assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(2));
         }
+        assert!(client.is_finished(), "The Viewer jump client did not receive a reply.");
         win.run_until_parked();
         client.join().unwrap()
     })
