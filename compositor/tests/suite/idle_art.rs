@@ -650,3 +650,49 @@ fn a_screenshot_stops_the_visit_and_closing_the_picker_allows_another() {
     shell.roundtrip().unwrap();
     let (_permission, _player) = shown(&compositor, &listener);
 }
+
+#[test]
+#[ignore = "requires the launcher's nested_idle_visit with a private Void pair"]
+fn private_fjord_playback() {
+    use crowbar_compositor::backend::vblank::Vblank;
+
+    let trial = std::path::PathBuf::from(std::env::var_os("CROWBAR_IDLE_TRIAL").unwrap());
+    let (rate, count) = match std::env::var("CROWBAR_IDLE_OUTPUTS").as_deref() {
+        Ok("60") => (60_000, 1),
+        Ok("120") => (120_000, 1),
+        Ok("60+60") => (60_000, 2),
+        _ => panic!("set CROWBAR_IDLE_OUTPUTS to 60, 120 or 60+60"),
+    };
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        for index in 0..count {
+            state.add_output(&format!("PANEL-{index}"), (640, 360), rate);
+        }
+        Vblank::init(state, rate, Duration::ZERO).unwrap();
+    });
+    let (_app, _) = desktop(&compositor);
+    let screens = || (0..count).map(|index| compositor.screen(index)).collect::<Vec<_>>();
+    let before = screens();
+    let (initial, _) = compositor.wait_until_still();
+    let socket = trial.join("idle");
+    assert!(socket.exists(), "start the launcher test first");
+    compositor.with(move |state| state.offer_idle_art(socket, Duration::from_secs(1)));
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while compositor.drawing().0 < initial + 8 * count as u64 {
+        assert!(Instant::now() < deadline, "no continuing pictures from the player");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let first = screens();
+    let start = Instant::now();
+    let (draws, _) = compositor.drawing();
+    std::thread::sleep(Duration::from_secs(5));
+    let elapsed = start.elapsed().as_secs_f64();
+    let frames = compositor.drawing().0 - draws;
+    eprintln!("{count} outputs at {rate} mHz: {frames} draws in {elapsed:.3} s");
+    let later = screens();
+    for i in 0..count {
+        assert_ne!(first[i], before[i]);
+        assert_ne!(later[i], first[i]);
+    }
+    compositor.chord(&[1]);
+    assert_eq!(screens(), before);
+}

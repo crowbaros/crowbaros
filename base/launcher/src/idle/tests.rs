@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crowbar_actions::idle_art::PLAYER;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use sha2::{Digest, Sha256};
 use std::{
@@ -148,7 +149,7 @@ fn person(dir: &Path) -> sys::Account {
 fn desktop_v1_has_only_the_private_display_and_no_desktop_audio_or_bus_routes() {
     let home = tempfile::tempdir().unwrap();
     let root = Path::new(EDITION);
-    let mut command = player(&person(home.path()), root);
+    let mut command = player(&person(home.path()));
     let (_host, display) = UnixStream::pair().unwrap();
     sys::idle_display(&mut command, display.into()).unwrap();
     assert_eq!(command.get_program(), root.join(PLAYER));
@@ -224,7 +225,11 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 play(&permission, display, &paths, edition.path(), sys::uid(), || {
-                    player(&person(home.path()), edition.path())
+                    desktop_player(
+                        Command::new(edition.path().join(PLAYER)),
+                        &person(home.path()),
+                        edition.path(),
+                    )
                 })
                 .unwrap();
             });
@@ -385,9 +390,8 @@ fn cancelled_before_launch_never_spawns() {
 #[test]
 #[ignore = "peer for the private nested compositor with a local Murmuration pair"]
 fn nested_idle_visit() {
-    let Some(directory) = std::env::var_os("CROWBAR_IDLE_TRIAL") else {
-        return;
-    };
+    let directory =
+        std::env::var_os("CROWBAR_IDLE_TRIAL").expect("set CROWBAR_IDLE_TRIAL to a private trial directory");
     let root = Path::new(&directory);
     let edition = root.join("edition");
     assert!(root.is_absolute());
@@ -395,7 +399,8 @@ fn nested_idle_visit() {
     let (permission, _) = listener.accept().unwrap();
     let display = invitation(&permission, sys::uid()).unwrap();
     let paths = IdleArtPaths::in_home(root);
-    let mut command = player(&person(root), &edition);
+    assert!(preferences(&paths).is_some());
+    let mut command = desktop_player(Command::new(edition.join(PLAYER)), &person(root), &edition);
     command
         .arg("--stats")
         .stderr(fs::File::create(root.join("player.log")).unwrap());

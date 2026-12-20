@@ -6,10 +6,12 @@ mod edition;
 use crate::error::ActionError;
 use crate::settings_store::{self, StoreSpec};
 pub use edition::{EDITION, PACK, PLAYER, installed, verify_pair};
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const PLAYER_PATH: &str = "/usr/local/lib/murmuration/fjord";
 pub const IDLE_ART_FILE_NAME: &str = "idle.json";
 pub const IDLE_ART_SCHEMA_VERSION: u32 = 1;
 
@@ -327,6 +329,46 @@ mod tests {
         assert_eq!(get(&paths).unwrap(), second);
         disable(&paths).unwrap();
         assert!(!get(&paths).unwrap().enabled);
+    }
+
+    #[test]
+    fn independent_writers_merge_their_choices_under_the_save_lock() {
+        let root = tempdir().unwrap();
+        let paths = IdleArtPaths::in_home(root.path());
+        let edits = [
+            IdleArtSetArgs {
+                profile: Some(Profile::Eco),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                fixed: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                dim: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                gentle: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                natural: Some(true),
+                ..Default::default()
+            },
+        ];
+        let start = std::sync::Barrier::new(edits.len());
+        std::thread::scope(|scope| {
+            for edit in &edits {
+                scope.spawn(|| {
+                    start.wait();
+                    set_with(&paths, edit).unwrap();
+                });
+            }
+        });
+        let merged = load_saved(&paths).unwrap().unwrap();
+        assert_eq!(merged.profile, Profile::Eco);
+        assert!(merged.fixed && merged.dim && merged.gentle && merged.natural);
     }
 
     #[test]

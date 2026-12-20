@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{app, disconnected, sys};
-use crowbar_actions::idle_art::{self, EDITION, IdleArtPaths, IdleArtSettings, PACK, PLAYER};
+use crowbar_actions::idle_art::{self, EDITION, IdleArtPaths, IdleArtSettings, PACK};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -62,7 +62,7 @@ impl Host {
                     continue;
                 };
                 let edition = Path::new(EDITION);
-                if let Err(error) = play(&permission, display, &paths, edition, 0, || player(&person, edition)) {
+                if let Err(error) = play(&permission, display, &paths, edition, 0, || player(&person)) {
                     eprintln!("crowbar-launcher: idle playback failed: {error}");
                 }
             }
@@ -180,8 +180,11 @@ fn start(settings: &IdleArtSettings, supplies: &Path) -> String {
     )
 }
 
-fn player(person: &sys::Account, edition: &Path) -> Command {
-    let mut command = Command::new(edition.join(PLAYER));
+fn player(person: &sys::Account) -> Command {
+    desktop_player(Command::new(idle_art::PLAYER_PATH), person, Path::new(EDITION))
+}
+
+fn desktop_player(mut command: Command, person: &sys::Account, edition: &Path) -> Command {
     command
         .env_clear()
         .current_dir(&person.dir)

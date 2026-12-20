@@ -2227,7 +2227,7 @@ the programs a crate starts is
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
+  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
@@ -2239,7 +2239,7 @@ the programs a crate starts is
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
-  (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
+  (`apps/viewer`), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.

@@ -176,7 +176,7 @@ struct OutsideInterface {
 const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "fjord",
-        spelled_by: &["base/launcher"],
+        spelled_by: &["libs/crowbar-actions"],
         started_by: &["base/launcher"],
     },
     OutsideInterface {

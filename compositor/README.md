@@ -1324,6 +1324,20 @@ cargo clippy --all-targets --features nested --locked -- -D warnings
 cargo fmt --all --check
 ```
 
+To exercise a private Void pair, use a fresh private trial folder outside
+Git. Set `CROWBAR_IDLE_TRIAL` to its absolute path in two terminals. Use
+[Base's verification and installation](../base/README.md#murmuration-idle-art)
+to prepare an `edition` directory there owned by the test user. Save a
+Balanced preference with `XDG_CONFIG_HOME="$CROWBAR_IDLE_TRIAL/.config" crowbar idle-art set --profile balanced`.
+Start the launcher peer from the repository root with
+`cargo test --locked -p crowbar-launcher nested_idle_visit -- --ignored`.
+Once the trial folder contains the `idle` socket, run
+`CROWBAR_IDLE_OUTPUTS=60 cargo test --locked --test suite private_fjord_playback -- --ignored --nocapture`
+from this directory. Repeat in fresh folders with `120` and `60+60`. The
+test checks changing pictures on each simulated output and Escape dismissal.
+The draw count and the player's private `player.log` measure this setup
+only. Keep the log, the weather state and the pair private.
+
 What only the tests use of the compositor's library is behind its
 `test-support` feature. The tests turn it on through the package's
 dev-dependency on itself, and Base builds without it.

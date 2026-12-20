@@ -5608,6 +5608,7 @@ class StatedInSeveralPlaces(unittest.TestCase):
             ],
             "the idle player's edition": [
                 const(idle_edition, 'EDITION'),
+                said('libs/crowbar-actions/src/idle_art.rs', r'const PLAYER_PATH: &str = "([^"]+)/fjord";'),
                 said('base/host/image.sh', r'base/murmuration.py" "\$R([^"]+)"'),
                 said('base/boot_checks.py', r'cd (\S+/murmuration) && timeout'),
                 *(said(script, r'-f (\S+)/pair\.sha256') for script in (launcher_run, compositor_run)),
