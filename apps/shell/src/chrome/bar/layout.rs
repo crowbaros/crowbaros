@@ -78,16 +78,17 @@ impl Layout {
             (true, true) => small,
             (true, false) => normal,
         };
-        let mark = status_width(marked, 54., 72.);
-        let root = status_width(access, 30., 40.);
-        let stop = status_width(stop, 38., 50.);
-        let agent = if quotes { 50. } else { APP };
+        let mark = status_width(marked, text.grow(54.), text.grow(72.));
+        let root = status_width(access, text.grow(30.), text.grow(40.));
+        let stop = status_width(stop, text.grow(38.), text.grow(50.));
+        let agent = if quotes { text.grow(50.) } else { APP };
+        let chip = text.grow(CHIP);
         let status: f32 = [root, mark, stop]
             .into_iter()
             .filter(|w| *w > 0.)
             .map(|w| w + tools_gap)
             .sum();
-        let chips = (CHIP + 2.) * numbers as f32 - 2.
+        let chips = (chip + 2.) * numbers as f32 - 2.
             + if threads > 0 {
                 space + (THREAD + 2.) * threads as f32 - 2.
             } else {

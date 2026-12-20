@@ -149,7 +149,7 @@ impl Workspace {
             )
             .flex_none()
             .relative()
-            .w(px(CHIP))
+            .w(p.grow(CHIP))
             .h(p.grow(19.))
             .flex()
             .items_center()

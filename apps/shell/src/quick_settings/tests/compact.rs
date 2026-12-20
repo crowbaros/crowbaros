@@ -116,6 +116,73 @@ fn the_heading_has_room_for_its_name_in_the_desktop_font() {
     }
 }
 
+#[test]
+fn the_panel_and_its_controls_grow_to_hold_their_text_below_the_bar_at_every_size() {
+    use crate::ui::{bar_strip, text_sizes};
+    use gpui::Font;
+
+    let mut cx = desktop();
+    let (model, mut win) = open(devices(), &mut cx);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(800., 640.), (400., 300.), (213., 133.)] {
+        let (mut switches, mut steps, mut panels) = (Vec::new(), Vec::new(), Vec::new());
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut win);
+            let text = p.text_size();
+            resize(&mut win, width, height);
+            let report = crowbar_ui::assert_window_tree(&mut win);
+            text_sizes::assert_apart(
+                &mut win,
+                &report,
+                &[Role::Button, Role::Switch, Role::Slider, Role::Heading],
+            );
+            let frame = win.debug_bounds("Quick Settings panel").unwrap();
+            assert!(
+                frame.top() >= px(bar_strip(text))
+                    && frame.bottom() <= px(height)
+                    && frame.left() >= px(0.)
+                    && frame.right() <= px(width),
+                "{pixels} px in {width}x{height}: {frame:?}"
+            );
+            if height < 640. {
+                continue;
+            }
+            let wifi = report.find(Role::Switch, "Wi-Fi").unwrap().bounds.unwrap();
+            let name = text_sizes::shaped(&mut win, "Wi-Fi", p.interface.font(), p.interface.px(13.));
+            assert!(
+                wifi.width() >= name && wifi.height() >= f64::from(text.grow(32.)) * scale,
+                "{pixels}: {wifi:?} needs {name}"
+            );
+            let plus = report.find(Role::Button, "Increase text size").unwrap().bounds.unwrap();
+            let emphasis = Font {
+                weight: p.interface.emphasis(),
+                ..p.interface.font()
+            };
+            let glyph = text_sizes::shaped(&mut win, "+", emphasis, p.interface.px(14.));
+            assert!(plus.width() >= glyph && plus.height() >= glyph, "{pixels}: {plus:?}");
+            let readout = win.debug_bounds("Text Size readout").unwrap();
+            let needed = text_sizes::shaped(
+                &mut win,
+                &format!("{pixels} px"),
+                p.interface.font(),
+                p.interface.px(13.),
+            );
+            assert!(
+                f64::from(f32::from(readout.size.width)) * scale + 0.5 >= needed
+                    && readout.right() <= frame.right()
+                    && readout.size.height == px(text.scale(18.)),
+                "{pixels}: {readout:?} needs {needed}"
+            );
+            switches.push(wifi.height());
+            steps.push(plus.height());
+            panels.push(f64::from(f32::from(frame.size.width)));
+        }
+        for measures in [&switches, &steps, &panels] {
+            assert!(measures.is_empty() || text_sizes::grows(measures), "{measures:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn the_heading_stays_in_view_while_tab_visits_the_controls(cx: &mut TestAppContext) {
     let (_, mut win) = open(devices(), cx);

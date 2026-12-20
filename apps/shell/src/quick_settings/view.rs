@@ -6,7 +6,7 @@ use crate::{
     model::Popover,
     quick_status::{QuickStatus, scale_120_to_percent},
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, hint},
+    ui::{Close, hint},
 };
 use crowbar_ui::Icon;
 use crowbar_ui::{
@@ -249,7 +249,7 @@ impl QuickSettingsPopover {
             })
             .min_w_0()
             .flex_1()
-            .h(px(Layout::fit(window.viewport_size()).action.min(28.)))
+            .h(px(Layout::fit(window.viewport_size(), p.text_size()).slider))
             .rounded(px(6.))
             .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
@@ -290,7 +290,7 @@ impl QuickSettingsPopover {
         };
         let disabled = self.disabled(id, cx);
         let name = id.name(status);
-        let layout = Layout::fit(w.viewport_size());
+        let layout = Layout::fit(w.viewport_size(), p.text_size());
         let icon_only = id == Control::Mute || (layout.icons && matches!(id, Control::Power | Control::Lock));
         let row = div()
             .id(SharedString::from(format!("quick-{id:?}")))
@@ -377,8 +377,8 @@ impl QuickSettingsPopover {
         let percent = self.percent(level, status, cx);
         let volume = level == Level::Volume;
         let muted = volume && status.audio.muted;
-        let layout = Layout::fit(w.viewport_size());
-        let button = px(layout.action.min(30.));
+        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let button = px(layout.step);
         let pending = self
             .pending(cx)
             .filter(|change| change.control().row() == Control::Level(level));
@@ -476,8 +476,8 @@ impl QuickSettingsPopover {
         let p = model.palette();
         let disabled = self.disabled(id, cx);
         let name = id.name(status);
-        let layout = Layout::fit(w.viewport_size());
-        let side = px(layout.action.min(30.));
+        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let side = px(layout.step);
         let button = div()
             .id(SharedString::from(format!("quick-{id:?}")))
             .track_focus(&handle)
@@ -562,8 +562,8 @@ impl QuickSettingsPopover {
 
     fn step_row(&mut self, row: StepRow, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let layout = Layout::fit(w.viewport_size());
-        let button = px(layout.action.min(30.));
+        let layout = Layout::fit(w.viewport_size(), p.text_size());
+        let button = px(layout.step);
         let pending = self.pending(cx).filter(|change| change.control().row() == row.down);
         let failed = self
             .error
@@ -705,7 +705,7 @@ impl QuickSettingsPopover {
     }
 
     fn rows(&mut self, status: &QuickStatus, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let layout = Layout::fit(w.viewport_size());
+        let layout = Layout::fit(w.viewport_size(), p.text_size());
         let mut rows = Vec::new();
         let order = self.order(status);
         let target = if std::mem::take(&mut self.reveal) {
@@ -838,7 +838,7 @@ impl Render for QuickSettingsPopover {
             window.focus(&self.focus, cx);
         }
         let viewport = window.viewport_size();
-        let layout = Layout::fit(viewport);
+        let layout = Layout::fit(viewport, p.text_size());
         let title = if self.power { "Power" } else { "Quick Settings" };
         let mut header = div().flex_none().flex().items_center().gap(px(2.)).child(
             div()
@@ -892,8 +892,8 @@ impl Render for QuickSettingsPopover {
         let panel = div()
             .id("quick-settings-panel")
             .debug_selector(|| "Quick Settings panel".into())
-            .w((viewport.width - px(layout.side * 2.)).clamp(px(1.), px(344.)))
-            .max_h((viewport.height - px(BAR_HEIGHT + layout.top * 2.)).max(px(40.)))
+            .w((viewport.width - px(layout.side * 2.)).clamp(px(1.), px(layout.width)))
+            .max_h((viewport.height - px(layout.bar + layout.top * 2.)).max(px(40.)))
             .p(px(layout.pad))
             .flex()
             .flex_col()
@@ -912,7 +912,7 @@ impl Render for QuickSettingsPopover {
             .key_context("QuickSettings")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + layout.top))
+            .pt(px(layout.bar + layout.top))
             .pr(px(layout.side))
             .flex()
             .items_start()

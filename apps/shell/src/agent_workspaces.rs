@@ -15,7 +15,7 @@ use crate::{
     agent::types::ThreadSummary,
     compositor::{AGENT_WORKSPACE, ActiveWindowUse, Request, Snapshot},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::{BAR_HEIGHT, Close, layer},
+    ui::{Close, bar_strip, layer},
 };
 
 /// One thread's chip in the bar.
@@ -377,7 +377,7 @@ impl Render for WindowMenu {
             .role(Role::Group)
             .aria_label(title.clone())
             .w(width)
-            .max_h((size.height - px(BAR_HEIGHT + 10.)).max(px(40.)))
+            .max_h((size.height - px(bar_strip(p.text_size()) + 10.)).max(px(40.)))
             .p(px(if narrow { 5. } else { 8. }))
             .flex()
             .flex_col()
@@ -460,7 +460,7 @@ impl Render for WindowMenu {
             .key_context("AgentWindowMenu")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 4.))
+            .pt(px(bar_strip(p.text_size()) + 4.))
             .pl(left)
             .flex()
             .items_start()

@@ -125,8 +125,17 @@ fn escape_leaves_power_choices_before_dismissing_quick_settings(cx: &mut TestApp
     let report = crowbar_ui::assert_window_tree(&mut win);
     let buttons = report.controls.iter().filter(|c| c.role == Role::Button);
     assert_eq!(
-        buttons.map(|c| c.name.as_str()).collect::<std::collections::BTreeSet<_>>(),
-        ["Decrease text size", "Increase text size", "Lock", "Power", "Studio Settings"].into()
+        buttons
+            .map(|c| c.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        [
+            "Decrease text size",
+            "Increase text size",
+            "Lock",
+            "Power",
+            "Studio Settings"
+        ]
+        .into()
     );
     assert!(report.find(Role::Slider, "Volume").is_none());
     assert!(report.find(Role::Button, "Power Off").is_none());

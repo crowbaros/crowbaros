@@ -16,7 +16,7 @@ pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
 
 /// The height of the mark's chips: grown beside the person's text, inside the bar.
 pub(crate) fn chip_height(p: theme::Palette) -> Pixels {
-    p.grow(18.).min(px(crate::ui::BAR_HEIGHT - 2.))
+    p.grow(18.).min(px(crate::ui::bar_strip(p.text_size()) - 2.))
 }
 
 pub(crate) fn activity_mark(

@@ -1265,7 +1265,7 @@ mod tests {
                         percent: 50,
                     },
                     display_scale: Default::default(),
-                text_size: None,
+                    text_size: None,
                 },
             ),
             (
@@ -1296,7 +1296,7 @@ mod tests {
                         percent: 50,
                     },
                     display_scale: Default::default(),
-                text_size: None,
+                    text_size: None,
                 },
             ),
             (
@@ -1335,7 +1335,7 @@ mod tests {
                         percent: 5,
                     },
                     display_scale: Default::default(),
-                text_size: None,
+                    text_size: None,
                 },
             ),
             (
@@ -1359,7 +1359,7 @@ mod tests {
                         percent: 80,
                     },
                     display_scale: Default::default(),
-                text_size: None,
+                    text_size: None,
                 },
             ),
             (
