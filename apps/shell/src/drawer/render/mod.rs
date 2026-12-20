@@ -109,6 +109,19 @@ fn top_fade(p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    fn reveal_hidden_choice(&self, cx: &mut Context<Self>) -> bool {
+        let frame = self.frame.borrow();
+        let Some((id, reveal)) = &frame.menu_choice else {
+            return false;
+        };
+        if frame.controls.iter().any(|(name, _, _)| name == id) {
+            return false;
+        }
+        reveal.set(true);
+        cx.notify();
+        true
+    }
+
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
         !self.browsing_threads(window, cx)
             && !self.input.read(cx).has_context_menu()
@@ -860,7 +873,8 @@ impl Render for AgentSurface {
                 view != View::Form
                     && state.task_parent().is_none()
                     && (!state.in_side() || !in_thread)
-                    && !self.picker_open,
+                    && !self.picker_open
+                    && !(chrome::short_display(window) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
             .when(in_thread && !self.picker_open, |main| {
@@ -1036,7 +1050,7 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
-                if !this.activate_share_menu_row(false, w, cx) {
+                if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
@@ -1398,6 +1412,7 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
                         && !this.activate_share_menu_row(false, w, cx)
+                        && !this.reveal_hidden_choice(cx)
                     {
                         this.dispatch_intent(AgentIntent::Enter, w, cx);
                     }

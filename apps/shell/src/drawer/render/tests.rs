@@ -2188,6 +2188,184 @@ fn keyboard_picker_holding_a_key_only_toggles_current_settings_once(cx: &mut gpu
 }
 
 #[gpui::test]
+fn the_whole_command_list_is_reachable_with_the_wheel_and_arrow_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.simulate_input("/");
+    win.run_until_parked();
+    let menu = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap());
+    assert!(menu.items.len() > super::LIST_ROWS);
+    let control = |win: &gpui::VisualTestContext, key: &str| {
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == key)
+                .map(|(_, b, _)| *b)
+        })
+    };
+    let first = &menu.items[0].id;
+    let last = &menu.items.last().unwrap().id;
+    let position = control(win, first).unwrap().center();
+    assert!(control(win, last).is_none());
+    visible_turns::wheel_at(win, position, -1000.);
+    assert!(control(win, last).is_some(), "wheel could not reveal {last}");
+    assert!(control(win, first).is_none());
+    win.simulate_keystrokes("down");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(control(win, &menu.items[1].id).is_some());
+    win.simulate_keystrokes("up up");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(control(win, last).is_some());
+    win.simulate_keystrokes("down");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(control(win, first).is_some());
+    for key in ["enter", "tab"] {
+        visible_turns::wheel_at(win, position, -1000.);
+        assert!(control(win, first).is_none());
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(
+                v.model.read(cx).agent.current_draft(),
+                "/",
+                "{key} took a hidden choice"
+            );
+        });
+        assert!(control(win, first).is_some(), "{key} did not reveal {first}");
+    }
+    win.simulate_keystrokes("enter");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "/model ");
+    });
+}
+
+#[gpui::test]
+fn a_small_drawer_keeps_the_active_slash_choice_and_input_above_its_bottom_edge(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    let modes = crowbar_protocol::lever::CANONICAL_MODES.map(|(id, name)| json!({"id":id, "name":name}));
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"work","supported":true,
+        "models":[{"id":"example","name":"Example"}],"modes":modes}),
+    );
+    for prefix in ["/mode ", "/", "/model "] {
+        win.simulate_input(prefix);
+        for height in [320., 384., 480., 720.] {
+            win.simulate_resize(size(px(360.), px(height)));
+            win.run_until_parked();
+            let count = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap().items.len());
+            assert!(count > 0);
+            for _ in 0..count {
+                win.update(gpui::Window::simulate_next_frame);
+                win.run_until_parked();
+                let input = win.debug_bounds("composer-surround").unwrap();
+                view.read_with(win, |v, cx| {
+                    let snapshot = v.model.read(cx).agent.render_snapshot();
+                    assert_eq!(snapshot.draft, prefix);
+                    let menu = snapshot.menu.unwrap();
+                    let name = &menu.items[snapshot.highlight].id;
+                    let frame = v.frame.borrow();
+                    let (_, item, _) = frame
+                        .controls
+                        .iter()
+                        .find(|(id, _, _)| id == name)
+                        .unwrap_or_else(|| panic!("missing {name} at {height}"));
+                    assert!(
+                        item.top() >= px(0.)
+                            && item.bottom() <= input.top()
+                            && item.size.height >= px(24.)
+                            && input.bottom() <= px(height),
+                        "{name} at {height}, {item:?} {input:?}"
+                    );
+                });
+                win.simulate_keystrokes("down");
+            }
+        }
+        win.simulate_keystrokes("escape ctrl-a backspace");
+    }
+}
+
+#[gpui::test]
+fn a_long_provider_rail_tracks_its_own_selection_when_the_keys_wrap(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(picker_instances(false));
+        });
+        w.refresh();
+    });
+    let models: Vec<_> = (0..24)
+        .map(|n| {
+            json!({"id":format!("p{n}/one"), "name":"One",
+        "provider":format!("p{n}"),"provider_name":format!("Provider {n}")})
+        })
+        .collect();
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"target-thread","instance":"target","model":"p0/one","turns":[]}),
+    );
+    projects::deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"target","supported":true,"models":models}),
+    );
+    win.simulate_resize(size(px(360.), px(360.)));
+    win.simulate_input("/model ");
+    win.run_until_parked();
+    let menu = view.read_with(win, |v, cx| v.model.read(cx).agent.menu().unwrap());
+    assert_eq!(menu.rail.len(), 24);
+    for key in ["left", "right", "right", "left"] {
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let input = win.debug_bounds("composer-surround").unwrap();
+        view.read_with(win, |v, cx| {
+            let menu = v.model.read(cx).agent.menu().unwrap();
+            let provider = format!("provider:{}", menu.provider.unwrap());
+            let frame = v.frame.borrow();
+            for id in [&provider, &menu.items[0].id] {
+                let (_, bounds, _) = frame
+                    .controls
+                    .iter()
+                    .find(|(name, _, _)| name == id)
+                    .unwrap_or_else(|| panic!("missing {id} after {key}"));
+                assert!(
+                    bounds.top() >= px(0.) && bounds.bottom() <= input.top() && input.bottom() <= px(360.),
+                    "{id} at {bounds:?}"
+                );
+            }
+            assert!(
+                frame
+                    .controls
+                    .iter()
+                    .filter(|(id, _, _)| id.starts_with("provider:"))
+                    .count()
+                    < menu.rail.len()
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn both_mode_pickers_explain_what_can_run_before_a_permission_is_chosen(cx: &mut gpui::TestAppContext) {
     use crowbar_protocol::lever::mode_description;
     use gpui::{Role, px, size};

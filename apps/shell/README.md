@@ -686,12 +686,14 @@ historical behavior evidence, not a current Fedora workflow.
   **Share clipboard** and **Share a window or display** open the same
   menus as the buttons below the message.
 - The person drives a thread from the drawer's message box, with slash
-  commands. A `/` that begins the message lists them above the box, narrowed
-  as the person
-  types: a name's start before its middle, and then what a command does. Up
-  and Down move through the list, Enter or Tab takes a row, a click does too,
-  and Escape closes the list and keeps what was typed. The drawer's own
-  commands come first: `/model`, `/effort`, `/mode`, `/default-mode`,
+  commands. Type `/` at the start of a message to see the commands above the
+  box. Typing narrows the list. A match at the start of a name comes before
+  one in the middle, then a match in its description. Use Up and Down or
+  scroll with the wheel. Click a row or press Enter or Tab to take it. If
+  the highlighted row has scrolled out of sight, the first press brings it
+  back into view. Escape closes the list and keeps what you typed.
+  The drawer lists its own commands first, including `/model`, `/effort`,
+  `/mode`, `/default-mode`,
   `/settings`, `/new`, `/threads` and, where they apply, `/free-models`,
   `/sign-in`, `/project`, `/stop`, `/archive` and `/delete`. One
   the thread cannot take now, as `/mode` while a turn works, is shown with

@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use std::{cell::Cell, sync::Arc};
+
+const ROW_HEIGHT: f32 = 30.;
+
+fn scroll_column(rows: impl IntoElement, scroll: ScrollHandle, p: Palette) -> Div {
+    div()
+        .relative()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(rows)
+        .child(controls::overflow(scroll, p.elevated(), p, false))
+}
+
+struct Choices {
+    menu: Arc<Menu>,
+    highlight: usize,
+    summarize: bool,
+    palette: Palette,
+}
+
+impl Choices {
+    fn row(&self, at: usize, surface: &AgentSurface, cx: &Context<AgentSurface>) -> Stateful<Div> {
+        let p = self.palette;
+        let item = &self.menu.items[at];
+        let detail = item.refusal.as_ref().unwrap_or(&item.detail);
+        let refused = item.refusal.is_some();
+        let on = at == self.highlight;
+        let modes = matches!(self.menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
+        let commands = self.menu.kind == MenuKind::Commands;
+        let summarize = self.summarize;
+        div()
+            .id(SharedString::from(item.id.clone()))
+            .role(Role::Button)
+            .aria_label(item.label.clone())
+            .aria_description(detail.clone())
+            .relative()
+            .flex_none()
+            .w_full()
+            .when(!modes, |r| r.h(px(ROW_HEIGHT)))
+            .when(modes, |r| {
+                r.min_h(px(ROW_HEIGHT)).py(px(4.)).aria_toggled(if item.current {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            })
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .when(on, |r| {
+                r.bg(rgb(p.surface)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
+            .when(refused, |r| r.opacity(0.55))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_none()
+                    .when(commands, |d| {
+                        d.min_w(px(100.))
+                            .font(literal_font(p.mono))
+                            .text_size(p.mono.px(style::SMALL))
+                    })
+                    .when(!commands, |d| d.text_size(p.interface.px(style::UI)))
+                    .when(modes && !summarize, |d| d.w(p.interface.px(88.)))
+                    .when(summarize, |d| d.flex_1().min_w_0())
+                    .when(!modes, |d| d.flex_shrink_1().truncate())
+                    .text_color(rgb(p.text))
+                    .child(item.label.clone()),
+            )
+            .when(!summarize, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(p.muted))
+                        .when(modes, |d| {
+                            d.text_size(p.interface.px(style::SMALL))
+                                .line_height(p.interface.px(17.))
+                        })
+                        .when(!modes, |d| d.text_size(px(style::SMALL)).text_ellipsis())
+                        .child(detail.clone()),
+                )
+            })
+            .when_some(item.tag.clone(), |r, tag| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child(tag),
+                )
+            })
+            .when(item.current, |r| {
+                r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+            })
+            .child(surface.visible_control(item.id.clone()))
+            .on_mouse_move(cx.listener(move |this, _, w, cx| {
+                this.dispatch_intent(AgentIntent::HoverMenuRow(at), w, cx);
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.dispatch_intent(AgentIntent::ClickMenuRow(at), w, cx);
+            }))
+    }
+}
+
+impl AgentSurface {
+    pub(in super::super) fn list_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        menu: &Arc<Menu>,
+        column: f32,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let highlight = controller.highlight.min(menu.items.len().saturating_sub(1));
+        let modes = matches!(menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
+        let short = window.viewport_size().height < px(560.);
+        let compact = chrome::short_display(window);
+        let state = &controller.state;
+        let summarize = modes && (short || state.configured_access(state.active_instance()));
+        let choices = Choices {
+            menu: menu.clone(),
+            highlight,
+            summarize,
+            palette: p,
+        };
+        let scrolling = window.use_state(cx, |_, _| {
+            (
+                UniformListScrollHandle::new(),
+                ScrollHandle::new(),
+                Cell::new(None),
+                Rc::new(Cell::new(false)),
+            )
+        });
+        let (items, providers, previous, requested) = scrolling.read(cx);
+        let identity = (
+            window.viewport_size(),
+            menu.kind,
+            menu.provider.clone(),
+            menu.items.len(),
+            highlight,
+            menu.items.get(highlight).map(|item| item.id.clone()),
+        );
+        let requested_reveal = requested.take();
+        let reveal = previous.replace(Some(identity.clone())).as_ref() != Some(&identity) || requested_reveal;
+        self.frame.borrow_mut().menu_choice = menu
+            .items
+            .get(highlight)
+            .map(|item| (item.id.clone(), requested.clone()));
+        let providers = providers.clone();
+        let scroll = items.0.borrow().base_handle.clone();
+        let rows = if modes {
+            let rows = div()
+                .id("command-modes")
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .children((0..menu.items.len()).map(|at| {
+                    choices.row(at, self, cx).when(reveal && at == highlight, |row| {
+                        row.child(reveal_picker_row(&[&scroll]))
+                    })
+                }));
+            scroll_column(rows, scroll, p)
+        } else {
+            if reveal {
+                items.scroll_to_item(highlight, ScrollStrategy::Nearest);
+            }
+            let rows = uniform_list(
+                "command-choices",
+                menu.items.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range.map(|at| choices.row(at, this, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .with_sizing_behavior(ListSizingBehavior::Infer)
+            .track_scroll(items)
+            .min_h_0()
+            .w_full();
+            scroll_column(rows, scroll, p)
+        };
+        let mut body = div()
+            .w_full()
+            .min_h_0()
+            .max_h(px(ROW_HEIGHT * LIST_ROWS as f32))
+            .flex()
+            .gap(px(6.));
+        if !menu.rail.is_empty() {
+            let mut rail = div()
+                .id("command-providers")
+                .w_full()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&providers);
+            for provider in &menu.rail {
+                let on = Some(&provider.id) == menu.provider.as_ref();
+                let id = format!("provider:{}", provider.id);
+                let pick = provider.id.clone();
+                rail = rail.child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .relative()
+                        .flex_none()
+                        .role(Role::Button)
+                        .aria_label(provider.name.clone())
+                        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .when(on, |r| {
+                            r.bg(rgb(p.surface))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                        })
+                        .when(!on, |r| {
+                            r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
+                        })
+                        .child(div().w_full().text_ellipsis().child(provider.name.clone()))
+                        .child(self.visible_control(id))
+                        .when(on && reveal, |r| r.child(reveal_picker_row(&[&providers])))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::SelectProvider(pick.clone()), w, cx);
+                        })),
+                );
+            }
+            body = body.child(scroll_column(rail, providers, p).flex_none().w(px(108.)));
+        }
+
+        body = body.child(rows.flex_1());
+        let keys = match (menu.kind, menu.rail.is_empty()) {
+            (MenuKind::Commands, _) => "↑↓ move   Enter pick   Esc close",
+            (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
+            _ => "↑↓ move   Enter pick   Esc close",
+        };
+        div()
+            .w_full()
+            .when(modes, |d| d.debug_selector(|| "mode-options".into()))
+            .min_h_0()
+            .p(px(6.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .when_some(menu.title.clone().filter(|_| !compact), |d, title| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .pt(px(2.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child(title),
+                )
+            })
+            .child(body)
+            .when_some(menu.note.clone(), |d, note| {
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.muted))
+                        .child(note),
+                )
+            })
+            .when(summarize, |d| {
+                d.when_some(menu.items.get(highlight), |d, item| {
+                    d.child(mode_explanation(
+                        item.refusal.as_ref().unwrap_or(&item.detail).clone(),
+                        p,
+                    ))
+                })
+            })
+            .when(menu.kind == MenuKind::Models, |d| {
+                let free = menu
+                    .free_models_instance
+                    .as_deref()
+                    .and_then(|id| controller.state.free_models_instance(id));
+                let switch = free.map(|inst| {
+                    picker_action(
+                        free_models_switch("model-picker-free-models", inst, controller.state.instances(), p)
+                            .child(tracked(&self.frame, "toggle-free-models".into(), false)),
+                        AgentIntent::ModelPickerFreeModels {
+                            instance: inst.config.id.clone(),
+                            enabled: !inst.config.free_hosted_models,
+                        },
+                        cx,
+                    )
+                });
+                let settings = picker_action(
+                    settings_control("model-picker-settings", "Lever Settings", switch.is_some(), column, p)
+                        .child(tracked(&self.frame, "picker-settings".into(), false)),
+                    AgentIntent::Pick(Run::Settings),
+                    cx,
+                );
+                d.child(model_sources(switch, settings, p).flex_none().px(px(2.)).pt(px(4.)))
+            })
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .mx(px(2.))
+                        .px(px(6.))
+                        .pt(px(6.))
+                        .pb(px(1.))
+                        .font(literal_font(p.mono))
+                        .text_size(p.mono.px(style::META))
+                        .text_color(rgb(p.muted))
+                        .flex()
+                        .justify_between()
+                        .gap(px(4.))
+                        .child(div().min_w_0().truncate().child(keys))
+                        .when(menu.items.len() > LIST_ROWS, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .child(format!("{} of {}", highlight + 1, menu.items.len())),
+                            )
+                        }),
+                )
+            })
+    }
+}

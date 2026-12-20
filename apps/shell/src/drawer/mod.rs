@@ -180,6 +180,7 @@ pub(super) enum ShimmerArea {
 #[derive(Default)]
 pub(crate) struct ControlFrame {
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
+    menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
     pub(crate) subagent_area: Option<Bounds<Pixels>>,

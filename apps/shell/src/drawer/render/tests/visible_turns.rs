@@ -112,7 +112,7 @@ fn wheel(view: &gpui::Entity<AgentSurface>, win: &mut gpui::VisualTestContext, u
     wheel_at(win, position, up);
 }
 
-fn wheel_at(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>, up: f32) {
+pub(super) fn wheel_at(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>, up: f32) {
     win.simulate_mouse_move(position, None, Default::default());
     win.simulate_event(gpui::ScrollEvent {
         position,
