@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod layout;
 mod source;
 #[cfg(test)]
 mod tests;
