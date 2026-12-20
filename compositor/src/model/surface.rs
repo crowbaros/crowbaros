@@ -29,6 +29,7 @@ pub(crate) enum Role {
 pub(crate) struct Pending {
     /// `Some(None)` attaches no buffer, which unmaps the surface.
     pub(crate) buffer: Option<Option<BufferId>>,
+    pub(crate) layer_resize: Option<u32>,
     pub(crate) offset: Option<(i32, i32)>,
     /// Damage in surface coordinates, and in the buffer's pixels.
     pub(crate) damage: Vec<Rect>,

@@ -49,7 +49,7 @@ impl State {
                 let client = self.surfaces[surface].client;
                 drag.source.is_some() || client == drag.client
             })
-            .map(|(surface, (ox, oy))| (surface, (x - ox, y - oy)));
+            .map(|(surface, origin)| (surface, self.surface_local_at(surface, origin, (x, y))));
         let (old, source) = (drag.target, drag.source);
         let target = self.step_drag_target(old, hit, source, time);
         self.data.set_drag_target(target);

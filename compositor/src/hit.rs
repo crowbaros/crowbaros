@@ -1,15 +1,14 @@
-use crate::{State, geometry::Rect, model::ids::SurfaceId};
+use crate::{
+    State,
+    geometry::{Rect, TreePlacement},
+    model::ids::SurfaceId,
+};
 
-type LayerTreeScale = (i32, i32, i32, i32);
-
-#[derive(Clone, Copy)]
-struct LayerTreeTransform {
-    source_at: (i32, i32),
-    root_origin: (i32, i32),
-    scale: Option<LayerTreeScale>,
-}
-
-use crate::model::frame::{self, Part};
+use crate::model::{
+    frame::{self, Part},
+    layer::LayerSurface,
+    surface::Role,
+};
 
 enum Hit {
     Surface(SurfaceId, (i32, i32)),
@@ -23,18 +22,6 @@ impl From<(SurfaceId, (i32, i32))> for Hit {
 }
 
 impl State {
-    pub(crate) fn layer_tree_scale(&self, id: SurfaceId) -> Option<LayerTreeScale> {
-        let root = self.root_of(id);
-        let layer = self.layer_of(root)?;
-        if !layer.awaiting_commit {
-            return None;
-        }
-        let (source_width, source_height) = self.surface(root)?.current.size();
-        let (target_width, target_height) = (layer.rect.width, layer.rect.height);
-        (source_width > 0 && source_height > 0 && (source_width, source_height) != (target_width, target_height))
-            .then_some((target_width, source_width, target_height, source_height))
-    }
-
     /// The surface under a point of the desktop, and where its corner is:
     /// the shell's overlay and top layers, then popups and windows from the
     /// top down, then its bottom and background layers. A surface's input
@@ -92,19 +79,7 @@ impl State {
         if self.locked() {
             let hit = self.layers.iter().rev().find_map(|surface| {
                 (surface.mapped && self.is_lock_screen(surface.surface))
-                    .then(|| {
-                        self.tree_hit_scaled(
-                            surface.surface,
-                            (surface.rect.x, surface.rect.y),
-                            point,
-                            0,
-                            LayerTreeTransform {
-                                source_at: (0, 0),
-                                root_origin: (surface.rect.x, surface.rect.y),
-                                scale: self.layer_tree_scale(surface.surface),
-                            },
-                        )
-                    })
+                    .then(|| self.layer_hit(surface, (x, y)))
                     .flatten()
             })?;
             return Some(hit.into());
@@ -117,19 +92,7 @@ impl State {
                         .iter()
                         .rev()
                         .filter(|surface| surface.layer() == kind && self.layer_is_shown(surface))
-                        .find_map(|surface| {
-                            self.tree_hit_scaled(
-                                surface.surface,
-                                (surface.rect.x, surface.rect.y),
-                                point,
-                                0,
-                                LayerTreeTransform {
-                                    source_at: (0, 0),
-                                    root_origin: (surface.rect.x, surface.rect.y),
-                                    scale: self.layer_tree_scale(surface.surface),
-                                },
-                            )
-                        })
+                        .find_map(|surface| self.layer_hit(surface, (x, y)))
                 })
                 .map(Hit::from)
         };
@@ -211,6 +174,11 @@ impl State {
             .or_else(|| layers([layer::BOTTOM, layer::BACKGROUND]))
     }
 
+    fn layer_hit(&self, layer: &LayerSurface, point: (f64, f64)) -> Option<(SurfaceId, (i32, i32))> {
+        let placement = self.layer_placement(layer, (layer.rect.x, layer.rect.y));
+        self.placed_tree_hit(layer.surface, placement, point, 0)
+    }
+
     /// The surface of a tree at a point, topmost first, with its corner.
     pub(crate) fn tree_hit(
         &self,
@@ -219,96 +187,69 @@ impl State {
         point: (i32, i32),
         depth: usize,
     ) -> Option<(SurfaceId, (i32, i32))> {
-        self.tree_hit_scaled(
+        self.placed_tree_hit(
             id,
-            origin,
-            point,
+            TreePlacement::new(origin),
+            (f64::from(point.0), f64::from(point.1)),
             depth,
-            LayerTreeTransform {
-                source_at: (0, 0),
-                root_origin: origin,
-                scale: None,
-            },
         )
     }
 
-    fn tree_hit_scaled(
+    fn placed_tree_hit(
         &self,
         id: SurfaceId,
-        origin: (i32, i32),
-        point: (i32, i32),
+        placement: TreePlacement,
+        point: (f64, f64),
         depth: usize,
-        transform: LayerTreeTransform,
     ) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.surface(id)?;
         surface.current.content.as_ref()?;
         for member in surface.stack.iter().rev() {
             if *member == id {
-                let (width, height) = surface.current.size();
-                let local = (point.0 - origin.0, point.1 - origin.1);
-                let (shown_width, shown_height) = transform.scale.map_or((width, height), |scale| {
-                    let (_, width) = scale_layer_span(transform.source_at.0, width, scale.0, scale.1);
-                    let (_, height) = scale_layer_span(transform.source_at.1, height, scale.2, scale.3);
-                    (width, height)
-                });
-                let inside = local.0 >= 0 && local.1 >= 0 && local.0 < shown_width && local.1 < shown_height;
-                let source_local = transform.scale.map_or(local, |scale| {
-                    (
-                        unscale_layer_dimension(local.0, scale.0, scale.1),
-                        unscale_layer_dimension(local.1, scale.2, scale.3),
-                    )
-                });
-                let accepts = surface
+                let size = surface.current.size();
+                let rect = placement.rect(size);
+                if !rect.contains(point.0.floor() as i32, point.1.floor() as i32) {
+                    continue;
+                }
+                let local = rect.source_point(size, (point.0 - f64::from(rect.x), point.1 - f64::from(rect.y)));
+                if surface
                     .current
                     .input
                     .as_ref()
-                    .is_none_or(|region| region.contains(source_local.0, source_local.1));
-                if inside && accepts {
-                    return Some((id, origin));
+                    .is_none_or(|region| region.contains(local.0.floor() as i32, local.1.floor() as i32))
+                {
+                    return Some((id, (rect.x, rect.y)));
                 }
             } else if depth < crate::surface::MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
+                && let Some(hit) = self.placed_tree_hit(*member, placement.child(child.position), point, depth + 1)
             {
-                let child_source_at = (
-                    transform.source_at.0.saturating_add(child.position.0),
-                    transform.source_at.1.saturating_add(child.position.1),
-                );
-                let at = (
-                    transform
-                        .scale
-                        .map_or(origin.0.saturating_add(child.position.0), |scale| {
-                            transform.root_origin.0.saturating_add(scale_layer_dimension(
-                                child_source_at.0,
-                                scale.0,
-                                scale.1,
-                            ))
-                        }),
-                    transform
-                        .scale
-                        .map_or(origin.1.saturating_add(child.position.1), |scale| {
-                            transform.root_origin.1.saturating_add(scale_layer_dimension(
-                                child_source_at.1,
-                                scale.2,
-                                scale.3,
-                            ))
-                        }),
-                );
-                if let Some(hit) = self.tree_hit_scaled(
-                    *member,
-                    at,
-                    point,
-                    depth + 1,
-                    LayerTreeTransform {
-                        source_at: child_source_at,
-                        root_origin: transform.root_origin,
-                        scale: transform.scale,
-                    },
-                ) {
-                    return Some(hit);
-                }
+                return Some(hit);
             }
         }
         None
+    }
+
+    pub(crate) fn surface_local_at(&self, id: SurfaceId, origin: (f64, f64), point: (f64, f64)) -> (f64, f64) {
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        let Some(surface) = self.surface(id) else { return local };
+        if !matches!(surface.role, Role::Layer | Role::Subsurface) {
+            return local;
+        }
+        let root = self.root_of(id);
+        let Some(layer) = self.layer_of(root).filter(|layer| layer.pending_resize.is_some()) else {
+            return local;
+        };
+        let mut placement = self.layer_placement(layer, (layer.rect.x, layer.rect.y));
+        let mut at = id;
+        while at != root {
+            let Some(child) = self.surface(at) else { return local };
+            placement = placement.child(child.position);
+            let Some(parent) = child.parent else { return local };
+            at = parent;
+        }
+        let size = surface.current.size();
+        placement.rect(size).source_point(size, local)
     }
 
     /// Returns the topmost mapped window on `workspace` whose surface tree (or
@@ -389,42 +330,4 @@ impl State {
             (f64::from(desktop.0 - origin.0), f64::from(desktop.1 - origin.1)),
         )
     }
-
-    pub(crate) fn surface_local_at(&self, surface: SurfaceId, origin: (f64, f64), point: (f64, f64)) -> (f64, f64) {
-        let local = (point.0 - origin.0, point.1 - origin.1);
-        let Some(scale) = self.layer_tree_scale(surface) else {
-            return local;
-        };
-        (
-            unscale_layer_dimension_f64(local.0, scale.0, scale.1),
-            unscale_layer_dimension_f64(local.1, scale.2, scale.3),
-        )
-    }
-}
-
-fn unscale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
-    unscale_layer_dimension_f64(f64::from(value), target, source).floor() as i32
-}
-
-fn scale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
-    if source <= 0 {
-        return value;
-    }
-    if target <= 0 {
-        return 0;
-    }
-    (i64::from(value) * i64::from(target) / i64::from(source)) as i32
-}
-
-fn scale_layer_span(start: i32, size: i32, target: i32, source: i32) -> (i32, i32) {
-    let scaled_start = scale_layer_dimension(start, target, source);
-    let scaled_end = scale_layer_dimension(start.saturating_add(size), target, source);
-    (scaled_start, scaled_end.saturating_sub(scaled_start))
-}
-
-fn unscale_layer_dimension_f64(value: f64, target: i32, source: i32) -> f64 {
-    if target <= 0 || source <= 0 {
-        return value;
-    }
-    value * f64::from(source) / f64::from(target)
 }

@@ -11,7 +11,7 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
-    geometry::{Rect, subtract_rect},
+    geometry::{Rect, TreePlacement, subtract_rect},
     image::Image,
     model::{
         cursor::Cursor,
@@ -49,13 +49,6 @@ pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
-
-#[derive(Clone, Copy)]
-struct LayerTreeTransform {
-    source_at: (i32, i32),
-    root_at: (i32, i32),
-    scale: Option<(i32, i32, i32, i32)>,
-}
 
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
@@ -145,7 +138,12 @@ impl State {
                 .iter()
                 .filter(|layer| layer.output == number && layer.mapped && self.is_lock_screen(layer.surface))
             {
-                self.push_layer_tree(layer.surface, layer.rect, &to_output, &mut elements);
+                self.push_placed_tree(
+                    layer.surface,
+                    self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                    &mut elements,
+                    0,
+                );
             }
             return Some(Scene {
                 output: Some(OutputView::Live(number)),
@@ -172,7 +170,12 @@ impl State {
                     .iter()
                     .filter(|layer| layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer))
                 {
-                    self.push_layer_tree(layer.surface, layer.rect, &to_output, elements);
+                    self.push_placed_tree(
+                        layer.surface,
+                        self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                        elements,
+                        0,
+                    );
                 }
             }
         };
@@ -411,7 +414,12 @@ impl State {
                         && layer.layer() == *kind
                         && !self.is_capture_excluded_layer(layer)
                 }) {
-                    self.push_layer_tree(layer.surface, layer.rect, &to_output, elements);
+                    self.push_placed_tree(
+                        layer.surface,
+                        self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                        elements,
+                        0,
+                    );
                 }
             }
         };
@@ -777,55 +785,14 @@ impl State {
         Some(self.draw_scene(&scene))
     }
 
-    fn push_layer_tree(
-        &self,
-        id: SurfaceId,
-        target: Rect,
-        to_output: &impl Fn((i32, i32)) -> (i32, i32),
-        elements: &mut Vec<Element>,
-    ) {
-        let scale = self
-            .layer_tree_scale(id)
-            .filter(|scale| scale.0 == target.width && scale.2 == target.height);
-        let origin = to_output((target.x, target.y));
-        self.push_tree_scaled(
-            id,
-            origin,
-            elements,
-            0,
-            LayerTreeTransform {
-                source_at: (0, 0),
-                root_at: origin,
-                scale,
-            },
-        );
-    }
-
     /// A surface and its subsurfaces, in their stacking order, with the
     /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
-        self.push_tree_scaled(
-            id,
-            at,
-            elements,
-            depth,
-            LayerTreeTransform {
-                source_at: (0, 0),
-                root_at: at,
-                scale: None,
-            },
-        );
+        self.push_placed_tree(id, TreePlacement::new(at), elements, depth);
     }
 
-    fn push_tree_scaled(
-        &self,
-        id: SurfaceId,
-        at: (i32, i32),
-        elements: &mut Vec<Element>,
-        depth: usize,
-        transform: LayerTreeTransform,
-    ) {
+    fn push_placed_tree(&self, id: SurfaceId, placement: TreePlacement, elements: &mut Vec<Element>, depth: usize) {
         let Some(surface) = self.surface(id) else {
             return;
         };
@@ -834,73 +801,17 @@ impl State {
         }
         for member in &surface.stack {
             if *member == id {
-                let (width, height) = surface.current.size();
-                let (width, height) = transform.scale.map_or((width, height), |scale| {
-                    let (_, width) = Self::scale_layer_span(transform.source_at.0, width, scale.0, scale.1);
-                    let (_, height) = Self::scale_layer_span(transform.source_at.1, height, scale.2, scale.3);
-                    (width, height)
-                });
                 elements.push(Element::Surface {
                     surface: id,
-                    rect: Rect::new(at.0, at.1, width, height),
+                    rect: placement.rect(surface.current.size()),
                     clip: None,
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
             {
-                let child_source_at = (
-                    transform.source_at.0.saturating_add(child.position.0),
-                    transform.source_at.1.saturating_add(child.position.1),
-                );
-                self.push_tree_scaled(
-                    *member,
-                    transform.scale.map_or(
-                        (
-                            at.0.saturating_add(child.position.0),
-                            at.1.saturating_add(child.position.1),
-                        ),
-                        |scale| {
-                            (
-                                transform.root_at.0.saturating_add(Self::scale_layer_dimension(
-                                    child_source_at.0,
-                                    scale.0,
-                                    scale.1,
-                                )),
-                                transform.root_at.1.saturating_add(Self::scale_layer_dimension(
-                                    child_source_at.1,
-                                    scale.2,
-                                    scale.3,
-                                )),
-                            )
-                        },
-                    ),
-                    elements,
-                    depth + 1,
-                    LayerTreeTransform {
-                        source_at: child_source_at,
-                        root_at: transform.root_at,
-                        scale: transform.scale,
-                    },
-                );
+                self.push_placed_tree(*member, placement.child(child.position), elements, depth + 1);
             }
         }
-    }
-
-    pub(crate) fn scale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
-        if source <= 0 {
-            return value;
-        }
-        if target <= 0 {
-            return 0;
-        }
-        let scaled = i64::from(value) * i64::from(target);
-        (scaled / i64::from(source)) as i32
-    }
-
-    pub(crate) fn scale_layer_span(start: i32, size: i32, target: i32, source: i32) -> (i32, i32) {
-        let scaled_start = Self::scale_layer_dimension(start, target, source);
-        let scaled_end = Self::scale_layer_dimension(start.saturating_add(size), target, source);
-        (scaled_start, scaled_end.saturating_sub(scaled_start))
     }
 
     /// Draws a scene with the CPU renderer.

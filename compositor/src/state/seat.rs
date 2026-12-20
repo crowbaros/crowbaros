@@ -29,7 +29,7 @@ impl State {
     /// The pointer is over nothing.
     pub(crate) fn forget_pointer_focus(&mut self) {
         self.cancel_pointer_gesture();
-        self.seat.set_pointer_focus(None);
+        self.seat.take_pointer_focus();
     }
 
     /// The first press of the pointer's implicit grab, as its client heard

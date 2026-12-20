@@ -132,7 +132,7 @@ impl State {
             configure_size: (0, 0),
             rect: Rect::default(),
             sent: Vec::new(),
-            awaiting_commit: false,
+            pending_resize: None,
             configured: false,
             initial_commit: false,
             mapped: false,
@@ -276,14 +276,11 @@ impl State {
         let was_mapped = layer.mapped;
         let newly_mapped = has_buffer && !was_mapped;
         layer.mapped = has_buffer;
-        if has_buffer {
-            layer.awaiting_commit = false;
-        }
         if (was_mapped || detached) && !has_buffer {
             layer.initial_commit = false;
             layer.configured = false;
             layer.sent.clear();
-            layer.awaiting_commit = false;
+            layer.pending_resize = None;
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
@@ -324,12 +321,22 @@ impl State {
         self.arrange(output, true);
     }
 
+    pub(crate) fn apply_layer_resize(&mut self, surface: SurfaceId, serial: u32) {
+        if let Some(layer) = self.layer_mut(surface)
+            && layer.pending_resize == Some(serial)
+        {
+            layer.pending_resize = None;
+        }
+    }
+
     fn configure_layer(&mut self, surface: SurfaceId) {
         let serial = self.next_serial();
         let Some(layer) = self.layer_mut(surface) else {
             return;
         };
-        layer.awaiting_commit = true;
+        if layer.mapped {
+            layer.pending_resize = Some(serial);
+        }
         layer.sent.push(serial);
         let (client, object, (width, height)) = (layer.client, layer.object, layer.configure_size);
         if let Some(client) = self.client_mut(client) {

@@ -211,6 +211,16 @@ impl State {
         self.layers.iter().find(|layer| layer.surface == surface)
     }
 
+    pub(crate) fn layer_placement(&self, layer: &LayerSurface, origin: (i32, i32)) -> crate::geometry::TreePlacement {
+        if layer.pending_resize.is_some()
+            && let Some(root) = self.surface(layer.surface)
+        {
+            return crate::geometry::TreePlacement::new(origin)
+                .resized(root.current.size(), (layer.rect.width, layer.rect.height));
+        }
+        crate::geometry::TreePlacement::new(origin)
+    }
+
     pub(crate) fn layer_is_shown(&self, layer: &LayerSurface) -> bool {
         if !layer.mapped || layer.namespace != MARK_NAMESPACE {
             return layer.mapped;

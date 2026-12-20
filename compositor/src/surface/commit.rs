@@ -240,7 +240,14 @@ impl State {
     /// an acquire point not yet signalled (see `explicit_sync.rs`), or else
     /// applied.
     fn commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
-        let pending = std::mem::take(&mut self.surface_mut(id).pending);
+        let surface = self.surface_mut(id);
+        let mut pending = std::mem::take(&mut surface.pending);
+        if surface.role == Role::Layer && matches!(pending.attached(), Some(Some(_))) {
+            pending.layer_resize = self
+                .layer_of(id)
+                .filter(|layer| layer.sent.is_empty())
+                .and_then(|layer| layer.pending_resize);
+        }
         self.check_points(id, &pending)?;
         let held = self.surface_mut(id).cached.take();
         let (state, discarded) = match held {
@@ -517,6 +524,9 @@ impl State {
         }
         if before.0.is_some() && after.0.is_none() {
             self.drag_surface_unmapped(id);
+        }
+        if let Some(serial) = state.layer_resize {
+            self.apply_layer_resize(id, serial);
         }
         let visual_commit = attached || before != after || subsurface_layout_changed || has_damage;
         if after.0.is_some() && visual_commit {
