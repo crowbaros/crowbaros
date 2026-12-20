@@ -148,7 +148,7 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
         win.run_until_parked();
         assert_eq!(win.last_a11y_tree_update().unwrap().focus, slider);
         viewer.read_with(win, |v, _| {
-            assert!((v.lightbox.as_ref().unwrap().fraction() - 0.4).abs() < 0.001)
+            assert!((v.lightbox.as_ref().unwrap().fraction() - 0.4).abs() < 0.001);
         });
         win.simulate_keystrokes("4");
         win.run_until_parked();
