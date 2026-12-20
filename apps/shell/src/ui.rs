@@ -2,6 +2,7 @@
 //! Shared GPUI shell primitives: the shell's actions and keys, its assets
 //! and icons, and how each of its layers opens.
 
+use crowbar_theme::typography::TextSize;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::borrow::Cow;
 
@@ -16,6 +17,17 @@ pub(crate) const BAR_HEIGHT: f32 = 24.;
 pub(crate) const DOCK_WIDTH: f32 = 260.;
 pub(crate) const DOCK_HEIGHT: f32 = 48.;
 pub(crate) const DOCK_LAYER_HEIGHT: f32 = 76.;
+pub(crate) const DOCK_LABEL_LINE: f32 = 16.;
+
+/// The strip the bar reserves along the top of a display, taller beside larger text.
+pub(crate) fn bar_strip(text: TextSize) -> f32 {
+    text.grow(BAR_HEIGHT)
+}
+
+/// The dock's layer, with room above the dock for one line of its label.
+pub(crate) fn dock_layer_height(text: TextSize) -> f32 {
+    DOCK_LAYER_HEIGHT - DOCK_LABEL_LINE + text.grow(DOCK_LABEL_LINE)
+}
 
 /// The layers Fulcrum treats apart from every other layer, by the name each
 /// is opened with.
@@ -51,6 +63,7 @@ pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixel
 pub(crate) struct LayerArea {
     pub(crate) width: f32,
     pub(crate) height: f32,
+    bar: f32,
 }
 
 impl LayerArea {
@@ -58,7 +71,13 @@ impl LayerArea {
         Self {
             width: size.width.into(),
             height: size.height.into(),
+            bar: BAR_HEIGHT,
         }
+    }
+
+    pub(crate) fn below_bar(mut self, text: TextSize) -> Self {
+        self.bar = bar_strip(text);
+        self
     }
 
     pub(crate) fn width_inside(self, edge: f32, maximum: f32) -> f32 {
@@ -66,7 +85,7 @@ impl LayerArea {
     }
 
     pub(crate) fn usable_height(self) -> f32 {
-        (self.height - BAR_HEIGHT - DOCK_HEIGHT).max(0.)
+        (self.height - self.bar - DOCK_HEIGHT).max(0.)
     }
 
     pub(crate) fn rows(self, fixed: f32, stride: f32, limit: usize) -> usize {
@@ -75,8 +94,8 @@ impl LayerArea {
 
     pub(crate) fn centered_top(self, panel_height: f32) -> f32 {
         let space = self.height - panel_height;
-        ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
-            .clamp(BAR_HEIGHT + 2., 56.)
+        ((space + self.bar - DOCK_HEIGHT) / 2.)
+            .clamp(self.bar + 2., (self.bar + 2.).max(56.))
             .min((space - 4.).max(0.))
     }
 }
@@ -340,6 +359,81 @@ mod layer_tests {
         .map(|(key, name)| (key.to_string(), namespace(name)))
         .collect();
         assert_eq!(opened, known);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod text_sizes {
+    use crate::{model::Model, theme::Palette};
+    use crowbar_theme::typography::TextSize;
+    use crowbar_ui::TreeReport;
+    use gpui::{Entity, Font, Role, TestAppContext, TextRun, VisualTestContext};
+
+    pub(crate) const WALK: [u8; 3] = [11, 13, 20];
+
+    pub(crate) fn set(model: &Entity<Model>, pixels: u8, cx: &mut TestAppContext) -> Palette {
+        let palette = model.update(cx, |m, cx| {
+            let catalog = m
+                .themes
+                .get_or_insert_with(|| crate::theme_catalog::fallback(true, None).saved.catalog);
+            catalog.active.text_size = TextSize::new(pixels).unwrap();
+            cx.refresh_windows();
+            m.palette()
+        });
+        cx.run_until_parked();
+        palette
+    }
+
+    pub(crate) fn line(size: gpui::Pixels) -> gpui::Pixels {
+        (size * std::f32::consts::GOLDEN_RATIO).round()
+    }
+
+    pub(crate) fn grows(measures: &[f64]) -> bool {
+        (measures[1] - measures[0]).abs() < 0.5 && measures[2] > measures[1] + 0.5
+    }
+
+    pub(crate) fn shaped(win: &mut VisualTestContext, label: &str, font: Font, size: gpui::Pixels) -> f64 {
+        win.update(|w, _| {
+            let run = TextRun {
+                font,
+                len: label.len(),
+                ..Default::default()
+            };
+            let line = w.text_system().shape_line(label.to_owned().into(), size, &[run], None);
+            f64::from(f32::from(line.width()) * w.scale_factor())
+        })
+    }
+
+    pub(crate) fn assert_apart(win: &mut VisualTestContext, report: &TreeReport, roles: &[Role]) {
+        let (size, scale) = win.update(|w, _| (w.viewport_size(), f64::from(w.scale_factor())));
+        let (width, height) = (
+            f64::from(f32::from(size.width)) * scale,
+            f64::from(f32::from(size.height)) * scale,
+        );
+        let shown: Vec<_> = report
+            .controls
+            .iter()
+            .filter(|c| roles.contains(&c.role) && !c.hidden)
+            .filter_map(|c| c.bounds.map(|bounds| (c, bounds)))
+            .collect();
+        let slack = 0.5;
+        for (index, (control, a)) in shown.iter().enumerate() {
+            assert!(
+                a.x0 >= -slack && a.y0 >= -slack && a.x1 <= width + slack && a.y1 <= height + slack,
+                "{control:?} leaves {size:?}"
+            );
+            for (other, b) in &shown[..index] {
+                let apart =
+                    a.x0 >= b.x1 - slack || a.x1 <= b.x0 + slack || a.y0 >= b.y1 - slack || a.y1 <= b.y0 + slack;
+                let holds = |outer: &gpui::accesskit::Rect, inner: &gpui::accesskit::Rect| {
+                    outer.x0 <= inner.x0 + slack
+                        && outer.y0 <= inner.y0 + slack
+                        && outer.x1 >= inner.x1 - slack
+                        && outer.y1 >= inner.y1 - slack
+                };
+                assert!(apart || holds(a, b) || holds(b, a), "{control:?} crosses {other:?}");
+            }
+        }
     }
 }
 
