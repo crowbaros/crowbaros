@@ -531,6 +531,7 @@ mod tests {
             connection,
         };
         let quote = PreparedQuote::local(QuoteRequest::Submit {
+            destination: None,
             text: Some("/work/photo.png".into()),
             images: vec![],
             metadata: Default::default(),
