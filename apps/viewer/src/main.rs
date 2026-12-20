@@ -19,9 +19,9 @@ use app::{Viewer, is_pdf};
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
-    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point,
-    RenderImage, Role, ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
+    ImageFormat, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels,
+    Point, RenderImage, Role, ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -85,7 +85,14 @@ actions!(
         Dismiss,
         ToggleChrome,
         ToggleFullscreen,
-        Shortcuts
+        Shortcuts,
+        ToggleGrid,
+        Delete,
+        Undo,
+        ComparePrevious,
+        PreviousFile,
+        NextFile,
+        OpenTile
     ]
 );
 
@@ -127,7 +134,7 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let path = first.map(PathBuf::from);
+    let paths = first.into_iter().chain(args).map(PathBuf::from).collect::<Vec<_>>();
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
@@ -141,7 +148,7 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 move |w, cx| {
-                    let v = cx.new(|cx| Viewer::new(path, w, cx));
+                    let v = cx.new(|cx| Viewer::new(paths, w, cx));
                     cx.new(|cx| Root::new(v, w, cx))
                 },
             ) {
@@ -226,7 +233,7 @@ mod tests {
             assert!(cx.did_prompt_for_paths());
             let error = answer.is_some();
             cx.simulate_path_prompt_response(|options| {
-                assert!(options.files && !options.directories && !options.multiple);
+                assert!(options.files && !options.directories && options.multiple);
                 answer
             });
             cx.run_until_parked();
@@ -683,7 +690,7 @@ mod tests {
         cx.simulate_keystrokes("ctrl-i");
         cx.update(|_, cx| {
             let s = view.read(cx);
-            let Some(app::Document::Image(loaded, _, _)) = &s.document else {
+            let Some(app::Document::Image(loaded, _)) = &s.document else {
                 panic!("an image is open");
             };
             assert!(loaded.metadata.iter().any(|(k, v)| k == "Frames" && v == "3"));
@@ -768,5 +775,33 @@ mod tests {
         assert_eq!(rotated.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(rotated.get_pixel(0, 1).0, [0, 0, 255, 255]);
         assert_eq!(rotated_pixels(&loaded, 0, 4).unwrap().into_raw(), loaded.rgba);
+    }
+
+    #[gpui::test]
+    fn multiple_files_from_the_picker_keep_the_returned_order_and_repetitions(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a.png", "b.png", "c.png"].map(|name| dir.path().join(name));
+        for path in [&a, &b, &c] {
+            image::RgbaImage::new(4, 3).save(path).unwrap();
+        }
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(None, w, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-o");
+        let files = vec![c.clone(), a, c];
+        win.simulate_path_prompt_response(|options| {
+            assert!(options.multiple);
+            Some(files.clone())
+        });
+        win.run_until_parked();
+        for (i, path) in files.iter().enumerate() {
+            win.update(|_, cx| {
+                let s = viewer.read(cx);
+                assert_eq!(s.path.as_ref(), Some(path));
+                assert_eq!(s.position(), Some((i, 3)));
+            });
+            win.simulate_keystrokes("alt-right");
+            win.run_until_parked();
+        }
     }
 }

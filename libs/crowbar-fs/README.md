@@ -4,6 +4,16 @@ Pure-Rust filesystem and URI primitives shared across CrowbarOS libraries and ap
 
 ## What it provides
 
+- **FreeDesktop Trash**. Files and Viewer reserve a private `.trashinfo` before
+  placing the item in the home Trash. The original path preserves Unix bytes.
+  A link can lead to the data directory. Trash itself, its files and info
+  directories and the metadata file must be real entries. Restore reads
+  bounded metadata, resolves the original folder and chooses a free name
+  on collision. Undo also refuses a changed path or redirected parent.
+  A cross-filesystem move publishes a staged copy
+  before checking the original tree for changes and removing it. Files and
+  Trash use the same [placement routines](src/placement.rs).
+
 - **Private XDG config persistence (`src/config.rs`)**: `xdg_config_dir`, `crowbar_config_dir`, `crowbar_config_path`, `write_private_atomic` (`0o700` directories, `0o600` temp files with `O_CREAT | O_EXCL`, `fsync`, atomic `rename`, parent directory sync), `write_atomic` (configurable modes & symlink-ancestor refusal), and `create_private_temp` / `sync_parent_dir`.
 - **Document destinations**. `FileTarget` records the directory and regular file seen at open or overwrite review. Publishing syncs a temporary file, verifies those identities and file metadata again, and renames it into place. New files use `RENAME_NOREPLACE`. For existing files the final metadata check and rename are separate operations.
 - **FIFO-safe bounded regular-file reads (`src/read.rs`)**: `open_regular_nonblock`, `read_regular_bounded`, and `read_regular_prefix` using `O_NONBLOCK | O_CLOEXEC` and post-open `fstat` regular-file verification.

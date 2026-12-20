@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use browser::Collection;
+use crowbar_fs::FileTarget;
+
+pub(super) struct InitialPage {
+    pub(super) size: (f32, f32),
+    pub(super) width: u32,
+    pub(super) layout: Option<Arc<pdf_layout::PageTextLayout>>,
+}
+
+pub(super) struct Loaded {
+    pub(super) pdf: Option<InitialPage>,
+    pub(super) playback: Option<animation::Playback>,
+    pub(super) document: Document,
+    pub(super) raster: Raster,
+    pub(super) text: String,
+    pub(super) page: usize,
+    pub(super) watch: Option<watch::Subscription>,
+    pub(super) target: Option<FileTarget>,
+}
+
+impl Loaded {
+    fn read(
+        path: &Path,
+        page: usize,
+        turns: u8,
+        width: f32,
+        scale_factor: f32,
+        motion: fn() -> bool,
+    ) -> Result<Self, String> {
+        if matches!(browser::kind(path), browser::Kind::Audio | browser::Kind::Video) {
+            return Err("Media playback is unavailable in this build.".into());
+        }
+        let watch = watch::Subscription::new(path).ok();
+        let target = FileTarget::inspect(path).ok();
+        let (document, raster, page, text, pdf, playback) = if is_pdf(path) {
+            let doc = Arc::new(PdfDocument::open(path)?);
+            let page = page.min(doc.page_count() - 1);
+            let rendered = doc.render_page_viewport(page, width, scale_factor)?;
+            let initial = InitialPage {
+                size: doc.page_size(page)?,
+                width: pdf_document::base_render_width(width, scale_factor),
+                layout: doc.page_text_layout(page).ok().map(Arc::new),
+            };
+            let text = initial.layout.as_ref().map_or_else(
+                || readable_pdf_text(doc.unpositioned_text(page)),
+                |layout| layout.plain_text.clone(),
+            );
+            (
+                Document::Pdf(doc),
+                Raster::new(rendered.width, rendered.height, rendered.rgba),
+                page,
+                text,
+                Some(initial),
+                None,
+            )
+        } else {
+            let before = handoff::Fingerprint::read(path);
+            let loaded = Arc::new(image_document::load_image(path)?);
+            let opened = before.filter(|before| handoff::Fingerprint::read(path) == Some(*before));
+            let playback = loaded
+                .animation
+                .as_ref()
+                .map(|a| animation::Playback::new(a.frames.len(), motion(), a.repeats));
+            let data = rotated_pixels(&loaded, 0, turns).ok_or("Invalid image dimensions.")?;
+            (
+                Document::Image(loaded, opened),
+                Raster::new(data.width(), data.height(), data.into_raw()),
+                0,
+                String::new(),
+                None,
+                playback,
+            )
+        };
+        if let Some(target) = &target {
+            target.verify().map_err(|_| "The file changed while opening.")?;
+        }
+        Ok(Self {
+            pdf,
+            playback,
+            document,
+            raster: raster.ok_or("Invalid raster dimensions.")?,
+            page,
+            text,
+            watch,
+            target,
+        })
+    }
+}
+
+pub(super) enum Request {
+    Open(Vec<PathBuf>),
+    Select(Collection, String),
+    Reload(Collection, usize, u8),
+}
+
+pub(super) struct Outcome(
+    pub(super) Collection,
+    pub(super) Option<Result<Loaded, String>>,
+    pub(super) String,
+);
+impl Request {
+    pub(super) fn run(self, width: f32, scale_factor: f32, motion: fn() -> bool) -> Result<Outcome, String> {
+        let (collection, page, turns, status) = match self {
+            Request::Open(paths) => (Collection::open(paths)?, 0, 0, String::new()),
+            Request::Select(items, status) => (items, 0, 0, status),
+            Request::Reload(items, page, turns) => (items, page, turns, String::new()),
+        };
+        let loaded = collection
+            .current
+            .map(|index| Loaded::read(&collection.paths[index], page, turns, width, scale_factor, motion));
+        Ok(Outcome(collection, loaded, status))
+    }
+}

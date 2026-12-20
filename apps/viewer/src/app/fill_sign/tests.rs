@@ -775,3 +775,64 @@ fn a_pending_text_box_survives_close_and_a_failed_or_canceled_open(cx: &mut gpui
     });
     assert!(win.simulate_close());
 }
+
+#[gpui::test]
+fn reload_and_trash_wait_for_active_hidden_and_confirming_signature_edits(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    let first = dir.path().join("First.png");
+    image::RgbaImage::new(8, 4).save(&first).unwrap();
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([first.clone(), path.clone()], w, cx));
+    win.run_until_parked();
+    win.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(dir.path().join("Trash"))));
+    win.simulate_keystrokes("delete");
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s");
+    win.run_until_parked();
+    let signature = Signature::new(RgbaImage::new(30, 10)).unwrap();
+    let before = win.update(|_, cx| {
+        viewer.update(cx, |s, _| {
+            s.fill.signature = Some(signature.clone());
+            s.pages[&0].image.clone()
+        })
+    });
+    win.simulate_keystrokes("s");
+    win.run_until_parked();
+    fixture(&path);
+    for keys in ["ctrl-z", "escape delete ctrl-z ctrl-m alt-left", "ctrl-o"] {
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        win.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                s.reload_current(cx);
+                s.delete_current(cx);
+                s.undo_delete(cx);
+            });
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.pending_reload && !s.busy);
+            assert_eq!(s.fill.draft.confirming_close, keys == "ctrl-o");
+            assert!(matches!(&s.fill.items[0].mark, Mark::Ink(i) if Arc::ptr_eq(i,&signature)));
+            assert!(!s.grid.visible && s.trash.can_undo());
+            assert!(Arc::ptr_eq(&before, &s.pages[&0].image));
+        });
+        assert!(path.exists() && !first.exists());
+    }
+    click(win, "Keep editing");
+    win.simulate_keystrokes("ctrl-shift-s ctrl-s");
+    win.run_until_parked();
+    win.simulate_new_path_selection(|_| Some(dir.path().join("copy.pdf")));
+    win.run_until_parked();
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(!s.pending_reload && !s.fill.active);
+        assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().image));
+        assert!(!Arc::ptr_eq(&before, &s.pages[&0].image));
+    });
+}

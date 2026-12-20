@@ -2,7 +2,7 @@
 Type=Application
 Name=Viewer
 Comment=View images and PDF documents
-Exec=crowbaros-viewer %f
+Exec=crowbaros-viewer %F
 Icon=com.crowbaros.Viewer
 StartupWMClass=com.crowbaros.Viewer
 Terminal=false

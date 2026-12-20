@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
+mod browser;
 mod fill_sign;
+mod session;
+mod watch;
 
 use super::*;
+use browser::{Collection, grid, trash};
+use crowbar_fs::FileTarget;
+use session::{Loaded, Outcome, Request};
 
 #[derive(Clone)]
 pub(crate) struct Raster {
@@ -15,7 +21,7 @@ impl Raster {
     }
 }
 pub(crate) enum Document {
-    Image(Arc<LoadedImage>, Vec<PathBuf>, Option<handoff::Fingerprint>),
+    Image(Arc<LoadedImage>, Option<handoff::Fingerprint>),
     Pdf(Arc<PdfDocument>),
 }
 #[derive(Clone, Copy)]
@@ -46,6 +52,14 @@ pub(crate) struct Viewer {
     pub(crate) palette: UiPalette,
     pub(crate) wallpaper_source: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) path: Option<PathBuf>,
+    collection: Collection,
+    pub(crate) grid: grid::Grid,
+    pub(crate) previous: Option<Raster>,
+    pub(crate) comparing: bool,
+    watch: Option<crowbar_fs::dir_watcher::WatchHandle>,
+    target: Option<FileTarget>,
+    pub(crate) trash: trash::Trash,
+    pending_reload: bool,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
     pub(crate) markup: Option<markup::Markup>,
@@ -103,7 +117,7 @@ pub(crate) struct Viewer {
     pub(crate) drag: Option<(Point<Pixels>, Point<Pixels>)>,
 }
 impl Viewer {
-    pub(crate) fn new(path: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(paths: impl IntoIterator<Item = PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| {
             s.palette = palette;
             cx.notify();
@@ -122,6 +136,13 @@ impl Viewer {
             window: w.window_handle(),
             palette,
             path: None,
+            collection: Collection::default(),
+            grid: grid::Grid::default(),
+            previous: None,
+            comparing: false,
+            watch: None,
+            target: None,
+            trash: trash::Trash::default(),
             document: None,
             raster: None,
             markup: None,
@@ -156,6 +177,7 @@ impl Viewer {
             prompt: None,
             status: String::new(),
             busy: false,
+            pending_reload: false,
             chrome_hidden: false,
             edge_controls: false,
             pending_panel: None,
@@ -178,6 +200,9 @@ impl Viewer {
                 s.window_scale_factor = w.scale_factor();
                 s.sync_fullscreen(w, cx);
                 s.fit_pdf_panels(s.outline.focus.is_focused(w));
+                if s.grid.visible {
+                    s.reveal_tile();
+                }
                 s.fit_image();
                 s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
@@ -201,133 +226,271 @@ impl Viewer {
         })
         .detach();
         s.focus.focus(w, cx);
-        if let Some(path) = path {
-            s.open(path, cx);
+        cx.observe_self(|s, cx| {
+            if s.pending_reload && s.can_change_file() {
+                s.reload_current(cx);
+            }
+        })
+        .detach();
+        let paths = paths.into_iter().collect::<Vec<_>>();
+        if !paths.is_empty() {
+            s.open_paths(paths, cx);
         }
         s
     }
-    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.busy {
+
+    fn reset_tiles(&mut self) {
+        self.retired.extend(self.grid.reset());
+    }
+
+    fn reveal_tile(&self) {
+        self.grid.reveal(self.collection.selected, self.viewport.width);
+    }
+    fn show_grid(&mut self) {
+        self.reset_tiles();
+        self.grid.show();
+        self.collection.selected = self.collection.current.unwrap_or(self.collection.selected);
+        self.reveal_tile();
+    }
+    fn hide_grid(&mut self) {
+        self.grid.visible = false;
+        self.reset_tiles();
+    }
+    pub(crate) fn can_change_file(&self) -> bool {
+        !self.busy && !self.sheet && self.prompt.is_none() && self.markup.is_none() && !self.fill.protects_document()
+    }
+
+    pub(crate) fn dismiss_previous(&mut self) {
+        if let Some(previous) = self.previous.take() {
+            self.retired.push(previous.image);
+        }
+        self.comparing = false;
+    }
+
+    fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.load(Request::Open(paths), cx);
+    }
+
+    pub(crate) fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.collection.neighbor(forward) {
+            let mut collection = self.collection.clone();
+            collection.advance(index);
+            self.load(Request::Select(collection, String::new()), cx);
+        }
+    }
+
+    fn open_tile(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.busy || index >= self.collection.paths.len() {
             return;
         }
-        let path = match view_model::parse_open_path(path.as_os_str())
-            .and_then(|p| std::path::absolute(p).map_err(|e| e.to_string()))
-        {
-            Ok(p) => p,
-            Err(e) => {
-                self.report(e, cx);
-                cx.notify();
-                return;
-            }
-        };
-        self.busy = true;
-        self.status = "Opening…".into();
-        let opening = path.clone();
-        let chrome = self.layers().chrome_shown();
-        let (display_width, _) = view_model::pdf_layout(
-            f32::from(self.viewport.width),
-            1.0,
-            self.thumbnails && chrome,
-            self.outline_open && chrome,
-            self.text && chrome,
+        self.collection.selected = index;
+        if self.collection.current == Some(index) && self.document.is_some() {
+            self.hide_grid();
+            cx.notify();
+            return;
+        }
+        let mut collection = self.collection.clone();
+        collection.select(index);
+        self.load(Request::Select(collection, String::new()), cx);
+    }
+
+    fn open_after_mutation(&mut self, status: String, cx: &mut Context<Self>) {
+        self.clear_document();
+        if self.collection.current.is_some() {
+            self.load(Request::Select(self.collection.clone(), status), cx);
+        } else {
+            self.status = status;
+            self.show_grid();
+        }
+    }
+
+    pub(crate) fn reload_current(&mut self, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        self.pending_reload = !self.can_change_file();
+        if self.pending_reload {
+            return;
+        }
+        self.load(
+            Request::Reload(self.collection.clone(), self.page, self.view.quarter_turns),
+            cx,
         );
+    }
+
+    fn load(&mut self, request: Request, cx: &mut Context<Self>) {
+        if self.busy || (!matches!(request, Request::Open(_)) && !self.can_change_file()) {
+            return;
+        }
+        self.busy = true;
+        let reload = matches!(request, Request::Reload(..));
+        let requested_page = self.page;
+        let fresh = matches!(request, Request::Open(_));
+        if !reload {
+            self.status = "Opening…".into();
+        }
+        let width = if reload {
+            self.pdf_layout().0
+        } else {
+            let chrome = self.layers().chrome_shown();
+            view_model::pdf_layout(
+                f32::from(self.viewport.width),
+                1.,
+                self.thumbnails && chrome,
+                self.outline_open && chrome,
+                self.text && chrome,
+            )
+            .0
+        };
         let scale_factor = self.window_scale_factor;
-        let initial_width = pdf_document::base_render_width(display_width, scale_factor);
         let motion = self.motion;
-        let task = cx.background_executor().spawn(async move {
-            if is_pdf(&path) {
-                let doc = Arc::new(PdfDocument::open(&path)?);
-                let size = doc.page_size(0)?;
-                let page = doc.render_page_viewport(0, display_width, scale_factor)?;
-                let layout = doc.page_text_layout(0).map(Arc::new);
-                let text = layout.as_ref().map_or_else(
-                    |_| readable_pdf_text(doc.unpositioned_text(0)),
-                    |layout| layout.plain_text.clone(),
-                );
-                let raster = Raster::new(page.width, page.height, page.rgba)
-                    .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((
-                    Document::Pdf(doc),
-                    raster,
-                    text,
-                    Some((size, initial_width, layout)),
-                    None,
-                ))
-            } else {
-                let before = handoff::Fingerprint::read(&path);
-                let loaded = image_document::load_image(&path)?;
-                let opened = before.filter(|before| handoff::Fingerprint::read(&path) == Some(*before));
-                let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
-                    .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
-                let siblings = image_document::sibling_images(&path).unwrap_or_default();
-                let playback = loaded
-                    .animation
-                    .as_ref()
-                    .map(|a| animation::Playback::new(a.frames.len(), motion(), a.repeats));
-                Ok((
-                    Document::Image(Arc::new(loaded), siblings, opened),
-                    raster,
-                    String::new(),
-                    None,
-                    playback,
-                ))
-            }
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { request.run(width, scale_factor, motion) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                match result {
-                    Ok((doc, raster, text, pdf_page0, playback)) => {
-                        s.replace_document(opening);
-                        let pdf = matches!(doc, Document::Pdf(_));
-                        s.playback = playback;
-                        if pdf {
-                            s.pages.insert(0, raster);
-                            if let Some((size, width, layout)) = pdf_page0 {
-                                s.page_sizes.insert(0, size);
-                                s.page_render_widths.insert(0, width);
-                                match layout {
-                                    Ok(layout) => {
-                                        s.page_layouts.insert(0, layout);
-                                    }
-                                    Err(_) => {
-                                        s.page_layout_failures.insert(0);
-                                    }
-                                }
-                            }
-                        } else {
-                            s.raster = Some(raster);
-                        }
-                        s.document = Some(doc);
-                        s.fetch_outline(cx);
-                        s.fit_image();
-                        s.page_text = text;
-                        s.text_page = Some(s.page);
-                        s.update_text_field(cx);
-                        s.status = String::new();
-                        if !pdf && let Some((index, count)) = s.position() {
-                            s.flash(format!("{} / {count}", index + 1), cx);
-                        }
-                        eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
-                        s.fetch_pages(cx);
-                        s.fetch_tiles(cx);
-                        s.fetch_thumbnails(cx);
-                        s.schedule_frame(cx);
-                    }
-                    Err(e) => s.report(format!("Could not open this file. {e}"), cx),
-                }
                 cx.notify();
+                match result {
+                    Err(e) => s.report(format!("Could not open this location. {e}"), cx),
+                    Ok(Outcome(collection, None, _)) => {
+                        s.clear_document();
+                        s.collection = collection;
+                        s.trash.clear();
+                        s.status.clear();
+                        s.show_grid();
+                    }
+                    Ok(Outcome(collection, Some(Err(e)), status)) => {
+                        let message = if reload {
+                            format!("Could not reload. {e}")
+                        } else {
+                            format!("{status} Could not open this file. {e}").trim().into()
+                        };
+                        s.report(message, cx);
+                        if s.document.is_none() && !s.grid.visible {
+                            if !fresh || !s.has_collection() {
+                                s.collection = collection;
+                                s.collection.current = None;
+                            }
+                            s.show_grid();
+                        } else if !reload && !fresh && !s.grid.visible {
+                            s.show_grid();
+                            s.collection.selected = collection.selected;
+                            s.reveal_tile();
+                        }
+                    }
+                    Ok(Outcome(_, Some(Ok(_)), _)) if reload && (requested_page != s.page || !s.can_change_file()) => {
+                        s.reload_current(cx);
+                    }
+                    Ok(Outcome(collection, Some(Ok(loaded)), status)) => {
+                        if fresh {
+                            s.trash.clear();
+                        }
+                        if !reload {
+                            s.hide_grid();
+                            s.collection = collection;
+                        }
+                        s.install(loaded, reload, cx);
+                        let message = if s.watch.is_none() {
+                            format!("{status} Automatic reload unavailable.").trim().into()
+                        } else {
+                            status
+                        };
+                        s.report(message, cx);
+                    }
+                }
             });
         })
         .detach();
         cx.notify();
     }
-    fn replace_document(&mut self, path: PathBuf) {
+
+    fn install(&mut self, loaded: Loaded, reload: bool, cx: &mut Context<Self>) {
+        if reload && loaded.target.is_some() && self.target == loaded.target {
+            return;
+        }
+        let pending_reload = reload && self.pending_reload;
+        let view = self.view;
+        let scale = self.scale;
+        let image_scroll = self.image_scroll.clone();
+        let scroll = self.scroll.clone();
+        let scroll_x = self.pdf_scroll_x;
+        let page = self.page;
+        let previous = if reload {
+            self.raster.take().or_else(|| self.pages.remove(&self.page))
+        } else {
+            None
+        };
+        self.clear_document();
+        self.pending_reload = pending_reload;
+        self.previous = previous;
+        self.target = loaded.target;
+        self.path = self.collection.current.map(|i| self.collection.paths[i].clone());
+        let pdf = matches!(loaded.document, Document::Pdf(_));
+        self.page = loaded.page;
+        if let Some(initial) = loaded.pdf {
+            self.pages.insert(self.page, loaded.raster);
+            self.page_sizes.insert(self.page, initial.size);
+            self.page_render_widths.insert(self.page, initial.width);
+            if let Some(layout) = initial.layout {
+                self.page_layouts.insert(self.page, layout);
+            } else {
+                self.page_layout_failures.insert(self.page);
+            }
+        } else {
+            self.playback = loaded.playback;
+            self.raster = Some(loaded.raster);
+        }
+        self.document = Some(loaded.document);
+        self.fetch_outline(cx);
+        if reload {
+            self.view = view;
+            self.scale = scale;
+            self.image_scroll = image_scroll;
+            if pdf {
+                self.pdf_scroll_x = scroll_x;
+                self.clamp_pdf_scroll_x();
+                if self.page == page {
+                    self.scroll = scroll;
+                } else {
+                    self.scroll_pdf_to_page();
+                }
+                self.thumbnail_top = self.page;
+                self.thumbnail_scroll
+                    .scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            }
+            self.reset_tiles();
+        }
+        self.fit_image();
+        self.page_text = loaded.text;
+        self.text_page = Some(self.page);
+        self.update_text_field(cx);
+        if let Some(watch) = loaded.watch {
+            self.watch = Some(watch.listen(self.generation, cx));
+        }
+        eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
+        if !pdf
+            && !reload
+            && let Some((index, count)) = self.position()
+        {
+            self.flash(format!("{} / {count}", index + 1), cx);
+        }
+        self.fetch_pages(cx);
+        self.fetch_tiles(cx);
+        self.fetch_thumbnails(cx);
+        self.schedule_frame(cx);
+    }
+
+    fn clear_document(&mut self) {
         self.generation += 1;
+        self.pending_reload = false;
         self.fill.clear(&mut self.retired);
         self.prompt = None;
-        self.path = Some(path);
+        self.path = None;
+        self.watch = None;
+        self.target = None;
+        self.dismiss_previous();
         self.drag = None;
         self.pinch = quiet::Pinch::default();
         self.match_index = 0;
@@ -387,7 +550,12 @@ impl Viewer {
     }
 
     pub(crate) fn choose_replacement(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let request = crowbar_ui::choose_file("Open", cx);
+        let request = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open".into()),
+        });
         self.busy = true;
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -395,12 +563,12 @@ impl Viewer {
             let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
                 match answer {
-                    Ok(Some(path)) => {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() && paths.iter().all(|p| p.is_absolute()) => {
                         s.focus.focus(w, cx);
-                        s.open(path, cx);
+                        s.open_paths(paths, cx);
                     }
-                    Ok(None) => (),
-                    Err(error) => s.report(error, cx),
+                    Ok(Ok(None)) => (),
+                    _ => s.report("Could not choose files. Try again or open them from Files.", cx),
                 }
                 cx.notify();
             });
@@ -949,6 +1117,7 @@ impl Viewer {
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
             self.fill.leave_page();
+            self.dismiss_previous();
             self.page = page;
             self.text_page = None;
             self.page_text.clear();
@@ -983,16 +1152,7 @@ impl Viewer {
     pub(crate) fn position(&self) -> Option<(usize, usize)> {
         match &self.document {
             Some(Document::Pdf(doc)) => Some((self.page, doc.page_count())),
-            Some(Document::Image(_, siblings, _)) => {
-                let path = self.path.as_ref()?;
-                let index = siblings
-                    .binary_search_by(|p| p.file_name().cmp(&path.file_name()))
-                    .ok()?;
-                if siblings[index] != *path {
-                    return None;
-                }
-                Some((index, siblings.len()))
-            }
+            Some(Document::Image(..)) => self.collection.position(),
             None => None,
         }
     }
@@ -1023,14 +1183,7 @@ impl Viewer {
                     self.step_page(forward, cx);
                 }
             }
-            Some(Document::Image(_, siblings, _)) => {
-                if let Some((i, _)) = self.position()
-                    && let Some(next) = if forward { i.checked_add(1) } else { i.checked_sub(1) }
-                    && let Some(path) = siblings.get(next)
-                {
-                    self.open(path.clone(), cx);
-                }
-            }
+            Some(Document::Image(..)) => self.step_file(forward, cx),
             None => {}
         }
     }
@@ -1038,6 +1191,7 @@ impl Viewer {
         if self.busy || !matches!(self.document, Some(Document::Image(..))) {
             return;
         }
+        self.dismiss_previous();
         if clockwise {
             self.view.rotate_clockwise();
         } else {
@@ -1048,7 +1202,7 @@ impl Viewer {
     }
 
     fn present_frame(&mut self, rotating: bool, cx: &mut Context<Self>) {
-        let Some(Document::Image(loaded, _, _)) = &self.document else {
+        let Some(Document::Image(loaded, _)) = &self.document else {
             return;
         };
         let loaded = loaded.clone();
@@ -1271,7 +1425,7 @@ impl Viewer {
     }
 
     fn schedule_frame(&mut self, cx: &mut Context<Self>) {
-        let (Some(playback), Some(Document::Image(loaded, _, _))) = (self.playback, &self.document) else {
+        let (Some(playback), Some(Document::Image(loaded, _))) = (self.playback, &self.document) else {
             return;
         };
         let Some(delay) = loaded
@@ -1726,7 +1880,7 @@ impl Viewer {
         cx.notify();
     }
     pub(crate) fn fit_image(&mut self) {
-        let Some(Document::Image(image, _, _)) = &self.document else {
+        let Some(Document::Image(image, _)) = &self.document else {
             return;
         };
         if self.scale == ImageScale::Manual {
@@ -1933,6 +2087,9 @@ impl Viewer {
     }
 
     pub(crate) fn show_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
         self.sheet = true;
         self.sheet_scroll = ScrollHandle::new();
         self.sheet_focus.focus(w, cx);
@@ -1945,10 +2102,13 @@ impl Viewer {
                 let page = if last { doc.page_count().saturating_sub(1) } else { 0 };
                 self.select_page(page, cx);
             }
-            Some(Document::Image(_, siblings, _)) => {
-                let target = if last { siblings.last() } else { siblings.first() };
-                if let Some(path) = target.filter(|path| self.path.as_ref() != Some(*path)).cloned() {
-                    self.open(path, cx);
+            Some(Document::Image(..)) => {
+                if let Some(index) = self.collection.end(last)
+                    && Some(index) != self.collection.current
+                {
+                    let mut collection = self.collection.clone();
+                    collection.advance(index);
+                    self.load(Request::Select(collection, String::new()), cx);
                 }
             }
             None => {}

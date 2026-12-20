@@ -2407,4 +2407,64 @@ mod tests {
             assert_eq!(metadata.page, Some(2));
         });
     }
+
+    #[gpui::test]
+    fn reloaded_pdf_retains_zoom_and_page_and_clamps_shorter_documents(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[300, 310, 320]);
+        cx.update(crate::init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().to_owned()), w, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("pagedown ctrl-=");
+        cx.run_until_parked();
+        let old = cx.update(|_, cx| {
+            viewer.update(cx, |s, _| {
+                assert!(s.pdf_max_scroll_x() > 12.);
+                s.pdf_scroll_x = 12.;
+                s.pages[&1].image.clone()
+            })
+        });
+        for (sizes, expected) in [(&[200, 250][..], 1), (&[400][..], 0)] {
+            let next = fixture_with_sizes(sizes);
+            fs::copy(next.path(), file.path()).unwrap();
+            cx.update(|_, cx| viewer.update(cx, crate::Viewer::reload_current));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let s = viewer.read(cx);
+                assert_eq!(s.page, expected);
+                assert_eq!(s.text_page, Some(expected));
+                assert!(s.pages.contains_key(&expected));
+                assert_eq!(s.view.zoom, 1.2);
+                assert_eq!(s.pdf_scroll_x, 12.);
+                if expected == 1 {
+                    assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+                }
+            });
+            cx.simulate_keystrokes("ctrl-shift-d");
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(viewer.read(cx).comparing));
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_turn_during_reload_keeps_the_new_anchor(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[300, 310, 320]);
+        cx.update(crate::init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().to_owned()), w, cx));
+        cx.run_until_parked();
+        let old = cx.update(|_, cx| viewer.read(cx).pages[&1].image.clone());
+        fs::copy(fixture_with_sizes(&[301, 311, 321]).path(), file.path()).unwrap();
+        cx.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                s.reload_current(cx);
+                s.select_page(1, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert_eq!(s.page, 1);
+            assert_eq!(s.text_page, Some(1));
+            assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+        });
+    }
 }

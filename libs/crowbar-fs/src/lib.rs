@@ -12,8 +12,10 @@ mod destination;
 pub mod dir_watcher;
 #[cfg(target_os = "linux")]
 pub mod inotify;
+pub mod placement;
 pub mod read;
 pub mod screenshot;
+pub mod trash;
 pub mod uri;
 
 pub use config::{
@@ -26,6 +28,7 @@ pub use read::{
     ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, open_regular_nonblock, read_regular_bounded,
     read_regular_prefix,
 };
+pub use trash::{move_to_trash, move_to_trash_in, restore_from_trash, restore_from_trash_in};
 pub use uri::{
     FileUriError, parse_file_uri, parse_file_uri_lenient, parse_open_path, percent_decode_lenient,
     percent_decode_strict, percent_encode_path,

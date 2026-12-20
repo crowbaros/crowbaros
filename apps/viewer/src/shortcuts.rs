@@ -6,6 +6,7 @@ const ON_CANVAS: &str = "ViewerCanvas && !Input && !Signing && !ViewerMarkup";
 const ANYWHERE: &str = "Viewer";
 const WITH_SHEET: &str = "Viewer || ViewerShortcuts";
 const OUTSIDE_TEXT: &str = "Viewer && !Input";
+const GRID: &str = "ViewerGrid";
 const NOT_SIGNING: &str = "Viewer && !Signing";
 const PLAIN: &str = "Viewer && !Input && !Signing";
 
@@ -59,6 +60,13 @@ pub(crate) enum Command {
     TogglePlayback,
     NextFrame,
     PreviousFrame,
+    ToggleGrid,
+    Delete,
+    Undo,
+    ComparePrevious,
+    PreviousFile,
+    NextFile,
+    OpenTile,
 }
 
 pub(crate) struct Shortcut {
@@ -278,6 +286,33 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     hidden(&["down"], "ViewerOutline", Command::PanDown),
     hidden(&["enter"], "ViewerOutline", Command::Confirm),
     key(&["ctrl-q"], WITH_SHEET, Command::Quit, "Ctrl+Q", "Quit"),
+    key(
+        &["ctrl-m"],
+        PLAIN,
+        Command::ToggleGrid,
+        "Ctrl+M",
+        "Show or hide the grid",
+    ),
+    key(&["delete"], PLAIN, Command::Delete, "Delete", "Move file to Trash"),
+    key(&["ctrl-z"], PLAIN, Command::Undo, "Ctrl+Z", "Undo move to Trash"),
+    key(
+        &["ctrl-shift-d"],
+        PLAIN,
+        Command::ComparePrevious,
+        "Ctrl+Shift+D",
+        "Compare with the previous version",
+    ),
+    key(&["alt-left"], PLAIN, Command::PreviousFile, "Alt+Left", "Previous file"),
+    key(&["alt-right"], PLAIN, Command::NextFile, "Alt+Right", "Next file"),
+    hidden(&["ctrl-m"], GRID, Command::ToggleGrid),
+    hidden(&["escape"], GRID, Command::Dismiss),
+    hidden(&["ctrl-o"], GRID, Command::Open),
+    hidden(&["ctrl-q"], GRID, Command::Quit),
+    hidden(&["enter"], GRID, Command::OpenTile),
+    hidden(&["delete"], GRID, Command::Delete),
+    hidden(&["ctrl-z"], GRID, Command::Undo),
+    hidden(&["ctrl-=", "ctrl-+", "ctrl-shift-="], GRID, Command::ZoomIn),
+    hidden(&["ctrl--"], GRID, Command::ZoomOut),
 ];
 
 pub(crate) fn bindings() -> Vec<KeyBinding> {
@@ -346,6 +381,13 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::TogglePlayback => KeyBinding::new(key, TogglePlayback, context),
         Command::NextFrame => KeyBinding::new(key, NextFrame, context),
         Command::PreviousFrame => KeyBinding::new(key, PreviousFrame, context),
+        Command::ToggleGrid => KeyBinding::new(key, ToggleGrid, context),
+        Command::Delete => KeyBinding::new(key, Delete, context),
+        Command::Undo => KeyBinding::new(key, Undo, context),
+        Command::ComparePrevious => KeyBinding::new(key, ComparePrevious, context),
+        Command::PreviousFile => KeyBinding::new(key, PreviousFile, context),
+        Command::NextFile => KeyBinding::new(key, NextFile, context),
+        Command::OpenTile => KeyBinding::new(key, OpenTile, context),
     }
 }
 

@@ -1531,8 +1531,10 @@ dependencies = [
 name = "crowbar-fs"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "rustix",
+ "tempfile",
 ]
 
 [[package]]
@@ -1985,6 +1987,7 @@ dependencies = [
 name = "crowbaros-viewer"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "chrono",
  "crowbar-actions",
  "crowbar-fs",

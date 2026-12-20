@@ -83,12 +83,10 @@ existing file, Studio refuses the name and leaves that file alone.
 - **Safe file operations**: Copy, cut, paste, duplicate, rename, new folder,
   and FreeDesktop Trash with restore. You can browse while an operation runs.
   The footer names the operation until it finishes, then the panes refresh.
-  Operations never overwrite an existing
-  target, even one that appears while they run, except in one case: on a
-  filesystem without an atomic no-replace rename, such as NFS or some FUSE
-  mounts, a folder, or a file where hard links are missing too, is renamed after
-  a check, and a program creating that name in the same instant could win the
-  race. A copy is built under a hidden name,
+  Files and Viewer use [crowbar-fs](../../libs/crowbar-fs/README.md) for Trash and restore.
+  Operations never replace an existing target. On a filesystem without atomic
+  no-replace rename, files and links need hard link support and folder moves
+  are refused. A copy is built under a hidden name,
   `.crowbaros-files-<pid>-<n>.partial`, and appears under its own name only when
   whole; if Files is killed mid-copy, that hidden copy is left for the person to
   delete. A move or a trash between filesystems removes the original only once

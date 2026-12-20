@@ -3,9 +3,8 @@
 
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
-    os::unix::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -14,20 +13,6 @@ pub(crate) fn home_dir() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("/"))
-}
-
-pub(crate) fn trash_root() -> PathBuf {
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home_dir().join(".local/share"));
-    data.join("Trash")
-}
-
-pub(super) fn trashinfo_name(name: &OsStr) -> OsString {
-    let mut info = name.to_os_string();
-    info.push(".trashinfo");
-    info
 }
 
 pub(crate) fn breadcrumbs(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
@@ -83,15 +68,6 @@ pub(crate) fn display_path(path: &Path, home: &Path) -> String {
     } else {
         path.display().to_string()
     }
-}
-
-/// Decodes a percent-encoded path byte for byte, so names that are not UTF-8 survive.
-pub(super) fn decode_percent_path(input: &str) -> PathBuf {
-    PathBuf::from(OsString::from_vec(crowbar_fs::percent_decode_lenient(input)))
-}
-
-pub(crate) fn encode_percent_path(path: &Path) -> String {
-    crowbar_fs::percent_encode_path(path)
 }
 
 pub(crate) fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {

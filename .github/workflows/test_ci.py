@@ -1619,6 +1619,7 @@ class CachedBuildTimes(unittest.TestCase):
 class FormalVerification(unittest.TestCase):
     def test_discovery_finds_verified_crates_and_ignores_comments(self):
         self.assertEqual(verify.discover_verified_packages(REPO_ROOT), {
+            'crowbar-fs': 'Cargo.toml',
             'crowbar-markup': 'Cargo.toml',
             'crowbar-protocol': 'Cargo.toml',
         })

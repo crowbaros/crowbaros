@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: MIT
+
+use crate::app::*;
+use crowbar_fs::FileTarget;
+use gpui::{Role, UniformListDecoration, WeakEntity};
+use std::ops::Range;
+
+const SIZES: [usize; 5] = [112, 144, 184, 240, 304];
+const MAX_TILES: usize = 192;
+const PREVIEW: u32 = 224;
+
+pub(crate) struct Grid {
+    pub(crate) visible: bool,
+    size: usize,
+    scroll: UniformListScrollHandle,
+    cache: view_model::PageCache<Tile>,
+    visible_items: Range<usize>,
+}
+
+struct Tile {
+    target: FileTarget,
+    raster: Option<Raster>,
+}
+
+impl Tile {
+    fn load(path: &Path) -> Option<Self> {
+        let target = FileTarget::inspect(path).ok().filter(FileTarget::exists)?;
+        let raster = preview(path);
+        target.verify().ok()?;
+        Some(Self { target, raster })
+    }
+}
+
+impl Grid {
+    pub(super) fn target(&self, index: usize) -> Option<&FileTarget> {
+        self.cache.entries().get(&index).map(|t| &t.target)
+    }
+
+    pub(super) fn columns(&self, width: Pixels) -> usize {
+        ((f32::from(width) as usize).saturating_sub(24) / SIZES[self.size]).max(1)
+    }
+
+    pub(in crate::app) fn reset(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + use<> {
+        self.visible_items = 0..0;
+        self.cache.reset().into_iter().filter_map(|t| t.raster.map(|r| r.image))
+    }
+
+    pub(in crate::app) fn reveal(&self, index: usize, width: Pixels) {
+        self.scroll
+            .scroll_to_item(index / self.columns(width), ScrollStrategy::Nearest);
+    }
+
+    pub(in crate::app) fn show(&mut self) {
+        self.visible = true;
+        self.scroll = UniformListScrollHandle::new();
+    }
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            size: 2,
+            scroll: UniformListScrollHandle::new(),
+            cache: view_model::PageCache::new(),
+            visible_items: 0..0,
+        }
+    }
+}
+
+fn tile_window(rows: Range<usize>, columns: usize, count: usize, selected: usize) -> Range<usize> {
+    let first = rows.start.saturating_mul(columns).min(count);
+    let end = rows.end.saturating_mul(columns).min(count);
+    let start = if (first..end).contains(&selected) {
+        selected
+            .saturating_sub(MAX_TILES / 2)
+            .min(end.saturating_sub(MAX_TILES))
+            .max(first)
+    } else {
+        first
+    };
+    start..end.min(start.saturating_add(MAX_TILES))
+}
+
+struct TileWindow {
+    viewer: WeakEntity<Viewer>,
+    columns: usize,
+    count: usize,
+    selected: usize,
+}
+
+impl UniformListDecoration for TileWindow {
+    fn compute(
+        &self,
+        rows: Range<usize>,
+        _: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        _: &mut Window,
+        cx: &mut gpui::App,
+    ) -> AnyElement {
+        let items = tile_window(rows, self.columns, self.count, self.selected);
+        let viewer = self.viewer.clone();
+        cx.defer(move |cx| {
+            let _ = viewer.update(cx, |s, cx| {
+                if s.grid.visible && items != s.grid.visible_items && items.end <= s.collection.paths.len() {
+                    s.grid.visible_items = items.clone();
+                    for old in s.grid.cache.set_window(items.clone(), items) {
+                        if let Some(raster) = old.raster {
+                            cx.drop_image(raster.image, None);
+                        }
+                    }
+                    s.fetch_grid_tiles(cx);
+                }
+            });
+        });
+        div().into_any_element()
+    }
+}
+
+fn preview(path: &Path) -> Option<Raster> {
+    if matches!(browser::kind(path), browser::Kind::Audio | browser::Kind::Video) {
+        return None;
+    }
+    let (width, height, rgba) = if is_pdf(path) {
+        let page = PdfDocument::open(path).ok()?.render_page(0, PREVIEW).ok()?;
+        (page.width, page.height, page.rgba)
+    } else {
+        let image = image_document::load_image(path).ok()?;
+        (image.width, image.height, image.rgba)
+    };
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
+    let small = image::DynamicImage::ImageRgba8(image)
+        .thumbnail(PREVIEW, PREVIEW)
+        .into_rgba8();
+    Raster::new(small.width(), small.height(), small.into_raw())
+}
+
+impl Viewer {
+    fn fetch_grid_tiles(&mut self, cx: &mut Context<Self>) {
+        if !self.grid.visible {
+            return;
+        }
+        let Some(batch) = self.grid.cache.request(3) else {
+            return;
+        };
+        let paths = self.collection.paths.clone();
+        let task = cx.background_executor().spawn(async move {
+            let results = batch
+                .pages
+                .iter()
+                .map(|&i| (i, Tile::load(&paths[i])))
+                .collect::<Vec<_>>();
+            (batch, results)
+        });
+        cx.spawn(async move |this, cx| {
+            let (batch, results) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.grid.cache.finish(&batch) {
+                    for (i, result) in results {
+                        if let Some(tile) = result {
+                            if let Some(old) = s.grid.cache.insert(i, tile).and_then(|t| t.raster) {
+                                cx.drop_image(old.image, None);
+                            }
+                        } else {
+                            s.grid.cache.fail(i);
+                        }
+                    }
+                }
+                s.fetch_grid_tiles(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn has_collection(&self) -> bool {
+        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
+    }
+
+    pub(crate) fn toggle_grid(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_change_file() || (!self.grid.visible && !self.has_collection()) {
+            return;
+        }
+        if self.grid.visible {
+            self.hide_grid();
+        } else {
+            self.show_grid();
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn resize_tiles(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.grid.size = self.grid.size.saturating_add_signed(delta).min(SIZES.len() - 1);
+        self.reveal_tile();
+        cx.notify();
+    }
+
+    fn grid_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.collection.paths.is_empty() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let cols = self.grid.columns(self.viewport.width);
+        let index = self.collection.selected;
+        let last = self.collection.paths.len() - 1;
+        let rows = (f32::from(self.viewport.height) as usize).saturating_sub(80) / (SIZES[self.grid.size] + 16);
+        self.collection.selected = match event.keystroke.key.as_str() {
+            "left" => index.saturating_sub(1),
+            "right" => (index + 1).min(last),
+            "up" => index.saturating_sub(cols),
+            "down" => (index + cols).min(last),
+            "home" => 0,
+            "end" => last,
+            "pagedown" => (index + cols * rows.max(1)).min(last),
+            "pageup" => index.saturating_sub(cols * rows.max(1)),
+            "space" => {
+                self.open_tile(index, cx);
+                return;
+            }
+            _ => return,
+        };
+        self.reveal_tile();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn tiles(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paths = self.collection.paths.clone();
+        let count = paths.len();
+        if count == 0 {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child("No images, PDFs or media in this folder.")
+                .into_any_element();
+        }
+        let columns = self.grid.columns(self.viewport.width);
+        let width = SIZES[self.grid.size] as f32;
+        let selected = self.collection.selected;
+        let p = self.palette;
+        let viewer = cx.weak_entity();
+        let window = TileWindow {
+            viewer: viewer.clone(),
+            columns,
+            count,
+            selected,
+        };
+        let images = self
+            .grid
+            .cache
+            .entries()
+            .iter()
+            .filter_map(|(&i, tile)| tile.raster.as_ref().map(|r| (i, r.image.clone())))
+            .collect::<BTreeMap<_, _>>();
+        let pending = self
+            .grid
+            .visible_items
+            .clone()
+            .filter(|&i| !self.grid.cache.failed(i) && self.grid.target(i).is_none())
+            .collect::<std::collections::BTreeSet<_>>();
+        uniform_list("viewer-tiles", count.div_ceil(columns), move |rows, _, _| {
+            rows.map(|row| {
+                let start = row * columns;
+                div()
+                    .h(px(width + 16.))
+                    .flex()
+                    .px_3()
+                    .children((start..(start + columns).min(count)).map(|i| {
+                        let name = paths[i].file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let viewer = viewer.clone();
+                        let caption = if i == selected {
+                            format!("✓ {name}")
+                        } else {
+                            name.clone()
+                        };
+                        let content = if let Some(image) = images.get(&i) {
+                            render::preview_image(image.clone()).into_any_element()
+                        } else {
+                            let label = match browser::kind(&paths[i]) {
+                                browser::Kind::Audio => "Audio",
+                                browser::Kind::Video => "Video",
+                                _ if pending.contains(&i) => "Loading…",
+                                _ => "No preview",
+                            };
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(p.muted))
+                                .child(label)
+                                .into_any_element()
+                        };
+                        div().w(px(width)).h_full().p_1().child(
+                            div()
+                                .id(("viewer-tile", i))
+                                .role(Role::ListBoxOption)
+                                .aria_label(name.clone())
+                                .aria_selected(i == selected)
+                                .when(i == selected, gpui::StatefulInteractiveElement::aria_active_descendant)
+                                .cursor_pointer()
+                                .relative()
+                                .size_full()
+                                .p_2()
+                                .rounded(px(10.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .border_2()
+                                .border_color(rgb(if i == selected { p.focus } else { p.canvas }))
+                                .hover(move |style| style.bg(rgb(p.surface)).underline())
+                                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx))
+                                .on_click(move |_, _, cx| {
+                                    let _ = viewer.update(cx, |s, cx| s.open_tile(i, cx));
+                                })
+                                .child(render::preview_slot().child(content))
+                                .child(div().w_full().truncate().child(caption))
+                                .when(i == selected, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_1()
+                                            .rounded(px(6.))
+                                            .border_1()
+                                            .border_dashed()
+                                            .border_color(rgb(p.focus)),
+                                    )
+                                }),
+                        )
+                    }))
+            })
+            .collect()
+        })
+        .track_scroll(&self.grid.scroll)
+        .with_decoration(window)
+        .size_full()
+        .into_any_element()
+    }
+
+    pub(crate) fn render_grid(&self, w: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette;
+        let title = self.collection.folder.as_deref().map_or_else(
+            || "Playlist".into(),
+            |path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            },
+        );
+        w.set_window_title(&format!("{title} — Viewer"));
+        let count = self.collection.paths.len();
+        let ready = count > 0 && !self.busy;
+        let status = if self.status.is_empty() && count > 0 {
+            format!("{} / {} · Enter to open", self.collection.selected + 1, count)
+        } else {
+            self.status.clone()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
+            .id("viewer-grid")
+            .role(Role::Group)
+            .aria_label("Viewer")
+            .key_context("ViewerGrid")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
+            .on_action(cx.listener(|s, _: &Quit, w, cx| {
+                if s.may_close(w, cx) {
+                    w.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
+            .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.toggle_grid(w, cx)))
+            .on_action(cx.listener(|s, _: &OpenTile, _, cx| s.open_tile(s.collection.selected, cx)))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.resize_tiles(1, cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.resize_tiles(-1, cx)))
+            .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete_current(cx)))
+            .on_action(cx.listener(|s, _: &Undo, _, cx| s.undo_delete(cx)))
+            .on_key_down(cx.listener(Self::grid_key))
+            .child(
+                crowbar_ui::titlebar(
+                    title,
+                    crowbar_ui::window_controls(p, w, |w, _| w.remove_window()).focus(&self.window_controls_focus),
+                    p,
+                )
+                .leading(self.button("open", "Open…", Open, !self.busy, w))
+                .trailing(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(self.button("smaller", "Smaller", ZoomOut, self.grid.size > 0, w))
+                        .child(self.button("larger", "Larger", ZoomIn, self.grid.size + 1 < SIZES.len(), w))
+                        .child(self.button(
+                            "return",
+                            if self.document.is_some() { "Back" } else { "Close grid" },
+                            ToggleGrid,
+                            !self.busy,
+                            w,
+                        )),
+                ),
+            )
+            .child(
+                div()
+                    .id("folder-grid")
+                    .role(Role::ListBox)
+                    .aria_label("Viewer files")
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.tiles(cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .h(px(40.))
+                    .bg(rgb(p.surface))
+                    .child(div().flex_1().min_w_0().truncate().child(status))
+                    .when(self.trash.can_undo(), |d| {
+                        d.child(self.button("undo", "Undo", Undo, !self.busy, w))
+                    })
+                    .child(self.button(
+                        "trash",
+                        "Move to Trash",
+                        Delete,
+                        ready && self.grid.target(self.collection.selected).is_some(),
+                        w,
+                    ))
+                    .child(self.button("view", "View", OpenTile, ready, w)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_requests_never_leave_the_viewport_or_exceed_the_cache() {
+        for count in [0, 1, 31, 10000, usize::MAX] {
+            for columns in [1, 2, 7, 50, usize::MAX] {
+                for rows in [0..3, 10..25, 970..990, 0..usize::MAX, usize::MAX - 1..usize::MAX] {
+                    for selected in [0, 1, 192, 512, 9999, usize::MAX - 1] {
+                        let window = tile_window(rows.clone(), columns, count, selected);
+                        if selected < count && rows.contains(&(selected / columns)) {
+                            assert!(window.contains(&selected));
+                        }
+                        assert!(window.end <= count && window.len() <= MAX_TILES);
+                        for i in window {
+                            assert!(rows.contains(&(i / columns)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_folder_can_be_dismissed_and_reopened(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        win.run_until_parked();
+        for (key, visible) in [("escape", false), ("ctrl-m", true), ("ctrl-m", false)] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.grid.visible, visible, "{key}");
+                assert!(s.focus.is_focused(w));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_scrolls_and_reaches_the_accessibility_tree(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..64 {
+            image::RgbaImage::new(8, 4)
+                .save(dir.path().join(format!("{i:02}.png")))
+                .unwrap();
+        }
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let grid = &viewer.read(cx).grid;
+            assert!(grid.visible);
+            assert!(grid.cache.entries().contains_key(&0));
+            assert!(grid.cache.entries().len() < 64);
+        });
+        cx.simulate_keystrokes("right ctrl-= end");
+        cx.run_until_parked();
+        let update = crowbar_ui::capture_window_tree(cx).unwrap();
+        let tree = crowbar_ui::audit_tree(Some(&update)).unwrap();
+        let last = tree.find(Role::ListBoxOption, "63.png").unwrap();
+        assert_eq!(last.selected, Some(true));
+        assert_eq!(last.id, update.focus);
+        cx.update(|_, cx| {
+            let grid = &viewer.read(cx).grid;
+            assert_eq!(grid.size, 3);
+            assert!(grid.cache.entries().contains_key(&63));
+            assert!(!grid.cache.entries().contains_key(&0));
+        });
+        cx.simulate_keystrokes("ctrl-- left enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(!s.grid.visible);
+            assert_eq!(s.path.as_deref(), Some(dir.path().join("62.png").as_path()));
+            assert!(s.grid.cache.entries().is_empty());
+        });
+        cx.simulate_keystrokes("ctrl-m home escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!viewer.read(cx).grid.visible));
+    }
+
+    #[gpui::test]
+    fn compact_grid_controls_and_selection_fit_both_themes_at_scale(cx: &mut gpui::TestAppContext) {
+        use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.gif", "b.webp"] {
+            image::RgbaImage::new(8, 4).save(dir.path().join(name)).unwrap();
+        }
+        for name in ["c.heic", "d.avif", "e.jxl"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([dir.path().to_owned()], w, cx));
+        win.simulate_resize(size(px(720.), px(480.)));
+        for theme in [nullkeel_light(), nullkeel_dark()] {
+            for scale in [1.5, 2.] {
+                win.simulate_scale_factor_change(scale);
+                win.update(|_, cx| {
+                    viewer.update(cx, |s, cx| {
+                        s.palette = UiPalette::from_theme(&theme);
+                        cx.notify();
+                    });
+                });
+                win.run_until_parked();
+                let tree = crowbar_ui::assert_window_tree(win);
+                for name in ["Open…", "Smaller", "Larger", "Move to Trash", "View"] {
+                    let b = tree
+                        .find(Role::Button, name)
+                        .and_then(|n| n.bounds)
+                        .unwrap_or_else(|| panic!("{name}"));
+                    assert!(
+                        b.x0 >= 0. && b.y0 >= 0. && b.x1 <= 720. * f64::from(scale) && b.y1 <= 480. * f64::from(scale),
+                        "{name}: {b:?}"
+                    );
+                }
+                assert_eq!(tree.find(Role::ListBoxOption, "a.gif").unwrap().selected, Some(true));
+                win.update(|_, cx| {
+                    let s = viewer.read(cx);
+                    assert_eq!(s.collection.paths.len(), 5);
+                    for i in 0..2 {
+                        assert!(s.grid.cache.entries()[&i].raster.is_some());
+                    }
+                });
+            }
+        }
+    }
+}

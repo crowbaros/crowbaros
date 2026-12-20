@@ -311,3 +311,50 @@ fn a_selection_after_a_cut_reports_the_pixels_in_the_opened_image() {
     );
     assert_eq!(images.len(), 1);
 }
+
+#[gpui::test]
+fn external_saves_wait_until_the_crop_and_discard_prompt_are_closed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    image::RgbaImage::new(64, 48).save(&path).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([path.clone()], w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-e");
+    win.run_until_parked();
+    let crop = PixelRect {
+        x: 10,
+        y: 4,
+        width: 50,
+        height: 40,
+    };
+    let original = win.update(|_, cx| {
+        viewer.update(cx, |s, cx| {
+            s.markup.as_mut().unwrap().editor.document.picture.crop = crop;
+            cx.notify();
+            s.raster.as_ref().unwrap().image.clone()
+        })
+    });
+    for (width, keys) in [(96, "ctrl-m"), (128, "escape")] {
+        image::RgbaImage::new(width, 48).save(&path).unwrap();
+        win.simulate_keystrokes(keys);
+        win.update(|_, cx| viewer.update(cx, Viewer::reload_current));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(!s.can_change_file() && !s.busy && !s.grid.visible);
+            let m = s.markup.as_ref().unwrap();
+            assert_eq!(m.editor.document.picture.crop, crop);
+            assert_eq!(m.discard.is_some(), keys == "escape");
+            assert!(Arc::ptr_eq(&original, &s.raster.as_ref().unwrap().image));
+        });
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(s.markup.is_none());
+        assert_eq!(s.raster.as_ref().unwrap().width, 128);
+        assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().image));
+    });
+}

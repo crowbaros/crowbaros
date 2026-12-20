@@ -304,7 +304,7 @@ impl Viewer {
     }
 
     pub(crate) fn create_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(Document::Image(picture, _, opened))) = (self.path.clone(), &self.document) else {
+        let (Some(path), Some(Document::Image(picture, opened))) = (self.path.clone(), &self.document) else {
             return;
         };
         if self.busy || self.prompt.is_some() {
