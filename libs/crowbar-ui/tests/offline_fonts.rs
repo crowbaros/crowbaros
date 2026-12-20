@@ -222,14 +222,12 @@ fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
 fn only_usable_local_families_replace_the_two_bundled_roles() {
     use crowbar_ui::crowbar_theme::{
         personalization::Source,
-        typography::{FontEdits, Pairing, Size, Typography, Weight},
+        typography::{FontEdits, Pairing, TextSize, Typography, Weight},
     };
     let mut fonts = Typography::default();
     FontEdits {
         pairing: Some(Pairing::Modern),
-        interface_size: Some(Size::Large),
         interface_weight: Some(Weight::Bold),
-        monospace_size: Some(Size::Small),
         monospace_weight: Some(Weight::Semibold),
         lock_monospace: Some(true),
         ..FontEdits::default()
@@ -251,12 +249,14 @@ fn only_usable_local_families_replace_the_two_bundled_roles() {
         );
         assert_eq!(resolved.monospace.source, Source::Fallback);
         assert_eq!(resolved.monospace.choice_source, Source::Locked);
-        let p = UiPalette::default().with_fonts(resolved);
+        let p = UiPalette::default()
+            .with_fonts(resolved)
+            .with_text_size(TextSize::new(15).unwrap());
         assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
         assert_eq!(p.mono.family, FONT_MONO);
         assert_eq!(p.interface.px(13.), gpui::px(15.));
         assert_eq!(p.interface.font().weight, FontWeight::BOLD);
-        assert_eq!(p.mono.px(11.), gpui::px(10.));
+        assert_eq!(p.mono.px(11.), gpui::px(13.));
         assert_eq!(p.mono.font().weight, FontWeight::SEMIBOLD);
     }
 }

@@ -50,15 +50,25 @@ impl UiPalette {
         let mono = fonts.monospace.value;
         self.interface = crate::Typeface {
             family: interface.family.name(),
-            size: interface.size,
             weight: interface.weight,
+            ..self.interface
         };
         self.mono = crate::Typeface {
             family: mono.family.name(),
-            size: mono.size,
             weight: mono.weight,
+            ..self.mono
         };
         self
+    }
+
+    pub fn with_text_size(mut self, size: crowbar_theme::typography::TextSize) -> Self {
+        self.interface.text_size = size;
+        self.mono.text_size = size;
+        self
+    }
+
+    pub fn text_size(self) -> crowbar_theme::typography::TextSize {
+        self.interface.text_size
     }
 
     /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
@@ -146,6 +156,7 @@ impl UiPalette {
         };
         colors
             .with_fonts(fonts.resolve(active.typography))
+            .with_text_size(active.text_size)
             .with_icons(active.icons.resolve(active.studio))
     }
 
@@ -499,6 +510,7 @@ mod tests {
             contrast: Default::default(),
             visuals: Default::default(),
             typography: Default::default(),
+            text_size: Default::default(),
             icons: Default::default(),
             cursor: Default::default(),
             generation: 1,
@@ -737,11 +749,11 @@ mod tests {
         let mut changed = make_active(builtin::nullkeel_light(), true);
         crowbar_theme::typography::FontEdits {
             pairing: Some(crowbar_theme::typography::Pairing::Traditional),
-            interface_size: Some(crowbar_theme::typography::Size::Large),
             monospace_weight: Some(crowbar_theme::typography::Weight::Bold),
             ..Default::default()
         }
         .apply(&mut changed.typography);
+        changed.text_size = crowbar_theme::typography::TextSize::new(15).unwrap();
         tx.force_send(changed).unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
@@ -750,6 +762,7 @@ mod tests {
             assert_eq!(last.interface.family, crate::FONT_UI);
             assert_eq!(last.interface.px(13.), gpui::px(15.));
             assert_eq!(last.mono.family, crate::FONT_MONO);
+            assert_eq!(last.mono.px(13.), gpui::px(15.));
             assert_eq!(last.mono.font().weight, gpui::FontWeight::BOLD);
         });
     }
@@ -912,17 +925,16 @@ mod tests {
             let mut fonts = crowbar_theme::typography::Typography::default();
             crowbar_theme::typography::FontEdits {
                 pairing: Some(crowbar_theme::typography::Pairing::Modern),
-                interface_size: Some(crowbar_theme::typography::Size::Large),
-                monospace_size: Some(crowbar_theme::typography::Size::Small),
                 ..Default::default()
             }
             .apply(&mut fonts);
-            sync_component_theme(light.with_fonts(fonts.requested()), cx);
+            let larger = crowbar_theme::typography::TextSize::new(15).unwrap();
+            sync_component_theme(light.with_fonts(fonts.requested()).with_text_size(larger), cx);
             let theme = Theme::global(cx);
             assert_eq!(theme.font_family.as_ref(), "Inter");
             assert_eq!(theme.mono_font_family.as_ref(), "JetBrains Mono");
             assert_eq!(theme.font_size, gpui::px(18.));
-            assert_eq!(theme.mono_font_size, gpui::px(12.));
+            assert_eq!(theme.mono_font_size, gpui::px(15.));
         });
     }
 }
