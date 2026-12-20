@@ -22,7 +22,7 @@ use crate::{
 const UNSAFE_FILES: &[(&str, &str)] = &[
     (
         "apps/viewer/src/child.rs",
-        "the limits on a program that reads an untrusted PDF or picture are set in that child before it runs, which only `pre_exec` can do",
+        "the limits on a program that reads an untrusted PDF, picture or media file are set in that child before it runs, which only `pre_exec` can do",
     ),
     (
         "apps/viewer/src/mpv_ffi.rs",
@@ -320,12 +320,12 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "ffmpeg",
-        spelled_by: &["apps/viewer"],
+        spelled_by: &[],
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
         name: "ffprobe",
-        spelled_by: &["apps/viewer"],
+        spelled_by: &[],
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
@@ -435,11 +435,6 @@ const OUTSIDE_NAMES_STILL_SPELLED: &[(&str, &str)] = &[];
 /// reads as a name. No other start may be given a name it cannot read, and
 /// an entry whose function starts nothing so must leave the list.
 const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
-    (
-        "apps/viewer/src/media_worker.rs",
-        "run_command",
-        "the media backend chooses the named ffmpeg or ffprobe worker for each bounded operation",
-    ),
     (
         "apps/software/src/transactions.rs",
         "preview",

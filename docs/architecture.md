@@ -2014,7 +2014,7 @@ the programs a crate starts is
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
-  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, `ffmpeg`,
+  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, `ffmpeg`, `ffprobe`,
   `heif-dec`, `heif-convert`, and `djxl` (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,

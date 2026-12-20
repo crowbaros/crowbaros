@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::{child, image_document};
 use serde::Deserialize;
-use std::{
-    ffi::OsString, fs::File, io::Cursor, os::fd::AsRawFd, path::Path, process::Command, sync::atomic::AtomicBool,
-    time::Duration,
-};
+use std::{ffi::OsString, fs::File, io::Cursor, os::fd::AsRawFd, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 const FORMATS: &str = "mov,matroska,avi,mpeg,mpegts,asf,ogg,flac,wav,aac,mp3,opus,aiff";
 const INPUT: &str = "/proc/self/fd/0";
@@ -126,33 +123,34 @@ impl Info {
     }
 }
 
-fn input(command: &mut Command, file: &File) -> Result<(), String> {
-    command
-        .stdin(file.try_clone().map_err(|e| e.to_string())?)
-        .env_remove("FFREPORT")
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            FORMATS,
-            "-threads",
-            "2",
-        ]);
-    Ok(())
-}
-
-fn run_command(command: Command, file: &File, limit: u64, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let args = command.get_args().map(OsString::from).collect::<Vec<_>>();
+fn run_command(
+    program: &str,
+    args: &[&str],
+    file: &File,
+    limit: u64,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let args = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        FORMATS,
+        "-threads",
+        "2",
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .map(OsString::from)
+    .collect::<Vec<_>>();
     let limits = child::Limits {
         memory: 1 << 30,
         cpu_seconds: 10,
         output: limit,
         wall: Duration::from_secs(12),
     };
-    child::run_bounded_with_input(&program, &args, limits, Some(file), cancelled).map_err(|failure| match failure {
+    child::run_bounded_with_input(program, &args, limits, Some(file), cancelled).map_err(|failure| match failure {
         child::Failure::Start(error) => format!("Cannot start {program}: {error}"),
         child::Failure::Exit => format!("{program} could not read the file within its limits."),
         child::Failure::Timeout => {
@@ -171,9 +169,7 @@ impl Source {
     pub(crate) fn open(path: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
         let (file, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_INPUT))
             .map_err(|e| format!("Choose a regular media file up to 256 GiB. {e}"))?;
-        let mut command = Command::new("ffprobe");
-        input(&mut command, &file)?;
-        command.args([
+        let args = [
             "-of",
             "json",
             "-show_entries",
@@ -184,8 +180,8 @@ impl Source {
             ),
             "-i",
             INPUT,
-        ]);
-        let info = Info::parse(&run_command(command, &file, 2 << 20, cancelled)?)?;
+        ];
+        let info = Info::parse(&run_command("ffprobe", &args, &file, 2 << 20, cancelled)?)?;
         Ok(Self { file, info })
     }
 
@@ -233,9 +229,7 @@ impl Source {
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|v| v.is_finite())
             .unwrap_or_default();
-        let mut probe = Command::new("ffprobe");
-        input(&mut probe, &self.file)?;
-        probe.args([
+        let args = [
             "-select_streams",
             &video.index.to_string(),
             "-read_intervals",
@@ -246,8 +240,8 @@ impl Source {
             "default=noprint_wrappers=1:nokey=1",
             "-i",
             INPUT,
-        ]);
-        let timestamps = run_command(probe, &self.file, 256 << 10, cancelled)?;
+        ];
+        let timestamps = run_command("ffprobe", &args, &self.file, 256 << 10, cancelled)?;
         let missing = "No video frame at this position.";
         std::str::from_utf8(&timestamps)
             .map_err(|_| missing)?
@@ -260,29 +254,30 @@ impl Source {
     }
 
     fn png_at(&self, video: &Stream, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-        let mut command = Command::new("ffmpeg");
-        input(&mut command, &self.file)?;
-        command.args([
+        let seek = format!("{at:.6}");
+        let stream = format!("0:{}", video.index);
+        let mut args = vec![
             "-nostdin",
             "-filter_threads",
             "1",
             "-ss",
-            &format!("{at:.6}"),
+            &seek,
             "-i",
             INPUT,
             "-map",
-            &format!("0:{}", video.index),
+            &stream,
             "-frames:v",
             "1",
             "-threads",
             "1",
-        ]);
+        ];
         if preview {
-            command.args(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
+            args.extend(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
         }
-        command.args(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+        args.extend(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
         let png = run_command(
-            command,
+            "ffmpeg",
+            &args,
             &self.file,
             if preview { 128 << 10 } else { MAX_FRAME },
             cancelled,
