@@ -64,6 +64,9 @@ def run(session):
                             lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft and v)
         session.check('Shift+Ctrl+Enter starts a draft without sending',
                       len(sends()) == 2 and not view['state']['thread'] and not view['state']['turns'])
+        session.type(' today')
+        session.wait('typing continues at the end of the draft', lambda: session.agent_view()['draft'] == draft + ' today')
+        session.check('the composer takes the keyboard without a click or a send', len(sends()) == 2)
         session.capture('launcher-agent-05-draft')
         hide()
 
