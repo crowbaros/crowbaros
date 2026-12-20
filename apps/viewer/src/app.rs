@@ -399,6 +399,9 @@ impl Viewer {
                                 }
                                 s.collection = collection;
                                 s.watch = watch.map(|watch| watch.listen(s.generation, cx));
+                                if !reload && status.is_empty() {
+                                    s.flash_position(cx);
+                                }
                                 s.report(status, cx);
                             },
                             cx,
@@ -531,11 +534,8 @@ impl Viewer {
             self.watch = Some(watch.listen(self.generation, cx));
         }
         eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
-        if !pdf
-            && !reload
-            && let Some((index, count)) = self.position()
-        {
-            self.flash(format!("{} / {count}", index + 1), cx);
+        if !pdf && !reload {
+            self.flash_position(cx);
         }
         self.fetch_pages(cx);
         self.fetch_tiles(cx);
@@ -2058,6 +2058,12 @@ impl Viewer {
             self.show_hud(message.clone(), cx);
         }
         self.status = message;
+    }
+
+    fn flash_position(&mut self, cx: &mut Context<Self>) {
+        if let Some((index, count)) = self.collection.position() {
+            self.flash(format!("{} / {count}", index + 1), cx);
+        }
     }
 
     pub(crate) fn flash(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {

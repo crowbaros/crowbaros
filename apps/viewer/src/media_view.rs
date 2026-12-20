@@ -19,6 +19,7 @@ pub(crate) struct Media {
     sibling_subtitles: Vec<SubtitleFile>,
     last_saved: u64,
     pending_resume: Option<u64>,
+    restoring_volume: bool,
     stopped: bool,
     loop_enabled: bool,
     preferences: Preferences,
@@ -171,7 +172,10 @@ impl Media {
                 self.stopped = false;
                 self.pending_resume = None;
             }
-            Control::SetVolume(volume) => self.preferences.volume = Some(volume),
+            Control::SetVolume(volume) => {
+                self.restoring_volume = false;
+                self.preferences.volume = Some(volume);
+            }
             _ => {}
         }
         Ok(())
@@ -389,6 +393,7 @@ pub(crate) fn open(
                 sibling_subtitles,
                 last_saved: 0,
                 pending_resume: None,
+                restoring_volume: preferences.volume.is_some(),
                 stopped: false,
                 loop_enabled: false,
                 preferences,
@@ -399,7 +404,7 @@ pub(crate) fn open(
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
-                let _ = media.control(Control::SetVolume(volume));
+                let _ = media.playback.send(Control::SetVolume(volume));
             }
             if let Some(position) = resume {
                 media.resume(position);
@@ -443,9 +448,19 @@ pub(crate) fn open(
                                 media.activity.seeked();
                             }
                             media.persist(false);
+                            let restoring = media.restoring_volume;
+                            if media
+                                .preferences
+                                .volume
+                                .is_some_and(|value| (value - state.volume).abs() < 0.01)
+                            {
+                                media.restoring_volume = false;
+                            }
                             if state.subtitle_failures != before.subtitle_failures {
                                 view.report("Could not load this subtitle file.", cx);
-                            } else if before.muted != state.muted || (before.volume - state.volume).abs() >= 0.01 {
+                            } else if before.muted != state.muted
+                                || (!restoring && (before.volume - state.volume).abs() >= 0.01)
+                            {
                                 if state.muted {
                                     view.flash("Muted", cx);
                                 } else {
@@ -851,7 +866,14 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         )
     }))
     .when(view.slider_focus.is_focused(w), |timeline| {
-        timeline.child(div().absolute().inset_0().border_2().border_color(rgb(p.focus)))
+        timeline.child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_2()
+                .border_dashed()
+                .border_color(rgb(p.focus)),
+        )
     })
     .when_some(preview, |timeline, image| {
         let clearance = if state.subtitle.is_some() {
@@ -1312,9 +1334,20 @@ pub(crate) mod tests {
         let (generation, original) = wait(win, 0, 0);
         win.update(|_, cx| viewer.update(cx, |view, cx| control(view, Control::Seek(3_000), cx)));
         wait(win, generation, 3_000);
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        win.executor().advance_clock(quiet::HUD_DURATION);
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), None));
         win.simulate_keystrokes("n");
         let (_, replacement) = wait(win, generation + 1, 3_000);
         assert!(original.same_channel(&replacement));
+        win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), Some("2 / 2")));
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Status, "2 / 2")
+                .is_some()
+        );
         win.update(|_, cx| {
             viewer.update(cx, |view, _| {
                 let Some(Document::Media(mut media)) = view.document.take() else {
