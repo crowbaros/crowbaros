@@ -595,6 +595,14 @@ impl Render for Viewer {
             let mut page_column = div().flex_1().min_w_0().h_full().flex().flex_col().child(
                 div()
                     .id("page-scroll")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                            if e.click_count == 2 && !s.fill.active && s.page_selection.is_none() {
+                                s.toggle_fullscreen(w, cx);
+                            }
+                        }),
+                    )
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -769,6 +777,7 @@ impl Render for Viewer {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                        s.focus.focus(w, cx);
                         if e.click_count == 2 {
                             s.drag = None;
                             s.toggle_fullscreen(w, cx);
@@ -778,6 +787,7 @@ impl Render for Viewer {
                     }),
                 )
                 .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
                 .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                     if e.pressed_button == Some(MouseButton::Left)
                         && let Some((start, offset)) = s.drag
@@ -946,7 +956,17 @@ impl Render for Viewer {
             })
             .on_action(cx.listener(Self::toggle_fill))
             .when(!self.sheet, |root| root.capture_key_down(cx.listener(Self::fill_key)))
-            .on_mouse_move(cx.listener(Self::fill_move))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                s.fill_move(e, w, cx);
+                if !s.layers().chrome_shown() && !s.sheet && s.prompt.is_none() {
+                    let show =
+                        e.pressed_button.is_none() && e.position.y <= px(if s.edge_controls { 56. } else { 12. });
+                    if s.edge_controls != show {
+                        s.edge_controls = show;
+                        cx.notify();
+                    }
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
@@ -967,6 +987,7 @@ impl Render for Viewer {
                 s.pdf_scroll_x = 0.0;
                 s.fit_image();
                 s.refresh_pdf_layout(cx);
+                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Actual, _, cx| {
@@ -974,49 +995,15 @@ impl Render for Viewer {
                 s.view.actual_size();
                 s.pdf_scroll_x = 0.0;
                 s.refresh_pdf_layout(cx);
+                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(true, cx)))
             .on_action(cx.listener(|s, _: &RotateBack, _, cx| s.rotate(false, cx)))
-            .on_action(cx.listener(|s, _: &Inspector, _, cx| {
-                s.inspector = !s.inspector;
-                if s.inspector && !s.layers().chrome_shown() {
-                    s.chrome_hidden = false;
-                    s.hud.clear();
-                    if s.fullscreen {
-                        s.flash("Image tools show outside fullscreen", cx);
-                    }
-                }
-                s.fit_image();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| {
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.thumbnails = !s.thumbnails;
-                s.fit_pdf_panels(s.outline.focus.is_focused(w));
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &Outline, w, cx| {
-                if !matches!(s.document, Some(Document::Pdf(_))) || s.prompt.is_some() {
-                    return;
-                }
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.outline_open = !s.outline_open;
-                s.fit_pdf_panels(true);
-                if s.outline_open {
-                    s.outline.locate(s.page);
-                    s.outline.focus.focus(w, cx);
-                } else {
-                    s.focus.focus(w, cx);
-                }
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|s, _: &Inspector, w, cx| s.toggle_panel(quiet::Panel::Inspector, w, cx)))
+            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| s.toggle_panel(quiet::Panel::Thumbnails, w, cx)))
+            .on_action(cx.listener(|s, _: &Outline, w, cx| s.toggle_panel(quiet::Panel::Outline, w, cx)))
+            .on_action(cx.listener(|s, _: &Text, w, cx| s.toggle_panel(quiet::Panel::Text, w, cx)))
             .on_action(cx.listener(|s, _: &Previous, _, cx| s.step(false, cx)))
             .on_action(cx.listener(|s, _: &Next, _, cx| s.step(true, cx)))
             .on_action(cx.listener(|s, _: &PreviousPage, _, cx| s.step_page(false, cx)))
@@ -1042,7 +1029,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
             .on_action(cx.listener(|s, _: &CreateTheme, w, cx| s.create_theme(w, cx)))
-            .on_action(cx.listener(|s, _: &ToggleChrome, _, cx| s.toggle_chrome(cx)))
+            .on_action(cx.listener(|s, _: &ToggleChrome, w, cx| s.toggle_chrome(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
             .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))
             .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| s.toggle_playback(cx)))
@@ -1054,24 +1041,6 @@ impl Render for Viewer {
                     s.report("Page text copied.", cx);
                     cx.notify();
                 }
-            }))
-            .on_action(cx.listener(|s, _: &Text, w, cx| {
-                if s.fill.active {
-                    return;
-                }
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.text = !s.text;
-                s.fit_pdf_panels(false);
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                if s.text {
-                    s.text_field.update(cx, |field, cx| field.focus(w, cx));
-                    s.text_focus_pending = s.text_page != Some(s.page);
-                } else {
-                    s.focus.focus(w, cx);
-                }
-                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &NextMatch, w, cx| s.move_match(false, w, cx)))
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
@@ -1184,6 +1153,25 @@ impl Render for Viewer {
                         .bg(rgb(p.surface))
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
+                        .when(has && !self.fill.active, |footer| {
+                            footer
+                                .child(self.symbol(
+                                    "hide-controls",
+                                    Icon::PanelRight,
+                                    "Hide controls",
+                                    ToggleChrome,
+                                    self.prompt.is_none(),
+                                    w,
+                                ))
+                                .child(self.symbol(
+                                    "fullscreen",
+                                    Icon::Display,
+                                    "Fullscreen",
+                                    ToggleFullscreen,
+                                    self.prompt.is_none(),
+                                    w,
+                                ))
+                        })
                         .child(
                             div()
                                 .id("viewer-status")
@@ -1269,6 +1257,10 @@ impl Render for Viewer {
                         }),
                 )
             })
+            .when(
+                !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
+                |root| root.child(self.quiet_controls(w)),
+            )
             .when_some(hud, |root, text| root.child(hud_toast(text, p)))
             .children(sheet)
             .into_any_element()
@@ -1301,6 +1293,44 @@ fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
 }
 
 impl Viewer {
+    fn quiet_controls(&self, w: &Window) -> impl IntoElement + use<> {
+        let p = self.palette;
+        div()
+            .absolute()
+            .top(px(8.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("quiet-controls")
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .p_1()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .when(!self.fullscreen, |bar| {
+                        bar.child(self.button("show-controls", "Show controls", ToggleChrome, true, w))
+                    })
+                    .child(self.button(
+                        "fullscreen",
+                        if self.fullscreen {
+                            "Exit fullscreen"
+                        } else {
+                            "Fullscreen"
+                        },
+                        ToggleFullscreen,
+                        true,
+                        w,
+                    ))
+                    .child(self.button("quiet-shortcuts", "Shortcuts", Shortcuts, true, w)),
+            )
+    }
+
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let layers = self.layers();
         match layers.top() {
@@ -1312,12 +1342,16 @@ impl Viewer {
                 if next.fullscreen != layers.fullscreen {
                     self.toggle_fullscreen(w, cx);
                 } else if next.chrome_hidden != layers.chrome_hidden {
-                    self.toggle_chrome(cx);
+                    self.toggle_chrome(w, cx);
                 }
             }
             None => self.page_selection = None,
         }
-        self.focus.focus(w, cx);
+        if self.prompt.is_some() {
+            self.field.update(cx, |field, cx| field.focus(w, cx));
+        } else {
+            self.focus.focus(w, cx);
+        }
         cx.notify();
     }
 
@@ -1345,8 +1379,11 @@ impl Viewer {
 
     fn shortcut_sheet(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.palette;
-        let rows = shortcuts::rows().map(|(keys, does)| {
+        let rows = shortcuts::rows().enumerate().map(|(index, (keys, does))| {
             div()
+                .id(("shortcut", index))
+                .role(Role::ListItem)
+                .aria_label(format!("{keys}, {does}"))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -1407,6 +1444,8 @@ impl Viewer {
                     .child(
                         div()
                             .id("shortcut-rows")
+                            .role(Role::List)
+                            .aria_label("Shortcuts")
                             .min_h_0()
                             .flex()
                             .flex_col()

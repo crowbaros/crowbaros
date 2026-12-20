@@ -1590,6 +1590,133 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_pdf_panels_reveal_the_focused_control(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab ctrl-shift-o");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(gpui::Role::ListBox, "PDF outline").is_some());
+        win.update(|w, cx| assert!(view.read(cx).outline.focus.is_focused(w)));
+        win.simulate_keystrokes("down enter f ctrl-t");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.page, 1);
+            assert!(!w.is_fullscreen() && s.layers().chrome_shown() && s.text);
+        });
+        win.simulate_keystrokes("escape tab ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.layers().chrome_shown() && s.outline_open && s.outline.focus.is_focused(w));
+        });
+        for key in ["tab", "f"] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert!(!s.layers().chrome_shown() && s.focus.is_focused(w));
+            });
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert!(s.layers().chrome_shown() && s.focus.is_focused(w));
+            });
+            win.simulate_keystrokes("ctrl-shift-o ctrl-shift-o");
+            win.run_until_parked();
+            win.update(|w, cx| assert!(view.read(cx).outline.focus.is_focused(w)));
+        }
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_pdf_selects_a_word_or_toggles_fullscreen_in_blank_space(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Reading) Tj ET"]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(920.), gpui::px(650.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let word = win.update(|_, cx| {
+            let s = view.read(cx);
+            let page = s.pdf_page_placement(0);
+            let layout = &s.page_layouts[&0];
+            let word = layout.words[0].bounds;
+            gpui::point(
+                gpui::px(page.left + page.page_w * word.center_x() / layout.width),
+                gpui::px(page.top + page.page_h * f32::midpoint(word.y_min, word.y_max) / layout.height),
+            )
+        });
+        let mut double_click = |position| {
+            win.simulate_click(position, Default::default());
+            win.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            win.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 2,
+            });
+            win.run_until_parked();
+            win.update(|w, cx| (w.is_fullscreen(), view.read(cx).selected_page_text()))
+        };
+        assert_eq!(double_click(word), (false, Some("Reading".into())));
+        let blank = gpui::point(gpui::px(460.), gpui::px(340.));
+        assert_eq!(double_click(blank), (true, None));
+        assert_eq!(double_click(blank), (false, None));
+    }
+
+    #[gpui::test]
+    fn quiet_pointer_controls_work_with_a_pdf_at_minimum_width(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(720.), gpui::px(480.)));
+        win.run_until_parked();
+        for (label, fullscreen, hidden) in [
+            ("Hide controls", false, true),
+            ("Fullscreen", true, true),
+            ("Exit fullscreen", false, true),
+            ("Show controls", false, false),
+            ("Fullscreen", true, false),
+            ("Exit fullscreen", false, false),
+        ] {
+            win.simulate_mouse_move(gpui::point(gpui::px(360.), gpui::px(1.)), None, Default::default());
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            let button = tree
+                .find(gpui::Role::Button, label)
+                .unwrap_or_else(|| panic!("no {label}"));
+            let scale = win.update(|w, _| w.scale_factor());
+            let point = button.center_logical(scale).unwrap();
+            win.simulate_mouse_move(point, None, Default::default());
+            win.simulate_click(point, Default::default());
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert_eq!(w.is_fullscreen(), fullscreen, "{label}");
+                assert_eq!(s.chrome_hidden, hidden, "{label}");
+                assert!(s.focus.is_focused(w));
+            });
+            win.simulate_mouse_move(gpui::point(gpui::px(360.), gpui::px(240.)), None, Default::default());
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(tree.find(gpui::Role::Button, "Exit fullscreen").is_none());
+            assert!(tree.find(gpui::Role::Button, "Show controls").is_none());
+        }
+    }
+
+    #[gpui::test]
     fn opening_thumbnails_preserves_the_focused_outline_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_outlines();
         cx.update(crate::init);

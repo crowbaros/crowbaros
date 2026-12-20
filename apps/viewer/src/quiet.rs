@@ -6,6 +6,14 @@ pub(crate) const HUD_DURATION: Duration = Duration::from_millis(1400);
 pub(crate) const ZOOM_STEP: f32 = 1.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Inspector,
+    Thumbnails,
+    Outline,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layer {
     Sheet,
     Prompt,

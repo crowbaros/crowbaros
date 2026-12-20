@@ -312,6 +312,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_controls_follow_confirmed_fullscreen_changes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        image::RgbaImage::new(32, 20).save(&path).unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.run_until_parked();
+        win.update(|w, _| w.toggle_fullscreen());
+        win.simulate_resize(size(px(1280.), px(960.)));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.fullscreen);
+            assert!(s.hud.text().is_some_and(|hint| hint.contains("fullscreen")));
+        });
+        win.update(|w, _| w.toggle_fullscreen());
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(!s.fullscreen);
+            assert_eq!(s.hud.text(), None);
+        });
+        win.simulate_keystrokes("tab 1");
+        win.update(|_, cx| assert_eq!(view.read(cx).hud.text(), Some("100%")));
+        win.simulate_keystrokes("0");
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.hud.text(), Some(format!("{:.0}%", s.view.zoom * 100.).as_str()));
+        });
+        win.simulate_keystrokes("ctrl-o");
+        win.simulate_path_prompt_response(|_| Some(vec![dir.path().join("missing.png")]));
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).hud.text().unwrap().contains("Could not")));
+    }
+
+    #[gpui::test]
     fn reading_all_shortcuts_from_the_keyboard_leaves_the_picture_alone(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("a.png");
@@ -322,7 +359,12 @@ mod tests {
         let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
         win.simulate_resize(size(px(720.), px(480.)));
         win.run_until_parked();
-        win.simulate_keystrokes("? pagedown");
+        win.simulate_keystrokes("?");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::ListItem, "Tab, Hide or show controls").is_some());
+        assert!(tree.find(Role::ListItem, "?, Show these shortcuts").is_some());
+        win.simulate_keystrokes("pagedown");
         win.run_until_parked();
         win.update(|w, cx| {
             let s = view.read(cx);
@@ -473,7 +515,7 @@ mod tests {
         cx.update(init);
         let (view, cx) = cx.add_window_view(|w, cx| {
             let mut viewer = Viewer::new(None, w, cx);
-            viewer.motion = false;
+            viewer.motion = || false;
             viewer
         });
         cx.simulate_keystrokes("ctrl-o");
@@ -509,7 +551,7 @@ mod tests {
         cx.update(init);
         let (view, cx) = cx.add_window_view(|w, cx| {
             let mut viewer = Viewer::new(None, w, cx);
-            viewer.motion = true;
+            viewer.motion = || true;
             viewer
         });
         cx.simulate_keystrokes("ctrl-o");
@@ -583,6 +625,29 @@ mod tests {
             };
             assert!(loaded.metadata.iter().any(|(k, v)| k == "Frames" && v == "3"));
         });
+        let displayed = state(cx).2;
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).markup.is_some()));
+        let (frame, playing, current) = state(cx);
+        assert_eq!((frame, playing), (0, false));
+        assert!(Arc::ptr_eq(&displayed, &current));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                s.step_frame(true, cx);
+                s.step_frame(false, cx);
+                s.step_frame(true, cx);
+                s.begin_markup(true, w, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (frame, playing, current) = state(cx);
+        assert_eq!((frame, playing), (0, false));
+        assert!(Arc::ptr_eq(&displayed, &current));
     }
 
     #[gpui::test]
@@ -626,6 +691,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            native_format: None,
             animation: None,
         };
         let rotated = rotated_pixels(&loaded, 0, 1).unwrap();

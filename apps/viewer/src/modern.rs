@@ -134,7 +134,7 @@ fn heif_arguments(input: &Path, output: &Path) -> Vec<OsString> {
 }
 
 fn djxl_arguments(input: &Path, output: &Path) -> Vec<OsString> {
-    vec![input.into(), output.into(), "--quiet".into()]
+    vec![input.into(), output.into(), "--quiet".into(), "--num_threads=2".into()]
 }
 
 fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
@@ -256,13 +256,19 @@ mod tests {
         let whitelist = args.iter().position(|arg| arg == "-protocol_whitelist").unwrap();
         assert_eq!(args[whitelist + 1], "file");
         assert!(whitelist < at, "the whitelist must apply to the input");
-        for args in [heif_arguments(input, output), djxl_arguments(input, output)] {
-            assert_eq!(args.iter().filter(|arg| *arg == input.as_os_str()).count(), 1);
-            assert!(
-                args.iter()
-                    .all(|arg| arg == input.as_os_str() || arg == output.as_os_str() || arg == "--quiet")
-            );
-        }
+        assert_eq!(
+            heif_arguments(input, output),
+            [OsString::from("--quiet"), input.into(), output.into()]
+        );
+        assert_eq!(
+            djxl_arguments(input, output),
+            [
+                input.into(),
+                output.into(),
+                OsString::from("--quiet"),
+                "--num_threads=2".into()
+            ]
+        );
     }
 
     #[test]

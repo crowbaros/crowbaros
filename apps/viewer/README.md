@@ -30,9 +30,12 @@ word. Use the text panel to copy individual characters. Find checks up to
 text coordinates, Viewer reports that it skipped part of the document.
 
 `Tab` hides the titlebar, toolbar, footer and side rails, so only the
-picture or page remains. `F` or a double-click enters fullscreen, which is
-also chrome-free. `Esc` closes one layer at a time: the shortcut sheet, a
-prompt, fullscreen, then hidden chrome. While the footer is hidden, zoom,
+picture or page remains. Press `F` or double-click a picture or a blank
+part of a PDF to enter or leave fullscreen. Double-click a word to select
+it. The footer offers **Hide controls** and **Fullscreen**. Move the pointer
+to the top of the window to get the controls back. `Esc` closes the shortcut
+sheet, a prompt, fullscreen and hidden controls one layer at a time.
+While the footer is hidden, zoom,
 position and outcomes such as a copy or a pinned wallpaper appear briefly in
 a small notice at the bottom.
 
@@ -41,6 +44,7 @@ or **High contrast** is on in Studio Settings. Then they open paused on the
 first frame. Reduced motion starts on. `Space` plays or pauses,
 and `.` and `,` step one frame forward or back, which also pauses. The
 footer shows the frame, and the frame stays as you rotate, copy or pin it.
+Markup and area selection pause the animation on the frame in view.
 Scroll vertically or pinch to zoom a picture around the pointer.
 Drag to pan. On a PDF, Ctrl+wheel and a pinch zoom around the
 pointer and keep the spot under it in place where the page can scroll that

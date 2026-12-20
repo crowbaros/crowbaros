@@ -81,6 +81,8 @@ pub(crate) struct Viewer {
     pub(crate) status: String,
     pub(crate) busy: bool,
     pub(crate) chrome_hidden: bool,
+    pub(crate) edge_controls: bool,
+    pending_panel: Option<quiet::Panel>,
     pub(crate) sheet: bool,
     pub(crate) sheet_focus: FocusHandle,
     pub(crate) sheet_scroll: ScrollHandle,
@@ -88,7 +90,7 @@ pub(crate) struct Viewer {
     pub(crate) hud: quiet::Hud,
     pinch: quiet::Pinch,
     pub(crate) playback: Option<animation::Playback>,
-    pub(crate) motion: bool,
+    pub(crate) motion: fn() -> bool,
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
@@ -155,6 +157,8 @@ impl Viewer {
             status: String::new(),
             busy: false,
             chrome_hidden: false,
+            edge_controls: false,
+            pending_panel: None,
             sheet: false,
             sheet_focus: cx.focus_handle(),
             sheet_scroll: ScrollHandle::new(),
@@ -162,7 +166,7 @@ impl Viewer {
             hud: quiet::Hud::default(),
             pinch: quiet::Pinch::default(),
             playback: None,
-            motion: animation::saved_motion(),
+            motion: animation::saved_motion,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
@@ -172,7 +176,7 @@ impl Viewer {
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
                 s.window_scale_factor = w.scale_factor();
-                s.fullscreen = w.is_fullscreen();
+                s.sync_fullscreen(w, cx);
                 s.fit_pdf_panels(s.outline.focus.is_focused(w));
                 s.fit_image();
                 s.reanchor_pdf_horizontal(center_norm);
@@ -269,7 +273,7 @@ impl Viewer {
                             s.playback = loaded
                                 .animation
                                 .as_ref()
-                                .map(|animation| animation::Playback::new(animation.frames.len(), s.motion));
+                                .map(|animation| animation::Playback::new(animation.frames.len(), (s.motion)()));
                         }
                         if pdf {
                             s.pages.insert(0, raster);
@@ -304,7 +308,7 @@ impl Viewer {
                         s.fetch_thumbnails(cx);
                         s.schedule_frame(cx);
                     }
-                    Err(e) => s.status = format!("Could not open this file. {e}"),
+                    Err(e) => s.report(format!("Could not open this file. {e}"), cx),
                 }
                 cx.notify();
             });
@@ -714,13 +718,13 @@ impl Viewer {
             .flatten()
             .filter(|hit| hit.page == self.page)
             .map(|hit| hit.highlight.byte_start);
-        let focus = self.text_focus_pending && self.text;
+        let focus = self.text_focus_pending && self.text && self.layers().chrome_shown() && !text.trim().is_empty();
         self.text_focus_pending = false;
         // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
         let _ = self.window.update(cx, |_, w, cx| {
             field.update(cx, |field, cx| {
                 field.set_value(text, w, cx);
-                if let Some(offset) = offset {
+                if let Some(offset) = offset.filter(|_| focus) {
                     let position = field.text().offset_to_position(offset.min(field.text().len()));
                     field.set_cursor_position(position, w, cx);
                 } else if focus {
@@ -731,7 +735,7 @@ impl Viewer {
     }
 
     fn focus_search_hit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.text {
+        if !self.text || !self.layers().chrome_shown() {
             return;
         }
         let Some(hit) = self
@@ -1038,6 +1042,7 @@ impl Viewer {
         let loaded = loaded.clone();
         let frame = self.playback.map_or(0, animation::Playback::frame);
         let serial = self.playback.map(animation::Playback::serial);
+        let revision = self.playback.map(animation::Playback::frame_revision);
         let turns = self.view.quarter_turns;
         let generation = self.generation;
         let task = cx.background_executor().spawn(async move {
@@ -1054,13 +1059,16 @@ impl Viewer {
                     s.busy = false;
                     s.fit_image();
                 }
-                if frame != s.playback.map_or(0, animation::Playback::frame) {
+                if revision != s.playback.map(animation::Playback::frame_revision) {
                     cx.notify();
                     return;
                 }
                 if let Some(raster) = raster
                     && let Some(old) = s.raster.replace(raster)
                 {
+                    if let Some(playback) = &mut s.playback {
+                        playback.presented();
+                    }
                     cx.drop_image(old.image, None);
                 }
                 if serial == s.playback.map(animation::Playback::serial) {
@@ -1794,11 +1802,18 @@ impl Viewer {
         .detach();
     }
 
-    pub(crate) fn toggle_chrome(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_chrome(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.edge_controls = false;
+        self.focus.focus(w, cx);
+        if self.fullscreen {
+            self.chrome_hidden = false;
+            self.toggle_fullscreen(w, cx);
+            return;
+        }
         self.chrome_hidden = !self.chrome_hidden;
         self.relayout(cx);
         if self.chrome_hidden {
-            self.show_hud("Tab shows controls · ? shortcuts".into(), cx);
+            self.show_hud("Tab or move to the top to show controls".into(), cx);
         } else {
             self.hud.clear();
         }
@@ -1807,12 +1822,83 @@ impl Viewer {
 
     pub(crate) fn toggle_fullscreen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         w.toggle_fullscreen();
-        self.fullscreen = w.is_fullscreen();
-        self.relayout(cx);
-        if self.fullscreen {
-            self.show_hud("Esc leaves fullscreen".into(), cx);
-        } else if self.layers().chrome_shown() {
+        self.sync_fullscreen(w, cx);
+    }
+
+    fn sync_fullscreen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let fullscreen = w.is_fullscreen();
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        self.edge_controls = false;
+        if !self.sheet && self.prompt.is_none() && self.markup.is_none() {
+            self.focus.focus(w, cx);
+        }
+        if fullscreen {
+            self.show_hud("Esc or move to the top to leave fullscreen".into(), cx);
+        } else {
             self.hud.clear();
+            if let Some(panel) = self.pending_panel.take() {
+                self.update_panel(panel, true, w, cx);
+            }
+        }
+        self.relayout(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_panel(&mut self, panel: quiet::Panel, w: &mut Window, cx: &mut Context<Self>) {
+        self.update_panel(panel, self.chrome_hidden, w, cx);
+    }
+
+    fn update_panel(&mut self, panel: quiet::Panel, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
+        use quiet::Panel;
+        let available = match panel {
+            Panel::Inspector => matches!(self.document, Some(Document::Image(..))),
+            _ => matches!(self.document, Some(Document::Pdf(_))) && (panel != Panel::Text || !self.fill.active),
+        };
+        if !available || self.prompt.is_some() {
+            return;
+        }
+        if self.fullscreen {
+            self.pending_panel = Some(panel);
+            self.toggle_fullscreen(w, cx);
+            return;
+        }
+        let (width, _) = self.pdf_pane_size();
+        let center = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), width);
+        self.chrome_hidden = false;
+        self.edge_controls = false;
+        self.hud.clear();
+        match panel {
+            Panel::Inspector => {
+                self.inspector = reveal || !self.inspector;
+                self.fit_image();
+            }
+            Panel::Thumbnails => self.thumbnails = reveal || !self.thumbnails,
+            Panel::Outline => {
+                self.outline_open = reveal || !self.outline_open;
+                if self.outline_open {
+                    self.outline.locate(self.page);
+                    self.outline.focus.focus(w, cx);
+                } else {
+                    self.focus.focus(w, cx);
+                }
+            }
+            Panel::Text => {
+                self.text = reveal || !self.text;
+                self.text_focus_pending = self.text && self.text_page != Some(self.page);
+                if self.text && !self.text_focus_pending && !self.page_text.trim().is_empty() {
+                    self.text_field.update(cx, |field, cx| field.focus(w, cx));
+                } else {
+                    self.focus.focus(w, cx);
+                }
+            }
+        }
+        if panel != Panel::Inspector {
+            self.fit_pdf_panels(self.outline.focus.is_focused(w));
+            self.reanchor_pdf_horizontal(center);
+            self.refresh_pdf_layout(cx);
         }
         cx.notify();
     }

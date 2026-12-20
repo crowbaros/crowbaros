@@ -70,6 +70,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            native_format: None,
             animation: None,
         }
     }
@@ -159,6 +160,7 @@ mod tests {
             height: 600,
             rgba: vec![128; 8192 * 600 * 4],
             metadata: vec![],
+            native_format: None,
             animation: None,
         };
         let output = normalized(&source, 0, 1).unwrap();

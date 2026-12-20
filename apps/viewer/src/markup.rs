@@ -188,6 +188,9 @@ impl Viewer {
             cx.notify();
             return;
         };
+        if let Some(playback) = &mut self.playback {
+            playback.freeze();
+        }
         let request = self.visual_source();
         self.busy = true;
         let task = cx
@@ -301,7 +304,7 @@ impl Viewer {
     }
 
     pub(crate) fn create_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(Document::Image(_, _, opened))) = (self.path.clone(), &self.document) else {
+        let (Some(path), Some(Document::Image(picture, _, opened))) = (self.path.clone(), &self.document) else {
             return;
         };
         if self.busy || self.prompt.is_some() {
@@ -310,7 +313,7 @@ impl Viewer {
         if self.view.quarter_turns != 0
             || self.playback.is_some()
             || opened.is_none()
-            || !handoff::theme_studio_accepts(&path)
+            || !handoff::accepts_original(&path, picture)
         {
             self.save_picture(true, w, cx);
             return;
@@ -398,7 +401,12 @@ impl Viewer {
                 match result {
                     Ok(Some(path)) => {
                         s.close_markup(w, cx);
-                        s.report(format!("Saved a copy to {}", path.display()), cx);
+                        if theme {
+                            eprintln!("VIEWER theme-studio=opened");
+                            s.report("Saved a copy and opened it in Theme Studio.", cx);
+                        } else {
+                            s.report(format!("Saved a copy to {}", path.display()), cx);
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => s.report(error, cx),

@@ -31,6 +31,9 @@ pub(crate) enum Kind {
 pub(crate) fn decode(bytes: &[u8], kind: Kind, limits: image::Limits) -> Result<Option<Animation>, String> {
     match kind {
         Kind::Gif => {
+            if !animated_gif(bytes).map_err(decode_error)? {
+                return Ok(None);
+            }
             let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             let (width, height) = decoder.dimensions();
@@ -48,7 +51,14 @@ pub(crate) fn decode(bytes: &[u8], kind: Kind, limits: image::Limits) -> Result<
     }
 }
 
-fn decode_error(error: image::ImageError) -> String {
+fn animated_gif(bytes: &[u8]) -> Result<bool, gif::DecodingError> {
+    let mut options = gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let mut reader = options.read_info(bytes)?;
+    Ok(reader.next_frame_info()?.is_some() && reader.next_frame_info()?.is_some())
+}
+
+fn decode_error(error: impl std::fmt::Display) -> String {
     format!("Cannot decode this animation: {error}")
 }
 
@@ -125,6 +135,8 @@ pub(crate) fn frame_delay((numerator, denominator): (u32, u32)) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Playback {
     frame: usize,
+    displayed: usize,
+    frame_revision: u64,
     count: usize,
     playing: bool,
     serial: u64,
@@ -134,6 +146,8 @@ impl Playback {
     pub(crate) fn new(count: usize, motion: bool) -> Self {
         Self {
             frame: 0,
+            displayed: 0,
+            frame_revision: 0,
             count: count.max(1),
             playing: count > 1 && motion,
             serial: 0,
@@ -142,6 +156,10 @@ impl Playback {
 
     pub(crate) fn frame(self) -> usize {
         self.frame
+    }
+
+    pub(crate) fn frame_revision(self) -> u64 {
+        self.frame_revision
     }
 
     pub(crate) fn count(self) -> usize {
@@ -156,6 +174,15 @@ impl Playback {
         self.serial
     }
 
+    pub(crate) fn presented(&mut self) {
+        self.displayed = self.frame;
+    }
+
+    pub(crate) fn freeze(&mut self) {
+        self.playing = false;
+        self.request(self.displayed);
+    }
+
     pub(crate) fn toggle(&mut self) {
         self.playing = !self.playing && self.count > 1;
         self.bump();
@@ -163,21 +190,25 @@ impl Playback {
 
     pub(crate) fn step(&mut self, forward: bool) {
         self.playing = false;
-        self.frame = if forward {
+        self.request(if forward {
             (self.frame + 1) % self.count
         } else {
             (self.frame + self.count - 1) % self.count
-        };
-        self.bump();
+        });
     }
 
     pub(crate) fn tick(&mut self, serial: u64) -> bool {
         if serial != self.serial || !self.playing {
             return false;
         }
-        self.frame = (self.frame + 1) % self.count;
-        self.bump();
+        self.request((self.frame + 1) % self.count);
         true
+    }
+
+    fn request(&mut self, frame: usize) {
+        self.frame = frame;
+        self.bump();
+        self.frame_revision = self.serial;
     }
 
     fn bump(&mut self) {
@@ -247,6 +278,35 @@ mod tests {
             .write_to(&mut Cursor::new(&mut webp), image::ImageFormat::WebP)
             .unwrap();
         assert!(decode(&webp, Kind::WebP, limits()).unwrap().is_none());
+    }
+
+    #[test]
+    fn both_webp_frames_keep_their_distinct_pixels() {
+        let bytes = include_bytes!("testdata/two-frames.webp");
+        let animation = decode(bytes, Kind::WebP, limits()).unwrap().unwrap();
+        assert_eq!(
+            (animation.width, animation.height, animation.frames.len()),
+            (320, 180, 2)
+        );
+        let first = &animation.frames[0];
+        let second = &animation.frames[1];
+        assert!(first.rgba[0] > 200 && first.rgba[2] < 100);
+        assert!(second.rgba[0] < 100 && second.rgba[2] > 200);
+    }
+
+    #[test]
+    fn a_gif_with_room_for_one_frame_accepts_only_a_still_picture() {
+        for count in 1..=2 {
+            let mut bytes = gif(&vec![([1, 2, 3, 255], 10); count], 1, 1);
+            bytes[6..8].copy_from_slice(&8000u16.to_le_bytes());
+            bytes[8..10].copy_from_slice(&5000u16.to_le_bytes());
+            let picture = decode(&bytes, Kind::Gif, limits());
+            if count == 1 {
+                assert!(picture.unwrap().is_none());
+            } else {
+                assert!(picture.is_err());
+            }
+        }
     }
 
     #[test]

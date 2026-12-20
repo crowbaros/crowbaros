@@ -33,7 +33,14 @@ impl Fingerprint {
     }
 }
 
-pub(crate) fn theme_studio_accepts(path: &Path) -> bool {
+pub(crate) fn accepts_original(path: &Path, picture: &crate::LoadedImage) -> bool {
+    theme_studio_accepts(path)
+        && picture
+            .native_format
+            .is_some_and(|format| image::ImageFormat::from_path(path).ok() == Some(format))
+}
+
+fn theme_studio_accepts(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| THEME_STUDIO_PICTURES.contains(&ext.to_ascii_lowercase().as_str()))

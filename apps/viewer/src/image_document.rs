@@ -20,6 +20,7 @@ const MAX_SVG_DEPTH: usize = 128;
 
 #[derive(Debug)]
 pub(crate) struct LoadedImage {
+    pub(crate) native_format: Option<ImageFormat>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// Straight-alpha RGBA8 pixels, with the file's EXIF orientation applied.
@@ -142,6 +143,7 @@ fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImag
     let png = crate::modern::decode_to_png(bytes, format)?;
     let dimensions = header_dimensions(&png)?;
     let mut loaded = decode_raster(&png, dimensions)?;
+    loaded.native_format = None;
     for (key, value) in &mut loaded.metadata {
         match key.as_str() {
             "Format" => *value = format.name().into(),
@@ -192,6 +194,7 @@ fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, St
         ("Dimensions".into(), format!("{} × {}", rgba.width(), rgba.height())),
     );
     Ok(LoadedImage {
+        native_format: Some(format),
         width: rgba.width(),
         height: rgba.height(),
         rgba: rgba.into_raw(),
@@ -224,6 +227,7 @@ fn animated(
         ("File size".into(), format!("{file_bytes} bytes")),
     ];
     LoadedImage {
+        native_format: Some(format),
         width: animation.width,
         height: animation.height,
         rgba: animation.frames[0].rgba.clone(),
@@ -313,6 +317,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
         }
     }
     Ok(LoadedImage {
+        native_format: None,
         width: size.width(),
         height: size.height(),
         rgba: pixmap.take(),
@@ -549,6 +554,15 @@ mod tests {
         assert_eq!((loaded.width, loaded.height), (3, 2));
         assert!(loaded.metadata.iter().any(|(k, v)| k == "Format" && v == "Png"));
         assert!(is_image_path(&path) && is_image_path(Path::new("a.AVIF")) && is_image_path(Path::new("b.jxl")));
+    }
+
+    #[test]
+    fn a_mislabeled_avif_requires_a_png_copy_for_theme_studio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-a-jpeg.jpg");
+        fs::write(&path, include_bytes!("testdata/tiny.avif")).unwrap();
+        let picture = load_image(&path).unwrap();
+        assert!(!crate::handoff::accepts_original(&path, &picture));
     }
 
     #[test]
