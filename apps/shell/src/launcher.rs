@@ -342,7 +342,11 @@ impl Launcher {
         }
         if items != self.items {
             self.refresh_ranking(Some(items), cx);
-        } else if self.menu.as_ref().is_some_and(Sheet::is_scale) {
+        } else if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.is_scale() || menu.review().is_some())
+        {
             cx.notify();
         }
     }

@@ -37,6 +37,7 @@ pub(crate) fn refresh_scripts(model: &Entity<Model>, invalidate: bool, cx: &mut 
 pub(super) fn can_run(m: &Model, action: &SavedAction) -> bool {
     m.agent.state().connected()
         && m.agent_tx.is_some()
+        && !m.scripts.loading
         && !m.scripts.running
         && m.scripts.saved.iter().any(|s| **s == *action)
 }

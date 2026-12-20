@@ -699,7 +699,10 @@ impl Launcher {
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
             let prompt = if let Some(action) = menu.review() {
-                if !super::scripts::can_run(self.model.read(cx), action) {
+                let m = self.model.read(cx);
+                if m.agent.state().connected() && m.scripts.loading {
+                    "Checking action…".to_owned()
+                } else if !super::scripts::can_run(m, action) {
                     "Action unavailable".to_owned()
                 } else if menu.matches.len() > self.layout.rows {
                     format!("{} of {}", menu.selected + 1, menu.matches.len())

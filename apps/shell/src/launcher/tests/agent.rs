@@ -545,13 +545,35 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     win.simulate_keystrokes("tab");
     win.run_until_parked();
-    let (events, replies) = crate::events::channel();
-    model.update(cx, |m, _| m.tx = events);
+    let actions = model.update(cx, |m, _| {
+        let actions = m.scripts.saved.clone();
+        assert!(m.scripts.refresh(true));
+        actions
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    let pending = crowbar_ui::assert_window_tree(&mut win);
     win.simulate_keystrokes("down down down enter");
     win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    model.update(cx, |m, _| assert!(m.scripts.receive(Some(actions))));
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    handle
+        .read_with(cx, |view, _| {
+            assert_eq!(view.selected_item().unwrap().id, "crowbaros:project-action/two/make");
+        })
+        .unwrap();
+    assert!(pending.find(Role::Status, "Checking action…").is_some());
+    let ready = crowbar_ui::assert_window_tree(&mut win);
+    assert!(ready.find(Role::Status, "Review before running").is_some());
+    let (events, replies) = crate::events::channel();
+    model.update(cx, |m, _| m.tx = events);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.running));
     service.join().unwrap();
     model.read_with(cx, |m, _| {
-        assert!(m.scripts.running);
         assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Running"));
     });
     win.simulate_keystrokes("ctrl-a backspace");

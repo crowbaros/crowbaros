@@ -9,15 +9,12 @@ pub(crate) struct Scripts {
     pub(crate) saved: Vec<Arc<SavedAction>>,
     pub(crate) last: Option<(Arc<SavedAction>, String)>,
     pub(crate) running: bool,
-    loading: bool,
+    pub(crate) loading: bool,
     changed: bool,
 }
 
 impl Scripts {
     pub(crate) fn refresh(&mut self, invalidate: bool) -> bool {
-        if invalidate {
-            self.saved.clear();
-        }
         if self.loading {
             self.changed |= invalidate;
             return false;
