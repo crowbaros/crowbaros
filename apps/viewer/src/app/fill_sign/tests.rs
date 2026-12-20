@@ -832,7 +832,7 @@ fn reload_and_trash_wait_for_active_hidden_and_confirming_signature_edits(cx: &m
     win.update(|_, cx| {
         let s = viewer.read(cx);
         assert!(!s.pending_reload && !s.fill.active);
-        assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().image));
+        assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().raster.image));
         assert!(!Arc::ptr_eq(&before, &s.pages[&0].image));
     });
 }

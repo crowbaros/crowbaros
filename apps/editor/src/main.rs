@@ -879,7 +879,9 @@ mod tests {
         win.run_until_parked();
         win.update(|_, cx| {
             let editor = editor.read(cx);
-            let QuoteRequest::Submit { text, images, metadata } = editor.quote(cx).unwrap();
+            let QuoteRequest::Submit {
+                text, images, metadata, ..
+            } = editor.quote(cx).unwrap();
             assert_eq!(text.as_deref(), Some("Revised words"));
             assert_eq!(metadata.file_path.as_deref(), path.to_str());
             assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Editor"));

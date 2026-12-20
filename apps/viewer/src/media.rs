@@ -230,10 +230,22 @@ fn play(
         ..Default::default()
     };
     let mut image = None;
+    let mut seek = None;
+    let mut deferred = None;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
         let previous = state;
-        while let Ok(cmd) = commands.try_recv() {
+        player.events(&mut state)?;
+        while let Some(cmd) = deferred.take().or_else(|| commands.try_recv().ok()) {
+            if matches!(cmd, Control::FrameStep(_))
+                && seek.is_some_and(|(before, until)| before == state.restarts && Instant::now() < until)
+            {
+                deferred = Some(cmd);
+                break;
+            }
+            if matches!(cmd, Control::Seek(_) | Control::Relative(_)) {
+                seek = Some((state.restarts, Instant::now() + Duration::from_secs(2)));
+            }
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
                 Control::Seek(ms) => player.seek(ms)?,
@@ -267,7 +279,15 @@ fn play(
             {
                 break;
             }
-            thread::park();
+            if let Some((before, until)) = seek
+                && deferred.is_some()
+            {
+                if before == state.restarts {
+                    thread::park_timeout(until.saturating_duration_since(Instant::now()));
+                }
+            } else {
+                thread::park();
+            }
         } else {
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err("Could not start playback.".into());

@@ -112,7 +112,9 @@ fn selection_uses_the_original_page_coordinates_and_only_the_flattened_pixels() 
     });
     picture.crop = m.selection().unwrap();
     request = visual_quote(request, picture).unwrap();
-    let QuoteRequest::Submit { text, images, metadata } = request;
+    let QuoteRequest::Submit {
+        text, images, metadata, ..
+    } = request;
     assert_eq!(text.as_deref(), Some("/work/report.pdf"));
     assert_eq!(metadata.page, Some(8));
     assert_eq!(
@@ -355,7 +357,7 @@ fn external_saves_wait_until_the_crop_and_discard_prompt_are_closed(cx: &mut Tes
         let s = viewer.read(cx);
         assert!(s.markup.is_none());
         assert_eq!(s.raster.as_ref().unwrap().width, 128);
-        assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().image));
+        assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().raster.image));
     });
 }
 
@@ -418,4 +420,131 @@ fn a_frame_offer_keeps_the_pixels_and_timestamp_frozen_at_markup_entry(cx: &mut 
     });
     assert_eq!(kind, QuoteOffer::Frame);
     assert_eq!(offer().unwrap().data_base64, frozen.data_base64);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        viewer.update(cx, |s, cx| {
+            let path = s.path.as_ref().unwrap().as_os_str();
+            let launch = lightbox::Launch::parse(
+                [
+                    path,
+                    "--at-ms".as_ref(),
+                    "0".as_ref(),
+                    path,
+                    "--at-ms".as_ref(),
+                    "1500".as_ref(),
+                ]
+                .into_iter()
+                .map(Into::into),
+            )
+            .unwrap();
+            lightbox::open(s, launch, cx);
+        });
+    });
+    wait(win, 1500);
+    let (kind, offer) = win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(s.lightbox.is_some());
+        let QuoteRequest::Submit { metadata, .. } = s.quote(cx).unwrap();
+        assert_eq!(metadata.timestamp_ms, Some(0));
+        s.quote_offer(cx).unwrap()
+    });
+    assert_eq!(kind, QuoteOffer::Frame);
+    assert_eq!(offer().unwrap().data_base64, frozen.data_base64);
+}
+
+#[gpui::test]
+fn proofing_redlines_the_chosen_variant_and_quotes_only_the_edited_crop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.png");
+    let second = dir.path().join("second.png");
+    image::RgbaImage::new(40, 40).save(&first).unwrap();
+    let source = image::RgbaImage::from_pixel(240, 160, image::Rgba([5, 42, 99, 255]));
+    source.save(&second).unwrap();
+    let launch = lightbox::Launch::parse(
+        [
+            first.as_os_str(),
+            second.as_os_str(),
+            "--thread".as_ref(),
+            "review".as_ref(),
+        ]
+        .into_iter()
+        .map(Into::into),
+    )
+    .unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        let mut v = Viewer::new(None, w, cx);
+        lightbox::open(&mut v, launch, cx);
+        v
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("right p");
+    win.run_until_parked();
+    let (kind, offer) = win.update(|_, cx| {
+        let view = viewer.read(cx);
+        let QuoteRequest::Submit {
+            destination,
+            text,
+            images,
+            metadata,
+        } = view.quote(cx).unwrap();
+        assert_eq!(destination.unwrap().thread, "review");
+        assert!(text.unwrap().contains("Picked variant 2"));
+        assert!(images.is_empty());
+        assert_eq!(metadata.file_path.as_deref(), second.to_str());
+        view.quote_offer(cx).unwrap()
+    });
+    assert_eq!(kind, QuoteOffer::VisibleImage);
+    assert_eq!(
+        offer().unwrap().data_base64,
+        quote::png(&source, "Compared image").unwrap().data_base64
+    );
+    win.simulate_keystrokes("ctrl-e");
+    win.run_until_parked();
+    win.simulate_keystrokes("a");
+    let (start, end) = win.update(|w, cx| {
+        let m = viewer.read(cx).markup.as_ref().unwrap();
+        assert_eq!(m.editor.picture().source.as_ref(), &source);
+        let viewport = m.editor.viewport(canvas(w));
+        let at = |x, y| {
+            let pos = viewport.screen(Pt::from_xy(x, y));
+            point(px(pos.x), px(pos.y))
+        };
+        (at(90., 55.), at(150., 100.))
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-l right");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let m = v.markup.as_ref().unwrap();
+        let mut picture = m.editor.picture().clone();
+        assert_eq!(picture.layers.len(), 1);
+        picture.crop = m.selection().unwrap();
+        let QuoteRequest::Submit {
+            metadata,
+            images,
+            text,
+            destination,
+        } = visual_quote(m.request.clone(), picture.clone()).unwrap();
+        assert_eq!(destination.unwrap().thread, "review");
+        assert_eq!(metadata.file_path.as_deref(), second.to_str());
+        assert!(text.unwrap().contains("Picked variant 2"));
+        assert_eq!(
+            metadata.region,
+            Some(QuoteRegion {
+                x: 61,
+                y: 40,
+                width: 120,
+                height: 80
+            })
+        );
+        let rendered = picture.render().unwrap();
+        assert_eq!(rendered.dimensions(), (120, 80));
+        assert!(rendered.pixels().any(|p| p != &source[(0, 0)]));
+        assert_eq!(images, [quote::png(&rendered, "Viewer selection").unwrap()]);
+    });
 }

@@ -126,6 +126,59 @@ a field or a button has focus.
 | Ctrl+Shift+S | Open or leave Fill & Sign |
 | Ctrl+Q | Quit |
 
+## Proofing Lightbox
+
+Choose **Compare…** (Ctrl+D) to add files to the picture, PDF page or
+video frame in view. From an empty window, choose at least two files.
+To compare two pages or moments in the same file, choose **Hold**
+(Ctrl+Shift+B), go to the other page or frame, then choose **Compare**.
+Holding a frame pauses playback. **Release** clears a held view.
+
+| Keys | Action |
+| --- | --- |
+| 1 | Side by side |
+| 2 | Swipe. Drag the divider or press Up / Down |
+| 3 | Onion skin. Drag the opacity slider or press Up / Down. Space switches between the two images |
+| 4 | Grid. Click any variant to select it |
+| F6 | Focus or leave the swipe divider or opacity slider |
+| Left / Right | Select a variant. In paired modes, the first item stays alongside the last other variant selected |
+| Ctrl+= / Ctrl+- or wheel | Zoom all views together |
+| Drag / Shift+arrows | Pan the zoomed views together |
+| Ctrl+0 | Fit all views and reset pan |
+| P / X | Pick one winner or reject the selection. Repeat to clear the mark |
+| Ctrl+E / Ctrl+Shift+L | Mark up the selected variant or select an area |
+| Ctrl+Shift+A | Review the decision in Quote |
+| Ctrl+S | Save the selection to a new PNG |
+| Escape | Leave the comparison and clear the marks |
+
+Marks last for this comparison. **Ask Agent** opens Quote with the selected
+variant's decision, path and page or timestamp. Choose the attachment in
+Quote to include the frozen picture. When you ask about an edit or region,
+review the flattened crop there. Check **To** before staging. A thread ID
+suggests an existing destination and cannot authorize sending.
+
+Select a picked image to **Pin as wallpaper** or open it in **Theme Studio**
+with Ctrl+Shift+W or Ctrl+Shift+P. If the original no longer matches the
+picture, save a new PNG for Theme Studio. **Updated · Compare** uses the
+retained previous and current rasters in Swipe. Ctrl+Shift+D opens the same
+comparison while the previous version is available.
+
+```sh
+crowbaros-viewer compare first.png second.png --mode swipe --thread example
+crowbaros-viewer compare draft.pdf --page 3 clip.mp4 --at-ms 1250 still.png --mode grid
+```
+
+Choose `side-by-side`, `swipe`, `onion` or `grid` with `--mode`. Two items
+default to side by side and larger sets to Grid. PDF pages start at 1
+and video frames default to time zero. Place `--page` or `--at-ms` after
+its file. Put all options before `--`, which treats each remaining argument
+as a path, including names starting with a dash. Use `./-draft.pdf` to give
+such a file a page number.
+
+Viewer loads 2–12 local items in order on one background worker.
+Together the frozen views can contain up to 80 million pixels.
+An unreadable or oversized set leaves the open document in place.
+
 ## Folder grid and playlists
 
 Open a folder to start in the grid. The grid lists regular files in filename
@@ -200,13 +253,13 @@ A successful reload keeps the zoom, pan, image rotation and PDF page, moving to
 the last page if the document became shorter. If a reload fails, Viewer
 keeps the last good view and tries again on the next save.
 
-During Markup, Fill & Sign, a prompt or an ongoing operation, Viewer waits
+During Markup, Fill & Sign, a comparison, a prompt or another operation, Viewer waits
 to reload. An unsaved signature or text box still holds the current document
 after **Done**. Save a copy and leave Fill & Sign to resume live updates.
 Move to Trash and Undo are unavailable during edits.
 
 Choose **Updated · Compare** to see the previous and current renderings
-side by side. **Show current** returns to the document. Viewer keeps one
+with the Swipe divider. **Done** returns to the document. Viewer keeps one
 previous rendering in memory until you dismiss it, change pages, rotate,
 open another file or receive another successful update.
 

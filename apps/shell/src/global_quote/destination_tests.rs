@@ -47,6 +47,7 @@ fn open_quote(model: Entity<Model>, cx: &mut TestAppContext) -> (Entity<Model>, 
         "Virtual-1".into(),
         (450, 545),
         super::QuoteContent {
+            destination: None,
             text: "Selected passage".into(),
             source,
             images: Vec::new(),
@@ -438,6 +439,7 @@ fn a_narrow_quote_previews_each_image_and_can_remove_them_without_staging(cx: &m
         .map(|i| crowbar_ui::quote::png(&pixels, &format!("Area {i}")).unwrap())
         .collect();
     let quote = crate::quote_intake::PreparedQuote::local(QuoteRequest::Submit {
+        destination: None,
         text: None,
         images,
         metadata: Default::default(),
@@ -471,4 +473,62 @@ fn a_narrow_quote_previews_each_image_and_can_remove_them_without_staging(cx: &m
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_thread_hint_only_selects_an_available_destination_and_never_stages(cx: &mut TestAppContext) {
+    use crowbar_protocol::quote::{QuoteDestination, QuoteRequest};
+    let model = with_draft(cx);
+    model.update(cx,|m,_|{
+        m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
+            {"thread":"b","title":"Outline","project":"notes","cwd":"/work/Notes"},
+            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff"}},
+            {"thread":"old","title":"Archived","archived":true}
+        ]})).unwrap());
+    });
+    let image = crowbar_ui::quote::png(&image::RgbaImage::new(8, 6), "Marked crop").unwrap();
+    for id in ["b", "missing", "aside", "old"] {
+        let request = QuoteRequest::Submit {
+            destination: Some(QuoteDestination { thread: id.into() }),
+            text: Some("Picked the second variant".into()),
+            images: vec![image.clone()],
+            metadata: Default::default(),
+        };
+        let quote = crate::quote_intake::PreparedQuote::local(request).unwrap();
+        cx.update(|cx| super::show_prepared(&model, &quote, None, cx).unwrap());
+        let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(
+            !tree
+                .controls
+                .iter()
+                .any(|c| c.name.starts_with("Change destination, Word choices")
+                    || c.name.starts_with("Change destination, Archived"))
+        );
+        assert_eq!(
+            tree.find(Role::Button, "Change destination, Outline, Notes · /work/Notes")
+                .is_some(),
+            id == "b"
+        );
+        assert_eq!(
+            tree.find(
+                Role::Status,
+                "The requested thread is unavailable. Check the destination."
+            )
+            .is_some(),
+            matches!(id, "missing" | "old")
+        );
+        assert_eq!(
+            tree.find(
+                Role::Status,
+                "The requested thread can’t receive images. Check the destination."
+            )
+            .is_some(),
+            id == "aside"
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    }
 }

@@ -5,6 +5,7 @@ mod child;
 mod file_kind;
 mod handoff;
 mod image_document;
+mod lightbox;
 mod markup;
 mod media;
 mod media_desktop;
@@ -52,6 +53,8 @@ actions!(
     viewer,
     [
         Open,
+        Compare,
+        Hold,
         AskAgent,
         MarkUp,
         AskArea,
@@ -161,7 +164,17 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let paths = first.into_iter().chain(args).map(PathBuf::from).collect::<Vec<_>>();
+    let (paths, comparison) = if first.as_deref() == Some(std::ffi::OsStr::new("compare")) {
+        match lightbox::Launch::parse(args) {
+            Ok(launch) => (Vec::new(), Some(launch)),
+            Err(error) => {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else {
+        (first.into_iter().chain(args).map(PathBuf::from).collect(), None)
+    };
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
@@ -175,7 +188,13 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 move |w, cx| {
-                    let v = cx.new(|cx| Viewer::new(paths, w, cx));
+                    let v = cx.new(|cx| {
+                        let mut viewer = Viewer::new(paths, w, cx);
+                        if let Some(launch) = comparison {
+                            lightbox::open(&mut viewer, launch, cx);
+                        }
+                        viewer
+                    });
                     cx.new(|cx| Root::new(v, w, cx))
                 },
             ) {

@@ -141,6 +141,21 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
 }
 
 #[test]
+fn stepping_immediately_after_a_chapter_seek_uses_the_new_frame() {
+    let root = tempfile::tempdir().unwrap();
+    let (player, updates) = Playback::start(fixture(root.path(), "mp4"), false).unwrap();
+    until(&updates, |u| u.state.paused);
+    for (start, forward, expected) in [(1000, true, 1100), (1600, false, 1500)] {
+        player.send(Control::Seek(start)).unwrap();
+        player.send(Control::FrameStep(forward)).unwrap();
+        let frame = until(&updates, |u| {
+            u.state.paused && u.state.position.and_then(milliseconds) == Some(expected)
+        });
+        assert!(frame.image.unwrap().as_bytes(0).unwrap()[0] > 200);
+    }
+}
+
+#[test]
 fn a_full_preview_queue_cannot_block_an_explicit_frame_capture() {
     let (frames, _readers) = Frames::new();
     let mut previews = Vec::new();

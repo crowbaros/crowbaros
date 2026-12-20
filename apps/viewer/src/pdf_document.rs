@@ -733,7 +733,7 @@ fn bounded_pdf_tool(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
@@ -955,7 +955,7 @@ mod tests {
         fixture_with_sizes(&[300])
     }
 
-    fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
+    pub(crate) fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let stream = "BT /F1 20 Tf 40 240 Td (Hello Viewer) Tj ET";
         let kids = (0..sizes.len())
@@ -2381,7 +2381,9 @@ mod tests {
         win.run_until_parked();
         win.update(|_, cx| {
             let viewer = view.read(cx);
-            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            let QuoteRequest::Submit {
+                text, images, metadata, ..
+            } = viewer.quote(cx).unwrap();
             assert_eq!(metadata.app.as_deref(), Some("com.crowbaros.Viewer"));
             assert_eq!(metadata.page, Some(2));
             assert_eq!(metadata.file_path.as_deref(), file.path().to_str());
@@ -2394,7 +2396,13 @@ mod tests {
             let viewer = view.read(cx);
             assert!(viewer.markup.is_some());
             assert!(!viewer.text_field.read(cx).selected_range().is_empty());
-            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            let QuoteRequest::Submit {
+                text,
+                images,
+                metadata,
+                destination,
+            } = viewer.quote(cx).unwrap();
+            assert!(destination.is_none());
             assert_eq!(text.as_deref(), file.path().to_str());
             assert_eq!(metadata.page, Some(2));
             assert!(images.is_empty());
@@ -2436,12 +2444,25 @@ mod tests {
                 assert_eq!(s.view.zoom, 1.2);
                 assert_eq!(s.pdf_scroll_x, 12.);
                 if expected == 1 {
-                    assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+                    assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().raster.image));
                 }
             });
             cx.simulate_keystrokes("ctrl-shift-d");
             cx.run_until_parked();
-            cx.update(|_, cx| assert!(viewer.read(cx).comparing));
+            for (key, original_page) in [(None, 2), (Some("right"), expected as u32 + 1)] {
+                if let Some(key) = key {
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                }
+                cx.update(|_, cx| {
+                    let s = viewer.read(cx);
+                    assert!(s.lightbox.is_some());
+                    let crowbar_ui::quote::QuoteRequest::Submit { metadata, .. } = s.quote(cx).unwrap();
+                    assert_eq!(metadata.page, Some(original_page));
+                });
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
         }
     }
 
@@ -2464,7 +2485,7 @@ mod tests {
             let s = viewer.read(cx);
             assert_eq!(s.page, 1);
             assert_eq!(s.text_page, Some(1));
-            assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+            assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().raster.image));
         });
     }
 }

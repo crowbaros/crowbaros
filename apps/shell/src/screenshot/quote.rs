@@ -16,6 +16,7 @@ pub(super) fn prepare(document: Document, origin: (u32, u32)) -> Option<Prepared
     let pixels = document.picture.render().ok()?;
     let image = crowbar_ui::quote::png(&pixels, "Screenshot").ok()?;
     PreparedQuote::local(QuoteRequest::Submit {
+        destination: None,
         text: None,
         images: vec![image],
         metadata: QuoteMetadata {

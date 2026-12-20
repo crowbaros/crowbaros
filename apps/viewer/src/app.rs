@@ -56,14 +56,15 @@ pub(crate) struct Viewer {
     pub(crate) path: Option<PathBuf>,
     collection: Collection,
     pub(crate) grid: grid::Grid,
-    pub(crate) previous: Option<Raster>,
-    pub(crate) comparing: bool,
+    pub(crate) previous: Option<lightbox::Item>,
     watch: Option<crowbar_fs::dir_watcher::WatchHandle>,
     target: Option<FileTarget>,
     pub(crate) trash: trash::Trash,
     pending_reload: bool,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
+    pub(crate) lightbox: Option<lightbox::Lightbox>,
+    pub(crate) held: Option<lightbox::Item>,
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
@@ -146,12 +147,13 @@ impl Viewer {
             collection: Collection::default(),
             grid: grid::Grid::default(),
             previous: None,
-            comparing: false,
             watch: None,
             target: None,
             trash: trash::Trash::default(),
             document: None,
             raster: None,
+            lightbox: None,
+            held: None,
             markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
@@ -208,6 +210,9 @@ impl Viewer {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
+                if let Some(session) = &mut s.lightbox {
+                    session.clamp_pan(s.viewport);
+                }
                 s.window_scale_factor = w.scale_factor();
                 s.sync_fullscreen(w, cx);
                 s.fit_pdf_panels(s.outline.focus.is_focused(w));
@@ -272,14 +277,38 @@ impl Viewer {
         self.reset_tiles();
     }
     pub(crate) fn can_change_file(&self) -> bool {
-        !self.busy && !self.sheet && self.prompt.is_none() && self.markup.is_none() && !self.fill.protects_document()
+        !self.busy
+            && !self.sheet
+            && self.prompt.is_none()
+            && self.markup.is_none()
+            && self.lightbox.is_none()
+            && !self.fill.protects_document()
+    }
+
+    pub(crate) fn retire_image(&mut self, image: Arc<RenderImage>) {
+        let shared = self
+            .raster
+            .iter()
+            .chain(self.pages.values())
+            .chain(self.held.iter().chain(&self.previous).map(|item| &item.raster))
+            .any(|raster| Arc::ptr_eq(&raster.image, &image))
+            || self
+                .lightbox
+                .as_ref()
+                .is_some_and(|session| session.contains_image(&image))
+            || self
+                .markup
+                .as_ref()
+                .is_some_and(|markup| Arc::ptr_eq(&markup.preview, &image));
+        if !shared {
+            self.retired.push(image);
+        }
     }
 
     pub(crate) fn dismiss_previous(&mut self) {
         if let Some(previous) = self.previous.take() {
-            self.retired.push(previous.image);
+            self.retire_image(previous.raster.image);
         }
-        self.comparing = false;
     }
 
     fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -484,7 +513,10 @@ impl Viewer {
         let scroll_x = self.pdf_scroll_x;
         let page = self.page;
         let previous = if reload {
-            self.raster.take().or_else(|| self.pages.remove(&self.page))
+            self.raster
+                .take()
+                .or_else(|| self.pages.remove(&self.page))
+                .and_then(|raster| lightbox::Item::snapshot(self, raster))
         } else {
             None
         };
@@ -601,10 +633,10 @@ impl Viewer {
         self.playback = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
-            self.retired.push(raster.image);
+            self.retire_image(raster.image);
         }
         for (_, raster) in std::mem::take(&mut self.pages) {
-            self.retired.push(raster.image);
+            self.retire_image(raster.image);
         }
         self.page = 0;
         self.page_text = String::new();
@@ -760,7 +792,7 @@ impl Viewer {
                             if let Some(raster) = Raster::new(raster.width, raster.height, raster.rgba) {
                                 s.page_render_widths.insert(i, target_width);
                                 if let Some(old) = s.pages.insert(i, raster) {
-                                    cx.drop_image(old.image, None);
+                                    s.retire_image(old.image);
                                 }
                             } else {
                                 s.page_failures.insert(i, "Invalid page raster dimensions.".into());
@@ -797,14 +829,10 @@ impl Viewer {
                     s.page_render_widths.retain(|i, _| keep.contains(i));
                     s.page_layouts.retain(|i, _| keep.contains(i));
                     s.page_layout_failures.retain(|i| keep.contains(i));
-                    s.pages.retain(|i, r| {
-                        if keep.contains(i) {
-                            true
-                        } else {
-                            cx.drop_image(r.image.clone(), None);
-                            false
-                        }
-                    });
+                    let evicted = s.pages.extract_if(.., |i, _| !keep.contains(i)).collect::<Vec<_>>();
+                    for (_, page) in evicted {
+                        s.retire_image(page.image);
+                    }
                 }
                 s.clamp_pdf_scroll_x();
                 s.reveal_search_hit(cx);
@@ -1315,7 +1343,7 @@ impl Viewer {
                     if let Some(playback) = &mut s.playback {
                         playback.presented();
                     }
-                    cx.drop_image(old.image, None);
+                    s.retire_image(old.image);
                 }
                 if serial == s.playback.map(animation::Playback::serial) {
                     s.schedule_frame(cx);
@@ -1578,6 +1606,9 @@ impl Viewer {
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
+        }
+        if let Some(session) = &self.lightbox {
+            return session.request();
         }
         let page = match self.document {
             Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),

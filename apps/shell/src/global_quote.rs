@@ -60,6 +60,7 @@ struct PendingImage {
 }
 
 struct QuoteContent {
+    destination: Option<crowbar_protocol::quote::QuoteDestination>,
     text: String,
     source: QuoteSource,
     images: Vec<PendingImage>,
@@ -771,6 +772,7 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
         gesture.output,
         (gesture.x, gesture.y),
         QuoteContent {
+            destination: None,
             text,
             source,
             images,
@@ -967,6 +969,7 @@ pub(crate) fn show_prepared(
         .map(|(idx, img)| PendingImage::prepared(idx as u64 + 1, img))
         .collect();
     let content = QuoteContent {
+        destination: quote.destination.clone(),
         text: quote.text.clone().unwrap_or_default(),
         source,
         images,
@@ -985,17 +988,32 @@ fn open_quote_popover(
     cx: &mut App,
 ) -> bool {
     let QuoteContent {
+        destination: hint,
         text,
         source,
         images,
         offer,
     } = content;
-    let (destination, palette) = {
+    let (destination, notice, palette) = {
         let m = model.read(cx);
-        let Some(choice) = m.agent.quote_target_options().into_iter().next() else {
+        let choices = m.agent.quote_target_options();
+        let eligible =
+            |choice: &&QuoteChoice| hint.is_none() || images.is_empty() || m.agent.accepts_image_quote(&choice.target);
+        let requested = hint.as_ref().and_then(|hint| {
+            choices
+                .iter()
+                .find(|choice| matches!(&choice.target, QuoteTarget::Thread(id) if *id == hint.thread))
+        });
+        let preferred = requested.filter(eligible);
+        let notice = match (&hint, requested, preferred) {
+            (Some(_), None, _) => Some("The requested thread is unavailable. Check the destination."),
+            (_, Some(_), None) => Some("The requested thread can’t receive images. Check the destination."),
+            _ => None,
+        };
+        let Some(choice) = preferred.or_else(|| choices.iter().find(eligible)) else {
             return false;
         };
-        (choice, m.palette())
+        (choice.clone(), notice, m.palette())
     };
     let view_model = model.clone();
     let opened = cx.open_window(
@@ -1029,7 +1047,7 @@ fn open_quote_popover(
                     snapshot: offer.map(|image| OfferedSnapshot::available(image, cx)),
                     destination,
                     picker: None,
-                    notice: None,
+                    notice,
                     comment_input,
                     _comment_sub: comment_sub,
                 }
@@ -1393,6 +1411,7 @@ mod tests {
                 "Virtual-1".into(),
                 (0, 0),
                 super::QuoteContent {
+                    destination: None,
                     text: source.into(),
                     source: QuoteSource::default(),
                     images: vec![pending],

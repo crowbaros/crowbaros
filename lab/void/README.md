@@ -30,7 +30,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
-| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback and frame capture |
+| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -611,7 +611,8 @@ In `viewer-folder-01` through `06`, enlarge and shrink the grid tiles,
 open the first image and press Ctrl+M. Delete moves it to Trash and Ctrl+Z
 restores it. Check the bytes and original location in the log. In 07–09,
 Right follows the argument order. Replace the zoomed picture on disk.
-**Updated · Compare** shows the gold band beside the blue portrait.
+**Updated · Compare** opens Swipe with the old picture on the left.
+Press 1 to see the gold band beside the blue portrait.
 In Light, frames 10–12 show a save on page 12. The heading turns green,
 the clipboard includes the new title and Ctrl+Shift+D compares the pages.
 
@@ -631,6 +632,19 @@ then pin it as wallpaper. Check the time and blue pixels in Quote for
 both a frame and a selected region. In Light, check the red frame
 in Theme Studio and the separate audio window in frames 09–11.
 In 12–13, Space starts the track, the clock advances and MPRIS pauses it.
+
+Open the numbered `viewer-dark-compare-*.png` and
+`viewer-light-compare-*.png` captures in order. The Lightbox compares the
+two pictures and page 2 of the PDF.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Ctrl+=, Shift+Left | 01 → 02 | Both pictures zoom and pan together. |
+| Ctrl+0, 2, drag the divider left | 03 → 04 | The blue portrait covers more of the gradient. |
+| 3, Up twice, Space twice | 05 → 07 | The blend gives way to the blue portrait, then the gradient. |
+| 4, X, Right, P | 08 | The grid shows the rejected gradient, the picked portrait and a PDF page. |
+| Ctrl+Shift+A, Ctrl+I | 09 | The pick starts with the decision alone. Attaching the portrait shows it in Quote. |
+| Escape, Ctrl+Shift+L, Right, Enter | 10 | Quote previews a crop of the picked portrait. Dismiss it without staging and return to the comparison. |
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

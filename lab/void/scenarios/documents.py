@@ -116,6 +116,7 @@ def viewer(session):
         viewer_quiet(session, directory)
         viewer_folder(session, directory)
         viewer_media(session, directory)
+        viewer_proofing(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -637,7 +638,10 @@ new.replace({first!r})
     changed = capture('01.png', '08-updated', lambda body: color_size(body, blue)[0] > 220, zoomed)
     session.check('The replacement keeps the manual zoom', abs(color_size(changed, blue)[0] - 240) <= 8)
     session.key('ctrl', 'shift', 'd')
-    capture('01.png', '09-compare', lambda body: preview_pair(body, gold, blue), changed)
+    split = capture('Compare', '09-swipe', lambda body: proofing_colors(body)[0] < 100
+                    and proofing_colors(body)[1] > 40000, changed)
+    session.tap('1')
+    capture('Compare', '09-compare', lambda body: preview_pair(body, gold, blue), split)
     close_document(session, 'Viewer', 'q')
 
     notifications.use_theme(session, 'light')
@@ -658,7 +662,7 @@ path.write_bytes(pdf)
     copied = session.wait('Viewer copies the saved page', lambda: session.clipboard('text/plain;charset=utf-8'))
     session.check('Saving in place keeps page twelve and updates its text', b'Freshly saved - 12' in copied)
     session.key('ctrl', 'shift', 'd')
-    capture('03.pdf', '12-document-compare', lambda body: preview_pair(body, before, after), saved)
+    capture('Compare', '12-document-compare', lambda body: preview_pair(body, before, after), saved)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
 
@@ -897,4 +901,78 @@ def viewer_media(session, directory):
     session.capture('viewer-media-13-paused')
     session.check('Audio playback keeps keyboard focus', focused(session, 'Viewer', 'Tone.wav') == window)
     close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
+
+
+def proofing_colors(body):
+    return tuple(sum(row.count(bytes(color)) for row in body[80:])
+                 for color in ((221, 163, 74), (74, 163, 221), (38, 64, 97)))
+
+
+def viewer_proofing(session, directory):
+    paths = [directory + '/' + name for name in ('sample.png', 'sibling.png', 'sample.pdf')]
+    command = shlex.join(['crowbaros-viewer', 'compare', *paths, '--page', '2', '--mode', 'side-by-side'])
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+        session.as_app(command, '/tmp/viewer-compare.log')
+        window = session.wait('The Lightbox opens', lambda: focused(session, 'Viewer', 'Compare'))
+
+        def capture(step, check, previous=None):
+            return frame(session, 'Viewer', 'Compare', window, theme + '-compare-' + step,
+                         lambda body: check(*proofing_colors(body)), previous)
+
+        pair = capture('01-pair', lambda gold, blue, page: min(gold, blue) > 18000 and page < 100)
+        session.key('ctrl', 'equal')
+        session.key('shift', 'left')
+        zoomed = capture('02-zoom', lambda gold, blue, page: min(gold, blue) > 14000, pair)
+        session.key('ctrl', '0')
+        session.tap('2')
+        split = capture('03-swipe', lambda gold, blue, page: gold < 100 and blue > 40000, zoomed)
+        session.qmp.pointer(548 / 1280, 410 / 960)
+        session.button(True)
+        try:
+            session.qmp.pointer(401 / 1280, 410 / 960)
+        finally:
+            session.button(False)
+        _, half, _ = proofing_colors(split)
+        dragged = capture('04-drag', lambda gold, blue, page: blue > half * 1.5, split)
+        session.tap('3')
+        blend = capture('05-onion', lambda gold, blue, page: gold > 12000 and blue < 100, dragged)
+        session.tap('up')
+        session.tap('up')
+        session.tap('spc')
+        blink = capture('06-blink', lambda gold, blue, page: blue > 100000 and gold < 100, blend)
+        session.tap('spc')
+        capture('07-original', lambda gold, blue, page: gold > 100000 and blue < 100, blink)
+        session.tap('4')
+        session.tap('x')
+        session.tap('right')
+        session.tap('p')
+        capture('08-grid', lambda gold, blue, page: min(gold, blue) > 10000 and page > 1800)
+        name = 'viewer-' + theme + '-compare-09-pick'
+        bare = visual_quote.opening(session, name, lambda: session.key('ctrl', 'shift', 'a'))
+        blue = bytes((74, 163, 221))
+        session.check('The pick offers a decision without sending pixels', bare.count(blue) < 10)
+        session.key('ctrl', 'i')
+
+        def preview():
+            pixels = session.region(name + '-attached', 440, 244, 400, 330)
+            return pixels if pixels.count(blue) > 1000 else None
+
+        card = session.wait('The image preview shows the blue winner', preview)
+        visual_quote.dismiss(session, name, card)
+        tools = session.region(name + '-return', 70, 82, 811, 34)
+        session.key('ctrl', 'shift', 'l')
+        session.wait('The winner opens in Markup', lambda: frames_differ(
+            [tools], [session.region(name + '-markup', 70, 82, 811, 34)], channels=2800))
+        session.tap('right')
+        name = 'viewer-' + theme + '-compare-10-crop'
+        crop = visual_quote.opening(session, name, lambda: session.tap('ret'))
+        session.check('Quote shows the selected part of the winner', crop.count(blue) > 1000)
+        visual_quote.dismiss(session, name, crop)
+        session.tap('esc')
+        session.tap('esc')
+        session.wait('Redlining returns to the original comparison',
+                     lambda: focused(session, 'Viewer', 'Compare') == window)
+        close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')

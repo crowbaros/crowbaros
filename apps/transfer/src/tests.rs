@@ -297,7 +297,9 @@ fn the_agent_receives_the_paths_or_text_in_a_versioned_quote() {
             let mut stream = FramedStream::from_stream(stream, quote::MAX_FRAME);
             let deadline = Instant::now() + quote::DEFAULT_TIMEOUT;
             stream.handshake_before(VERSION_1, deadline).unwrap();
-            let quote::QuoteRequest::Submit { text, metadata, images } = stream.read_frame_before(deadline).unwrap();
+            let quote::QuoteRequest::Submit {
+                text, metadata, images, ..
+            } = stream.read_frame_before(deadline).unwrap();
             assert_eq!(text.as_deref(), Some(expected));
             assert_eq!(metadata.app.as_deref(), Some(super::activation::APP_ID));
             assert!(images.is_empty());
