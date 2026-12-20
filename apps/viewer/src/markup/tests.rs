@@ -839,3 +839,43 @@ fn lasso_rounds_at_native_pixels_only_once_after_an_edit_and_a_crop() {
         assert!(image::open(saved).unwrap().into_rgba8() == expected);
     }
 }
+
+#[test]
+fn a_large_marked_lasso_cannot_include_pixels_outside_the_native_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.svg");
+    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="16384" height="12288"><rect width="16384" height="12288" fill="red"/><rect width="207" height="12288" fill="blue"/></svg>"#).unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    let raster = Raster::photo(&image, 0, 0).unwrap();
+    let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+    let mut markup = Markup::new(raster, request, true).unwrap();
+    markup.region = Some(Region {
+        start: (25.875, 14.375),
+        end: (526., 389.5),
+    });
+    markup.editor.document.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(40., 30.),
+        end: Pt::from_xy(46., 40.),
+        color: 0,
+        width: 1.,
+    });
+    let output = markup.output();
+    let QuoteRequest::Submit { metadata, images, .. } = output.submit(markup.request.clone(), &Arc::default()).unwrap();
+    assert_eq!(
+        metadata.region,
+        Some(QuoteRegion {
+            x: 207,
+            y: 115,
+            width: 4001,
+            height: 3001
+        })
+    );
+    let mut expected = RgbaImage::from_pixel(4001, 3001, image::Rgba([255, 0, 0, 255]));
+    for y in 125..205 {
+        for x in 113..161 {
+            expected[(x, y)] = image::Rgba([0, 0, 0, 255]);
+        }
+    }
+    assert!(images == [quote::png(&expected, "Viewer selection").unwrap()]);
+}

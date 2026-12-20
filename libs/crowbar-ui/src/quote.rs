@@ -1,6 +1,6 @@
 mod attachment;
 
-pub use attachment::{MAX_EDGE, Preview, dimensions, png, preview};
+pub use attachment::{AttachmentRows, MAX_EDGE, Preview, dimensions, png, preview};
 use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
 pub use crowbar_protocol::quote::{QuoteDestination, QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;

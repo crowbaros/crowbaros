@@ -30,32 +30,110 @@ fn fitted(pixels: &RgbaImage, target: (u32, u32)) -> Cow<'_, RgbaImage> {
     }
 }
 
-fn resized(pixels: &RgbaImage, (width, height): (u32, u32)) -> RgbaImage {
-    let span = |i: u32, source: u32, target: u32| {
-        let boundary = |n| (u64::from(n) * u64::from(source)).div_ceil(u64::from(target)) as u32;
-        boundary(i)..boundary(i + 1)
-    };
-    RgbaImage::from_fn(width, height, |x, y| {
-        let columns = span(x, pixels.width(), width);
-        let rows = span(y, pixels.height(), height);
-        let count = rows.len() as u64 * columns.len() as u64;
-        let mut rgb = [0_u64; 3];
-        let mut alpha = 0;
-        for row in rows {
-            for column in columns.clone() {
-                let [r, g, b, a] = pixels[(column, row)].0.map(u64::from);
-                rgb[0] += r * a;
-                rgb[1] += g * a;
-                rgb[2] += b * a;
-                alpha += a;
-            }
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    color: [u128; 3],
+    alpha: u128,
+    count: u64,
+}
+
+impl Sample {
+    fn add(&mut self, pixels: &[[u8; 4]]) {
+        let mut rgba = [0_u64; 4];
+        for &pixel in pixels {
+            let [r, g, b, a] = pixel.map(u64::from);
+            rgba[0] += r * a;
+            rgba[1] += g * a;
+            rgba[2] += b * a;
+            rgba[3] += a;
         }
-        if alpha == 0 {
+        for (acc, value) in self.color.iter_mut().zip(rgba) {
+            *acc += u128::from(value);
+        }
+        self.alpha += u128::from(rgba[3]);
+        self.count += pixels.len() as u64;
+    }
+
+    fn pixel(self) -> Rgba<u8> {
+        if self.alpha == 0 {
             return Rgba([0; 4]);
         }
-        let [r, g, b] = rgb.map(|sum| ((sum + alpha / 2) / alpha) as u8);
-        Rgba([r, g, b, ((alpha + count / 2) / count) as u8])
-    })
+        let [r, g, b] = self.color.map(|sum| ((sum + self.alpha / 2) / self.alpha) as u8);
+        let count = u128::from(self.count);
+        Rgba([r, g, b, ((self.alpha + count / 2) / count) as u8])
+    }
+}
+
+pub struct AttachmentRows {
+    source: (u32, u32),
+    next: u32,
+    output: RgbaImage,
+    columns: Vec<(std::ops::Range<usize>, Sample)>,
+}
+
+impl AttachmentRows {
+    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        if width == 0 || height == 0 {
+            return Err("Select a nonempty image.".into());
+        }
+        Ok(Self::sized((width, height), dimensions(width, height)))
+    }
+
+    fn sized(source: (u32, u32), (width, height): (u32, u32)) -> Self {
+        let boundary = |n| (u64::from(n) * u64::from(source.0)).div_ceil(u64::from(width)) as usize;
+        Self {
+            source,
+            next: 0,
+            output: RgbaImage::new(width, height),
+            columns: (0..width)
+                .map(|i| (boundary(i)..boundary(i + 1), Sample::default()))
+                .collect(),
+        }
+    }
+
+    pub fn push(&mut self, band: &RgbaImage) -> Result<(), String> {
+        if band.width() != self.source.0 || band.height() > self.source.1 - self.next {
+            return Err("Unexpected image dimensions.".into());
+        }
+        if self.output.dimensions() == self.source {
+            image::GenericImage::copy_from(&mut self.output, band, 0, self.next).map_err(|e| e.to_string())?;
+            self.next += band.height();
+        } else {
+            self.reduce(band);
+        }
+        Ok(())
+    }
+
+    fn reduce(&mut self, band: &RgbaImage) {
+        let scale = u64::from(self.output.height());
+        let height = u64::from(self.source.1);
+        let y = |row| (u64::from(row) * scale / height) as u32;
+        let (pixels, _) = band.as_raw().as_chunks::<4>();
+        for line in pixels.chunks_exact(self.source.0 as usize).take(band.height() as usize) {
+            let row = y(self.next);
+            self.next += 1;
+            let complete = y(self.next) > row;
+            for (x, (range, sample)) in self.columns.iter_mut().enumerate() {
+                sample.add(&line[range.clone()]);
+                if complete {
+                    self.output[(x as u32, row)] = std::mem::take(sample).pixel();
+                }
+            }
+        }
+    }
+
+    pub fn finish(self) -> Result<RgbaImage, String> {
+        if self.next != self.source.1 {
+            return Err("Incomplete image.".into());
+        }
+        Ok(self.output)
+    }
+}
+
+fn resized(pixels: &RgbaImage, target: (u32, u32)) -> RgbaImage {
+    let mut rows = AttachmentRows::sized(pixels.dimensions(), target);
+    rows.reduce(pixels);
+    rows.output
 }
 
 fn encode(write: impl FnOnce(PngEncoder<&mut Vec<u8>>) -> image::ImageResult<()>) -> Result<Option<String>, String> {
@@ -90,7 +168,7 @@ fn prepare(pixels: &RgbaImage) -> Result<(Cow<'_, RgbaImage>, String), String> {
         .into_iter()
         .filter(|&edge| edge < target.0.max(target.1))
     {
-        let smaller = resized(&first, fit(width, height, edge));
+        let smaller = resized(&first, fit(target.0, target.1, edge));
         if let Some(data) = encode_pixels(&smaller)? {
             return Ok((Cow::Owned(smaller), data));
         }
@@ -237,6 +315,76 @@ mod tests {
         assert_eq!((received.width, received.height), (1500, 1200));
         assert!(decode(&received.png_base64).into_rgba8() == expected);
         assert!(received.png_base64 == png(&expected, "Scan").unwrap().data_base64);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn arbitrary_strips_preserve_every_sample_at_fractional_scales(
+            w in 1..60_u32, h in 1..51_u32, x in 1..60_u32, y in 1..51_u32, step in 1..16_u32,
+        ) {
+            let (width, height) = (w.min(x), h.min(y));
+            let mut random = noise();
+            let source = RgbaImage::from_fn(w, h, |_, _| Rgba(std::array::from_fn(|_| random() as u8)));
+            let mut rows = AttachmentRows::sized((w, h), (width, height));
+            for top in (0..h).step_by(step as usize) {
+                rows.push(&image::imageops::crop_imm(&source, 0, top, w, step.min(h-top)).to_image()).unwrap();
+            }
+            let reduced = rows.finish().unwrap();
+            let span = |i: u32, input: u32, output: u32| {
+                (i*input).div_ceil(output)..((i+1)*input).div_ceil(output)
+            };
+            for (col, row, pixel) in reduced.enumerate_pixels() {
+                if (width,height) == (w,h) {
+                    proptest::prop_assert_eq!(pixel, &source[(col,row)]);
+                    continue;
+                }
+                let mut color = [0.; 3];
+                let mut alpha = 0.;
+                let mut count = 0.;
+                for j in span(row, h, height) {
+                    for i in span(col, w, width) {
+                        let p = source[(i,j)].0.map(f64::from);
+                        for c in 0..3 {
+                            color[c] += p[c]*p[3];
+                        }
+                        alpha += p[3];
+                        count += 1.;
+                    }
+                }
+                let [r,g,b] = color.map(|c| if alpha > 0. { (c / alpha).round() as u8 } else { 0 });
+                proptest::prop_assert_eq!(pixel.0, [r,g,b,(alpha/count).round() as u8]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_strip_reads_only_the_rows_declared_by_its_dimensions() {
+        let image = RgbaImage::from_raw(3840, 1, vec![255; 3840 * 8]).unwrap();
+        let mut rows = AttachmentRows::new(3840, 1).unwrap();
+        rows.push(&image).unwrap();
+        assert_eq!(rows.finish().unwrap().dimensions(), (1920, 1));
+    }
+
+    #[test]
+    fn partial_or_mismatched_strips_cannot_produce_a_quote() {
+        assert!(AttachmentRows::new(0, 12).is_err());
+        let mut rows = AttachmentRows::new(2100, 4).unwrap();
+        assert!(rows.push(&RgbaImage::new(2101, 2)).is_err());
+        rows.push(&RgbaImage::new(2100, 2)).unwrap();
+        assert!(rows.push(&RgbaImage::new(2100, 3)).is_err());
+        assert!(rows.finish().is_err());
+    }
+
+    #[test]
+    fn retrying_an_early_decoder_reduction_matches_the_same_pixels_in_memory() {
+        let mut random = noise();
+        let source = RgbaImage::from_fn(1921, 563, |_, _| {
+            Rgba([random() as u8, random() as u8, random() as u8, 255])
+        });
+        let early = resized(&source, dimensions(source.width(), source.height()));
+        let from_decoder = png(&early, "Picture").unwrap();
+        assert_eq!(decode(&from_decoder.data_base64).width(), 1280);
+        assert!(from_decoder == png(&source, "Picture").unwrap());
     }
 
     #[test]

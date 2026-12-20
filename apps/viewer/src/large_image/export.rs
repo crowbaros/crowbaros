@@ -307,13 +307,10 @@ impl Original {
         self.source.check(cancelled)?;
         let plan = Plan::new(self, picture, native)?;
         let (width, height) = (plan.columns.length, plan.rows.length);
-        if u64::from(width) * u64::from(height) > vips::REGION_PIXELS {
-            return picture.render().map_err(|e| e.to_string());
-        }
-        let mut pixels = RgbaImage::new(width, height);
-        plan.render(self, cancelled, Instant::now() + Duration::from_secs(20), |y, band| {
-            image::GenericImage::copy_from(&mut pixels, &band, 0, y).map_err(|e| e.to_string())
+        let mut rows = crowbar_ui::quote::AttachmentRows::new(width, height)?;
+        plan.render(self, cancelled, Instant::now() + Duration::from_secs(20), |_, band| {
+            rows.push(&band)
         })?;
-        Ok(Arc::new(pixels))
+        rows.finish().map(Arc::new)
     }
 }
