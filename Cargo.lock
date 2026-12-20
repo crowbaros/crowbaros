@@ -1660,6 +1660,7 @@ name = "crowbar-protocol"
 version = "0.1.0"
 dependencies = [
  "crowbar-ipc",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -1732,6 +1733,7 @@ name = "crowbar-ui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-spelling",
@@ -1984,6 +1986,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-actions",
  "crowbar-fs",
+ "crowbar-markup",
  "crowbar-theme",
  "crowbar-ui",
  "gpui-component",

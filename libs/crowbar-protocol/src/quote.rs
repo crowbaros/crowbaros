@@ -8,7 +8,7 @@
 //! of its own ([`crowbar_ipc::frames`]). The peer sends one [`QuoteRequest`]
 //! frame and the shell answers with one [`QuoteReply`] frame.
 
-use crowbar_ipc::frames::{FramedStream, VERSION_1};
+use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,9 @@ pub const MAX_LABEL_CHARS: usize = 128;
 /// Default end-to-end client timeout for submitting a quote.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Time for the person to accept a visual offer before the sender releases it.
+pub const OFFER_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// An image attached to an external quote submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +71,62 @@ pub struct QuoteImage {
     /// Optional short label such as a filename or `<img alt>` text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
+const MAX_REGION_EDGE: u32 = 16_384;
+const MAX_REGION_PIXELS: u64 = 40_000_000;
+
+/// Source bounds in the displayed orientation, before attachment scaling.
+/// PDFs use the rendered page raster. Screenshots use one frozen display.
+/// Cuts can remove pixels inside these bounds. Inserted space contributes none.
+/// The origin is the upper left, with the right and bottom edges excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl QuoteRegion {
+    fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= MAX_REGION_EDGE)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= MAX_REGION_EDGE)
+            && u64::from(self.width) * u64::from(self.height) <= MAX_REGION_PIXELS
+    }
+}
+
+fn valid_span(start: Option<u64>, end: Option<u64>) -> bool {
+    match (start, end) {
+        (None, None) => true,
+        (None, Some(_)) => false,
+        (Some(start), None) => start <= MAX_TIMESTAMP_MS,
+        (Some(start), Some(end)) => start <= end && end <= MAX_TIMESTAMP_MS,
+    }
+}
+
+/// The sender can provide this one snapshot on the same connection after a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteOffer {
+    VisibleImage,
+    Frame,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum ImageChoice {
+    Attach,
 }
 
 /// Optional provenance metadata accompanying an external quote submission.
@@ -95,6 +154,18 @@ pub struct QuoteMetadata {
     /// 1-based page number (for example, in a PDF).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
+    /// Playback position or span start in milliseconds, exactly representable in JSON clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
+    /// End of a media span, at or after its required start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_end_ms: Option<u64>,
+    /// Selected pixels in the image, PDF page or video frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<QuoteRegion>,
+    /// An optional source snapshot available only by explicit request in the popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<QuoteOffer>,
     /// Optional Fulcrum window ID; when absent, the shell enriches from the active window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<String>,
@@ -181,6 +252,27 @@ pub fn is_supported_image_mime(mime: &str) -> bool {
     )
 }
 
+fn validate_image(image: &QuoteImage, number: usize) -> Result<(), String> {
+    if !is_supported_image_mime(&image.mime_type) {
+        return Err(format!(
+            "Image {} has unsupported MIME type {:?} (expected image/png, image/jpeg, or image/webp)",
+            number, image.mime_type
+        ));
+    }
+    let b64 = image.data_base64.trim();
+    if b64.is_empty() {
+        return Err(format!("Image {number} has empty data"));
+    }
+    if b64.len() > MAX_IMAGE_BASE64_BYTES {
+        return Err(format!(
+            "Image {} exceeds the {} MiB limit",
+            number,
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 /// Validates a [`QuoteRequest`] against protocol bounds before sending or
 /// forwarding it into the shell's UI loop.
 pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
@@ -194,28 +286,14 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
     {
         return Err(format!("Quoted text exceeds the {} KiB limit", MAX_TEXT_BYTES / 1024));
     }
+    if metadata.offer.is_some() && !images.is_empty() {
+        return Err("A quote with attached images cannot also offer a snapshot.".into());
+    }
     if images.len() > MAX_IMAGES {
         return Err(format!("Quote cannot attach more than {MAX_IMAGES} images"));
     }
     for (idx, image) in images.iter().enumerate() {
-        if !is_supported_image_mime(&image.mime_type) {
-            return Err(format!(
-                "Image {} has unsupported MIME type {:?} (expected image/png, image/jpeg, or image/webp)",
-                idx + 1,
-                image.mime_type
-            ));
-        }
-        let b64 = image.data_base64.trim();
-        if b64.is_empty() {
-            return Err(format!("Image {} has empty data", idx + 1));
-        }
-        if b64.len() > MAX_IMAGE_BASE64_BYTES {
-            return Err(format!(
-                "Image {} exceeds the {} MiB limit",
-                idx + 1,
-                MAX_IMAGE_BYTES / (1024 * 1024)
-            ));
-        }
+        validate_image(image, idx + 1)?;
     }
     let has_file = metadata.file_path.as_deref().is_some_and(|p| !p.trim().is_empty());
     if (metadata.line_start.is_some() || metadata.line_end.is_some()) && !has_file {
@@ -232,6 +310,12 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
     {
         return Err(format!("Invalid line range {start}-{end}"));
     }
+    if !valid_span(metadata.timestamp_ms, metadata.timestamp_end_ms) {
+        return Err("Use a valid media position or an ordered span in milliseconds.".into());
+    }
+    if metadata.region.is_some_and(|region| !region.valid()) {
+        return Err("Choose a nonempty region within the image limits.".into());
+    }
     if metadata.page == Some(0) {
         return Err("Page number must be 1 or greater".to_string());
     }
@@ -244,6 +328,50 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
 /// Validates and sends a [`QuoteRequest`] to the shell's quote intake socket
 /// at `path`, returning `Ok(())` when the shell accepts it.
 pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<(), QuoteSubmitError> {
+    let QuoteRequest::Submit { metadata, .. } = request;
+    if metadata.offer.is_some() {
+        return Err(QuoteSubmitError::Validation(
+            "An image offer needs a snapshot provider.".into(),
+        ));
+    }
+    submit(path, request, timeout).map(drop)
+}
+
+/// Opens a text quote, then waits for the person's choice. Closing the popover or
+/// timing out drops the snapshot without encoding or transmitting any pixels.
+pub fn offer_to(
+    path: &Path,
+    mut request: QuoteRequest,
+    offer: QuoteOffer,
+    snapshot: impl FnOnce() -> Result<QuoteImage, String>,
+) -> Result<(), QuoteSubmitError> {
+    let QuoteRequest::Submit { metadata, .. } = &mut request;
+    metadata.offer = Some(offer);
+    let mut stream = submit(path, &request, DEFAULT_TIMEOUT)?;
+    let deadline = Instant::now() + OFFER_TIMEOUT;
+    match stream.read_frame_before::<ImageChoice>(deadline) {
+        Ok(ImageChoice::Attach) => {}
+        Err(FrameError::Closed | FrameError::TimedOut) => return Ok(()),
+        Err(error) => return Err(QuoteSubmitError::Transport(error.to_string())),
+    }
+    let image = snapshot().map_err(QuoteSubmitError::Validation)?;
+    validate_image(&image, 1).map_err(QuoteSubmitError::Validation)?;
+    stream
+        .write_frame_before(&image, Instant::now() + DEFAULT_TIMEOUT)
+        .map_err(|e| QuoteSubmitError::Transport(e.to_string()))
+}
+
+/// Requests the snapshot offered on this connection once, after the person opts in.
+pub fn attach(mut stream: FramedStream) -> Result<QuoteImage, FrameError> {
+    let deadline = Instant::now() + DEFAULT_TIMEOUT;
+    stream.write_frame_before(&ImageChoice::Attach, deadline)?;
+    let image: QuoteImage = stream.read_frame_before(deadline)?;
+    validate_image(&image, 1)
+        .map_err(|msg| FrameError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)))?;
+    Ok(image)
+}
+
+fn submit(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<FramedStream, QuoteSubmitError> {
     validate_request(request).map_err(QuoteSubmitError::Validation)?;
     let deadline = Instant::now() + timeout;
     let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).map_err(|e| {
@@ -262,7 +390,7 @@ pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Resu
         .read_frame_before(deadline)
         .map_err(|e| QuoteSubmitError::Transport(format!("Failed to read quote reply: {e}")))?;
     match reply {
-        QuoteReply::Ok => Ok(()),
+        QuoteReply::Ok => Ok(stream),
         QuoteReply::Error { kind, message } => Err(QuoteSubmitError::Rejected { kind, message }),
     }
 }
@@ -286,6 +414,69 @@ mod tests {
     }
 
     #[test]
+    fn visual_provenance_round_trips_without_changing_plain_quotes() {
+        let plain = json!({"op":"submit","text":"notes","metadata":{}});
+        let mut request = serde_json::from_value::<QuoteRequest>(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), plain);
+        let QuoteRequest::Submit { metadata, .. } = &mut request;
+        metadata.timestamp_ms = Some(0);
+        metadata.timestamp_end_ms = Some(450);
+        metadata.region = Some(QuoteRegion {
+            x: 130,
+            y: 20,
+            width: 340,
+            height: 180,
+        });
+        validate_request(&request).unwrap();
+        let mut encoded = serde_json::to_value(&request).unwrap();
+        assert_eq!(encoded["metadata"]["region"]["width"], 340);
+        assert_eq!(
+            serde_json::from_value::<QuoteRequest>(encoded.clone()).unwrap(),
+            request
+        );
+        encoded["metadata"]["region"]["other"] = true.into();
+        assert!(serde_json::from_value::<QuoteRequest>(encoded).is_err());
+    }
+
+    #[test]
+    fn invalid_visual_provenance_never_reaches_the_socket() {
+        for metadata in [
+            json!({"timestamp_end_ms": 0}),
+            json!({"timestamp_ms": 20, "timestamp_end_ms": 19}),
+            json!({"timestamp_ms": u64::MAX}),
+            json!({"timestamp_ms": 0, "timestamp_end_ms": u64::MAX}),
+            json!({"region":{"x":0,"y":0,"width":0,"height":8}}),
+            json!({"region":{"x":u32::MAX,"y":0,"width":1,"height":1}}),
+            json!({"region":{"x":0,"y":0,"width":10000,"height":10000}}),
+        ] {
+            let request = serde_json::from_value(json!({"op":"submit","text":"check","metadata":metadata})).unwrap();
+            assert!(
+                matches!(
+                    submit_to(Path::new("unused"), &request, DEFAULT_TIMEOUT),
+                    Err(QuoteSubmitError::Validation(_))
+                ),
+                "{metadata}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn every_accepted_region_round_trips_on_the_wire(
+            x in 0..=MAX_REGION_EDGE, y in 0..=MAX_REGION_EDGE,
+            width in 0..=MAX_REGION_EDGE, height in 0..=MAX_REGION_EDGE,
+        ) {
+            let region = QuoteRegion { x, y, width, height };
+            let value = json!({"op":"submit","text":"detail","metadata":{"region": region}});
+            let decoded = serde_json::from_value::<QuoteRequest>(value.clone()).unwrap();
+            let fits = width != 0 && height != 0 && width <= MAX_REGION_EDGE - x && height <= MAX_REGION_EDGE - y
+                && u64::from(width) * u64::from(height) <= MAX_REGION_PIXELS;
+            proptest::prop_assert_eq!(validate_request(&decoded).is_ok(), fits);
+            proptest::prop_assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
+        }
+    }
+
+    #[test]
     fn wire_messages_round_trip_and_reject_unknown_fields() {
         let req = QuoteRequest::Submit {
             text: Some("hello world".into()),
@@ -304,6 +495,7 @@ mod tests {
                 page: Some(3),
                 window_id: Some("0x1".into()),
                 workspace: Some(2),
+                ..Default::default()
             },
         };
         let encoded = serde_json::to_value(&req).unwrap();
@@ -445,6 +637,45 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_is_produced_only_after_a_positive_choice_on_the_original_connection() {
+        for accept in [false, true] {
+            let path = temp_sock("offer");
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(states_version(&read_frame_bytes(&mut stream, 64).unwrap(), VERSION_1));
+                stream.write_all(&version_frame(VERSION_1)).unwrap();
+                let QuoteRequest::Submit { images, metadata, .. } = read_frame(&mut stream, MAX_FRAME).unwrap();
+                assert!(images.is_empty());
+                assert_eq!(metadata.offer, Some(QuoteOffer::VisibleImage));
+                write_frame(&mut stream, &QuoteReply::Ok).unwrap();
+                if accept {
+                    let image = attach(FramedStream::from_stream(stream, MAX_FRAME)).unwrap();
+                    assert_eq!(image.data_base64, "AQID");
+                }
+            });
+            let mut called = false;
+            let request = QuoteRequest::Submit {
+                text: Some("/work/photo.png".into()),
+                images: Vec::new(),
+                metadata: QuoteMetadata::default(),
+            };
+            offer_to(&path, request, QuoteOffer::VisibleImage, || {
+                called = true;
+                Ok(QuoteImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "AQID".into(),
+                    label: None,
+                })
+            })
+            .unwrap();
+            server.join().unwrap();
+            assert_eq!(called, accept);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
     fn submit_to_completes_version_handshake_and_reads_reply() {
         let path = temp_sock("roundtrip");
         let _ = std::fs::remove_file(&path);
@@ -472,5 +703,41 @@ mod tests {
         let received = server.join().unwrap();
         assert_eq!(received, sent);
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Contract: Only nonempty rectangles entirely within the side and area budgets are valid.
+    /// Domain: Every combination of four u32 values. No assumptions.
+    #[kani::proof]
+    fn region_bounds() {
+        let r = QuoteRegion {
+            x: kani::any(),
+            y: kani::any(),
+            width: kani::any(),
+            height: kani::any(),
+        };
+        let right = u64::from(r.x) + u64::from(r.width);
+        let bottom = u64::from(r.y) + u64::from(r.height);
+        let area = u64::from(r.width) * u64::from(r.height);
+        assert_eq!(
+            r.valid(),
+            right <= 16384 && bottom <= 16384 && area > 0 && area <= 40_000_000
+        );
+    }
+
+    /// Contract: An end needs a start, all present times are exact JSON integers and spans never run backwards.
+    /// Domain: Every pair of optional u64 timestamps. No assumptions.
+    #[kani::proof]
+    fn media_span_bounds() {
+        let start: Option<u64> = kani::any();
+        let end: Option<u64> = kani::any();
+        let limit = 9_007_199_254_740_991;
+        let expected =
+            start.is_none_or(|n| n <= limit) && end.is_none_or(|n| n <= limit && start.is_some_and(|s| s <= n));
+        assert_eq!(valid_span(start, end), expected);
     }
 }

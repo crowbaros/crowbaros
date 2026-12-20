@@ -1,7 +1,9 @@
-pub use crowbar_protocol::quote::QuoteRequest;
-use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteMetadata, QuoteSubmitError};
+use base64::Engine as _;
+use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
+pub use crowbar_protocol::quote::{QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn full_path(path: &Path) -> Result<&str, String> {
     path.to_str()
@@ -88,14 +90,106 @@ pub fn document(
     request(text, metadata)
 }
 
+/// Encode a flattened selection for the shell without sending its original file or metadata.
+pub fn png(pixels: &image::RgbaImage, label: &str) -> Result<QuoteImage, String> {
+    use image::ImageEncoder as _;
+    if pixels.width() == 0 || pixels.height() == 0 {
+        return Err("Select a nonempty image.".into());
+    }
+    let longest = pixels.width().max(pixels.height());
+    for edge in std::iter::once(longest.min(1920)).chain([1280, 960, 640].into_iter().filter(|&edge| edge < longest)) {
+        let scaled;
+        let image = if longest > edge {
+            let fit = |n: u32| ((u64::from(n) * u64::from(edge) / u64::from(longest)) as u32).max(1);
+            scaled = image::imageops::thumbnail(pixels, fit(pixels.width()), fit(pixels.height()));
+            &scaled
+        } else {
+            pixels
+        };
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| "Could not encode the selected image.")?;
+        if bytes.len() <= quote::MAX_IMAGE_BYTES {
+            return Ok(QuoteImage {
+                mime_type: "image/png".into(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                label: Some(label.into()),
+            });
+        }
+    }
+    Err("Select a smaller image to quote.".into())
+}
+
+fn message(error: QuoteSubmitError) -> String {
+    match error {
+        QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
+        QuoteSubmitError::Validation(message) | QuoteSubmitError::Rejected { message, .. } => message,
+    }
+}
+
+/// Show a path or selection first and encode the frozen visible pixels only on request.
+pub fn offer<V: 'static>(
+    request: QuoteRequest,
+    kind: QuoteOffer,
+    snapshot: impl FnOnce() -> Result<QuoteImage, String> + Send + 'static,
+    cx: &mut Context<V>,
+    failed: fn(&mut V, String),
+) {
+    let offer = send_offer(move || quote::offer_to(&quote::socket_path(), request, kind, snapshot).map_err(message));
+    show_error(offer, cx, failed);
+}
+
 pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>, failed: fn(&mut V, String)) {
     let task = cx.background_executor().spawn(async move {
-        let request = quote?;
-        quote::submit_to(&quote::socket_path(), &request, quote::DEFAULT_TIMEOUT).map_err(|error| match error {
-            QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
-            QuoteSubmitError::Validation(message) | QuoteSubmitError::Rejected { message, .. } => message,
-        })
+        quote::submit_to(&quote::socket_path(), &quote?, quote::DEFAULT_TIMEOUT).map_err(message)
     });
+    show_error(task, cx, failed);
+}
+
+static ACTIVE_OFFERS: AtomicUsize = AtomicUsize::new(0);
+
+struct OfferSlot;
+
+impl OfferSlot {
+    fn reserve() -> Result<Self, String> {
+        ACTIVE_OFFERS
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 4).then_some(n + 1))
+            .map(|_| Self)
+            .map_err(|_| "Finish an open quote before asking again.".to_owned())
+    }
+}
+
+impl Drop for OfferSlot {
+    fn drop(&mut self) {
+        ACTIVE_OFFERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn send_offer(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    let slot = OfferSlot::reserve()?;
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("quote-intake".into())
+        .spawn(move || {
+            let result = work();
+            drop(slot);
+            let _ = tx.try_send(result);
+        })
+        .map_err(|_| "Could not start the quote. Try again.")?;
+    rx.recv().await.map_err(|_| "The quote was interrupted.")?
+}
+
+fn show_error<V: 'static>(
+    task: impl Future<Output = Result<(), String>> + 'static,
+    cx: &mut Context<V>,
+    failed: fn(&mut V, String),
+) {
     cx.spawn(async move |this, cx| {
         if let Err(error) = task.await {
             let _ = this.update(cx, |view, cx| {
@@ -110,6 +204,30 @@ pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_work_is_bounded_and_dropping_a_slot_releases_it() {
+        let slots = (0..4).map(|_| OfferSlot::reserve().unwrap()).collect::<Vec<_>>();
+        assert!(OfferSlot::reserve().is_err());
+        drop(slots);
+        assert!(OfferSlot::reserve().is_ok());
+    }
+
+    #[test]
+    fn quote_png_limits_long_edges_without_discarding_a_one_pixel_dimension() {
+        for (w, h, expected) in [(3400, 1, (1920, 1)), (1, 3400, (1, 1920)), (4, 7, (4, 7))] {
+            let color = image::Rgba([240, 120, 40, 255]);
+            let pixels = image::RgbaImage::from_pixel(w, h, color);
+            let encoded = png(&pixels, "Selection").unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded.data_base64)
+                .unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), expected);
+            assert!(decoded.pixels().all(|p| *p == color));
+        }
+        assert!(png(&image::RgbaImage::new(0, 1), "Empty").is_err());
+    }
 
     #[test]
     fn paths_quote_names_only_and_never_turn_a_single_name_into_several() {

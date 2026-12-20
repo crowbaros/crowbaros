@@ -543,7 +543,18 @@ mod tests {
             assert_eq!(text.as_deref(), Some("Hello"));
             assert!(metadata.line_start.is_none() && images.is_empty());
         });
-        win.simulate_keystrokes("ctrl-t");
+        win.update(|w, cx| view.update(cx, |s, cx| s.begin_markup(false, w, cx)));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.markup.is_some());
+            assert!(!viewer.text_field.read(cx).selected_range().is_empty());
+            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            assert_eq!(text.as_deref(), file.path().to_str());
+            assert_eq!(metadata.page, Some(2));
+            assert!(images.is_empty());
+        });
+        win.simulate_keystrokes("escape ctrl-t");
         win.run_until_parked();
         win.update(|_, cx| {
             let QuoteRequest::Submit { text, metadata, .. } = view.read(cx).quote(cx).unwrap();

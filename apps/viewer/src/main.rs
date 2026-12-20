@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod app;
 mod image_document;
+mod markup;
 mod pdf_document;
 mod render;
 mod view_model;
@@ -32,6 +33,9 @@ actions!(
     [
         Open,
         AskAgent,
+        MarkUp,
+        AskArea,
+        SaveCopy,
         Quit,
         ZoomIn,
         ZoomOut,
@@ -58,7 +62,11 @@ actions!(
 
 fn init(cx: &mut gpui::App) {
     bootstrap_component_app(cx);
+    crowbar_ui::bind_text_input_keys(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-e", MarkUp, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-shift-l", AskArea, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-s", SaveCopy, Some("Viewer && !Input")),
         KeyBinding::new("ctrl-shift-a", AskAgent, Some("Viewer")),
         KeyBinding::new("ctrl-o", Open, Some("Viewer")),
         KeyBinding::new("ctrl-q", Quit, Some("Viewer")),

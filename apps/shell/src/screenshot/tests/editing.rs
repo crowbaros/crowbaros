@@ -72,7 +72,15 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
         if height < 250. || width < 360. {
             buttons.push("Finish");
         } else {
-            buttons.extend(["Fit to screen", "Shortcuts", "Cancel", "Save", "Copy", "Copy and save"]);
+            buttons.extend([
+                "Fit to screen",
+                "Shortcuts",
+                "Cancel",
+                "Ask Agent",
+                "Save",
+                "Copy",
+                "Copy and save",
+            ]);
         }
         separate(&mut win, &buttons);
         assert_eq!(handles.len(), 8);
@@ -155,7 +163,14 @@ fn a_short_editor_can_redact_undo_redo_and_copy_the_same_pixels(cx: &mut TestApp
     click(&mut win, "Finish");
     separate(
         &mut win,
-        &["Discard", "Copy", "Save", "Copy and save", "Close finish menu"],
+        &[
+            "Discard",
+            "Ask Agent",
+            "Copy",
+            "Save",
+            "Copy and save",
+            "Close finish menu",
+        ],
     );
     win.simulate_keystrokes("enter ctrl-c ctrl-s");
     win.run_until_parked();
@@ -374,7 +389,15 @@ fn long_tool_names_and_large_widths_leave_the_actions_in_reach(cx: &mut TestAppC
             if width < 360. || height < 250. {
                 buttons.push("Finish");
             } else {
-                buttons.extend(["Fit to screen", "Shortcuts", "Cancel", "Save", "Copy", "Copy and save"]);
+                buttons.extend([
+                    "Fit to screen",
+                    "Shortcuts",
+                    "Cancel",
+                    "Ask Agent",
+                    "Save",
+                    "Copy",
+                    "Copy and save",
+                ]);
             }
             separate(&mut win, &buttons);
         }

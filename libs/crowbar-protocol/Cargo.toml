@@ -11,6 +11,9 @@ crowbar-ipc = { path = "../crowbar-ipc" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [features]
 test-support = []
 

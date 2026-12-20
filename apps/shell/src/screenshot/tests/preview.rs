@@ -184,7 +184,7 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
     cx.update(crowbar_ui::load_fonts);
     display(&cx, 213, 133);
     let model = test_model(LauncherClient::default(), &mut cx);
-    let picture = Saved::encode(super::editor().document).unwrap();
+    let picture = Saved::encode(super::editor().document, (0, 0)).unwrap();
     for (file, copied, message) in [
         (false, None, "Unsaved draft"),
         (false, Some(true), "Screenshot copied"),

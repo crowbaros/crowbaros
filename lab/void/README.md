@@ -532,7 +532,9 @@ edges and for any controls that slipped into the output.
 
 The check compares each saved PNG with the clipboard, checks its dimensions
 and waits for focus to return to Calculator. Cancel and Edit first must leave
-the screenshot folder alone.
+the screenshot folder alone. In the area and edited Quote captures, check
+the region coordinates, preview and redaction. Escape returns to Calculator
+with no extra file.
 
 ### Review an Editor change
 
@@ -572,6 +574,13 @@ Open `viewer-*.png` in order and compare them with `results.json`.
 | Open `sample.pdf`, Ctrl+F, type `CrowbarOS`, Enter | 04 → 05 | The first page and thumbnails load. The page fits beside the text panel and the counter reads 1 / 24. |
 | Esc, F3 | 06 | The surrounding text changes to the second match on page one. |
 | Ctrl+G, type `12`, Enter, Ctrl+Shift+C | 07 | Thumbnails 9 through 12 all show page images with no “Loading…” placeholders. The selection, page heading, text panel and copied text agree on page 12. |
+
+In each theme, check frames 08–13. Ask Agent shows the path. Ctrl+I
+attaches the gold-banded picture, then removes it. Ctrl+Shift+L, Right,
+Shift+Down and Enter quote a cropped area. Escape returns to Markup.
+A black redaction must appear in the picture and in the next Quote preview.
+Dismiss each preview without staging it. In frames 14–16, drag across the
+PDF heading. Check the cropped preview, page number and region in Quote.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

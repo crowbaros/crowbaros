@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
+#[derive(Clone)]
 pub(crate) struct Raster {
     pub(crate) image: Arc<RenderImage>,
     pub(crate) width: u32,
@@ -41,6 +42,7 @@ pub(crate) struct Viewer {
     pub(crate) path: Option<PathBuf>,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
+    pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
     pub(crate) page_failures: BTreeMap<usize, String>,
@@ -90,6 +92,7 @@ impl Viewer {
             path: None,
             document: None,
             raster: None,
+            markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
             page_failures: BTreeMap::new(),
@@ -123,6 +126,10 @@ impl Viewer {
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
+        });
         s.focus.focus(w, cx);
         if let Some(path) = path {
             s.open(path, cx);
@@ -603,6 +610,9 @@ impl Viewer {
         .detach();
     }
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        if let Some(markup) = &self.markup {
+            return Ok(markup.request.clone());
+        }
         let page = match self.document {
             Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),
             Some(Document::Image(..)) => None,
@@ -613,13 +623,6 @@ impl Viewer {
             (input.text(), input.selected_range())
         });
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
-    }
-
-    pub(crate) fn ask_agent(&mut self, _: &AskAgent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() {
-            return;
-        }
-        crowbar_ui::quote::open(self.quote(cx), cx, |viewer, error| viewer.status = error);
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {

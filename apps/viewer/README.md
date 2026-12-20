@@ -19,15 +19,37 @@ on the same page, and shows the current result with surrounding text.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
-the current page number. Images stay local. Check **To** in the
-[quote window](../shell/README.md#ask-agent) before staging.
+the current page number. **Attach visible image** in the
+[quote window](../shell/README.md#ask-agent) includes the picture or page
+as it looked when you asked. Until you choose it, the pixels stay in Viewer.
+Check the preview and **To** before staging. Escape cancels the quote.
+
+Choose **Select area** and drag to ask about just that part of a picture
+or page. With the keyboard, use the arrows to start and move a selection,
+Shift+arrows to resize it and Enter to ask. **Mark up** uses the
+[Screenshot tools](../shell/README.md#screenshots), including arrows,
+text, crop and redaction. Ask Agent includes the flattened result of your
+edits. The preview locates the selection in the picture as oriented when
+Markup opened. PDF coordinates use pixels in the rendered page. After a
+cut, the bounds enclose the remaining source pixels. Inserted space alone
+has no source location.
+
+Use **Save copy** to choose a new PNG in Files. The copy includes rotation,
+edits and the selected area. Choose a fresh name even if another file
+already has the suggested name. The original stays untouched. Escape clears
+a selection, cancels the active gesture or leaves Markup. Confirm before
+discarding unsaved edits.
 
 ![Caldera fitted to a compact Viewer window](docs/assets/fit.webp)
 
 | Keys | Action |
 | --- | --- |
 | Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
-| Ctrl+Shift+A | Ask Agent about a selection or file |
+| Ctrl+Shift+A | Ask Agent about a selection, edit or file |
+| Ctrl+Shift+L | Select an area to quote |
+| Ctrl+E | Mark up a picture or PDF page |
+| Ctrl+S | Save a new PNG copy through Files |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo in Markup |
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |
@@ -66,8 +88,9 @@ guards used by the window. Non-regular files, oversized inputs, and images
 whose dimensions exceed the decoder's budget are refused.
 
 From the repository root, run `lab/void/desktop_check.py --only viewer`
-to [review seven captures](../../lab/void/README.md#review-a-viewer-change)
-of image rotation, sibling navigation, PDF search and a jump to page 12.
+to [review captures](../../lab/void/README.md#review-a-viewer-change)
+of image rotation, sibling navigation, PDF search, a jump to page 12 and
+visual quotes in both themes.
 
 The full `lab/void/desktop_check.py` builds and tests Viewer
 in Base's Void build root, verifies its binary hash and libraries, then opens

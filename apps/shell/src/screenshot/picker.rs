@@ -70,6 +70,7 @@ pub(super) struct Picker {
     pub target: Target,
     pub mode: Mode,
     pub annotate: bool,
+    pub ask: bool,
     pub tools_at_top: bool,
     pub aspect: Aspect,
     pub pointer: Position,
@@ -84,6 +85,7 @@ impl Picker {
             target,
             mode: Mode::Smart,
             annotate: false,
+            ask: false,
             tools_at_top: false,
             aspect: Aspect::Free,
             pointer,
@@ -91,6 +93,11 @@ impl Picker {
             pressed: None,
             region: None,
         }
+    }
+
+    pub(super) fn toggle_edit(&mut self) {
+        self.annotate = !self.annotate;
+        self.ask = false;
     }
 
     pub(super) fn set_mode(&mut self, mode: Mode) {

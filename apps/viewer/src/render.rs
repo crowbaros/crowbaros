@@ -64,6 +64,9 @@ impl Render for Viewer {
         for image in self.retired.drain(..) {
             let _ = w.drop_image(image);
         }
+        if let Some(markup) = &self.markup {
+            return self.render_markup(markup, w, cx);
+        }
         let p = self.palette;
         let has = self.document.is_some();
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
@@ -424,6 +427,7 @@ impl Render for Viewer {
                                 },
                             ),
                     )
+                    .child(self.button("save-copy", "Save copy…", SaveCopy, !self.busy, w))
                     .child(div().pt_2().font_weight(p.interface.emphasis()).child("Information"))
                     .children(image.metadata.iter().map(|(key, value)| {
                         div()
@@ -451,6 +455,9 @@ impl Render for Viewer {
             .key_context("Viewer")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
+            .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
+            .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
@@ -571,50 +578,62 @@ impl Render for Viewer {
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
-        root.child(body).when(has || !self.status.is_empty(), |root| {
-            root.child(
-                div()
-                    .h(px(FOOTER_HEIGHT))
-                    .flex_shrink_0()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(p.muted))
-                    .text_size(p.interface.px(12.))
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
-                    .when(has, |footer| {
-                        footer.child(
-                            self.button(
-                                "ask-agent",
-                                "Ask Agent",
-                                AskAgent,
-                                !self.busy && self.prompt.is_none(),
-                                w,
+        root.child(body)
+            .when(has || !self.status.is_empty(), |root| {
+                root.child(
+                    div()
+                        .h(px(FOOTER_HEIGHT))
+                        .flex_shrink_0()
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .bg(rgb(p.surface))
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(12.))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                        .when(has, |footer| {
+                            let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
+                            footer
+                                .child(
+                                    self.button("mark-up", "Mark up", MarkUp, ready, w)
+                                        .aria_keyshortcuts("Control+E"),
+                                )
+                                .child(
+                                    self.button("ask-area", "Select area", AskArea, ready, w)
+                                        .aria_keyshortcuts("Control+Shift+L"),
+                                )
+                                .child(
+                                    self.button(
+                                        "ask-agent",
+                                        "Ask Agent",
+                                        AskAgent,
+                                        !self.busy && self.prompt.is_none(),
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Control+Shift+A")
+                                    .mr_2(),
+                                )
+                        })
+                        .when(has && !pdf, |footer| {
+                            footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
+                        })
+                        .when(pdf, |footer| {
+                            let (_, count) = self.position().unwrap_or_default();
+                            footer
+                                .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
+                                .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
+                        })
+                        .when(has, |footer| {
+                            footer.child(
+                                div()
+                                    .font(p.mono.font())
+                                    .text_size(p.mono.px(12.))
+                                    .child(format!("{:.0}%", self.view.zoom * 100.)),
                             )
-                            .aria_keyshortcuts("Control+Shift+A")
-                            .mr_2(),
-                        )
-                    })
-                    .when(has && !pdf, |footer| {
-                        footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
-                    })
-                    .when(pdf, |footer| {
-                        let (_, count) = self.position().unwrap_or_default();
-                        footer
-                            .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
-                            .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
-                    })
-                    .when(has, |footer| {
-                        footer.child(
-                            div()
-                                .font(p.mono.font())
-                                .text_size(p.mono.px(12.))
-                                .child(format!("{:.0}%", self.view.zoom * 100.)),
-                        )
-                    }),
-            )
-        })
+                        }),
+                )
+            })
+            .into_any_element()
     }
 }

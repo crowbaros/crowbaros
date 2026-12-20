@@ -302,6 +302,17 @@ impl Picture {
             + 1
     }
 
+    /// Smallest source rectangle enclosing the retained pixels of this crop.
+    /// An invalid crop or one entirely within inserted space has no source bounds.
+    pub fn source_bounds(&self) -> Option<PixelRect> {
+        if let Some(grid) = &self.grid {
+            return grid.source_bounds(self.crop);
+        }
+        self.crop
+            .fits_inside(self.source.width(), self.source.height())
+            .then_some(self.crop)
+    }
+
     pub fn extent(&self) -> PixelRect {
         let (width, height) = self
             .grid

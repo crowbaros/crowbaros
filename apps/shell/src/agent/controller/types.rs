@@ -390,6 +390,12 @@ pub(crate) struct QuoteSource {
     pub(crate) line_start: Option<u32>,
     pub(crate) line_end: Option<u32>,
     pub(crate) page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timestamp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timestamp_end_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) region: Option<crowbar_protocol::quote::QuoteRegion>,
     pub(crate) from_clipboard: bool,
 }
 
@@ -489,17 +495,37 @@ impl QuoteSource {
         Some(out)
     }
 
+    fn visual_location(&self) -> Vec<String> {
+        let mut location = Vec::new();
+        if let Some(start) = self.timestamp_ms {
+            location.push(match self.timestamp_end_ms {
+                Some(end) => format!("{start}–{end} ms"),
+                None => format!("{start} ms"),
+            });
+        }
+        if let Some(r) = self.region {
+            location.push(format!("{} × {} px at {}, {}", r.width, r.height, r.x, r.y));
+        }
+        location
+    }
+
     pub(crate) fn review_label(&self) -> String {
-        if self.is_native_document()
+        let mut label = if self.is_native_document()
             && let Some(path) = self.clean_file_ref()
             && let Some(app) = self.app_label()
         {
-            return match self.page.filter(|&n| n > 0) {
+            match self.page.filter(|&n| n > 0) {
                 Some(page) => format!("{app}\n{path} p.{page}"),
                 None => format!("{app}\n{path}"),
-            };
+            }
+        } else {
+            self.card_label()
+        };
+        for location in self.visual_location() {
+            label.push_str(" · ");
+            label.push_str(&location);
         }
-        self.card_label()
+        label
     }
 
     pub(crate) fn card_label(&self) -> String {
@@ -558,6 +584,7 @@ impl QuoteSource {
         if let Some(page) = self.page.filter(|&n| n > 0) {
             coords.push(format!("page: {page}"));
         }
+        coords.extend(self.visual_location());
         if subject.is_empty() && coords.is_empty() {
             return None;
         }

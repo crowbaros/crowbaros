@@ -1428,6 +1428,13 @@ Files supplies the selected paths. Editor
 and Viewer supply the selected words or a file path. A quote grants no
 window or clipboard access.
 
+For a picture or PDF page in Viewer, **Attach visible image** (Ctrl+I)
+asks Viewer for the picture or page you saw when you opened Quote. Use
+the same control to remove it. Selecting an area or asking about a marked
+picture includes its flattened PNG directly. Each attachment has a preview
+and a remove button. With an image attached, **To** lists destinations
+that can receive images. Escape closes Quote without staging anything.
+
 Check **To** before staging. Click it or press Ctrl+P to search by
 project, folder or thread title. Click a row or use Up, Down and Enter.
 Choose **New thread in** a project for a fresh draft in its primary
@@ -1713,7 +1720,14 @@ three logical pixels wide or tall, the picker waits for another selection.
 **Choose Edit first (`E` or `A`) before selecting anything sensitive.** A
 quick capture saves and copies the original immediately. Edit first opens
 the selection in the editor without writing a file or changing the clipboard.
-Only the flattened PNG leaves the editor when you copy or save.
+Only the flattened PNG leaves the editor when you copy, save or quote.
+
+Choose **Ask Agent** (Ctrl+Shift+A) before dragging to send a selection to
+[Quote](#ask-agent). Use the same action from the editor to include your
+marks. The preview shows the original bounds of the selected pixels
+relative to the top left of the frozen display. The display name stays
+private. This path leaves the clipboard and screenshot folder alone. Review the destination and
+confirm before anything enters a draft.
 
 The controls start at the bottom edge. Press **Space** to move them to
 the other edge. They hide while you drag. Click the current mode or press

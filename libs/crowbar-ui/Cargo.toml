@@ -21,7 +21,8 @@ rustix = { workspace = true, features = ["event"] }
 serde_json = { workspace = true }
 crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme" }
-image = { workspace = true }
+image = { workspace = true, features = ["png"] }
+base64 = { workspace = true }
 unicode-segmentation = "1"
 gpui-component = { workspace = true, optional = true }
 

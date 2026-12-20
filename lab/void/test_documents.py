@@ -138,7 +138,10 @@ class DocumentChecks(unittest.TestCase):
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
         self.session.clipboard.side_effect = [png, text]
-        return self.run_check('viewer')
+        with patch.object(documents, 'viewer_quotes') as quotes:
+            checks = self.run_check('viewer')
+        quotes.assert_called_once_with(self.session, '/tmp/with space')
+        return checks
 
     def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
         self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',
@@ -152,6 +155,16 @@ class DocumentChecks(unittest.TestCase):
                          [call('right'), call('ret'), call('esc'), call('f3'), call('ret')])
         self.assertEqual(self.session.type.call_args_list, [call('CrowbarOS'), call('12')])
         self.assertEqual(self.session.clipboard.call_args_list, [call('image/png'), call('text/plain;charset=utf-8')])
+
+    def test_quote_detects_a_zoomed_preview_cropped_by_the_frame(self):
+        gold = bytes((221, 163, 74))
+
+        def preview(width):
+            return (bytes((400 - width) * 3) + gold * width) * 142
+
+        self.assertTrue(documents.visual_quote.whole_picture(preview(78), gold))
+        self.assertFalse(documents.visual_quote.whole_picture(preview(134), gold))
+        self.assertFalse(documents.visual_quote.whole_picture(preview(0), gold))
 
     def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
         with self.assertRaisesRegex(AssertionError, 'rotated PNG'):

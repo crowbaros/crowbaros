@@ -2,6 +2,8 @@
 //! OS-wide floating Quote popover (`Super+Q`) and right-edge confirmation pill.
 
 mod destination;
+mod snapshot;
+use snapshot::Snapshot as OfferedSnapshot;
 #[cfg(test)]
 mod destination_tests;
 
@@ -17,7 +19,7 @@ use crate::{
     compositor::{self, QuoteGesture},
     drawer,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    quote_intake::QuoteIntake,
+    quote_intake::{OfferedImage, PreparedQuote, QuoteIntake},
     theme::Palette,
     ui::{Close, icon, layer, with_margin},
 };
@@ -57,6 +59,13 @@ struct PendingImage {
     render: Arc<RenderImage>,
 }
 
+struct QuoteContent {
+    text: String,
+    source: QuoteSource,
+    images: Vec<PendingImage>,
+    offer: Option<crate::quote_intake::OfferedImage>,
+}
+
 struct GlobalQuotePopover {
     model: Entity<Model>,
     output: String,
@@ -64,6 +73,7 @@ struct GlobalQuotePopover {
     text: String,
     source: QuoteSource,
     images: Vec<PendingImage>,
+    snapshot: Option<OfferedSnapshot>,
     destination: QuoteChoice,
     picker: Option<destination::Picker>,
     notice: Option<&'static str>,
@@ -73,6 +83,9 @@ struct GlobalQuotePopover {
 
 impl Popover for GlobalQuotePopover {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OfferedSnapshot::Removed(_, image)) = self.snapshot.take() {
+            cx.drop_image(image.render, Some(w));
+        }
         for img in self.images.drain(..) {
             cx.drop_image(img.render, Some(w));
         }
@@ -83,6 +96,12 @@ impl Popover for GlobalQuotePopover {
 
 impl GlobalQuotePopover {
     fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preparing_image()
+            || self.model.read(cx).snapshot.locked
+            || (self.text.trim().is_empty() && self.images.is_empty())
+        {
+            return;
+        }
         let agent = &self.model.read(cx).agent;
         if !agent.quote_target_options().contains(&self.destination) {
             self.notice = Some("The destination changed. Choose where to stage this quote.");
@@ -101,10 +120,6 @@ impl GlobalQuotePopover {
         }
         let comment = self.comment_input.read(cx).text().trim().to_string();
         let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
-        if self.text.trim().is_empty() && staged_images.is_empty() {
-            self.close(window, cx);
-            return;
-        }
         let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
             target: self.destination.target.clone(),
             preview: self.text.clone(),
@@ -157,14 +172,6 @@ impl GlobalQuotePopover {
             cx.refresh_windows();
         }
     }
-
-    fn remove_image(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pos) = self.images.iter().position(|img| img.staged.id == id) {
-            let removed = self.images.remove(pos);
-            cx.drop_image(removed.render, Some(w));
-            cx.notify();
-        }
-    }
 }
 
 impl Render for GlobalQuotePopover {
@@ -180,19 +187,33 @@ impl Render for GlobalQuotePopover {
         };
         let agent = &self.model.read(cx).agent;
         let preview = drawer::quote_preview(&self.text, Some(&self.source), 220);
-        let has_preview = !preview.is_empty();
+        let path_only = self.source.app_id.as_deref() == Some("com.crowbaros.Viewer")
+            && !self.source.from_clipboard
+            && self.source.file_path.as_deref() == Some(self.text.as_str())
+            && source_label.contains(&self.text);
+        let has_preview = !preview.is_empty() && !path_only;
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
-        let can_confirm = !text_only && (!self.text.trim().is_empty() || has_images);
+        let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
         let menu_open = self.picker.is_some();
         let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
+        let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
+        let (thumb_w, thumb_h) = if self.images.len() == 1 {
+            (width - 26., (max_card_h - 364.).clamp(72., 144.))
+        } else {
+            (76., 56.)
+        };
+        let columns = ((width - 20.) / (thumb_w + 6.)).floor().max(1.) as usize;
+        let rows = self.images.len().div_ceil(columns);
         let est_height = if menu_open {
             490.
         } else {
-            POPOVER_EST_HEIGHT + if has_images { 68. } else { 0. } + if has_preview { 86. } else { 0. }
+            POPOVER_EST_HEIGHT
+                + rows as f32 * (thumb_h + 6.)
+                + if has_preview { 86. } else { 0. }
+                + if self.snapshot.is_some() { 38. } else { 0. }
         }
         .min(max_card_h);
-        let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
         let (left, top) = place_popover(
             self.pointer,
             (viewport.width.into(), viewport.height.into()),
@@ -200,28 +221,43 @@ impl Render for GlobalQuotePopover {
             est_height,
         );
 
-        let mut thumbs = div().flex().flex_wrap().items_center().gap(px(6.));
+        let mut thumbs = div().flex_none().flex().flex_wrap().items_center().gap(px(6.));
         for img_item in &self.images {
             let id = img_item.staged.id;
             let render = img_item.render.clone();
             thumbs = thumbs.child(
                 div()
+                    .id(("quote-preview", id))
+                    .role(Role::Image)
+                    .aria_label(format!(
+                        "{} · {} × {}",
+                        img_item.staged.label.as_deref().unwrap_or("Image"),
+                        img_item.staged.width,
+                        img_item.staged.height
+                    ))
                     .relative()
-                    .w(px(76.))
-                    .h(px(56.))
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
                     .rounded(px(6.))
                     .overflow_hidden()
                     .border_1()
                     .border_color(rgb(p.line))
                     .bg(rgb(p.canvas))
-                    .child(img(render).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(render)
+                            .size_full()
+                            .aspect_ratio((thumb_w - 2.) / (thumb_h - 2.))
+                            .object_fit(ObjectFit::Contain),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("global-quote-img-rm-{id}")))
+                            .role(Role::Button)
+                            .aria_label(format!("Remove image {id}"))
                             .absolute()
                             .top(px(3.))
                             .right(px(3.))
-                            .size(px(16.))
+                            .size(px(22.))
                             .rounded_full()
                             .bg(rgba(0x0000_00b0))
                             .flex()
@@ -308,6 +344,34 @@ impl Render for GlobalQuotePopover {
                 );
             }
 
+            if let Some(snapshot) = &self.snapshot {
+                let label = snapshot.label();
+                card = card.child(
+                    div()
+                        .id("quote-attach")
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_keyshortcuts("Control+I")
+                        .aria_disabled(self.preparing_image())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.))
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .bg(rgb(p.surface))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.text))
+                        .child(label)
+                        .child(div().text_color(rgb(p.muted)).child("Ctrl+I"))
+                        .when(!self.preparing_image(), |el| {
+                            el.cursor_pointer()
+                                .hover(move |el| el.bg(rgb(p.line)))
+                                .on_click(cx.listener(|this, _, w, cx| this.toggle_snapshot(w, cx)))
+                        }),
+                );
+            }
             if has_images {
                 card = card.child(thumbs);
             }
@@ -315,6 +379,15 @@ impl Render for GlobalQuotePopover {
             let review = match self.destination.target {
                 QuoteTarget::Thread(_) => "Open thread",
                 _ => "Open draft",
+            };
+            let hint = if text_only {
+                "Choose another thread for images"
+            } else if self.preparing_image() {
+                "Preparing the image for review…"
+            } else if !can_confirm {
+                "Nothing left to stage · Esc to close"
+            } else {
+                "Enter to stage · Ctrl+Enter to review before sending"
             };
             card = card
                 .child(
@@ -328,11 +401,15 @@ impl Render for GlobalQuotePopover {
                         .py(px(6.))
                         .child(self.comment_input.clone()),
                 )
-                .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(if text_only {
-                    "Choose another thread for images"
-                } else {
-                    "Enter to stage · Ctrl+Enter to review before sending"
-                }))
+                .child(
+                    div()
+                        .id("quote-hint")
+                        .role(Role::Status)
+                        .aria_label(hint)
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child(hint),
+                )
                 .child(
                     div()
                         .w_full()
@@ -689,7 +766,18 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
         ..Default::default()
     };
 
-    open_quote_popover(model, gesture.output, (gesture.x, gesture.y), text, source, images, cx);
+    open_quote_popover(
+        model,
+        gesture.output,
+        (gesture.x, gesture.y),
+        QuoteContent {
+            text,
+            source,
+            images,
+            offer: None,
+        },
+        cx,
+    );
 }
 
 fn clean_opt(value: Option<&str>, max_chars: usize) -> Option<String> {
@@ -842,6 +930,9 @@ pub(crate) fn enrich_quote_source(
         line_start: metadata.line_start.filter(|&n| n > 0),
         line_end: metadata.line_end.filter(|&n| n > 0),
         page: metadata.page.filter(|&n| n > 0),
+        timestamp_ms: metadata.timestamp_ms,
+        timestamp_end_ms: metadata.timestamp_end_ms,
+        region: metadata.region,
         from_clipboard: false,
     };
     (source, output)
@@ -853,65 +944,52 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
     if !intake.try_claim() {
         return;
     }
-    let (locked, snapshot, displays) = {
-        let m = model.read(cx);
-        (m.snapshot.locked, m.snapshot.clone(), m.displays.clone())
-    };
-    if locked {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
-            "Desktop is locked".to_string(),
-        )));
-        return;
+    intake.respond(show_prepared(model, &intake.quote, intake.offer.clone(), cx));
+}
+
+pub(crate) fn show_prepared(
+    model: &Entity<Model>,
+    quote: &PreparedQuote,
+    offer: Option<OfferedImage>,
+    cx: &mut App,
+) -> Result<(), (crowbar_protocol::quote::QuoteErrorKind, String)> {
+    use crowbar_protocol::quote::QuoteErrorKind;
+    let m = model.read(cx);
+    if m.snapshot.locked {
+        return Err((QuoteErrorKind::Unavailable, "Desktop is locked".into()));
     }
-    let text = intake.text.clone().unwrap_or_default();
-    let images: Vec<PendingImage> = intake
+    let (source, output) = enrich_quote_source(&quote.metadata, &m.snapshot, &m.displays);
+    let images = quote
         .images
         .iter()
-        .take(MAX_SEND_IMAGES)
+        .cloned()
         .enumerate()
-        .map(|(idx, img)| PendingImage {
-            staged: StagedImage {
-                id: (idx as u64) + 1,
-                mime_type: "image/png".to_string(),
-                width: img.width,
-                height: img.height,
-                label: img.label.clone(),
-                data_base64: img.png_base64.clone().into(),
-                source_path: None,
-            },
-            render: img.thumbnail.clone(),
-        })
+        .map(|(idx, img)| PendingImage::prepared(idx as u64 + 1, img))
         .collect();
-    if text.trim().is_empty() && images.is_empty() {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Invalid,
-            "Quote must include non-empty text or at least one image".to_string(),
-        )));
-        return;
-    }
-
-    let (source, output) = enrich_quote_source(&intake.metadata, &snapshot, &displays);
-    if open_quote_popover(model, output, (0, 0), text, source, images, cx) {
-        intake.respond(Ok(()));
-    } else {
-        intake.respond(Err((
-            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
-            "Could not open Quote popover".to_string(),
-        )));
-    }
+    let content = QuoteContent {
+        text: quote.text.clone().unwrap_or_default(),
+        source,
+        images,
+        offer,
+    };
+    open_quote_popover(model, output, (0, 0), content, cx)
+        .then_some(())
+        .ok_or_else(|| (QuoteErrorKind::Unavailable, "Could not open Quote popover".into()))
 }
 
 fn open_quote_popover(
     model: &Entity<Model>,
     output: String,
     pointer: (i32, i32),
-    text: String,
-    source: QuoteSource,
-    images: Vec<PendingImage>,
+    content: QuoteContent,
     cx: &mut App,
 ) -> bool {
-    close_active_popover(model, cx);
+    let QuoteContent {
+        text,
+        source,
+        images,
+        offer,
+    } = content;
     let (destination, palette) = {
         let m = model.read(cx);
         let Some(choice) = m.agent.quote_target_options().into_iter().next() else {
@@ -948,6 +1026,7 @@ fn open_quote_popover(
                     text,
                     source,
                     images,
+                    snapshot: offer.map(|image| OfferedSnapshot::available(image, cx)),
                     destination,
                     picker: None,
                     notice: None,
@@ -959,6 +1038,7 @@ fn open_quote_popover(
     );
     match opened {
         Ok(w) => {
+            close_active_popover(model, cx);
             model.update(cx, |m, _| {
                 m.active_popover = Some(ActivePopover::new(w));
             });
@@ -976,6 +1056,31 @@ mod tests {
     use super::{VIEWPORT_PAD, enrich_quote_source, place_popover};
     use crate::compositor::{Client, Snapshot, Workspace};
     use crowbar_protocol::quote::QuoteMetadata;
+
+    #[test]
+    fn visual_coordinates_survive_review_draft_recovery_and_send() {
+        let metadata = QuoteMetadata {
+            app: Some("com.crowbaros.Viewer".into()),
+            file_path: Some("/work/clip.mp4".into()),
+            timestamp_ms: Some(0),
+            timestamp_end_ms: Some(1400),
+            region: Some(crowbar_protocol::quote::QuoteRegion {
+                x: 14,
+                y: 22,
+                width: 160,
+                height: 90,
+            }),
+            ..Default::default()
+        };
+        let (source, _) = enrich_quote_source(&metadata, &Snapshot::default(), &[]);
+        let saved = serde_json::to_value(&source).unwrap();
+        let restored = serde_json::from_value::<super::QuoteSource>(saved).unwrap();
+        for label in [source.review_label(), restored.markdown_header().unwrap()] {
+            for detail in ["/work/clip.mp4", "0–1400 ms", "160 × 90 px at 14, 22"] {
+                assert!(label.contains(detail), "{label}");
+            }
+        }
+    }
 
     #[test]
     fn places_popover_near_pointer_and_clamps_to_viewport() {
@@ -1287,9 +1392,12 @@ mod tests {
                 &model,
                 "Virtual-1".into(),
                 (0, 0),
-                source.into(),
-                QuoteSource::default(),
-                vec![pending],
+                super::QuoteContent {
+                    text: source.into(),
+                    source: QuoteSource::default(),
+                    images: vec![pending],
+                    offer: None
+                },
                 cx
             )));
             let handle = cx

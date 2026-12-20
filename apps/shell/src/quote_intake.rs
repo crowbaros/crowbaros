@@ -10,7 +10,7 @@ use crate::channel::Sender;
 use base64::Engine as _;
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteReply, QuoteRequest,
+    MAX_FRAME, MAX_IMAGE_BYTES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer, QuoteReply, QuoteRequest,
     SOCKET_ENV, validate_request,
 };
 use gpui::RenderImage;
@@ -106,12 +106,66 @@ impl fmt::Debug for PreparedQuoteImage {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct OfferedImage {
+    pub(crate) kind: QuoteOffer,
+    connection: async_channel::Receiver<FramedStream>,
+}
+
+impl OfferedImage {
+    pub(crate) fn request(self) -> Option<PreparedQuoteImage> {
+        let stream = self.connection.recv_blocking().ok()?;
+        let raw = crowbar_protocol::quote::attach(stream).ok()?;
+        normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref())
+    }
+}
+
 /// One validated, image-normalized quote submission received on the shell's quote intake socket.
 #[derive(Clone, Debug)]
-pub(crate) struct QuoteIntake {
+pub(crate) struct PreparedQuote {
     pub(crate) text: Option<String>,
     pub(crate) images: Vec<PreparedQuoteImage>,
     pub(crate) metadata: QuoteMetadata,
+}
+
+impl PreparedQuote {
+    pub(crate) fn local(request: QuoteRequest) -> Result<Self, QuoteReply> {
+        Self::prepare(request, Instant::now() + TOTAL_BUDGET)
+    }
+
+    fn prepare(request: QuoteRequest, deadline: Instant) -> Result<Self, QuoteReply> {
+        validate_request(&request).map_err(|message| QuoteReply::Error {
+            kind: QuoteErrorKind::Invalid,
+            message,
+        })?;
+        let QuoteRequest::Submit { text, images, metadata } = request;
+        let mut prepared = Vec::with_capacity(images.len());
+        for (idx, raw) in images.iter().enumerate() {
+            if Instant::now() >= deadline {
+                return Err(QuoteReply::Error {
+                    kind: QuoteErrorKind::Unavailable,
+                    message: "Timed out normalizing quote images".into(),
+                });
+            }
+            let image = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref())
+                .ok_or_else(|| QuoteReply::Error {
+                    kind: QuoteErrorKind::Invalid,
+                    message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
+                })?;
+            prepared.push(image);
+        }
+        Ok(Self {
+            text,
+            images: prepared,
+            metadata,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QuoteIntake {
+    pub(crate) quote: PreparedQuote,
+    pub(crate) offer: Option<OfferedImage>,
     control: ControlHandle,
 }
 
@@ -342,46 +396,13 @@ fn handle_peer(
             return;
         }
     };
-    if let Err(message) = validate_request(&request) {
-        write_reply(
-            &mut framed,
-            &QuoteReply::Error {
-                kind: QuoteErrorKind::Invalid,
-                message,
-            },
-        );
-        return;
-    }
-    let QuoteRequest::Submit {
-        text,
-        images: raw_images,
-        metadata,
-    } = request;
-
-    let mut prepared_images = Vec::with_capacity(raw_images.len().min(MAX_IMAGES));
-    for (idx, raw) in raw_images.iter().take(MAX_IMAGES).enumerate() {
-        if Instant::now() >= deadline {
-            write_reply(
-                &mut framed,
-                &QuoteReply::Error {
-                    kind: QuoteErrorKind::Unavailable,
-                    message: "Timed out normalizing quote images".to_string(),
-                },
-            );
+    let quote = match PreparedQuote::prepare(request, deadline) {
+        Ok(quote) => quote,
+        Err(reply) => {
+            write_reply(&mut framed, &reply);
             return;
         }
-        let Some(norm) = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref()) else {
-            write_reply(
-                &mut framed,
-                &QuoteReply::Error {
-                    kind: QuoteErrorKind::Invalid,
-                    message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
-                },
-            );
-            return;
-        };
-        prepared_images.push(norm);
-    }
+    };
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -413,10 +434,11 @@ fn handle_peer(
         state: AtomicU8::new(STATE_PENDING),
         pending,
     });
+    let (handoff, connection) = async_channel::bounded(1);
+    let offer = quote.metadata.offer.map(|kind| OfferedImage { kind, connection });
     let intake = QuoteIntake {
-        text,
-        images: prepared_images,
-        metadata,
+        offer,
+        quote,
         control: ControlHandle(control.clone()),
     };
     let reply = if tx.send(intake).is_err() {
@@ -449,6 +471,9 @@ fn handle_peer(
         }
     };
     write_reply(&mut framed, &reply);
+    if reply == QuoteReply::Ok && !handoff.is_closed() {
+        let _ = handoff.try_send(framed);
+    }
 }
 
 #[cfg(test)]
@@ -487,6 +512,168 @@ mod tests {
         assert!(!allowed(1003, 1001, None));
     }
 
+    #[gpui::test]
+    fn expiring_an_unused_offer_releases_the_connection_and_keeps_the_text(cx: &mut gpui::TestAppContext) {
+        use gpui::{Role, VisualTestContext, px, size};
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let model = crate::tests::test_model(Default::default(), cx);
+        let (handoff, connection) = async_channel::bounded(1);
+        let image = OfferedImage {
+            kind: QuoteOffer::VisibleImage,
+            connection,
+        };
+        let quote = PreparedQuote::local(QuoteRequest::Submit {
+            text: Some("/work/photo.png".into()),
+            images: vec![],
+            metadata: Default::default(),
+        })
+        .unwrap();
+        cx.update(|cx| crate::global_quote::show_prepared(&model, &quote, Some(image), cx).unwrap());
+        let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        assert!(!handoff.is_closed());
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Button, "Attach visible image")
+                .is_some()
+        );
+        cx.executor().advance_clock(crowbar_protocol::quote::OFFER_TIMEOUT);
+        win.run_until_parked();
+        assert!(handoff.is_closed());
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Button, "Attach visible image").is_none());
+        assert!(!tree.find(Role::Button, "Stage").unwrap().disabled);
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        win.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn attaching_filters_text_only_threads_and_never_stages_before_confirmation(cx: &mut gpui::TestAppContext) {
+        use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+        use gpui::{Role, VisualTestContext, px, size};
+        let path = temp_sock("attach");
+        let (tx, mut rx) = channel();
+        start(&path, None, tx).unwrap();
+        let peer = path.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let client = std::thread::spawn(move || {
+            let request = QuoteRequest::Submit {
+                text: Some("/work/photo.png".into()),
+                images: Vec::new(),
+                metadata: QuoteMetadata {
+                    app: Some("com.crowbaros.Viewer".into()),
+                    ..Default::default()
+                },
+            };
+            crowbar_protocol::quote::offer_to(&peer, request, QuoteOffer::VisibleImage, || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                crowbar_ui::quote::png(&image::RgbaImage::new(12, 9), "Visible image")
+            })
+        });
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        cx.update(crowbar_ui::bind_text_input_keys);
+        let model = crate::tests::test_model(Default::default(), cx);
+        model.update(cx, |m, _| {
+            m.agent = crate::agent::connected_controller();
+            m.agent.handle_event(parse_agent_event(&serde_json::json!({
+                "event": "threads",
+                "threads": [
+                    {"thread":"main","title":"Main work","cwd":"/work"},
+                    {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"main","turn":2,"independent":false,"context":"handoff"}}
+                ]
+            })).unwrap());
+        });
+        let item = next(&mut rx);
+        cx.update(|cx| crate::global_quote::handle_quote_intake(&model, item, cx));
+        let mut win = VisualTestContext::from_window(cx.windows()[0], cx);
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        let destinations = |win: &mut VisualTestContext| {
+            win.simulate_keystrokes("ctrl-p");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(tree.controls.iter().any(|c| c.name.starts_with("Main work,")));
+            let has_side = tree.controls.iter().any(|c| c.name.starts_with("Word choices,"));
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            has_side
+        };
+        assert!(destinations(&mut win));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let scale = win.update(|w, _| w.scale_factor());
+        let attach = crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Button, "Attach visible image")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        win.simulate_click(attach, Default::default());
+        win.run_until_parked();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        client.join().unwrap().unwrap();
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Image, "Visible image · 12 × 9")
+                .is_some()
+        );
+        assert!(!destinations(&mut win));
+        win.simulate_keystrokes("ctrl-i");
+        win.run_until_parked();
+        assert!(destinations(&mut win));
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Image, "Visible image · 12 × 9")
+                .is_none()
+        );
+        win.simulate_keystrokes("ctrl-i");
+        win.run_until_parked();
+        assert!(!destinations(&mut win));
+        assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.update(cx, |m, _| {
+            let id = m.agent.primary_quoted_target().unwrap();
+            m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(id)));
+            let quotes = m.agent.render_snapshot().staged_quotes;
+            assert_eq!(quotes.len(), 1);
+            assert_eq!(quotes[0].images.len(), 1);
+            assert_eq!(quotes[0].images[0].width, 12);
+        });
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_popover_gets_no_pixels_until_it_requests_an_offered_snapshot() {
+        let path = temp_sock("offer");
+        let (tx, mut rx) = channel();
+        start(&path, None, tx).unwrap();
+        let ui = std::thread::spawn(move || {
+            let item = next(&mut rx);
+            assert!(item.try_claim());
+            assert!(item.quote.images.is_empty());
+            item.respond(Ok(()));
+            let offered = item.offer.unwrap();
+            assert_eq!(offered.kind, QuoteOffer::VisibleImage);
+            let image = offered.request().unwrap();
+            assert_eq!((image.width, image.height), (8, 3));
+            assert_eq!(image.label.as_deref(), Some("Visible image"));
+        });
+        let request = QuoteRequest::Submit {
+            text: Some("/work/photo.png".into()),
+            images: Vec::new(),
+            metadata: QuoteMetadata::default(),
+        };
+        crowbar_protocol::quote::offer_to(&path, request, QuoteOffer::VisibleImage, || {
+            crowbar_ui::quote::png(&image::RgbaImage::new(8, 3), "Visible image")
+        })
+        .unwrap();
+        ui.join().unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn accepts_valid_quote_and_returns_ui_reply() {
         let path = temp_sock("ok");
@@ -498,9 +685,9 @@ mod tests {
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
             assert!(item.try_claim());
-            assert_eq!(item.text.as_deref(), Some("quoted text"));
-            assert_eq!(item.metadata.app.as_deref(), Some("chromium"));
-            assert_eq!(item.metadata.url.as_deref(), Some("https://example.org"));
+            assert_eq!(item.quote.text.as_deref(), Some("quoted text"));
+            assert_eq!(item.quote.metadata.app.as_deref(), Some("chromium"));
+            assert_eq!(item.quote.metadata.url.as_deref(), Some("https://example.org"));
             item.respond(Ok(()));
         });
 
