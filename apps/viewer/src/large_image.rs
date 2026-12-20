@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod bitmap;
+mod export;
 mod geometry;
 mod vector;
 use crate::vips;
@@ -137,11 +138,7 @@ impl Original {
     }
 
     pub(crate) fn source_bounds(&self, rect: PixelRect) -> Option<PixelRect> {
-        geometry::original(
-            rect,
-            self.rotated(0).dimensions(),
-            geometry::rotate(Orientation::NoTransforms, self.turns),
-        )
+        unrotate(rect, self.dimensions(), self.turns)
     }
 
     pub(crate) fn overview(&self, cancelled: &Arc<AtomicBool>) -> Result<RgbaImage, String> {
@@ -175,17 +172,9 @@ impl Original {
         pixels.apply_orientation(orientation);
         Ok(pixels.into_rgba8())
     }
+}
 
-    pub(crate) fn save(&self, selection: PixelRect, out: &File) -> Result<(), String> {
-        let orientation = self.orientation();
-        let rect = geometry::original(selection, self.source.raw, orientation)
-            .ok_or("The selection is outside this picture.")?;
-        let cancelled = AtomicBool::new(false);
-        self.source.check(&cancelled)?;
-        let Reader::Picture { file, bitmap: None, .. } = &self.source.reader else {
-            return Err("Select a smaller area to save this animation frame.".into());
-        };
-        vips::save(file, rect, orientation, out, &cancelled)?;
-        self.source.check(&cancelled)
-    }
+pub(crate) fn unrotate(rect: PixelRect, shown: (u32, u32), turns: u8) -> Option<PixelRect> {
+    let rotation = geometry::rotate(Orientation::NoTransforms, turns);
+    geometry::original(rect, geometry::oriented(shown, rotation), rotation)
 }

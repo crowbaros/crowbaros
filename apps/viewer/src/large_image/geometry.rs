@@ -52,14 +52,15 @@ pub(crate) fn project(selection: PixelRect, preview: (u32, u32), native: (u32, u
     if !selection.fits_inside(preview.0, preview.1) || native.0 == 0 || native.1 == 0 {
         return None;
     }
-    let axis = |start: u32, span: u32, from: u32, to: u32| {
-        let start_scaled = u64::from(start) * u64::from(to) / u64::from(from);
-        let end_scaled = (u64::from(start + span) * u64::from(to)).div_ceil(u64::from(from));
-        (start_scaled as u32, (end_scaled - start_scaled) as u32)
-    };
-    let (x, width) = axis(selection.x, selection.width, preview.0, native.0);
-    let (y, height) = axis(selection.y, selection.height, preview.1, native.1);
+    let (x, width) = span(selection.x, selection.width, preview.0, native.0)?;
+    let (y, height) = span(selection.y, selection.height, preview.1, native.1)?;
     Some(PixelRect { x, y, width, height })
+}
+
+pub(super) fn span(start: u32, length: u32, from: u32, to: u32) -> Option<(u32, u32)> {
+    let first = u64::from(start) * u64::from(to) / u64::from(from);
+    let end = (u64::from(start.checked_add(length)?) * u64::from(to)).div_ceil(u64::from(from));
+    Some((first.try_into().ok()?, (end - first).try_into().ok()?))
 }
 
 #[cfg(test)]

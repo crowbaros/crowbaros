@@ -13,6 +13,7 @@ use session::{Loaded, Outcome, Request};
 #[derive(Clone)]
 pub(crate) struct Raster {
     pub(crate) original: Option<large_image::Original>,
+    pub(crate) turns: u8,
     pub(crate) image: Arc<RenderImage>,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -24,12 +25,14 @@ impl Raster {
             width,
             height,
             original: None,
+            turns: 0,
         })
     }
 
     pub(crate) fn photo(loaded: &LoadedImage, frame: usize, turns: u8) -> Option<Self> {
         let data = rotated_pixels(loaded, frame, turns)?;
         let mut raster = Self::new(data.width(), data.height(), data.into_raw())?;
+        raster.turns = turns;
         raster.original = loaded.original.as_ref().map(|image| image.rotated(turns));
         Some(raster)
     }
@@ -70,6 +73,7 @@ struct FrameJob {
 
 pub(crate) struct Viewer {
     details: detail::Details,
+    pub(crate) output_job: animation::Job,
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) slider_focus: FocusHandle,
@@ -182,6 +186,7 @@ impl Viewer {
             document: None,
             raster: None,
             details: detail::Details::default(),
+            output_job: animation::Job::default(),
             lightbox: None,
             held: None,
             markup: None,
@@ -1697,7 +1702,7 @@ impl Viewer {
 
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
-            return Ok(markup.request.clone());
+            return Ok(markup.offer_request());
         }
         if let Some(session) = &self.lightbox {
             return session.request();
@@ -1744,25 +1749,14 @@ impl Viewer {
         if self.busy {
             return;
         }
-        let Some((loaded, frame, turns)) = self.displayed_photo() else {
+        let Some(raster) = self.visible_raster().cloned() else {
             return;
         };
         self.busy = true;
-        let task = cx.background_executor().spawn(async move {
-            let data =
-                rotated_pixels(&loaded, frame, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
-            let mut bytes = Cursor::new(Vec::new());
-            image::write_buffer_with_format(
-                &mut bytes,
-                data.as_raw(),
-                data.width(),
-                data.height(),
-                image::ExtendedColorType::Rgba8,
-                image::ImageFormat::Png,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok::<_, String>(bytes.into_inner())
-        });
+        let cancelled = self.output_job.token();
+        let task = cx
+            .background_executor()
+            .spawn(async move { raster.clipboard(&cancelled) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
