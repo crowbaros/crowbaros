@@ -1317,7 +1317,12 @@ fn viewer_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
             _ => return Err(usage()),
         };
         let value = inline
-            .or_else(|| args.next().filter(|v| !v.starts_with('-')))
+            .or_else(|| {
+                args.next().filter(|v| {
+                    !v.starts_with('-')
+                        || (matches!(name, "search" | "highlight") && !v.starts_with("--") && split_flag(v).0 != "-o")
+                })
+            })
             .filter(|v| !v.is_empty())
             .ok_or_else(usage)?;
         let parsed = match name {
@@ -1351,4 +1356,26 @@ fn viewer_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
         _ => return Err(usage()),
     }
     Ok(Value::Object(options))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_text_queries_accept_a_leading_minus_without_consuming_an_option() {
+        for (id, path, flag) in [
+            (ActionId::ViewerText, "report.pdf", "--search"),
+            (ActionId::ViewerJump, "0x2", "--highlight"),
+        ] {
+            let parse = |query: &str| parse_action_flags(id, &[path.into(), flag.into(), query.into()]);
+            for query in ["-42", "-test"] {
+                let inline = parse_action_flags(id, &[path.into(), format!("{flag}={query}")]).unwrap();
+                assert_eq!(parse(query).unwrap(), inline);
+            }
+            for option in ["--", "--page", "--at=1", "-o"] {
+                assert!(parse(option).is_err());
+            }
+        }
+    }
 }
