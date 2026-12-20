@@ -349,6 +349,24 @@ fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn space_extends_an_action_filter_and_enter_applies_the_choice(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    for (keys, pinned) in [("tab k e e p space", true), ("tab r e m o v e space", false)] {
+        win.simulate_keystrokes(keys);
+        handle
+            .read_with(cx, |v, _| {
+                let menu = v.menu.as_ref().unwrap();
+                assert!(menu.filter.ends_with(' '));
+                assert_eq!(menu.matches.len(), 1);
+            })
+            .unwrap();
+        assert_ne!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")), pinned);
+        win.simulate_keystrokes("enter");
+        assert_eq!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")), pinned);
+    }
+}
+
+#[gpui::test]
 fn a_menu_takes_input_and_an_outside_click_only_dismisses_it(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     context_menu(&mut win);

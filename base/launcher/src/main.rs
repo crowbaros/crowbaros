@@ -2360,6 +2360,7 @@ mod tests {
             json!({"op": "record_launcher_use", "id":"foot.desktop"}),
             json!({"op": "save_dock_pins", "pins": []}),
             json!({"op": "launcher_entries"}),
+            json!({"op": "launch_action", "desktop": entry, "action": "new-window"}),
             json!({"op": "open_terminal"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),

@@ -229,7 +229,7 @@ historical behavior evidence, not a current Fedora workflow.
   [Restore at 300%](docs/assets/dock-restore-compact.webp)
 - To keep an app in the dock or remove it, select its launcher row and
   press Tab. Choose **Keep in Dock** or **Remove from Dock**.
-  Click the action or press Enter or Space to apply it.
+  Click the action or press Enter. Space also works when the filter is empty.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
   at most 32 launcher entry IDs that fit one request; a full dock offers no
@@ -314,7 +314,9 @@ historical behavior evidence, not a current Fedora workflow.
   The launcher uses the app's `new-window` action when available. Otherwise
   it starts the app again, and the app decides whether to reuse a window.
 - **Tab** opens actions for the selected result. Shift+F10, Menu, the
-  ellipsis and right-click also open actions. Type to filter them.
+  ellipsis and right-click also open actions. Type to filter them. After
+  you start typing, Space separates words in the filter. Press Enter to
+  run the selected action.
   Escape or Backspace with an empty filter returns to the same result.
   Escape in search closes the launcher. On small desktops the launcher
   keeps the selected action in view as you move through the list.

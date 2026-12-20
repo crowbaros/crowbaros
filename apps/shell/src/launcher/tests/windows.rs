@@ -176,16 +176,16 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
     let private = json!({"op":"launch_action","desktop":path,"action":"private"});
     let new = json!({"op":"launch_action","desktop":path,"action":"new-window"});
     let folder = json!({"op":"open_folder","folder":{"app":"files","path":"/work/Books","identity":"1:42"}});
-    for (query, keys, expected) in [
-        ("Editor", "enter", launch.clone()),
-        ("Editor", "shift-enter", launch.clone()),
-        ("Editor", "tab shift-enter", launch.clone()),
-        ("Editor", "tab down enter", launch),
-        ("Editor", "shift-enter", new.clone()),
-        ("#notes", "shift-enter", new),
-        ("incognito", "enter", private.clone()),
-        ("Editor", "tab n e w space i n c enter", private),
-        ("@books", "tab down enter", folder),
+    for (query, keys, agent_only, expected) in [
+        ("Editor", "enter", true, launch.clone()),
+        ("Editor", "shift-enter", false, launch.clone()),
+        ("Editor", "tab shift-enter", false, launch.clone()),
+        ("Editor", "tab down enter", false, launch),
+        ("Editor", "shift-enter", false, new.clone()),
+        ("#notes", "shift-enter", false, new),
+        ("incognito", "enter", false, private.clone()),
+        ("Editor", "tab n e w space i n c enter", false, private),
+        ("@books", "tab down enter", false, folder),
     ] {
         let (model, handle, mut win) = opened(cx);
         install(&model, cx);
@@ -196,7 +196,7 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
         model.update(cx, |m, _| {
             m.tx = tx;
             m.launcher_client = LauncherClient::with_socket(socket);
-            if query == "Editor" && keys == "enter" {
+            if agent_only {
                 let mut snapshot = desktop();
                 snapshot.clients.retain(|client| client.thread.is_some());
                 snapshot.active = snapshot.clients[0].clone();
