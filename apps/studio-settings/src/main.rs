@@ -976,6 +976,10 @@ fn display_size(window: &Window, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
     ))
 }
 
+fn opening_size() -> gpui::Size<gpui::Pixels> {
+    size(px(980.), px(720.))
+}
+
 fn has_opening_room(window: gpui::Size<gpui::Pixels>, display: gpui::Size<gpui::Pixels>) -> bool {
     display.width >= window.width + px(96.) && display.height >= window.height + px(128.)
 }
@@ -992,7 +996,7 @@ fn maximize_on_shrink(
     if matches!(decorations, gpui::Decorations::Client { tiling } if tiling.is_tiled()) {
         return false;
     }
-    let lost_room = has_opening_room(bounds.size, before) && !has_opening_room(bounds.size, after);
+    let lost_room = bounds.size == opening_size() && !has_opening_room(bounds.size, after);
     let too_large = bounds.size.width >= after.width || bounds.size.height >= after.height;
     (after.width < before.width || after.height < before.height) && (lost_room || too_large)
 }
@@ -1033,7 +1037,7 @@ fn main() -> std::process::ExitCode {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
         bind_settings_keys(cx);
-        let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+        let bounds = Bounds::centered(None, opening_size(), cx);
         let primary = cx.primary_display().map(|display| display.visible_bounds().size);
         let displays = cx
             .displays()

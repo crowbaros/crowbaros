@@ -668,6 +668,18 @@ pub(crate) mod tests {
         let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(636.), px(854.)));
         let window = gpui::WindowBounds::Windowed(bounds);
         let wide = size(px(1280.), px(960.));
+        for (tile, desktop) in [
+            (size(px(605.), px(808.)), size(px(1219.), px(914.))),
+            (size(px(209.), px(214.)), size(px(427.), px(320.))),
+        ] {
+            let resized = gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::Point::default(), tile));
+            assert!(!crate::maximize_on_shrink(
+                resized,
+                gpui::Decorations::Server,
+                wide,
+                desktop
+            ));
+        }
         for left in [true, false] {
             let tiling = gpui::Tiling {
                 top: true,
