@@ -87,7 +87,7 @@ use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
     quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
 };
-pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use std::rc::Rc;
 pub(super) use turn::retry_available;
@@ -141,11 +141,11 @@ impl AgentSurface {
             return;
         }
         if self.has_quote_popover() {
-            self.step_quote_focus(forward, window, cx);
+            self.step_quote_focus(window, cx);
             return;
         }
         if forward && self.focus.is_focused(window) && self.control_anchor("selection-copy").is_some() {
-            window.focus(&self.quote_selection().controls.copy, cx);
+            window.focus(&self.quote_selection().copy_focus, cx);
             return;
         }
         if let Some(keys) = self.header_keys()
@@ -1084,7 +1084,7 @@ impl Render for AgentSurface {
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
                 if this.has_quote_popover() {
-                    this.step_quote_focus(true, w, cx);
+                    this.step_quote_focus(w, cx);
                 } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
@@ -1094,10 +1094,6 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.navigation().choosing_request() || this.thread_menu.is_some() {
                     cx.propagate();
-                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox())
-                    && this.quote_comment_focused(w, cx)
-                {
-                    this.confirm_quote_popover(w, cx);
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
                 } else {
@@ -1112,9 +1108,6 @@ impl Render for AgentSurface {
                     this.thread_menu_key("escape", w, cx);
                 } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
-                } else if this.quote_comment_entity().read(cx).has_context_menu() {
-                    this.quote_comment_entity()
-                        .update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.has_lightbox() {
                     this.close_lightbox(w, cx);
                 } else if this.has_quote_popover() {
@@ -1163,24 +1156,10 @@ impl Render for AgentSurface {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                     return;
                 }
-                if key == "escape" && this.quote_comment_entity().read(cx).has_context_menu() {
-                    cx.stop_propagation();
-                    this.quote_comment_entity()
-                        .update(cx, crate::composer::Composer::close_context_menu);
-                    return;
-                }
                 if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);
-                        return;
-                    }
-                    if key == "enter"
-                        && should_take_composer_enter(event.is_held, modifiers, this.quote_comment_focused(w, cx))
-                    {
-                        cx.stop_propagation();
-                        this.confirm_quote_popover(w, cx);
-                        return;
                     }
                     return;
                 }
@@ -1668,13 +1647,7 @@ impl Render for AgentSurface {
             })
             .when(
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
-                |root| {
-                    root.children(crate::composer::Composer::context_menu_overlay(
-                        &self.quote_comment_entity(),
-                        window,
-                        cx,
-                    ))
-                },
+                |root| root.children(self.quote_card().context_menu(window, cx)),
             )
             .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {

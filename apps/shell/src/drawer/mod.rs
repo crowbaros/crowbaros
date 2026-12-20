@@ -24,7 +24,6 @@ pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mar
 pub(crate) use mark::{activity_mark, bar_mark_asset, render_mark_stop, render_root_sign};
 #[cfg(all(test, feature = "gallery"))]
 pub(crate) use render::TRAY_ROWS;
-pub(crate) use render::quote_preview;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_from_launcher, open_to_target, put_agent_surface_away, put_drawer_away,
@@ -37,10 +36,14 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use window::show_agent_surface;
 
 use crate::{
-    agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
+    agent::{
+        self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
+        controller::{QuoteAt, QuoteInput},
+    },
     composer::{Composer, PastePoint},
     compositor, drawer_place,
     model::{Model, agent_surface_moved},
+    quote_card::{CardEvent, Report},
 };
 
 pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
@@ -660,7 +663,7 @@ impl AgentSurface {
         let p = self.model.read(cx).palette();
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
-        self.quotes.comment_input.update(cx, |input, _| input.palette = p);
+        self.quotes.card.set_palette(p, cx);
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
         self.project_folder_input.set_palette(ui_p, cx);
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
@@ -1571,15 +1574,40 @@ impl AgentSurface {
     }
 
     pub(crate) fn quote_comment_focused(&self, window: &Window, cx: &App) -> bool {
-        self.quotes.comment_input.focus_handle(cx).is_focused(window)
+        self.quotes.card.comment_focused(window, cx)
     }
 
     pub(crate) fn quote_comment_entity(&self) -> Entity<Composer> {
-        self.quotes.comment_input.clone()
+        self.quotes.card.comment().clone()
+    }
+
+    pub(crate) fn quote_card(&self) -> &crate::quote_card::QuoteCard {
+        &self.quotes.card
+    }
+
+    /// Carries out what the person did in the card of a quote being added
+    /// or edited.
+    pub(crate) fn on_quote_card(&mut self, event: CardEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            CardEvent::Confirm { .. } => self.confirm_quote_popover(window, cx),
+            CardEvent::Cancel => self.cancel_quote_popover(window, cx),
+            CardEvent::Remove => {
+                if let Some(id) = self.quote_editing_id() {
+                    self.cancel_quote_popover(window, cx);
+                    self.remove_staged_quotes(AgentIntent::RemoveQuote(id), window, cx);
+                }
+            }
+            CardEvent::Destination | CardEvent::Attach | CardEvent::RemovePicture(_) => {}
+        }
+    }
+
+    /// Where a host of the quote card hears what the person did in it.
+    pub(crate) fn quote_card_report(&self, cx: &mut Context<Self>) -> Report {
+        Rc::new(cx.listener(|this, event: &CardEvent, window, cx| this.on_quote_card(*event, window, cx)))
     }
 
     fn pasting_comment(&self, cx: &App) -> bool {
-        self.has_quote_popover() && self.quotes.comment_input.read(cx).pasting_comment()
+        self.has_quote_popover() && self.quotes.card.pasting(cx)
     }
 
     pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {
@@ -1903,10 +1931,8 @@ impl AgentSurface {
             code_language: extracted.code_language,
             anchor,
         });
-        self.quotes
-            .comment_input
-            .update(cx, |input, cx| input.begin_comment(String::new(), cx));
-        window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        self.quotes.card.begin(String::new(), cx);
+        self.quotes.card.focus_comment(window, cx);
         cx.notify();
         true
     }
@@ -1935,22 +1961,16 @@ impl AgentSurface {
             code_language: quote.code_language.clone(),
             anchor: None,
         });
-        let comment = quote.comment.clone();
-        self.quotes
-            .comment_input
-            .update(cx, |input, cx| input.begin_comment(comment, cx));
-        let field = self.quotes.comment_input.focus_handle(cx);
+        self.quotes.card.begin(quote.comment.clone(), cx);
         if self.quotes.comment_blur.is_none() {
-            self.quotes.comment_blur =
-                Some(
-                    cx.on_focus_out(&self.quotes.controls.card, window, |this, _, window, cx| {
-                        if this.quote_editing_id().is_some() && !this.has_lightbox() {
-                            this.finish_quote_popover(false, window, cx);
-                        }
-                    }),
-                );
+            let card = self.quotes.card.card_focus().clone();
+            self.quotes.comment_blur = Some(cx.on_focus_out(&card, window, |this, _, window, cx| {
+                if this.quote_editing_id().is_some() && !this.has_lightbox() {
+                    this.finish_quote_popover(false, window, cx);
+                }
+            }));
         }
-        window.focus(&field, cx);
+        self.quotes.card.focus_comment(window, cx);
         cx.notify();
     }
 
@@ -2037,7 +2057,7 @@ impl AgentSurface {
 
     fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(selection::QuotePopoverState, String)> {
         let popover = self.quotes.popover.take()?;
-        let comment = self.quotes.comment_input.update(cx, Composer::take_comment);
+        let comment = self.quotes.card.take_comment(cx);
         Some((popover, comment))
     }
 
@@ -2051,7 +2071,7 @@ impl AgentSurface {
     fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.pasting_comment(cx) {
             if refocus {
-                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+                self.quotes.card.focus_comment(window, cx);
             }
             return;
         }
@@ -2064,13 +2084,15 @@ impl AgentSurface {
         }
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
-            None => AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            None => AgentIntent::AddQuote(Box::new(QuoteInput {
+                at: QuoteAt::Current,
                 preview: popover.preview,
                 markdown: popover.markdown,
                 is_code: popover.is_code,
                 code_language: popover.code_language,
                 comment,
-                ..Default::default()
+                source: None,
+                images: Vec::new(),
             })),
         };
         self.quotes.selection = None;
@@ -2690,7 +2712,7 @@ impl AgentSurface {
         if self.quotes.lightbox.is_some() {
             self.drop_lightbox_image(Some(window), cx);
             if self.quote_editing_id().is_some() {
-                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+                self.quotes.card.focus_comment(window, cx);
             } else if !self.model.read(cx).agent.state().list_view() {
                 window.focus(&self.input.focus_handle(cx), cx);
             }

@@ -830,7 +830,7 @@ fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
         click_drawer_control(&view, win, "selection-quote");
         win.simulate_input("Check this");
         win.run_until_parked();
-        click_drawer_control(&view, win, "quote-popover-confirm");
+        click_drawer_control(&view, win, "quote-card-confirm");
     } else {
         win.simulate_input(" this");
         win.simulate_keystrokes("enter");
@@ -853,6 +853,31 @@ fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
         let agent = &v.model.read(cx).agent;
         assert!(agent.state().turns()[0].requests[0].sending.is_none());
         assert_eq!(agent.current_draft(), "Keep my note");
+    });
+}
+
+#[gpui::test]
+fn tab_walks_a_thread_quote_from_its_comment_through_cancel_and_add(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (view, win) = selected_link(cx, 342., 800.);
+    start_comment(win);
+    let focused = |win: &mut VisualTestContext, stop: Stop| {
+        win.update(|w, cx| view.read(cx).quote_card().handle(stop, cx).is_focused(w))
+    };
+    assert!(focused(win, Stop::Comment));
+    for stop in [Stop::Cancel, Stop::Confirm, Stop::Comment] {
+        win.simulate_keystrokes("tab");
+        assert!(focused(win, stop), "Tab reaches {stop:?}");
+    }
+    for stop in [Stop::Confirm, Stop::Cancel] {
+        win.simulate_keystrokes("shift-tab");
+        assert!(focused(win, stop), "Shift+Tab reaches {stop:?}");
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_quote_popover());
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
     });
 }
 
@@ -884,7 +909,7 @@ fn a_click_behind_a_quote_cannot_erase_the_comment_or_send_the_draft(cx: &mut Te
         win.simulate_input("Check the schedule");
         win.simulate_keystrokes("shift-tab");
         win.run_until_parked();
-        assert!(win.debug_bounds("quote-popover-confirm").unwrap().bottom() < send.y);
+        assert!(win.debug_bounds("quote-card-confirm").unwrap().bottom() < send.y);
         win.simulate_mouse_down(send, button, Default::default());
         win.simulate_mouse_up(send, button, Default::default());
         win.run_until_parked();

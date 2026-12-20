@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT
+use proptest::prelude::*;
+
+use super::{
+    fit::{self, Fit},
+    order::{Parts, Stop, order, step},
+};
+use crate::composer;
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+fn parts() -> impl Strategy<Value = Parts> {
+    (
+        any::<bool>(),
+        any::<bool>(),
+        proptest::collection::btree_set(0_u64..64, 0..5),
+        any::<bool>(),
+        any::<bool>(),
+    )
+        .prop_map(|(destination, attach, pictures, remove, open)| Parts {
+            destination,
+            attach,
+            pictures: pictures.into_iter().collect(),
+            remove,
+            open,
+        })
+}
+
+proptest! {
+    #[test]
+    fn the_order_holds_each_shown_part_once_and_reads_from_the_quote_to_its_actions(parts in parts()) {
+        let stops = order(&parts);
+        let place = |stop: Stop| stops.iter().position(|s| *s == stop);
+        for (stop, shown) in [
+            (Stop::Destination, parts.destination),
+            (Stop::Attach, parts.attach),
+            (Stop::Comment, true),
+            (Stop::Remove, parts.remove),
+            (Stop::Cancel, true),
+            (Stop::Confirm, true),
+            (Stop::Open, parts.open),
+        ] {
+            prop_assert_eq!(stops.iter().filter(|s| **s == stop).count(), usize::from(shown));
+        }
+        let pictures: Vec<u64> = stops.iter().filter_map(|s| match s {
+            Stop::Picture(id) => Some(*id),
+            _ => None,
+        }).collect();
+        prop_assert_eq!(&pictures, &parts.pictures);
+        let comment = place(Stop::Comment).unwrap();
+        for before in [Stop::Destination, Stop::Attach].into_iter().chain(pictures.iter().map(|&id| Stop::Picture(id))) {
+            prop_assert!(place(before).is_none_or(|at| at < comment));
+        }
+        let cancel = place(Stop::Cancel).unwrap();
+        let confirm = place(Stop::Confirm).unwrap();
+        prop_assert!(place(Stop::Remove).is_none_or(|at| comment < at && at < cancel));
+        prop_assert!(comment < cancel && cancel < confirm);
+        prop_assert!(place(Stop::Open).is_none_or(|at| at == confirm + 1 && at == stops.len() - 1));
+    }
+
+    #[test]
+    fn tab_reaches_every_stop_and_shift_tab_undoes_it(parts in parts(), start in 0_usize..16, steps in 0_usize..32) {
+        let stops = order(&parts);
+        let mut at = stops[start % stops.len()];
+        let first = at;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..stops.len() {
+            seen.insert(at);
+            at = step(&stops, Some(at), true).unwrap();
+        }
+        prop_assert_eq!(at, first);
+        prop_assert_eq!(seen.len(), stops.len());
+        let mut there = first;
+        for _ in 0..steps {
+            there = step(&stops, Some(there), true).unwrap();
+        }
+        for _ in 0..steps {
+            there = step(&stops, Some(there), false).unwrap();
+        }
+        prop_assert_eq!(there, first);
+    }
+
+    #[test]
+    fn from_outside_the_card_either_key_starts_at_the_comment(parts in parts(), forward in any::<bool>()) {
+        prop_assert_eq!(step(&order(&parts), None, forward), Some(Stop::Comment));
+    }
+
+    #[test]
+    fn the_comment_grows_in_whole_lines_and_keeps_the_card_inside_its_room(
+        room in 0_f32..1600.,
+        parts in 0_f32..400.,
+        excerpt in any::<bool>(),
+    ) {
+        let fit = Fit::new(room, parts, excerpt);
+        prop_assert!(near(composer::whole_line_height(fit.comment), fit.comment));
+        prop_assert!(fit.comment >= composer::ONE_LINE_HEIGHT);
+        prop_assert!(fit.comment <= composer::whole_line_height(f32::MAX));
+        let least = fit.height(parts, excerpt) - fit.comment + composer::ONE_LINE_HEIGHT;
+        if room >= least {
+            prop_assert!(fit.height(parts, excerpt) <= room);
+        }
+        prop_assert_eq!(fit.excerpt_lines, if room < 288. { 2 } else { 4 });
+    }
+
+    #[test]
+    fn more_room_never_shrinks_the_comment_on_either_side_of_the_short_card(
+        a in 0_f32..1600.,
+        b in 0_f32..1600.,
+        parts in 0_f32..400.,
+        excerpt in any::<bool>(),
+    ) {
+        let (low, high) = if a <= b { (a, b) } else { (b, a) };
+        prop_assume!((low < 288.) == (high < 288.));
+        prop_assert!(Fit::new(low, parts, excerpt).comment <= Fit::new(high, parts, excerpt).comment);
+    }
+
+    #[test]
+    fn pictures_fit_across_the_card(count in 1_usize..8, width in 240_f32..900., tallest in 0_f32..1600.) {
+        let ((w, h), lines) = fit::pictures(count, width, tallest);
+        let inner = width - 2. * (fit::PADDING + fit::BORDER);
+        let across = count.div_ceil(lines);
+        prop_assert!(across as f32 * w + (across - 1) as f32 * 6. <= inner + 0.01);
+        prop_assert!((56. ..=144.).contains(&h));
+    }
+}
+
+#[test]
+fn a_tall_drawer_card_keeps_the_comment_room_it_had() {
+    for room in [288_f32, 360., 520., 900.] {
+        let fit = Fit::new(room, 0., true);
+        assert!(near(fit.comment, composer::whole_line_height(room - 120. - 72. - 16.)));
+    }
+    let short = Fit::new(240., 0., true);
+    assert!(near(
+        short.comment,
+        composer::whole_line_height(240. - 120. - 36. - 10.)
+    ));
+}

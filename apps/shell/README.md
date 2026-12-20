@@ -1000,7 +1000,10 @@ historical behavior evidence, not a current Fedora workflow.
   through **Copy Markdown** when the selection has formatting, **Quote**
   and any available Side action. Enter or Space uses the focused action.
   **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
-  **Super+Q** opens the quote. A long comment scrolls inside its field.
+  **Super+Q** opens the quote card, the same card Quote shows for a quote
+  from another app ([Ask Agent](#ask-agent)). Tab and Shift+Tab move
+  between the comment, **Cancel** and **Add**. Enter adds the quote and
+  Escape cancels it. A long comment scrolls inside its field.
   Clicking outside closes an empty comment. Once you type, the comment
   stays open even if you click outside or the linked thread changes name.
   Escape cancels the comment. Escape on a selection clears it and puts
@@ -1778,6 +1781,13 @@ Choose **New thread in** a project for a fresh draft in its primary
 folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
+
+Quote shows the same [quote card](src/quote_card.rs) as a selection in a
+thread, at the pointer and with **From**, **To**, any pictures and
+**Attach visible image** added. Tab and Shift+Tab move through **To**,
+**Attach visible image**, each picture's remove button, the comment,
+**Cancel**, **Stage** and **Open draft** or **Open thread**. A long comment
+scrolls inside its field, above the actions.
 
 Add an optional comment. **Stage** (Enter) saves the quote at that
 destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings

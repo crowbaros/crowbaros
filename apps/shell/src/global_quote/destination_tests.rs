@@ -128,7 +128,7 @@ fn staging_a_desktop_quote_waits_for_the_comment_paste(cx: &mut TestAppContext) 
     win.simulate_input("Check ");
     win.update(|w, cx| {
         let root = w.root::<GlobalQuotePopover>().unwrap().unwrap();
-        let input = root.read(cx).comment_input.clone();
+        let input = root.read(cx).card.comment().clone();
         input.update(cx, |field, cx| {
             let delay = cx.background_executor().timer(Duration::from_secs(2));
             let read = cx.background_executor().spawn(async move {
@@ -171,11 +171,7 @@ fn opening_the_staged_quote_uses_the_quotes_display_and_width(cx: &mut TestAppCo
 #[gpui::test]
 fn keyboard_search_opens_a_fresh_project_draft_for_review_and_leaves_the_source_draft_alone(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
-    win.simulate_input("Please ");
-    win.simulate_keystrokes("tab");
-    win.simulate_input("check ");
-    win.simulate_keystrokes("shift-tab");
-    win.simulate_input("this");
+    win.simulate_input("Please check this");
     win.simulate_keystrokes("ctrl-p");
     win.simulate_input("new field maps");
     win.simulate_keystrokes("down up enter");
@@ -626,4 +622,85 @@ fn a_thread_hint_only_selects_an_available_destination_and_never_stages(cx: &mut
         win.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
     }
+}
+
+fn pictured(cx: &mut TestAppContext, text: &str) -> (Entity<Model>, VisualTestContext) {
+    use crowbar_protocol::quote::QuoteRequest;
+    let model = with_draft(cx);
+    let pixels = image::RgbaImage::from_pixel(8, 6, image::Rgba([64, 96, 37, 255]));
+    let images = (1..=2)
+        .map(|i| crowbar_ui::quote::png(&pixels, &format!("Area {i}")).unwrap())
+        .collect();
+    let quote = crate::quote_intake::PreparedQuote::local(QuoteRequest::Submit {
+        destination: None,
+        text: Some(text.into()),
+        images,
+        metadata: Default::default(),
+    })
+    .unwrap();
+    cx.update(|cx| super::show_prepared(&model, &quote, None, cx).unwrap());
+    let handle = cx
+        .windows()
+        .into_iter()
+        .find(|w| w.downcast::<GlobalQuotePopover>().is_some())
+        .unwrap();
+    let win = VisualTestContext::from_window(handle, cx);
+    win.simulate_resize(size(px(720.), px(575.)));
+    win.run_until_parked();
+    (model, win)
+}
+
+#[gpui::test]
+fn tab_and_shift_tab_reach_the_comment_and_every_action_of_the_quote_window(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (model, mut win) = pictured(cx, "Selected passage");
+    let order = [
+        Stop::Comment,
+        Stop::Cancel,
+        Stop::Confirm,
+        Stop::Open,
+        Stop::Destination,
+        Stop::Picture(1),
+        Stop::Picture(2),
+        Stop::Comment,
+    ];
+    let focused = |win: &mut VisualTestContext, stop: Stop| {
+        win.update(|w, cx| {
+            let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
+            view.read(cx).card.handle(stop, cx).is_focused(w)
+        })
+    };
+    assert!(focused(&mut win, Stop::Comment));
+    for stop in &order[1..] {
+        win.simulate_keystrokes("tab");
+        assert!(focused(&mut win, *stop), "Tab reaches {stop:?}");
+    }
+    for stop in order[..order.len() - 1].iter().rev() {
+        win.simulate_keystrokes("shift-tab");
+        assert!(focused(&mut win, *stop), "Shift+Tab reaches {stop:?}");
+    }
+    win.simulate_keystrokes("tab tab");
+    assert!(focused(&mut win, Stop::Confirm));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 1);
+}
+
+#[gpui::test]
+fn a_long_comment_in_the_quote_window_scrolls_inside_its_field_above_the_actions(cx: &mut TestAppContext) {
+    let (model, mut win) = pictured(cx, "Selected passage");
+    for line in 0..24 {
+        win.simulate_input(&format!("Line {line} of a long comment"));
+        win.simulate_keystrokes("shift-enter");
+    }
+    win.run_until_parked();
+    let field = win.debug_bounds("quote-card-comment").unwrap();
+    let cancel = win.debug_bounds("quote-card-cancel").unwrap();
+    let open = win.debug_bounds("quote-card-open").unwrap();
+    assert!(field.bottom() <= cancel.top(), "{field:?} covers {cancel:?}");
+    assert!(open.bottom() <= px(575.));
+    assert!(field.size.height < px(24. * 22.));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
 }
