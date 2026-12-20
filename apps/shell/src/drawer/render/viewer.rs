@@ -22,7 +22,7 @@ fn description(presentation: &Presentation) -> String {
 }
 
 #[derive(Default)]
-enum Launch {
+pub(super) enum Launch {
     #[default]
     Ready,
     Opening,
@@ -103,21 +103,23 @@ impl AgentSurface {
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))).underline())
                     .on_click(cx.listener(move |_, _, _, cx| inspect(&click.0, &click.1, cx)))
-                    .on_action(cx.listener(move |_, _: &SendMessage, _, cx| {
-                        cx.stop_propagation();
-                        inspect(&enter.0, &enter.1, cx);
-                    }))
-                    .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "space" | "enter")
-                            && event.keystroke.modifiers == Modifiers::default()
-                        {
-                            cx.stop_propagation();
-                            if !event.is_held {
-                                inspect(&key.0, &key.1, cx);
-                            }
-                        }
-                    }))
-            });
+            })
+            .on_action(cx.listener(move |_, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    inspect(&enter.0, &enter.1, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "space" | "enter")
+                    && event.keystroke.modifiers == Modifiers::default()
+                {
+                    cx.stop_propagation();
+                    if enabled && !event.is_held {
+                        inspect(&key.0, &key.1, cx);
+                    }
+                }
+            }));
         div()
             .w_full()
             .min_w_0()

@@ -170,6 +170,14 @@ fn viewer_offer_is_a_single_keyboard_target_and_arrival_keeps_composer_focus(cx:
     win.simulate_resize(size(px(360.), px(920.)));
     win.run_until_parked();
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    use super::super::viewer::Launch;
+    let launch = std::rc::Rc::new(std::cell::OnceCell::new());
+    let _state = win.update(|_, cx| {
+        let launch = launch.clone();
+        cx.observe_new::<Launch>(move |_, _, cx| {
+            let _ = launch.set(cx.entity());
+        })
+    });
     model.update(win, |m, cx| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -194,4 +202,26 @@ fn viewer_offer_is_a_single_keyboard_target_and_arrival_keeps_composer_focus(cx:
         1
     );
     focus_button(win, label);
+    let launch = launch.get().unwrap();
+    launch.update(win, |state, cx| {
+        *state = Launch::Opening;
+        cx.notify();
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some(label) && node.is_disabled())
+    );
+    win.update(|_, cx| {
+        cx.on_action(|_: &crate::ui::SendMessage, _| panic!("Enter escaped the opening Viewer card"));
+    });
+    let _keys = win.update(|_, cx| {
+        cx.observe_keystrokes(|event, _, _| {
+            assert_ne!(event.keystroke.key, "space", "Space escaped the opening Viewer card");
+        })
+    });
+    win.simulate_keystrokes("enter space");
+    win.update(|_, cx| assert!(matches!(launch.read(cx), Launch::Opening)));
 }
