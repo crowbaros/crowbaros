@@ -87,6 +87,7 @@ pub(crate) fn render_harnesses(
                                 "notice-detail",
                                 notice.to_owned(),
                                 palette.muted,
+                                palette,
                             ))
                         }),
                 )
@@ -121,7 +122,7 @@ pub(crate) fn render_harnesses(
             return content.child(
                 div().flex_1().flex().items_center().justify_center().pb(px(48.)).child(
                     status
-                        .max_w(px(if state.connection_error.is_some() { 448. } else { 240. }))
+                        .max_w(palette.grow(if state.connection_error.is_some() { 448. } else { 240. }))
                         .justify_center(),
                 ),
             );
@@ -135,7 +136,7 @@ pub(crate) fn render_harnesses(
                     .p(px(20.))
                     .rounded(px(RADIUS_CARD))
                     .bg(rgb(palette.surface))
-                    .text_size(px(TEXT_BODY))
+                    .text_size(palette.interface.px(TEXT_BODY))
                     .text_color(rgb(palette.text))
                     .child("Choose Add harness to set up your first instance."),
             )
@@ -223,7 +224,7 @@ pub(super) fn render_inline_color_strip(
         .gap(px(4.))
         .child(
             div()
-                .text_size(px(TEXT_BODY))
+                .text_size(palette.interface.px(TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.text))
                 .child("Accent colour"),
@@ -235,6 +236,6 @@ pub(super) fn render_inline_color_strip(
                 .gap(px(12.0))
                 .flex_wrap()
                 .child(swatches)
-                .child(crate::view::widgets::input_field(strip.input).w(px(96.0))),
+                .child(crate::view::widgets::input_field(strip.input).w(palette.grow(96.))),
         )
 }

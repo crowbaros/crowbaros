@@ -16,7 +16,7 @@ pub(super) fn render_left_rail(
     let mut rail = crate::view::widgets::scrollable(palette, "harnesses-list-scroll", window, cx)
         .role(Role::List)
         .aria_label("Harnesses")
-        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)) + px(8.))
+        .w((window.viewport_size().width * 0.235).clamp(px(192.), palette.grow(232.)) + px(8.))
         .m(px(-4.))
         .p(px(4.))
         .flex_none()
@@ -93,7 +93,7 @@ pub(super) fn render_left_rail(
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(TEXT_LABEL))
+                            .text_size(palette.interface.px(TEXT_LABEL))
                             .font_weight(if selected {
                                 FontWeight::BOLD
                             } else {

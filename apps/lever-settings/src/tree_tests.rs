@@ -3433,3 +3433,81 @@ fn a_forwarded_project_survives_the_provider_discard_prompt(cx: &mut TestAppCont
         assert!(!v.providers.draft_is_dirty());
     });
 }
+
+#[gpui::test]
+fn every_scene_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+    use crate::state::PageId;
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+    use crowbar_ui::{FONT_UI, TEXT_SUPPORTING};
+
+    for scene in crate::gallery::SCENES {
+        for (width, height) in [(800_f32, 640_f32), (980., 720.)] {
+            for text in [11, 13, 20] {
+                let size = TextSize::new(text).unwrap();
+                let (view, window) = open(scene, cx);
+                window.simulate_resize(gpui::size(px(width), px(height)));
+                window.update(|_, cx| {
+                    view.update(cx, |v, cx| {
+                        v.palette = v.palette.with_text_size(size);
+                        v.sync_input_palettes(cx);
+                        cx.notify();
+                    });
+                });
+                let tree = assert_window_tree(window);
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                let at = format!("{scene} at {width}x{height} and {text}px");
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                for control in tree.controls.iter().filter(|c| !c.hidden) {
+                    if let Some(b) = control.bounds {
+                        assert!(
+                            b.x0 >= 0.
+                                && b.x1 <= f64::from(width) * scale
+                                && b.y0 >= 0.
+                                && b.y1 <= f64::from(height) * scale,
+                            "{at}: {} {b:?}",
+                            control.name
+                        );
+                    }
+                }
+                let high = |role, name: &str| {
+                    let control = tree.find(role, name).unwrap_or_else(|| panic!("{at}: {name}"));
+                    control.bounds.unwrap_or_else(|| panic!("{at}: {name}")).height() / scale
+                };
+                for page in PageId::ALL {
+                    assert_eq!(high(Role::Tab, page.label()), f64::from(size.grow(36.)), "{at}");
+                }
+                let title = tree.controls.iter().find(|c| c.role == Role::Heading).unwrap();
+                assert_eq!(
+                    title.bounds.unwrap().height() / scale,
+                    f64::from(size.scale(32.)),
+                    "{at}: {}",
+                    title.name
+                );
+                if *scene == "harnesses" {
+                    let add = tree.find(Role::Button, "Add harness").unwrap().bounds.unwrap();
+                    assert_eq!(add.height() / scale, f64::from(size.grow(32.)), "{at}");
+                    let label = window.update(|w, _| {
+                        let mut face = gpui::font(FONT_UI);
+                        face.weight = gpui::FontWeight::SEMIBOLD;
+                        let run = gpui::TextRun {
+                            len: "Add harness".len(),
+                            font: face,
+                            color: gpui::black(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let drawn = px(size.scale(TEXT_SUPPORTING));
+                        w.text_system()
+                            .shape_line("Add harness".into(), drawn, &[run], None)
+                            .width
+                    });
+                    let expected = f64::from(f32::from(label)) + 2. * 12. + 2.;
+                    assert!((add.width() / scale - expected).abs() <= 1., "{at}: {add:?} {expected}");
+                }
+                window.update(|w, _| w.remove_window());
+            }
+        }
+    }
+}
