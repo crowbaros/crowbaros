@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MIT
 
-use chrono::{DateTime, Local};
-use std::{
-    fs, io,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
-
 use crate::placement::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
+use chrono::{DateTime, Local};
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::Read,
-    os::unix::ffi::OsStringExt,
+    fs,
+    io::{self, Read},
+    os::unix::{ffi::OsStringExt, fs::OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub fn trash_root() -> Result<PathBuf, String> {
@@ -29,6 +25,7 @@ pub fn trash_root() -> Result<PathBuf, String> {
         .map(|p| p.join("Trash"))
         .ok_or_else(|| "Cannot locate the home Trash.".into())
 }
+
 pub fn trashinfo_name(name: &OsStr) -> OsString {
     let mut info = name.to_os_string();
     info.push(".trashinfo");
@@ -37,7 +34,7 @@ pub fn trashinfo_name(name: &OsStr) -> OsString {
 
 fn valid_destination(bytes: &[u8]) -> bool {
     let mut parts = bytes.rsplit(|b| *b == b'/');
-    matches!(parts.next(),Some(name) if !name.is_empty() && name!=b"." && name!=b"..")
+    matches!(parts.next(), Some(name) if !name.is_empty() && name != b"." && name != b"..")
         && parts.all(|part| part != b"..")
 }
 
@@ -72,6 +69,7 @@ pub fn original_path(name: &OsStr, trash: &Path) -> Option<PathBuf> {
         Some(trash.parent()?.join(path))
     }
 }
+
 pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
@@ -195,6 +193,7 @@ pub fn restore_from_trash(trash_file: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
     #[test]
     fn a_half_written_trashinfo_does_not_hold_its_name() {
         let dir = tempfile::tempdir().unwrap();
