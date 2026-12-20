@@ -216,6 +216,38 @@ fn the_ask_shortcut_needs_text_after_the_scope(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_unavailable_drawer_leaves_the_launcher_query_ready_to_retry(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("why is my fan loud");
+    win.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.finish_agent_action(false, None, window, cx);
+        })
+        .unwrap();
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::Alert, "Could not open the Agent’s surface. Try again.")
+            .is_some()
+    );
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_some());
+        assert!(!m.agent.state().sending());
+        assert!(m.launcher_history.usage.entries().is_empty());
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_none());
+        assert!(m.agent.state().sending());
+        assert_eq!(m.agent.current_draft(), "why is my fan loud");
+    });
+}
+
+#[gpui::test]
 fn launcher_handoffs_preserve_an_unfinished_project_form_and_the_query(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {

@@ -95,9 +95,7 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                let id = id.clone();
-                self.close(window, cx);
-                crate::drawer::open_from_launcher(&self.model, ThreadAction::Open(id), window, cx);
+                self.open_agent_action(ThreadAction::Open(id.clone()), window, cx);
             }
             ItemKind::Project { id, primary, .. } => {
                 if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
@@ -110,10 +108,7 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                let id = id.clone();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                crate::drawer::open_from_launcher(&self.model, ThreadAction::InspectProject(id), window, cx);
+                self.open_agent_action(ThreadAction::InspectProject(id.clone()), window, cx);
             }
             ItemKind::Window { address, .. } => {
                 let address = address.clone();

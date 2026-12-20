@@ -460,8 +460,32 @@ impl Launcher {
             cx.notify();
             return;
         }
+        let visit = if matches!(action, ThreadAction::InspectProject(_)) {
+            self.selected_item()
+                .map(|item| Choice::new(&item.id, Query::parse(&self.query).text))
+        } else {
+            None
+        };
+        let opened = drawer::open_from_launcher(&self.model, action, window, cx);
+        self.finish_agent_action(opened, visit, window, cx);
+    }
+
+    fn finish_agent_action(
+        &mut self,
+        opened: bool,
+        visit: Option<Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !opened {
+            self.error = Some("Could not open the Agent’s surface. Try again.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(visit) = visit {
+            self.model.update(cx, |m, _| m.launcher_history.record(visit));
+        }
         self.close(window, cx);
-        drawer::open_from_launcher(&self.model, action, window, cx);
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {
