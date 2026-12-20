@@ -70,6 +70,7 @@ pub(crate) struct Viewer {
     pub(crate) search_query: String,
     pub(crate) matches: Arc<[SearchHit]>,
     pub(crate) match_index: usize,
+    search_skipped_pages: usize,
     reveal_match: bool,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) status: String,
@@ -133,6 +134,7 @@ impl Viewer {
             search_query: String::new(),
             matches: Default::default(),
             match_index: 0,
+            search_skipped_pages: 0,
             reveal_match: false,
             prompt: None,
             status: String::new(),
@@ -272,6 +274,7 @@ impl Viewer {
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
+        self.search_skipped_pages = 0;
         self.reveal_match = false;
         self.text_page = None;
         self.text_focus_pending = false;
@@ -395,6 +398,7 @@ impl Viewer {
         let scale_factor = self.window_scale_factor;
         let needs_text = self.text_page != Some(page);
         let cached_layout = self.page_layouts.get(&page).cloned();
+        let failed_layout = self.page_layout_failures.contains(&page);
         let task = cx.background_executor().spawn(async move {
             let pages: Vec<_> = missing
                 .into_iter()
@@ -415,6 +419,7 @@ impl Viewer {
                 match layouts.iter().find(|(i, _)| *i == page) {
                     Some((_, Ok(layout))) => layout.plain_text.clone(),
                     Some((_, Err(_))) => readable_pdf_text(doc.unpositioned_text(page)),
+                    None if failed_layout => readable_pdf_text(doc.unpositioned_text(page)),
                     None => readable_pdf_text(doc.page_text(page)),
                 }
             });
@@ -692,21 +697,26 @@ impl Viewer {
         self.match_index = index;
         self.page_selection = None;
         self.text_focus_pending = self.text;
-        self.status = format!(
-            "Match {} / {} · F3 next · Shift+F3 previous",
-            index + 1,
-            self.matches.len()
-        );
+        self.status = if self.search_skipped_pages > 0 {
+            format!(
+                "Match {} / {} · Some pages could not be searched",
+                index + 1,
+                self.matches.len()
+            )
+        } else {
+            format!(
+                "Match {} / {} · F3 next · Shift+F3 previous",
+                index + 1,
+                self.matches.len()
+            )
+        };
         eprintln!(
             "VIEWER search match={} page={} offset={}",
             index + 1,
             page + 1,
             hit.highlight.byte_start
         );
-        self.select_page(page, cx);
-        self.refresh_pdf_layout(cx);
-        self.reveal_match = true;
-        self.reveal_search_hit(cx);
+        self.navigate_to_page(page, true, cx);
     }
 
     fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
@@ -813,13 +823,19 @@ impl Viewer {
                         }
                         s.busy = false;
                         match result {
-                            Ok(hits) => {
-                                eprintln!("VIEWER search matches={}", hits.len());
+                            Ok(results) => {
+                                eprintln!("VIEWER search matches={}", results.hits.len());
                                 s.search_query = query;
-                                s.matches = hits.into();
+                                s.matches = results.hits.into();
+                                s.search_skipped_pages = results.skipped_pages;
                                 s.match_index = 0;
                                 if s.matches.is_empty() {
-                                    s.status = "No matches in this document.".into();
+                                    s.status = if s.search_skipped_pages > 0 {
+                                        "No matches found. Some pages could not be searched."
+                                    } else {
+                                        "No matches in this document."
+                                    }
+                                    .into();
                                 } else {
                                     s.show_match(0, cx);
                                     if s.text_page == Some(s.page) {
@@ -854,10 +870,15 @@ impl Viewer {
     }
 
     pub(crate) fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.navigate_to_page(page, false, cx);
+    }
+
+    fn navigate_to_page(&mut self, page: usize, reveal_match: bool, cx: &mut Context<Self>) {
         if let Some(Document::Pdf(doc)) = &self.document {
-            self.reveal_match = false;
             self.set_current_page(page.min(doc.page_count() - 1));
             self.scroll_pdf_to_page();
+            self.reveal_match = reveal_match;
+            self.reveal_search_hit(cx);
             self.thumbnail_scroll
                 .scroll_to_item_strict(self.page, ScrollStrategy::Top);
             self.thumbnail_top = self.page;

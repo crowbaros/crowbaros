@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::process::CommandExt;
+use std::ops::Range;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -21,6 +22,8 @@ const MAX_OUTLINE_JSON_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 const MAX_SEARCH_HITS: usize = 1000;
+const SEARCH_BATCH_PAGES: usize = 32;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(crate) const MIN_RENDER_DPI: u32 = 36;
@@ -209,6 +212,12 @@ pub(crate) struct SearchHit {
     pub(crate) page: usize,
     pub(crate) highlight: crate::pdf_layout::SearchMatchHighlight,
     pub(crate) excerpt: String,
+}
+
+#[derive(Default)]
+pub(crate) struct SearchResults {
+    pub(crate) hits: Vec<SearchHit>,
+    pub(crate) skipped_pages: usize,
 }
 
 /// MIME launchers may pass a PDF with no suffix. Sniff only a bounded header
@@ -432,23 +441,10 @@ impl PdfDocument {
     }
 
     pub(crate) fn page_text_layout(&self, index: usize) -> Result<crate::pdf_layout::PageTextLayout, String> {
-        let page = page_number(index, self.pages)?;
-        let bytes = run_pdf_tool(
-            "pdftotext",
-            &[
-                "-f".into(),
-                page.clone().into(),
-                "-l".into(),
-                page.into(),
-                "-enc".into(),
-                "UTF-8".into(),
-                "-bbox-layout".into(),
-                self.snapshot.path().as_os_str().into(),
-                "-".into(),
-            ],
-            MAX_TEXT_BYTES,
-        )?;
-        let xml = String::from_utf8(bytes).map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())?;
+        page_number(index, self.pages)?;
+        let xml = self
+            .layout_xml(index..index + 1, MAX_TEXT_BYTES, TOOL_TIMEOUT)?
+            .ok_or("This PDF exceeds the output limit.")?;
         let layout = crate::pdf_layout::parse_bbox_layout(&xml)?;
         let (width, height) = self.page_size(index)?;
         Ok(layout.with_page_size(width, height))
@@ -479,28 +475,64 @@ impl PdfDocument {
             .collect()
     }
 
-    /// Case-insensitive search, returning at most 1000 matches in page order.
-    /// Text extraction is limited to 16 MiB and one bounded Poppler invocation.
-    pub(crate) fn search(&self, query: &str) -> Result<Vec<SearchHit>, String> {
-        if query.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-        if query.len() > 4096 {
-            return Err("Use a search phrase shorter than 4096 bytes.".into());
-        }
-        let bytes = run_pdf_tool(
+    fn layout_xml(&self, pages: Range<usize>, limit: u64, timeout: Duration) -> Result<Option<String>, String> {
+        let bytes = bounded_pdf_tool(
             "pdftotext",
             &[
+                "-f".into(),
+                (pages.start + 1).to_string().into(),
+                "-l".into(),
+                pages.end.to_string().into(),
                 "-enc".into(),
                 "UTF-8".into(),
                 "-bbox-layout".into(),
                 self.snapshot.path().as_os_str().into(),
                 "-".into(),
             ],
-            MAX_TEXT_BYTES,
+            limit,
+            timeout,
         )?;
-        let xml = String::from_utf8(bytes).map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())?;
-        search_pages(&xml, query, self.pages)
+        bytes
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())
+    }
+
+    /// Returns up to 1000 hits in page order, counting pages whose layout is unreadable.
+    pub(crate) fn search(&self, query: &str) -> Result<SearchResults, String> {
+        self.search_batches(query, MAX_TEXT_BYTES)
+    }
+
+    fn search_batches(&self, query: &str, output_limit: u64) -> Result<SearchResults, String> {
+        let mut results = SearchResults::default();
+        if query.trim().is_empty() {
+            return Ok(results);
+        }
+        if query.len() > 4096 {
+            return Err("Use a search phrase shorter than 4096 bytes.".into());
+        }
+        let deadline = Instant::now() + SEARCH_TIMEOUT;
+        let mut first = 0;
+        let mut batch = SEARCH_BATCH_PAGES;
+        while first < self.pages && results.hits.len() < MAX_SEARCH_HITS {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("Searching this document took too long.")?;
+            let pages = first..(first + batch).min(self.pages);
+            match self.layout_xml(pages.clone(), output_limit, remaining.min(TOOL_TIMEOUT))? {
+                Some(xml) => {
+                    first = pages.end;
+                    results.append_pages(&xml, query, pages)?;
+                    batch = (batch * 2).min(SEARCH_BATCH_PAGES);
+                }
+                None if pages.len() > 1 => batch = pages.len() / 2,
+                None => {
+                    results.skipped_pages += 1;
+                    first += 1;
+                }
+            }
+        }
+        Ok(results)
     }
 }
 
@@ -613,42 +645,56 @@ fn parse_page_size(info: &str) -> Result<(f32, f32), String> {
     }
 }
 
-fn search_pages(xml: &str, query: &str, page_count: usize) -> Result<Vec<SearchHit>, String> {
-    let mut hits = Vec::new();
-    let mut pages = xml.split_inclusive("</page>");
-    for page in 0..page_count {
-        let section = pages
-            .next()
-            .filter(|s| s.ends_with("</page>"))
-            .ok_or_else(|| "Incomplete PDF text layout.".to_owned())?;
-        let layout = crate::pdf_layout::parse_bbox_layout(section)?;
-        let text = &layout.plain_text;
-        for highlight in layout.search_highlights(query) {
-            let offset = highlight.byte_start;
-            let begin = text[..offset].char_indices().rev().nth(32).map_or(0, |(i, _)| i);
-            let end = text[offset..]
-                .char_indices()
-                .nth(96)
-                .map_or(text.len(), |(i, _)| offset + i);
-            let excerpt = text[begin..end].split_whitespace().collect::<Vec<_>>().join(" ");
-            hits.push(SearchHit {
-                page,
-                highlight,
-                excerpt,
-            });
-            if hits.len() == MAX_SEARCH_HITS {
-                return Ok(hits);
+impl SearchResults {
+    fn append_pages(&mut self, xml: &str, query: &str, pages: Range<usize>) -> Result<(), String> {
+        let mut sections = xml.split_inclusive("</page>");
+        for page in pages {
+            let section = sections
+                .next()
+                .filter(|s| s.ends_with("</page>"))
+                .ok_or_else(|| "Incomplete PDF text layout.".to_owned())?;
+            let Ok(layout) = crate::pdf_layout::parse_bbox_layout(section) else {
+                self.skipped_pages += 1;
+                continue;
+            };
+            let text = &layout.plain_text;
+            for highlight in layout.search_highlights(query) {
+                let offset = highlight.byte_start;
+                let begin = text[..offset].char_indices().rev().nth(32).map_or(0, |(i, _)| i);
+                let end = text[offset..]
+                    .char_indices()
+                    .nth(96)
+                    .map_or(text.len(), |(i, _)| offset + i);
+                let excerpt = text[begin..end].split_whitespace().collect::<Vec<_>>().join(" ");
+                self.hits.push(SearchHit {
+                    page,
+                    highlight,
+                    excerpt,
+                });
+                if self.hits.len() == MAX_SEARCH_HITS {
+                    return Ok(());
+                }
             }
         }
+        Ok(())
     }
-    Ok(hits)
+}
+
+fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+    bounded_pdf_tool(program, args, output_limit, TOOL_TIMEOUT)?
+        .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }
 
 #[expect(
     unsafe_code,
     reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
 )]
-fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+fn bounded_pdf_tool(
+    program: &str,
+    args: &[OsString],
+    output_limit: u64,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, String> {
     let mut output = NamedTempFile::new().map_err(io_error)?;
     let stdout = output.reopen().map_err(io_error)?;
     let mut command = Command::new(program);
@@ -681,9 +727,10 @@ fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<V
     let mut child = command
         .spawn()
         .map_err(|error| format!("Cannot start {program}; Viewer needs the PDF tools: {error}"))?;
-    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
+            Ok(Some(status)) if status.signal() == Some(libc::SIGXFSZ) => return Ok(None),
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => {
                 return Err(
@@ -702,7 +749,7 @@ fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<V
         }
     }
     if output.as_file().metadata().map_err(io_error)?.len() >= output_limit {
-        return Err("This PDF exceeds the output limit.".into());
+        return Ok(None);
     }
     output.seek(SeekFrom::Start(0)).map_err(io_error)?;
     let mut bytes = Vec::new();
@@ -711,9 +758,9 @@ fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<V
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() as u64 > output_limit {
-        return Err("This PDF exceeds the output limit.".into());
+        return Ok(None);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]
@@ -762,6 +809,10 @@ mod tests {
                 r#"<page width="612" height="792"><word xMin="2" yMin="3" xMax="27" yMax="48">{text}</word></page>"#
             )
         };
+        let search_pages = |xml: &str, query: &str, count| {
+            let mut results = SearchResults::default();
+            results.append_pages(xml, query, 0..count).map(|()| results.hits)
+        };
         let xml = page("Été: HELLO") + &page("İstanbul says hello");
         let hits = search_pages(&xml, "hello", 2).unwrap();
         assert_eq!(hits.len(), 2);
@@ -779,6 +830,39 @@ mod tests {
         assert!(search_pages(&xml, "İstanbul", 1).unwrap().is_empty());
         assert!(search_pages(&xml, "Hello İstanbul", 2).unwrap().is_empty());
         assert!(search_pages(&xml, "hello", 3).is_err());
+        let mut results = SearchResults::default();
+        let damaged = page("hello") + "<page></page>" + &page("hello");
+        results.append_pages(&damaged, "hello", 7..10).unwrap();
+        assert_eq!(results.skipped_pages, 1);
+        assert_eq!(results.hits.iter().map(|hit| hit.page).collect::<Vec<_>>(), [7, 9]);
+    }
+
+    #[test]
+    fn find_keeps_the_last_hit_when_the_document_layout_exceeds_one_call() {
+        let dense = format!(
+            "BT /F1 4 Tf 6 295 Td 6 TL {} ET",
+            format!("({}) Tj T* ", "word ".repeat(24)).repeat(45)
+        );
+        let marker = "BT /F1 12 Tf 40 200 Td (Needle) Tj ET";
+        let mut streams = vec![dense.as_str(); 216];
+        streams[0] = marker;
+        streams[215] = marker;
+        let file = fixture_with_streams(&streams);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let matches = doc.search("needle").unwrap().hits;
+        assert_eq!(matches.iter().map(|hit| hit.page).collect::<Vec<_>>(), [0, 215]);
+    }
+
+    #[test]
+    fn splitting_a_full_batch_only_skips_the_single_page_that_cannot_fit() {
+        let marker = "BT /F1 12 Tf 40 200 Td (Needle) Tj ET";
+        let dense = format!("BT /F1 4 Tf 6 295 Td ({} ) Tj ET", "word ".repeat(24));
+        let file = fixture_with_streams(&[marker, marker, &dense, marker, marker]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let one = doc.layout_xml(0..1, MAX_TEXT_BYTES, TOOL_TIMEOUT).unwrap().unwrap();
+        let results = doc.search_batches("needle", one.len() as u64 + 8).unwrap();
+        assert_eq!(results.skipped_pages, 1);
+        assert_eq!(results.hits.iter().map(|h| h.page).collect::<Vec<_>>(), [0, 1, 3, 4]);
     }
 
     #[test]
@@ -787,7 +871,7 @@ mod tests {
         let doc = PdfDocument::open(file.path()).unwrap();
         let layout = doc.page_text_layout(0).unwrap();
         for query in [" viewer Hello ", "VIEWER\nHELLO", "viewer     hello"] {
-            let matches = doc.search(query).unwrap();
+            let matches = doc.search(query).unwrap().hits;
             let highlights = layout.search_highlights(query);
             assert_eq!(matches.len(), 1, "{query}");
             assert_eq!(highlights.len(), matches.len());
@@ -875,7 +959,7 @@ mod tests {
         assert_eq!(rendered.rgba.len(), 240 * 240 * 4);
         assert!(rendered.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[0] < 200));
         assert!(document.page_text(0).unwrap().contains("Hello Viewer"));
-        assert_eq!(document.search("viewer").unwrap().len(), 1);
+        assert_eq!(document.search("viewer").unwrap().hits.len(), 1);
         assert!(document.render_page(1, 240).is_err());
         assert!(document.page_text(usize::MAX).is_err());
     }
@@ -1157,7 +1241,7 @@ mod tests {
         let page = doc.page_text(0).unwrap();
         assert_eq!(page.trim(), layout.plain_text);
         for query in ["cat", "cat Second", "cat Third", "cat Last"] {
-            let hits = doc.search(query).unwrap();
+            let hits = doc.search(query).unwrap().hits;
             let highlights = layout.search_highlights(query);
             assert_eq!(hits.len(), highlights.len());
             assert!(!hits.is_empty());
@@ -1428,6 +1512,30 @@ mod tests {
         let plain = fixture();
         let plain_doc = PdfDocument::open(plain.path()).unwrap();
         assert!(plain_doc.outline().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn opening_thumbnails_preserves_the_focused_outline_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(840.), gpui::px(480.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-b ctrl-t escape ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.text && s.outline_open && !s.thumbnails && s.outline.focus.is_focused(w));
+        });
+        win.simulate_keystrokes("ctrl-b");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(!s.text && s.outline_open && s.thumbnails && s.outline.focus.is_focused(w));
+        });
+        win.simulate_keystrokes("down down enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).page, 2));
     }
 
     #[gpui::test]

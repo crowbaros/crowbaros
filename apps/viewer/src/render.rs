@@ -907,11 +907,11 @@ impl Render for Viewer {
                 s.fit_image();
                 cx.notify();
             }))
-            .on_action(cx.listener(|s, _: &Thumbnails, _, cx| {
+            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.thumbnails = !s.thumbnails;
-                s.fit_pdf_panels(false);
+                s.fit_pdf_panels(s.outline.focus.is_focused(w));
                 s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 cx.notify();
