@@ -23,6 +23,7 @@ impl Request {
         clip: Bounds<Pixels>,
         scale: f32,
         budget: u64,
+        ready: Option<Self>,
     ) -> Option<Self> {
         let visible = bounds.intersect(&clip);
         if visible.size.width <= px(0.)
@@ -31,6 +32,13 @@ impl Request {
                 && f32::from(bounds.size.height) * scale <= preview.1 as f32)
         {
             return None;
+        }
+        if let Some(loaded) = ready
+            && loaded.output == (loaded.rect.width, loaded.rect.height)
+            && u64::from(loaded.output.0) * u64::from(loaded.output.1) <= budget
+            && loaded.placement(bounds, native).intersect(&visible) == visible
+        {
+            return Some(loaded);
         }
         let axis = |start: Pixels, end: Pixels, extent: Pixels, length: u32| {
             let ratio = f64::from(length) / f64::from(f32::from(extent));
@@ -123,7 +131,18 @@ impl Viewer {
             |_, _, _| (),
             move |bounds, (), w, cx| {
                 let clip = w.content_mask().bounds;
-                let request = Request::visible(native, preview, bounds, clip, w.scale_factor(), REGION_PIXELS / count);
+                let ready = existing
+                    .as_ref()
+                    .and_then(|(shown, image)| image.as_ref().map(|_| *shown));
+                let request = Request::visible(
+                    native,
+                    preview,
+                    bounds,
+                    clip,
+                    w.scale_factor(),
+                    REGION_PIXELS / count,
+                    ready,
+                );
                 let key = overview.id;
                 let (image, pixels) = if let Some((shown, Some(image))) = existing.as_ref()
                     && Some(*shown) == request
@@ -192,5 +211,46 @@ impl Viewer {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pan(offset: i32, budget: u64, ready: Option<Request>) -> Request {
+        Request::visible(
+            (10000, 10000),
+            (2048, 2048),
+            Bounds::new(
+                point(px(-4500. + offset as f32), px(-4600.)),
+                size(px(10000.), px(10000.)),
+            ),
+            Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(800.))),
+            1.,
+            budget,
+            ready,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn panning_uses_loaded_native_pixels_only_inside_the_available_margin() {
+        let first = pan(0, REGION_PIXELS, None);
+        for offset in -200_i32..=200 {
+            let moved = pan(offset, REGION_PIXELS, Some(first));
+            assert_eq!(moved == first, offset.abs() <= 96);
+            assert!(moved.rect.x as i32 <= 4500 - offset);
+            assert!((moved.rect.x + moved.rect.width) as i32 >= 5500 - offset);
+        }
+    }
+
+    #[test]
+    fn a_smaller_share_of_the_cache_releases_the_old_tile_and_zoom_replaces_subsampled_pixels() {
+        let full = pan(0, REGION_PIXELS, None);
+        let smaller = pan(10, REGION_PIXELS / 12, Some(full));
+        assert_ne!(smaller, full);
+        assert!(u64::from(smaller.output.0) * u64::from(smaller.output.1) <= REGION_PIXELS / 12);
+        assert_eq!(pan(0, REGION_PIXELS, Some(smaller)), full);
     }
 }
