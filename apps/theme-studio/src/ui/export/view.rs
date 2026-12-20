@@ -107,7 +107,7 @@ impl View<'_> {
         div()
             .min_w_0()
             .text_size(self.palette.interface.px(12.))
-            .line_height(px(19.))
+            .line_height(self.palette.interface.px(19.))
             .text_color(rgb(self.palette.muted))
             .child(text.into())
     }
@@ -267,7 +267,7 @@ impl View<'_> {
             .aria_label(text.clone())
             .child(text)
             .text_size(self.palette.interface.px(12.))
-            .line_height(px(19.))
+            .line_height(self.palette.interface.px(19.))
     }
 }
 

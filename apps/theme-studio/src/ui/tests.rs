@@ -465,6 +465,14 @@ fn click(cx: &mut gpui::VisualTestContext, name: &str) {
     cx.run_until_parked();
 }
 
+pub(super) fn largest_text() -> crowbar_theme::typography::TextSize {
+    crowbar_theme::typography::TextSize::STOPS[7]
+}
+
+pub(super) fn large_text() -> crowbar_theme::typography::TextSize {
+    crowbar_theme::typography::TextSize::STOPS[4]
+}
+
 pub(super) fn window(
     cx: &mut TestAppContext,
     store: ThemeStore,
@@ -831,7 +839,7 @@ fn narrow_editors_scroll_to_focused_controls_and_keep_close_choices_visible(cx: 
 
 #[gpui::test]
 fn the_shortest_studio_offers_full_screen_without_losing_the_draft(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     use crowbar_ui::assert_window_tree;
     use gpui::{Role, px, size};
     let dir = tempfile::tempdir().unwrap();
@@ -840,7 +848,7 @@ fn the_shortest_studio_offers_full_screen_without_losing_the_draft(cx: &mut Test
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(largest_text());
             s.palette.interface.weight = Weight::Bold;
             cx.notify();
         });
@@ -881,7 +889,7 @@ fn the_shortest_studio_offers_full_screen_without_losing_the_draft(cx: &mut Test
 
 #[gpui::test]
 fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     use crowbar_ui::assert_window_tree;
     use gpui::{Role, px, size};
     let dir = tempfile::tempdir().unwrap();
@@ -890,7 +898,7 @@ fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mu
     let (studio, cx) = window(cx, store.clone(), None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(large_text());
             s.palette.interface.weight = Weight::Bold;
             cx.notify();
         });
@@ -906,7 +914,8 @@ fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mu
         let bounds = status.bounds.unwrap();
         if draft {
             let save = tree.find(Role::Button, "Save draft").unwrap().bounds.unwrap();
-            assert!(bounds.x1 <= save.x0 && bounds.height() <= 36. * scale);
+            let two_lines = 2. * f64::from(large_text().scale(18.));
+            assert!(bounds.x1 <= save.x0 && bounds.height() <= two_lines * scale);
             assert!(save.height() >= 30. * scale && save.y1 <= 133. * scale);
             let field = tree.find(Role::TextInput, "Name your draft").unwrap().bounds.unwrap();
             let view = cx.update(|_, cx| studio.read(cx).editor_scroll.bounds());
@@ -1242,7 +1251,7 @@ fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestA
     let original = fs::read(&file).unwrap();
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = crowbar_theme::typography::Size::Large;
+            s.palette = s.palette.with_text_size(large_text());
             s.palette.interface.weight = crowbar_theme::typography::Weight::Bold;
             cx.notify();
         });
@@ -1309,4 +1318,62 @@ fn saving_an_unreadable_draft_keeps_the_reason_beside_edit_a_copy(cx: &mut TestA
         assert_eq!(s.design.as_ref().unwrap().revision(), 2);
     });
     assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[gpui::test]
+fn the_editor_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n g a l e");
+    let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+    for (width, height) in [(960_f32, 640_f32), (1280., 800.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let mut widths = Vec::new();
+        for text in [11, 13, 20] {
+            let text_size = TextSize::new(text).unwrap();
+            cx.update(|_, cx| {
+                studio.update(cx, |s, cx| {
+                    s.palette = s.palette.with_text_size(text_size);
+                    crowbar_ui::sync_component_theme(s.palette, cx);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let at = format!("{width}x{height} at {text}px");
+            let tree = assert_window_tree(cx);
+            let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+            assert!(crossings.is_empty(), "{at}: {crossings:?}");
+            for control in tree.controls.iter().filter(|c| !c.hidden) {
+                if let Some(b) = control.bounds {
+                    assert!(
+                        b.x0 >= 0.
+                            && b.y0 >= 0.
+                            && b.x1 <= f64::from(width) * scale
+                            && b.y1 <= f64::from(height) * scale,
+                        "{at}: {} {b:?}",
+                        control.name
+                    );
+                }
+            }
+            let bounds = |role, name: &str| tree.find(role, name).unwrap().bounds.unwrap();
+            let status = bounds(Role::Status, "Unsaved changes");
+            assert_eq!(status.height() / scale, f64::from(text_size.scale(18.)), "{at}");
+            let accent = bounds(Role::Status, "Theme accent #8ee6f1");
+            let line = f64::from(text_size.scale(12.) * std::f32::consts::GOLDEN_RATIO);
+            assert!((accent.height() / scale - line).abs() <= 0.5, "{at}: {accent:?}");
+            let save = bounds(Role::Button, "Save draft");
+            assert!(
+                save.height() / scale >= f64::from(text_size.scale(13.)),
+                "{at}: {save:?}"
+            );
+            assert!(status.x1 <= save.x0, "{at}: {status:?} beside {save:?}");
+            widths.push(save.width());
+        }
+        assert!(widths[0] < widths[1] && widths[1] < widths[2], "{width}: {widths:?}");
+    }
 }

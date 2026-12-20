@@ -169,7 +169,12 @@ impl Workspace {
                 .text_size(p.interface.px(16.))
                 .child(title)
         };
-        let note = |text| div().text_color(rgb(p.muted)).line_height(px(21.)).child(text);
+        let note = |text| {
+            div()
+                .text_color(rgb(p.muted))
+                .line_height(p.interface.px(21.))
+                .child(text)
+        };
         let status = |text: String| {
             div()
                 .id("import-status")
