@@ -35,15 +35,19 @@ pub(super) struct Props {
     pub(super) crtc_h: u32,
 }
 
+pub(super) struct Scanout {
+    connector: u32,
+    pub(super) crtc: u32,
+    pub(super) plane: u32,
+    pub(super) props: Props,
+}
+
 pub(super) struct Monitor {
     pub(super) output: u64,
     pub(super) name: String,
-    pub(super) connector: u32,
-    pub(super) crtc: u32,
-    pub(super) plane: u32,
+    pub(super) scanout: Scanout,
     pub(super) mode: ModeInfo,
     pub(super) mode_blob: u32,
-    pub(super) props: Props,
     pub(super) buffers: Buffers,
     /// Which buffer the display shows.
     pub(super) front: usize,
@@ -90,6 +94,12 @@ pub(super) struct CursorPlane {
 }
 
 impl CursorPlane {
+    fn release(self, device: &Device) {
+        for buffer in self.buffers {
+            device.destroy(buffer);
+        }
+    }
+
     pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
         match (&self.showing, wanted) {
             (None, None) => true,
@@ -168,7 +178,7 @@ impl Buffers {
 
 /// What a commit sets to show a monitor's primary plane on its CRTC, in a
 /// mode of `size` held by the blob `mode_blob`.
-pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [Change; 12] {
+pub(super) fn modeset(monitor: &Scanout, size: (u32, u32), mode_blob: u32) -> [Change; 12] {
     let props = monitor.props;
     let (width, height) = (u64::from(size.0), u64::from(size.1));
     [
@@ -187,7 +197,7 @@ pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [C
     ]
 }
 
-pub(super) fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
+fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
     let first = device.dumb_buffer_in(width, height, format)?;
     match device.dumb_buffer_in(width, height, format) {
         Ok(second) => Ok([first, second]),
@@ -308,7 +318,11 @@ impl Tty {
             .monitors
             .iter()
             .enumerate()
-            .filter(|(_, monitor)| !connected.iter().any(|connector| connector.id == monitor.connector))
+            .filter(|(_, monitor)| {
+                !connected
+                    .iter()
+                    .any(|connector| connector.id == monitor.scanout.connector)
+            })
             .map(|(index, _)| index)
             .rev()
             .collect();
@@ -326,9 +340,7 @@ impl Tty {
                 release(&self.device, retired);
             }
             if let Some(cursor) = monitor.cursor {
-                for buffer in cursor.buffers {
-                    self.device.destroy(buffer);
-                }
+                cursor.release(&self.device);
             }
         }
         let planes = self.device.planes().unwrap_or_default();
@@ -337,7 +349,7 @@ impl Tty {
             let lit = self
                 .monitors
                 .iter()
-                .position(|monitor| monitor.connector == connector.id);
+                .position(|monitor| monitor.scanout.connector == connector.id);
             let shown = lit.map(|index| (self.monitors[index].modes.as_slice(), self.monitors[index].mode));
             let key = state.layout_key(&identity, &connector.name());
             let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key), connector.mm_size) {
@@ -350,7 +362,7 @@ impl Tty {
                 }
                 Hotplug::Light(mode) => mode,
             };
-            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.crtc).collect();
+            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.scanout.crtc).collect();
             let possible = connector
                 .encoders
                 .iter()
@@ -469,23 +481,14 @@ impl Tty {
             crtc_h: find(plane, OBJECT_PLANE, "CRTC_H")?,
         };
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
-        let buffers = match gpu_buffers {
-            Some(Ok(buffers)) => Buffers::Gpu(buffers),
-            other => {
-                if let Some(Err(error)) = other {
-                    log::warning!("the GPU cannot draw {}, so the CPU does: {error}", connector.name());
-                }
-                Buffers::Dumb(dumb_pair(&self.device, width, height, FORMAT_XRGB8888)?)
-            }
+        let name = connector.name();
+        let scanout = Scanout {
+            connector: connector.id,
+            crtc,
+            plane,
+            props,
         };
-        let mode_blob = match self.device.mode_blob(&mode) {
-            Ok(blob) => blob,
-            Err(error) => {
-                release(&self.device, buffers);
-                return Err(error);
-            }
-        };
+        let (buffers, mode_blob) = self.prepare_mode(&scanout, &name, &mode)?;
         let cursor = match (cursor, &buffers) {
             (Some(id), Buffers::Gpu(_)) => match self.cursor_plane(id) {
                 Ok(plane) => Some(plane),
@@ -496,7 +499,6 @@ impl Tty {
             },
             _ => None,
         };
-        let name = connector.name();
         let refresh = mode.refresh_millihertz();
         let output = state.add_output(&name, (width as i32, height as i32), refresh);
         let modes = connector.modes.iter().map(mode_triple).collect();
@@ -506,12 +508,9 @@ impl Tty {
         Ok(Monitor {
             output,
             name,
-            connector: connector.id,
-            crtc,
-            plane,
+            scanout,
             mode,
             mode_blob,
-            props,
             buffers,
             front: 1,
             needs_modeset: true,
@@ -525,6 +524,37 @@ impl Tty {
             initial_fallbacks: Vec::new(),
             retired: None,
         })
+    }
+
+    pub(super) fn prepare_mode(&self, scanout: &Scanout, name: &str, mode: &ModeInfo) -> io::Result<(Buffers, u32)> {
+        let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+        let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
+        let buffers = match gpu_buffers {
+            Some(Ok(buffers)) => Buffers::Gpu(buffers),
+            other => {
+                if let Some(Err(error)) = other {
+                    log::warning!("the GPU cannot draw {name}, so the CPU does: {error}");
+                }
+                Buffers::Dumb(dumb_pair(&self.device, width, height, FORMAT_XRGB8888)?)
+            }
+        };
+        let mode_blob = match self.device.mode_blob(mode) {
+            Ok(blob) => blob,
+            Err(error) => {
+                release(&self.device, buffers);
+                return Err(error);
+            }
+        };
+        let mut trial = vec![(scanout.plane, scanout.props.plane_fb, u64::from(buffers.framebuffer(0)))];
+        trial.extend(modeset(scanout, (width, height), mode_blob));
+        if let Err(error) = self.device.commit(&trial, true, true)
+            && error.kind() != io::ErrorKind::PermissionDenied
+        {
+            release(&self.device, buffers);
+            self.device.destroy_blob(mode_blob);
+            return Err(error);
+        }
+        Ok((buffers, mode_blob))
     }
 
     /// A cursor plane's properties and two buffers of the size it takes.
@@ -553,12 +583,13 @@ impl Tty {
     }
 
     fn turn_off(&self, monitor: &Monitor) {
+        let scanout = &monitor.scanout;
         let mut changes: Vec<Change> = vec![
-            (monitor.connector, monitor.props.connector_crtc, 0),
-            (monitor.crtc, monitor.props.crtc_active, 0),
-            (monitor.crtc, monitor.props.crtc_mode, 0),
-            (monitor.plane, monitor.props.plane_fb, 0),
-            (monitor.plane, monitor.props.plane_crtc, 0),
+            (scanout.connector, scanout.props.connector_crtc, 0),
+            (scanout.crtc, scanout.props.crtc_active, 0),
+            (scanout.crtc, scanout.props.crtc_mode, 0),
+            (scanout.plane, scanout.props.plane_fb, 0),
+            (scanout.plane, scanout.props.plane_crtc, 0),
         ];
         // A plane may not stay on a CRTC that is off.
         if let Some(cursor) = &monitor.cursor {
@@ -622,26 +653,50 @@ fn initial_modes(modes: &[ModeInfo], picked: ModeInfo) -> Vec<ModeInfo> {
     attempts
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CommitRecovery {
+    WaitForSession,
+    RecoverMode,
+    DrawCursor,
+}
+
+fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool) -> CommitRecovery {
+    if error == io::ErrorKind::PermissionDenied {
+        CommitRecovery::WaitForSession
+    } else if needs_modeset && can_switch {
+        CommitRecovery::RecoverMode
+    } else {
+        CommitRecovery::DrawCursor
+    }
+}
+
 impl Monitor {
-    pub(super) fn modeset_failed(&self, state: &State, error: &io::Error) {
-        if !self.needs_modeset || error.kind() == io::ErrorKind::PermissionDenied {
-            return;
-        }
+    pub(super) fn commit_failed(&mut self, device: &Device, state: &State, error: &io::Error) {
+        log::warning!("could not show a frame on {}: {error}", self.name);
         let output = self.output;
-        let deadline = state
+        let trial = state
             .outputs()
             .iter()
             .find(|o| o.number == output)
-            .and_then(|o| o.trial.as_ref())
-            .map(|trial| trial.deadline_ns);
-        if deadline.is_none() && self.initial_fallbacks.is_empty() {
-            return;
+            .and_then(|o| o.trial.as_ref());
+        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| !trial.reverting);
+        match commit_recovery(error.kind(), self.needs_modeset, can_switch) {
+            CommitRecovery::WaitForSession => {}
+            CommitRecovery::RecoverMode => {
+                let deadline = trial.map(|trial| trial.deadline_ns);
+                let failed = mode_triple(&self.mode);
+                let fallbacks = self.initial_fallbacks.clone();
+                state.remote().send(Box::new(move |state| {
+                    state.recover_failed_modeset(output, failed, deadline, &fallbacks);
+                }));
+            }
+            CommitRecovery::DrawCursor => {
+                if let Some(cursor) = self.cursor.take() {
+                    cursor.release(device);
+                    log::warning!("the pointer is drawn with the frame on {}", self.name);
+                }
+            }
         }
-        let failed = mode_triple(&self.mode);
-        let fallbacks = self.initial_fallbacks.clone();
-        state.remote().send(Box::new(move |state| {
-            state.recover_failed_modeset(output, failed, deadline, &fallbacks);
-        }));
     }
 }
 
@@ -686,6 +741,24 @@ mod tests {
             vrefresh,
             kind: if preferred { 1 << 3 } else { 0 },
             ..ModeInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_recoverable_modeset_refusal_keeps_the_cursor_plane() {
+        for needs_modeset in [false, true] {
+            for can_switch in [false, true] {
+                assert_eq!(
+                    commit_recovery(io::ErrorKind::PermissionDenied, needs_modeset, can_switch),
+                    CommitRecovery::WaitForSession
+                );
+                let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch);
+                if needs_modeset && can_switch {
+                    assert_eq!(action, CommitRecovery::RecoverMode);
+                } else {
+                    assert_eq!(action, CommitRecovery::DrawCursor);
+                }
+            }
         }
     }
 

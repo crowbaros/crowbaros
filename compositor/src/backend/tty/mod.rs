@@ -415,11 +415,7 @@ impl Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        log::warning!("could not show a frame on {}: {error}", monitor.name);
-                        monitor.modeset_failed(state, &error);
-                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
-                        }
+                        monitor.commit_failed(&self.device, state, &error);
                         invalidate_gpu_damage(monitor);
                         monitor.flip_pending = false;
                         state.frame_cancelled(pending.output);
@@ -581,13 +577,17 @@ impl Backend for Tty {
         let (plane, in_fence_prop, in_fence_supported, needs_modeset, wrote) = {
             let monitor = &mut self.monitors[index];
             if let Some(framebuffer) = framebuffer {
-                changes.push((monitor.plane, monitor.props.plane_fb, u64::from(framebuffer)));
+                changes.push((
+                    monitor.scanout.plane,
+                    monitor.scanout.props.plane_fb,
+                    u64::from(framebuffer),
+                ));
             }
             if monitor.needs_modeset {
                 let size = (u32::from(monitor.mode.hdisplay), u32::from(monitor.mode.vdisplay));
-                changes.extend(drm::modeset(monitor, size, monitor.mode_blob));
+                changes.extend(drm::modeset(&monitor.scanout, size, monitor.mode_blob));
             }
-            let crtc = monitor.crtc;
+            let crtc = monitor.scanout.crtc;
             let mut wrote = false;
             if let Some(plane) = &mut monitor.cursor
                 && !plane.shows(wanted.as_ref())
@@ -595,8 +595,8 @@ impl Backend for Tty {
                 wrote = plane.changes(crtc, wanted.as_ref(), &mut changes);
             }
             (
-                monitor.plane,
-                monitor.props.plane_in_fence_fd,
+                monitor.scanout.plane,
+                monitor.scanout.props.plane_in_fence_fd,
                 monitor.in_fence_supported,
                 monitor.needs_modeset,
                 wrote,
@@ -623,12 +623,8 @@ impl Backend for Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        log::warning!("could not show a frame on {}: {error}", monitor.name);
-                        monitor.modeset_failed(state, &error);
+                        monitor.commit_failed(&self.device, state, &error);
                         invalidate_gpu_damage(monitor);
-                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
-                        }
                         self.watch_release_fence(state, None, fence_fd, draw_started, fence_created, sampled);
                         return Drawn::Nothing;
                     }
@@ -690,13 +686,9 @@ impl Backend for Tty {
             }
             Err(error) => {
                 let monitor = &mut self.monitors[index];
-                log::warning!("could not show a frame on {}: {error}", monitor.name);
-                monitor.modeset_failed(state, &error);
+                monitor.commit_failed(&self.device, state, &error);
                 if framebuffer.is_some() {
                     invalidate_gpu_damage(monitor);
-                }
-                if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                    log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                 }
                 Drawn::Nothing
             }
@@ -729,33 +721,15 @@ impl Backend for Tty {
             .copied()
             .ok_or("the monitor has no such mode")?;
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let buffers = match self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height)) {
-            Some(Ok(buffers)) => Buffers::Gpu(buffers),
-            _ => Buffers::Dumb(
-                drm::dumb_pair(&self.device, width, height, fulcrum_sys::drm::FORMAT_XRGB8888)
-                    .map_err(|error| error.to_string())?,
-            ),
-        };
-        let blob = match self.device.mode_blob(&mode) {
-            Ok(blob) => blob,
-            Err(error) => {
-                release(&self.device, buffers);
-                return Err(error.to_string());
-            }
-        };
         let monitor = &self.monitors[index];
-        let mut trial = vec![(monitor.plane, monitor.props.plane_fb, u64::from(buffers.framebuffer(0)))];
-        trial.extend(drm::modeset(monitor, (width, height), blob));
-        if let Err(error) = self.device.commit(&trial, true, true)
-            && error.kind() != io::ErrorKind::PermissionDenied
-        {
-            release(&self.device, buffers);
-            self.device.destroy_blob(blob);
-            return Err(format!(
-                "{} cannot show {width}x{height} at {} mHz: {error}",
-                monitor.name, wanted.2
-            ));
-        }
+        let (buffers, blob) = self
+            .prepare_mode(&monitor.scanout, &monitor.name, &mode)
+            .map_err(|error| {
+                format!(
+                    "{} cannot show {width}x{height} at {} mHz: {error}",
+                    monitor.name, wanted.2
+                )
+            })?;
         if let Some(source) = self.monitors[index].pending_fence.take() {
             cancel_pending_commit(&mut self.fences, state, source);
             self.monitors[index].flip_pending = false;
@@ -814,7 +788,11 @@ impl Backend for Tty {
             SOURCE_DRM => {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
-                    if let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.crtc == flip.crtc) {
+                    if let Some(monitor) = self
+                        .monitors
+                        .iter_mut()
+                        .find(|monitor| monitor.scanout.crtc == flip.crtc)
+                    {
                         if monitor.pending_fence.is_some() {
                             continue;
                         }
