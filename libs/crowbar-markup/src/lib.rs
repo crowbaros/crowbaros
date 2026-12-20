@@ -9,7 +9,7 @@ mod lettering;
 mod raster;
 
 pub use band::Band;
-pub use document::{Arrow, Document, Mark, Picture, Shape, Spotlight};
+pub use document::{Arrow, Document, Mark, Picture, Shape, SourceGrid, Spotlight};
 pub use editor::{COLORS, Canvas, Editor, Label, TOOLS, Tool, Viewport, color_for_key, times};
 pub use lasso::{Aspect, LassoView, PixelRect, Region};
 pub use lettering::{Font, font_size};

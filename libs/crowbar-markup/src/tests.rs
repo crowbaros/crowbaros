@@ -126,6 +126,14 @@ proptest! {
             height: height.min(picture.crop.height - y),
         };
         let pixels = picture.render().unwrap();
+        if let Some(grid) = picture.source_grid() {
+            for (dx,dy,pixel) in pixels.enumerate_pixels() {
+                let column = grid.columns[(x+dx) as usize];
+                let row = grid.rows[(y+dy) as usize];
+                let source = column.zip(row).map(|(x,y)| picture.source[(x,y)]).unwrap_or(Rgba([0;4]));
+                prop_assert_eq!(source,*pixel);
+            }
+        }
         let retained = pixels.pixels().filter(|p| p[3] != 0);
         let axis = |i: usize| {
             let values = retained.clone().map(|p| u32::from(p[i]));

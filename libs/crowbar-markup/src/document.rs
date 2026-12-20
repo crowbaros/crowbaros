@@ -235,6 +235,12 @@ impl Mark {
     }
 }
 
+/// Retained source indices after cutting or inserting bands. Inserted space has no source index.
+pub struct SourceGrid<'a> {
+    pub columns: &'a [Option<u32>],
+    pub rows: &'a [Option<u32>],
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Picture {
     pub source: Arc<RgbaImage>,
@@ -300,6 +306,14 @@ impl Picture {
             .max()
             .unwrap_or(0)
             + 1
+    }
+
+    /// Row and column mappings for the entire edited canvas, before cropping.
+    pub fn source_grid(&self) -> Option<SourceGrid<'_>> {
+        self.grid.as_ref().map(|grid| SourceGrid {
+            columns: &grid.columns,
+            rows: &grid.rows,
+        })
     }
 
     /// Smallest source rectangle enclosing the retained pixels of this crop.
