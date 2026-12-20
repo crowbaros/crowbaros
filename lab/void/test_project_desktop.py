@@ -195,3 +195,26 @@ class ProjectDesktop(unittest.TestCase):
                        dict(turns=[dict(turn, shares=['delivered'])]),
                        dict(turns=[dict(share_requests=[dict(share, answer='once')])])]:
             self.assertFalse(projects.refused(dict(state={**state, **change}), 'terminal', [request]))
+
+    def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
+        for folded in [True, False]:
+            with self.subTest(folded=folded):
+                self.stub.click_control.reset_mock()
+                self.stub.control.side_effect = projects.StubModelSession.control
+                heading = 'project-heading:beacon'
+                listing = dict(drawer_up=True, state=dict(list_view=True), controls=[dict(id=heading), dict(id='new-thread-in:beacon')])
+                expanded = dict(listing, controls=listing['controls'] + [dict(id='project-details:beacon'), dict(id='draft:1')])
+                state = dict(cwd=projects.BEACON, thread=None, turns=[], threads=[{}, {}, {}])
+                draft = dict(draft=projects.HELD, controls=[], state=state)
+                self.session.agent_view.return_value = listing if folded else expanded
+
+                def open_row(control, **_):
+                    self.session.agent_view.return_value = expanded if control == heading else draft
+
+                self.stub.click_control.side_effect = open_row
+                self.stub.stub_requests.return_value = []
+                with patch.object(projects, 'capture'):
+                    projects.restore_draft(self.stub, 'beacon')
+                actions = ([heading] if folded else []) + ['draft:1']
+                self.assertEqual(self.stub.click_control.call_args_list,
+                                 [call(action, click=self.session.click) for action in actions])

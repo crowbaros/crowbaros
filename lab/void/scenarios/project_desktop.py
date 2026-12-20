@@ -4,7 +4,7 @@ import time
 
 import guest
 from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, frames_differ
-from scenarios import apps, documents
+from scenarios import apps, documents, drawer
 from scenarios.agent_threads import StubModelSession
 
 ROOT = '/tmp/crowbar-project-desktop'
@@ -367,9 +367,15 @@ def exercise(stub, projects):
                   len(turns(stub)) == 4 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
                   and len(session.agent_view()['state']['threads']) == 3)
     arrange(stub, tid, editor, terminal)
+    restore_draft(stub, beacon)
+
+
+def restore_draft(stub, project):
+    session = stub.session
     session.key(*AGENT_SUMMON)
     session.wait('the drawer reopens in the chosen thread', lambda: session.agent_view()['drawer_up'])
     session.key('ctrl', 'l')
+    drawer.expand_project(stub, project)
     draft = session.wait('the unsent Beacon draft remains available',
                          lambda: next((c['id'] for c in session.agent_view()['controls'] if c['id'].startswith('draft:')), None))
     click(stub, draft)
